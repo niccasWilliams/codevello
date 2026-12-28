@@ -6,6 +6,8 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
 - `codevello acp` saves every conversation while it runs. An editor can list the conversations of

@@ -4,7 +4,7 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
-## Unreleased
+## 0.2.0 (preview)
 
 - The chat is redrawn for a narrow side bar. Reading and searching steps of an answer are
   summed up in one row that opens, a running step is marked, a failed one says why. Answers
