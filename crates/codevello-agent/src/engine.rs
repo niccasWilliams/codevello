@@ -19,13 +19,15 @@ use codevello_llm::{
 };
 use codevello_mcp::{McpError, McpManager};
 use codevello_tools::{
-    read_file, run_shell_command, truncate_middle, AnswerOption, BuiltinTool, FileChange,
-    PendingFileWrite, ShellResult, Staged, UnifiedDiff,
+    read_file, run_shell_command, truncate_middle, AnswerOption, BuiltinTool, CommandOutput,
+    FileChange, PendingFileWrite, ShellResult, Staged, UnifiedDiff,
 };
+use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::time::MissedTickBehavior;
 
 /// Model round trips per user prompt before the turn is cut off; guards against tool loops.
 const MAX_TOOL_ROUNDS: usize = 40;
@@ -45,6 +47,9 @@ const CUT_OFF: &str = "Not run: your response reached the output token limit whi
 const DECLINED: &str = "The user declined to answer. Decide yourself where that is safe; \
     otherwise stop and say what you need to know.";
 const STREAM_BUFFER: usize = 128;
+/// How often the output of a running command is shown at most, and how much of it.
+const OUTPUT_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_LIVE_OUTPUT_CHARS: usize = 8_000;
 
 type Events = mpsc::Sender<AgentEvent>;
 
@@ -59,6 +64,13 @@ pub struct AgentEngine {
     last_usage: TokenUsage,
     /// Messages of the history that `last_usage` accounts for.
     usage_covers: usize,
+    /// The command that is running, or was when the turn was interrupted.
+    running: Mutex<Option<RunningCommand>>,
+}
+
+struct RunningCommand {
+    call: ToolCall,
+    output: CommandOutput,
 }
 
 /// What a finished tool call reports: `content` to the model, the rest to the UI.
@@ -66,6 +78,7 @@ struct ToolOutcome {
     content: String,
     summary: String,
     is_error: bool,
+    output: Option<String>,
     diff: Option<UnifiedDiff>,
     change: Option<FileChange>,
 }
@@ -76,6 +89,7 @@ impl ToolOutcome {
             content,
             summary,
             is_error: false,
+            output: None,
             diff: None,
             change: None,
         }
@@ -118,6 +132,7 @@ impl AgentEngine {
             history: Vec::new(),
             last_usage: TokenUsage::default(),
             usage_covers: 0,
+            running: Mutex::new(None),
         }
     }
 
@@ -137,12 +152,15 @@ impl AgentEngine {
     /// The conversation so far, to be stored and given to [`Self::restore`] later.
     pub fn saved_history(&self) -> SavedHistory {
         let used = self.last_usage.total_tokens;
-        SavedHistory::of(&self.history, used, self.usage_covers)
+        let mut history = self.history.clone();
+        history.extend(self.interrupted_command());
+        SavedHistory::of(&history, used, self.usage_covers)
     }
 
     /// Goes on with a stored conversation in place of the current one. What was approved in
     /// it is not known here: the policy asks again.
     pub fn restore(&mut self, saved: SavedHistory) {
+        self.set_running(None);
         self.history = well_formed(saved.messages);
         self.last_usage = TokenUsage {
             total_tokens: saved.used_tokens,
@@ -266,6 +284,8 @@ impl AgentEngine {
     /// Runs one user prompt to completion: model turns and tool rounds until the model answers
     /// without requesting a tool. Always ends with [`AgentEvent::TurnCompleted`].
     pub async fn run_turn(&mut self, user_prompt: String, connection: &Connection, events: Events) {
+        self.history.extend(self.interrupted_command());
+        self.set_running(None);
         // An aborted turn can leave tool calls without results, which providers reject outright.
         self.history = well_formed(std::mem::take(&mut self.history));
         let mut auto = AutoCompaction::default();
@@ -340,6 +360,29 @@ impl AgentEngine {
         ))
     }
 
+    fn set_running(&self, command: Option<RunningCommand>) {
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = command;
+    }
+
+    /// The result of the command an interrupted turn stopped: what it had printed by then.
+    /// `None` once the history has an answer to the call.
+    fn interrupted_command(&self) -> Option<ChatMessage> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let RunningCommand { call, output } = running.as_ref()?;
+        let answered = |message: &&ChatMessage| message.role == MessageRole::Tool;
+        let mut latest = self.history.iter().rev();
+        let results: Vec<_> = latest.by_ref().take_while(answered).collect();
+        let request = &self.history[..self.history.len() - results.len()];
+        let open = request.last()?.tool_calls.iter().any(|c| c.id == call.id)
+            && !results
+                .iter()
+                .any(|result| result.tool_call_id.as_ref() == Some(&call.id));
+        let stopped = "Interrupted: the turn was stopped while this command was running, and \
+                       the command with it.";
+        let content = partial_output(stopped, &output.text(MAX_RESULT_CHARS));
+        open.then(|| ChatMessage::tool_result(&call.id, &call.name, content))
+    }
+
     /// Tells the front end what the conversation has come to, so that a program that is killed
     /// loses neither the prompt nor the outcome of a tool call that took effect.
     async fn report_history(&self, events: &Events) {
@@ -402,7 +445,7 @@ impl AgentEngine {
                 format!("Not run: {error}. Send the call again with one JSON object."),
                 "Invalid tool call",
             ),
-            (Some(Ok(tool)), None) => self.run_builtin(tool, &call.name, events).await,
+            (Some(Ok(tool)), None) => self.run_builtin(tool, call, events).await,
             (Some(Err(error)), None) => ToolOutcome::failed(error.to_string(), "Invalid tool call"),
             (None, None) if is_search => self.search_mcp_tools(call).await,
             (None, None) => self.run_mcp(call, events).await,
@@ -415,6 +458,7 @@ impl AgentEngine {
                 summary: outcome.summary,
                 is_error: outcome.is_error,
                 duration_ms: started.elapsed().as_millis(),
+                output: outcome.output,
                 diff: outcome.diff,
                 change: outcome.change,
             })
@@ -428,7 +472,13 @@ impl AgentEngine {
         truncate_middle(&self.redactor.redact(text), MAX_RESULT_CHARS).into_owned()
     }
 
-    async fn run_builtin(&self, tool: BuiltinTool, name: &str, events: &Events) -> ToolOutcome {
+    async fn run_builtin(
+        &self,
+        tool: BuiltinTool,
+        call: &ToolCall,
+        events: &Events,
+    ) -> ToolOutcome {
+        let name = call.name.as_str();
         let action = ToolAction {
             tool_name: name.to_string(),
             risk: tool.risk(),
@@ -470,11 +520,34 @@ impl AgentEngine {
                     let content = format!("The user rejected the command `{command}`.");
                     return ToolOutcome::failed(content, "Rejected");
                 }
-                let cwd = self.policy.read().await.workspace_root().to_path_buf();
-                shell_outcome(&run_shell_command(&cwd, &command, timeout, &self.redactor).await)
+                self.run_command(call, &command, timeout, events).await
             }
             Staged::Ask { question, options } => self.ask(question, options, events).await,
         }
+    }
+
+    /// Runs a command the policy and the user let through, and shows what it prints meanwhile.
+    async fn run_command(
+        &self,
+        call: &ToolCall,
+        command: &str,
+        timeout: Duration,
+        events: &Events,
+    ) -> ToolOutcome {
+        let cwd = self.policy.read().await.workspace_root().to_path_buf();
+        let output = CommandOutput::new(self.redactor.clone());
+        self.set_running(Some(RunningCommand {
+            call: call.clone(),
+            output: output.clone(),
+        }));
+        // Side by side, so that a front end that is slow to draw does not hold up the command.
+        let result = tokio::select! {
+            biased;
+            result = run_shell_command(&cwd, command, timeout, &output) => result,
+            never = show_output(&call.id, &output, events) => match never {},
+        };
+        self.set_running(None);
+        shell_outcome(result, timeout)
     }
 
     /// Puts the model's question to the user and waits for the answer.
@@ -654,16 +727,68 @@ fn write_outcome(pending: &PendingFileWrite, approved: bool) -> ToolOutcome {
     }
 }
 
-fn shell_outcome(result: &ShellResult) -> ToolOutcome {
+/// Reports what a command prints until the caller stops asking.
+async fn show_output(call_id: &str, output: &CommandOutput, events: &Events) -> Infallible {
+    let mut ticks = tokio::time::interval(OUTPUT_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut seen = 0;
+    let mut shown = String::new();
+    loop {
+        ticks.tick().await;
+        let bytes = output.bytes();
+        if bytes == seen {
+            continue;
+        }
+        seen = bytes;
+        let text = output.text(MAX_LIVE_OUTPUT_CHARS);
+        // What is new may be held back because it could be half a secret.
+        if text != shown {
+            shown.clone_from(&text);
+            let event = AgentEvent::ToolOutput {
+                call_id: call_id.to_owned(),
+                output: text,
+            };
+            let _ = events.send(event).await;
+        }
+    }
+}
+
+fn shell_outcome(result: ShellResult, timeout: Duration) -> ToolOutcome {
+    let limit = timeout.as_secs();
     let status = match result.exit_code {
-        _ if result.timed_out => "timed out".to_string(),
+        _ if result.timed_out => format!("timed out after {limit} s"),
         Some(code) => format!("exit code {code}"),
         None => "did not exit normally".to_string(),
     };
+    let mut content = if result.timed_out {
+        let stopped = format!(
+            "Timed out: the command was stopped after {limit} s, together with what it started."
+        );
+        partial_output(&stopped, &result.output)
+    } else {
+        format!("{status}\n{}", result.output)
+    };
+    if result.left_running {
+        content.push_str(
+            "\n[Something the command started is still running in the background. What it prints \
+             from now on is lost; start it with its output sent to a file to read that.]",
+        );
+    }
     ToolOutcome {
         is_error: !result.succeeded(),
-        ..ToolOutcome::ok(format!("{status}\n{}", result.output), status)
+        output: Some(result.output).filter(|output| !output.is_empty()),
+        ..ToolOutcome::ok(content, status)
     }
+}
+
+/// What the model is told about a command that did not get to its end.
+fn partial_output(stopped: &str, output: &str) -> String {
+    let printed = if output.is_empty() {
+        "It had printed nothing by then.".to_owned()
+    } else {
+        format!("Its output until then:\n{output}")
+    };
+    format!("{stopped} It may have done only part of its work. {printed}")
 }
 
 /// `mcp__server__tool` → `MCP server · tool`.

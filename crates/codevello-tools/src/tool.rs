@@ -315,7 +315,9 @@ fn changing_specs() -> Vec<ToolSpec> {
         spec(
             "run_shell",
             "Run a non-interactive command in the workspace root (`sh -c` on Unix, PowerShell \
-             on Windows) and return its exit code and output. Requires user approval.",
+             on Windows) and return its exit code and output. Requires user approval. To leave a \
+             server running, start it in the background with its output sent to a file: it is \
+             not stopped for you, and nothing it prints after the command ended is returned.",
             &["command"],
             json!({
                 "command": string("Command line to run."),

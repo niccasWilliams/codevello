@@ -7,10 +7,22 @@ mod context;
 use clap::Parser;
 use cli::{Cli, Command};
 use context::Context;
+use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// How long the end of the program waits for what still runs in its background.
+const SHUTDOWN: Duration = Duration::from_secs(2);
+
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let outcome = runtime.block_on(run());
+    // Without a limit this could wait for ever on Windows, where the output of a server that a
+    // command left running is read on a thread that only ends with the server.
+    runtime.shutdown_timeout(SHUTDOWN);
+    outcome
+}
+
+async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let dir_given = cli.dir.is_some();
     let ctx = Context::new(cli.dir)?;

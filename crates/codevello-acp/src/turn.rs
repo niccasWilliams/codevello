@@ -241,7 +241,7 @@ impl Reporter<'_> {
                     .note(|record| record.history = history);
                 self.channel.save(self.session).await;
             }
-            AgentEvent::TurnCompleted => {}
+            AgentEvent::ToolOutput { .. } | AgentEvent::TurnCompleted => {}
         }
     }
 

@@ -304,6 +304,7 @@ impl AppState {
                     outcome: None,
                 }));
             }
+            AgentEvent::ToolOutput { .. } => {}
             AgentEvent::ToolFinished {
                 call_id,
                 summary: result,

@@ -1,19 +1,21 @@
 //! Shell execution with a scrubbed environment, a hard timeout and bounded output.
 
+use crate::output::{CommandOutput, Stream, MAX_OUTPUT_CHARS};
+use crate::process::ProcessTree;
 use codevello_core::environment::SHELL;
-use codevello_core::SecretRedactor;
-use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::pin::pin;
+use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::time::Instant;
 
-const MAX_OUTPUT_CHARS: usize = 16_000;
-/// Bytes kept from the start and from the end of each output stream while the command runs.
-/// A character takes at most four bytes, so either end alone can fill the final output.
-const CAPTURED_END_BYTES: usize = MAX_OUTPUT_CHARS * 4;
+/// How long a command that has ended may go without printing before its output counts as
+/// complete, and how long it is read at most. Only something it left running in the
+/// background can still hold the pipe by then.
+const QUIET_AFTER_EXIT: Duration = Duration::from_millis(200);
+const MAX_AFTER_EXIT: Duration = Duration::from_secs(1);
 
 /// Environment variables whose name contains one of these are not passed to the command, so
 /// provider keys and cloud credentials in the parent environment stay out of reach.
@@ -24,23 +26,91 @@ const SECRET_NAME_MARKERS: [&str; 6] =
 pub struct ShellResult {
     /// `None` if the command could not start, timed out or was killed by a signal.
     pub exit_code: Option<i32>,
+    /// What the command printed, up to the timeout if it ran into it.
     pub output: String,
     pub timed_out: bool,
+    /// The command ended, but something it started still runs and holds its output.
+    pub left_running: bool,
 }
 
 impl ShellResult {
     pub fn succeeded(&self) -> bool {
         self.exit_code == Some(0)
     }
+
+    fn failed(error: &std::io::Error) -> Self {
+        Self {
+            exit_code: None,
+            output: format!("The command could not be started: {error}"),
+            timed_out: false,
+            left_running: false,
+        }
+    }
 }
 
-/// Runs `command` through the platform shell in `cwd`.
+/// Runs `command` through the platform shell in `cwd`. What it prints can be followed in
+/// `output` meanwhile, and is still there after this future was dropped to interrupt it.
+///
+/// A command that times out or is interrupted is stopped with everything it started. One that
+/// ends by itself may leave a server behind on purpose: that keeps running, but nothing it
+/// prints afterwards is kept.
 pub async fn run_shell_command(
     cwd: &Path,
     command: &str,
     timeout: Duration,
-    redactor: &SecretRedactor,
+    output: &CommandOutput,
 ) -> ShellResult {
+    let mut tree = match ProcessTree::spawn(shell(cwd, command)) {
+        Ok(tree) => tree,
+        Err(error) => return ShellResult::failed(&error),
+    };
+    // Tasks of their own, which outlive this future for as long as somebody holds the pipe.
+    let (stdout, stderr) = tree.take_output();
+    let stdout = tokio::spawn(output.clone().read(Stream::Stdout, stdout));
+    let stderr = tokio::spawn(output.clone().read(Stream::Stderr, stderr));
+
+    let Ok(status) = tokio::time::timeout(timeout, tree.wait()).await else {
+        drop(tree);
+        return ShellResult {
+            exit_code: None,
+            output: output.text(MAX_OUTPUT_CHARS),
+            timed_out: true,
+            left_running: false,
+        };
+    };
+    let complete = settled(output, async { tokio::join!(stdout, stderr) }).await;
+    tree.release();
+    output.stop();
+    match status {
+        Ok(status) => ShellResult {
+            exit_code: status.code(),
+            output: output.text(MAX_OUTPUT_CHARS),
+            timed_out: false,
+            left_running: !complete,
+        },
+        Err(error) => ShellResult::failed(&error),
+    }
+}
+
+/// Waits for the rest of the output of a command that has ended; whether that was all of it.
+async fn settled(output: &CommandOutput, ended: impl Future) -> bool {
+    let mut ended = pin!(ended);
+    let started = Instant::now();
+    loop {
+        let before = output.bytes();
+        if tokio::time::timeout(QUIET_AFTER_EXIT, &mut ended)
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        if output.bytes() == before || started.elapsed() >= MAX_AFTER_EXIT {
+            return false;
+        }
+    }
+}
+
+fn shell(cwd: &Path, command: &str) -> Command {
     let mut process = Command::new(SHELL.program);
     process
         .args(SHELL.args)
@@ -48,129 +118,13 @@ pub async fn run_shell_command(
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Without this a timed-out command would keep running after we stop waiting for it.
-        .kill_on_drop(true);
-    // A group of its own, so that whatever the command starts can be stopped along with it.
-    #[cfg(unix)]
-    process.process_group(0);
+        .stderr(Stdio::piped());
     for (name, _) in std::env::vars_os() {
         if is_secret_name(&name.to_string_lossy()) {
             process.env_remove(name);
         }
     }
-
-    match tokio::time::timeout(timeout, finish(process)).await {
-        Ok(Ok((status, mut output, stderr))) => {
-            if !stderr.is_empty() {
-                if !output.is_empty() && !output.ends_with('\n') {
-                    output.push('\n');
-                }
-                output.push_str("[stderr]\n");
-                output.push_str(&stderr);
-            }
-            ShellResult {
-                exit_code: status.code(),
-                output: truncate_middle(&redactor.redact(&output), MAX_OUTPUT_CHARS).into_owned(),
-                timed_out: false,
-            }
-        }
-        Ok(Err(error)) => ShellResult {
-            exit_code: None,
-            output: format!("The command could not be started: {error}"),
-            timed_out: false,
-        },
-        Err(_) => ShellResult {
-            exit_code: None,
-            output: format!(
-                "The command was stopped after the {}s timeout.",
-                timeout.as_secs()
-            ),
-            timed_out: true,
-        },
-    }
-}
-
-/// Waits for the command while draining both streams, so a full pipe never stalls it.
-async fn finish(mut process: Command) -> std::io::Result<(ExitStatus, String, String)> {
-    let mut child = process.spawn()?;
-    #[cfg(unix)]
-    let mut group = ProcessGroup::led_by(&child);
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    let (stdout, stderr, status) = tokio::join!(capture(stdout), capture(stderr), child.wait());
-    // A command that ended by itself may leave a server behind on purpose.
-    #[cfg(unix)]
-    group.release();
-    Ok((status?, stdout, stderr))
-}
-
-/// Kills every process in the group when dropped, which happens when the command runs into
-/// its timeout and when the user interrupts it.
-#[cfg(unix)]
-struct ProcessGroup(Option<rustix::process::Pid>);
-
-#[cfg(unix)]
-impl ProcessGroup {
-    fn led_by(child: &tokio::process::Child) -> Self {
-        let pid = child.id().and_then(|pid| i32::try_from(pid).ok());
-        Self(pid.and_then(rustix::process::Pid::from_raw))
-    }
-
-    fn release(&mut self) {
-        self.0 = None;
-    }
-}
-
-#[cfg(unix)]
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        if let Some(leader) = self.0 {
-            // Fails only when nothing is left to kill.
-            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
-        }
-    }
-}
-
-/// Reads a stream to its end but keeps only its two ends: a command that prints without
-/// limit must not take the memory of the machine with it.
-async fn capture(stream: Option<impl AsyncRead + Unpin>) -> String {
-    let mut kept = Captured::default();
-    // On the heap: two of these inside the command's future would make it a large one to move.
-    let mut chunk = vec![0u8; 8 * 1024];
-    if let Some(mut stream) = stream {
-        while let Ok(read @ 1..) = stream.read(&mut chunk).await {
-            kept.push(&chunk[..read]);
-        }
-    }
-    kept.into_text()
-}
-
-#[derive(Default)]
-struct Captured {
-    head: Vec<u8>,
-    tail: VecDeque<u8>,
-    dropped: usize,
-}
-
-impl Captured {
-    fn push(&mut self, chunk: &[u8]) {
-        let room = CAPTURED_END_BYTES - self.head.len();
-        let (start, rest) = chunk.split_at(room.min(chunk.len()));
-        self.head.extend_from_slice(start);
-        self.tail.extend(rest);
-        let excess = self.tail.len().saturating_sub(CAPTURED_END_BYTES);
-        self.tail.drain(..excess);
-        self.dropped += excess;
-    }
-
-    fn into_text(self) -> String {
-        let mut bytes = self.head;
-        if self.dropped > 0 {
-            bytes.extend_from_slice(format!("\n… {} bytes omitted …\n", self.dropped).as_bytes());
-        }
-        bytes.extend(self.tail);
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
+    process
 }
 
 fn is_secret_name(name: &str) -> bool {
@@ -180,38 +134,21 @@ fn is_secret_name(name: &str) -> bool {
         .any(|marker| name.contains(marker))
 }
 
-/// Keeps the start and the end of `text` when it exceeds `max_chars`. A quarter comes from
-/// the start: failures usually show at the end.
-pub fn truncate_middle(text: &str, max_chars: usize) -> Cow<'_, str> {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return Cow::Borrowed(text);
-    }
-    let head = max_chars / 4;
-    let byte_at = |chars: usize| {
-        text.char_indices()
-            .nth(chars)
-            .map_or(text.len(), |(i, _)| i)
-    };
-    let (head_end, tail_start) = (byte_at(head), byte_at(total - (max_chars - head)));
-    Cow::Owned(format!(
-        "{}\n… {} characters omitted …\n{}",
-        &text[..head_end],
-        total - max_chars,
-        &text[tail_start..]
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    use codevello_core::SecretRedactor;
     use tempfile::tempdir;
 
-    #[cfg(unix)]
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn output() -> CommandOutput {
+        CommandOutput::new(SecretRedactor::new())
+    }
+
     async fn run(command: &str, timeout: Duration) -> ShellResult {
         let dir = tempdir().unwrap();
-        run_shell_command(dir.path(), command, timeout, &SecretRedactor::new()).await
+        run_shell_command(dir.path(), command, timeout, &output()).await
     }
 
     #[test]
@@ -229,50 +166,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn long_output_keeps_its_start_and_end() {
-        let text = format!("start{}end", "ä".repeat(MAX_OUTPUT_CHARS));
-        let truncated = truncate_middle(&text, MAX_OUTPUT_CHARS);
-
-        assert!(truncated.starts_with("startä"));
-        assert!(truncated.ends_with("äend"));
-        assert!(truncated.contains("… 8 characters omitted …"));
-        assert_eq!(truncate_middle("short", MAX_OUTPUT_CHARS), "short");
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn reports_exit_code_and_labels_stderr() {
-        let result = run("echo out; echo err >&2; exit 3", Duration::from_secs(10)).await;
+        let command = if cfg!(windows) {
+            "Write-Output out; [Console]::Error.WriteLine('err'); exit 3"
+        } else {
+            "echo out; echo err >&2; exit 3"
+        };
+        let result = run(command, LONG).await;
 
         assert_eq!(result.exit_code, Some(3));
-        assert!(!result.succeeded());
-        assert_eq!(result.output, "out\n[stderr]\nerr\n");
-    }
-
-    #[test]
-    fn a_stream_without_end_is_kept_by_its_two_ends() {
-        let mut kept = Captured::default();
-        kept.push(b"start ");
-        for _ in 0..CAPTURED_END_BYTES {
-            kept.push(b"filler ");
-        }
-        kept.push(b" end");
-
-        assert!(kept.head.len() + kept.tail.len() <= 2 * CAPTURED_END_BYTES);
-        let text = kept.into_text();
-        assert!(text.starts_with("start filler") && text.ends_with("filler  end"));
-        assert!(text.contains(" bytes omitted …"));
+        assert!(!result.succeeded() && !result.left_running);
+        assert_eq!(result.output.replace('\r', ""), "out\n[stderr]\nerr\n");
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn output_beyond_the_limit_does_not_stall_the_command() {
-        let result = run(
-            "head -c 3000000 /dev/zero | tr '\\0' x; echo done",
-            Duration::from_secs(30),
-        )
-        .await;
+        let result = run("head -c 3000000 /dev/zero | tr '\\0' x; echo done", LONG).await;
 
         assert_eq!(result.exit_code, Some(0));
         assert!(result.output.ends_with("xdone\n"));
@@ -281,24 +192,71 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_command_exceeding_the_timeout_is_stopped() {
-        let result = run("sleep 30", Duration::from_millis(100)).await;
+    async fn a_command_exceeding_the_timeout_is_stopped_and_keeps_its_output() {
+        let command = "echo building; echo careful >&2; sleep 30";
+        let result = run(command, Duration::from_millis(500)).await;
 
         assert!(result.timed_out);
         assert_eq!(result.exit_code, None);
+        assert_eq!(result.output, "building\n[stderr]\ncareful\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_neither_holds_up_the_command_nor_dies_with_it() {
+        let dir = tempdir().unwrap();
+        // It prints again after the command has ended: with nobody reading, that would kill it.
+        let command = "(sleep 0.6; echo late; echo later; echo x > survived) & echo started";
+        let started = Instant::now();
+
+        let result = run_shell_command(dir.path(), command, LONG, &output()).await;
+
+        assert!(started.elapsed() < LONG / 4, "{:?}", started.elapsed());
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.output, "started\n");
+        assert!(result.left_running);
+        appears(&dir.path().join("survived")).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_that_never_stops_printing_does_not_hold_up_the_command() {
+        // Ends on its own should it not be stopped, so that a failed test leaves nothing behind.
+        let command = "(for i in $(seq 200); do echo tick; sleep 0.02; done) & echo started";
+        let started = Instant::now();
+
+        let result = run(command, LONG).await;
+
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(result.left_running && result.output.contains("tick"));
+    }
+
+    async fn appears(file: &Path) {
+        let written = async {
+            while !file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let written = tokio::time::timeout(LONG, written).await;
+        assert!(written.is_ok(), "{} was never written", file.display());
     }
 
     /// A command whose background process writes to `beat` until it is killed.
-    #[cfg(unix)]
-    const HEARTBEAT: &str = "(while :; do echo x >> beat; sleep 0.02; done) & wait";
+    const HEARTBEAT: &str = if cfg!(windows) {
+        "Write-Output started; \
+         Start-Process -NoNewWindow powershell.exe -ArgumentList '-NoProfile', '-Command', \
+         '\"for ($i = 0; $i -lt 1200; $i++) { Add-Content beat x; Start-Sleep -Milliseconds 50 }\"'; \
+         Start-Sleep 60"
+    } else {
+        "echo started; (while :; do echo x >> beat; sleep 0.02; done) & wait"
+    };
 
-    #[cfg(unix)]
     async fn assert_silent(dir: &Path) {
         let beats = || std::fs::metadata(dir.join("beat")).unwrap().len();
-        // A write that was under way when the signal arrived may still land.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A write that was under way when the process was stopped may still land.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         let last = beats();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(beats(), last, "the background process is still running");
     }
 
@@ -307,24 +265,42 @@ mod tests {
     async fn a_timeout_also_stops_what_the_command_started() {
         let dir = tempdir().unwrap();
         let limit = Duration::from_millis(500);
-        let redactor = SecretRedactor::new();
 
-        let result = run_shell_command(dir.path(), HEARTBEAT, limit, &redactor).await;
+        let result = run_shell_command(dir.path(), HEARTBEAT, limit, &output()).await;
 
         assert!(result.timed_out);
         assert_silent(dir.path()).await;
     }
 
-    #[cfg(unix)]
     #[tokio::test]
-    async fn an_interrupted_command_also_takes_its_children_with_it() {
+    async fn an_interrupted_command_takes_its_children_with_it_and_leaves_its_output() {
         let dir = tempdir().unwrap();
-        let (limit, redactor) = (Duration::from_secs(60), SecretRedactor::new());
-        let command = run_shell_command(dir.path(), HEARTBEAT, limit, &redactor);
+        let (beat, output) = (dir.path().join("beat"), output());
 
-        let interrupted = tokio::time::timeout(Duration::from_millis(500), command).await;
+        tokio::select! {
+            result = run_shell_command(dir.path(), HEARTBEAT, LONG, &output) => {
+                panic!("ended by itself: {result:?}")
+            }
+            () = appears(&beat) => {}
+        }
 
-        assert!(interrupted.is_err());
         assert_silent(dir.path()).await;
+        assert_eq!(output.text(100).trim_end(), "started");
+    }
+
+    /// The job object must not take along what a finished command left running.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_background_process_outlives_the_command_that_started_it() {
+        let dir = tempdir().unwrap();
+        let command = "Start-Process -NoNewWindow powershell.exe -ArgumentList '-NoProfile', \
+                       '-Command', '\"Start-Sleep 5; Set-Content survived x\"'";
+        let survived = dir.path().join("survived");
+
+        let result = run_shell_command(dir.path(), command, LONG, &output()).await;
+
+        assert_eq!(result.exit_code, Some(0), "{}", result.output);
+        assert!(!survived.exists(), "the command waited for it");
+        appears(&survived).await;
     }
 }

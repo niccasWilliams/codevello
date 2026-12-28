@@ -96,6 +96,8 @@ struct Observed {
     failed_compactions: Vec<String>,
     errors: Vec<String>,
     answer: String,
+    /// Every report of a running command, then what it had printed in the end.
+    output: Vec<String>,
 }
 
 /// An engine in a workspace containing `guide.md`, and the user in front of it.
@@ -174,7 +176,13 @@ impl Session {
                         seen.questions.push((asked.question, labels.collect()));
                         let _ = asked.responder.send(self.answer.map(str::to_owned));
                     }
-                    AgentEvent::ToolFinished { is_error, .. } => seen.tool_errors.push(is_error),
+                    AgentEvent::ToolOutput { output, .. } => seen.output.push(output),
+                    AgentEvent::ToolFinished {
+                        is_error, output, ..
+                    } => {
+                        seen.tool_errors.push(is_error);
+                        seen.output.extend(output);
+                    }
                     AgentEvent::OutputTruncated { max_tokens } => seen.truncations.push(max_tokens),
                     AgentEvent::Compacted(compaction) => seen.compactions.push(compaction),
                     AgentEvent::CompactionFailed(why) => seen.failed_compactions.push(why),
@@ -377,6 +385,110 @@ async fn an_approved_shell_command_reports_its_exit_code_and_output() {
     ));
     assert_eq!(seen.tool_errors, [true]);
     assert_eq!(seen.answer, "exit code 2\ntimeout = 30\n");
+}
+
+/// A turn in which the user allows the only thing the model asks for: this command.
+#[cfg(unix)]
+fn running(arguments: Value) -> Session {
+    let replies = [Reply::Say(call("run_shell", arguments))];
+    let mut session = Session::new(PermissionMode::AskOnWrite, replies);
+    session.decision = ApprovalDecision::AllowOnce;
+    session
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_running_command_reports_all_it_printed_so_far_without_secrets() {
+    // In two halves, so that neither the command nor this file holds the sample as one word.
+    let command = "echo one; printf 'key ghp_abcdefghijkl'; sleep 0.4; \
+                   echo mnopqrstuvwx; sleep 0.4; echo three";
+    let seen = running(json!({ "command": command })).turn("go").await;
+
+    let last = "one\nkey [REDACTED]\nthree\n";
+    assert!(seen.output.iter().any(|shown| shown == "one\nkey "));
+    assert_eq!(seen.output.last().unwrap(), last);
+    assert!(seen.output.iter().all(|shown| last.starts_with(shown)));
+    assert!((3..=5).contains(&seen.output.len()), "{:?}", seen.output);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_busy_command_is_reported_in_bounded_steps() {
+    let command = "for i in $(seq 60); do head -c 4000 /dev/zero | tr '\\0' '.'; \
+                   sleep 0.01; done; echo end";
+    let started = std::time::Instant::now();
+    let seen = running(json!({ "command": command })).turn("go").await;
+
+    let steps = started.elapsed().as_millis() / 100 + 3;
+    assert!(seen.output.len() as u128 <= steps, "{}", seen.output.len());
+    let (last, live) = seen.output.split_last().unwrap();
+    assert!(last.ends_with(".end\n"));
+    assert!(live.iter().all(|shown| shown.chars().count() < 8_100));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_model_learns_what_a_command_printed_before_its_timeout() {
+    let arguments = json!({ "command": "echo half; sleep 30", "timeout_secs": 1 });
+    let seen = running(arguments).turn("go").await;
+
+    assert_eq!(seen.tool_errors, [true]);
+    assert_eq!(
+        seen.answer,
+        "Timed out: the command was stopped after 1 s, together with what it started. It may \
+         have done only part of its work. Its output until then:\nhalf\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_model_learns_that_something_was_left_running() {
+    let seen = running(json!({ "command": "sleep 2 & echo up" }))
+        .turn("go")
+        .await;
+
+    assert_eq!(seen.tool_errors, [false]);
+    assert!(seen.answer.starts_with("exit code 0\nup\n\n[Something"));
+    assert_eq!(seen.output.last().unwrap(), "up\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_model_learns_what_a_command_printed_before_the_user_stopped_it() {
+    let mut session = running(json!({ "command": "echo half; sleep 30" }));
+    let (tx, mut rx) = mpsc::channel(32);
+    let printed = async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                AgentEvent::ApprovalRequested(request) => {
+                    let _ = request.responder.send(ApprovalDecision::AllowOnce);
+                }
+                AgentEvent::ToolOutput { .. } => return,
+                _ => {}
+            }
+        }
+        panic!("the command printed nothing");
+    };
+    tokio::select! {
+        () = session.engine.run_turn("go".into(), &session.connection, tx) => panic!("finished"),
+        () = printed => {}
+    }
+
+    session.turn("go on").await;
+    session.turn("and on").await;
+
+    let history = session.history();
+    let results = history
+        .iter()
+        .filter(|(role, _)| *role == MessageRole::Tool);
+    let results: Vec<_> = results.map(|(_, content)| *content).collect();
+    assert_eq!(
+        results,
+        [
+            "Interrupted: the turn was stopped while this command was running, and the command \
+          with it. It may have done only part of its work. Its output until then:\nhalf\n"
+        ]
+    );
 }
 
 fn options(count: usize) -> Value {

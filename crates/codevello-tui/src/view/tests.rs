@@ -1003,6 +1003,7 @@ async fn kept_rows_show_what_a_fresh_layout_shows() {
         summary: "src/page.rs (+1 -1)".to_owned(),
         is_error: false,
         duration_ms: 3,
+        output: None,
         diff: None,
         change: None,
     });

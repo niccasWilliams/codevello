@@ -53,6 +53,7 @@ futures-util = "0.3"
 ignore = "0.4"
 jiff = "1.1"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native-async-persistent", "async-io", "crypto-rust"] }
+process-wrap = { version = "11.1", default-features = false, features = ["tokio1", "job-object"] }
 rand = "0.10"
 # Without `underline-color`, which would put every other backend into Cargo.lock.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }

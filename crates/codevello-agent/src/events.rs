@@ -85,12 +85,20 @@ pub enum AgentEvent {
         tool_name: String,
         summary: String,
     },
+    /// What the running command has printed so far, without secrets and cut in the middle if
+    /// long. Each one replaces the one before; several may be left out between two.
+    ToolOutput {
+        call_id: String,
+        output: String,
+    },
     ToolFinished {
         call_id: String,
         tool_name: String,
         summary: String,
         is_error: bool,
         duration_ms: u128,
+        /// All a command printed, in the form of [`Self::ToolOutput`].
+        output: Option<String>,
         diff: Option<UnifiedDiff>,
         /// The file before and after, when the call changed or tried to change one.
         change: Option<FileChange>,
