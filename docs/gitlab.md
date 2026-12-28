@@ -1,0 +1,208 @@
+# Help with GitLab pipelines
+
+`codevello gitlab lsp` helps to write `.gitlab-ci.yml` and the files it includes: it suggests what
+can be written, explains what is there, leads to where it is defined and says what is certain to
+fail. It reads files on this machine and nothing else. No model is asked, nothing is downloaded,
+no program of a repository is started, and nothing is written.
+
+The VS Code extension starts it with the first pipeline file. Any other editor can start it as a
+language server over standard input and output.
+
+- [What it does](#what-it-does)
+- [Settings](#settings)
+- [Where included files come from](#where-included-files-come-from)
+- [What it cannot know](#what-it-cannot-know)
+- [Beside other extensions](#beside-other-extensions)
+- [Limits](#limits)
+- [Next: facts about a module](#next-facts-about-a-module)
+
+## What it does
+
+| Place | Suggestions |
+|---|---|
+| `extends:` | Jobs and templates of all included files, with the comment above them, their repository, file and line. Jobs built on this one are left out. |
+| `needs:`, `dependencies:` | Jobs that run in this pipeline |
+| `stage:` | The stages of the pipeline |
+| `include:` | Files of this repository; projects, files and refs of local repositories; components with their newest version |
+| `inputs:` | The inputs the included file declares, required ones first, and their options |
+| `$` and `variables:` | Variables of the job, its templates, the pipeline and all included files; those entered in the settings; those GitLab sets |
+| `!reference [` | Jobs and their keys |
+| `image:`, `services:` | Images that pipelines of local repositories use, the most used first |
+| Any key | The keywords that fit there, with an explanation |
+
+Pointing at a job shows it as GitLab puts it together, and beside every value the file and line it
+comes from. Pointing at a variable lists all places that set it, the one that counts first. "Go to
+Definition" works for all of these, across repositories.
+
+Hints come in three strengths. An error is certain to fail. A warning is too, as far as the local
+copy of another repository is right. A note says what could not be looked at. Each has a name that
+turns it off in `codevello.gitlab.disabledChecks`:
+
+| Name | Says |
+|---|---|
+| `unknown-job`, `unknown-needs`, `unknown-stage`, `unknown-reference` | Something is named that is nowhere in the pipeline |
+| `extends-circle`, `needs-later-stage` | An order that cannot work |
+| `job-without-script` | A job that does nothing |
+| `input-missing`, `input-unknown`, `input-value` | Inputs that do not fit what the file declares |
+| `include-not-found` | An included file that is not there, leads out of its repository or includes itself |
+| `include-not-read` | A note: this file, or the version asked for, is not on this machine |
+| `image-not-reachable` | An image outside `codevello.gitlab.registries`; only if that is filled in |
+| `duplicate-key`, `keyword-spelling` | A key that has no effect, or is one letter off |
+
+What is missing is only called wrong in the file a pipeline starts with, and only if every include
+was read in the version GitLab would use. A module may rely on what others bring, so the first three
+rows never appear there, except `extends-circle`.
+
+## Settings
+
+In VS Code these are settings of the editor under `codevello.gitlab.`. Another editor passes them
+without that prefix as `initializationOptions.settings` and in `workspace/didChangeConfiguration`.
+
+| Setting | Meaning |
+|---|---|
+| `enabled` | Off, nothing is started. VS Code only. |
+| `roots` | Folders to look for repositories in, besides the workspace. One that holds them all is enough. |
+| `projects` | The folder of a project whose Git address does not name it: `{"group/project": "/path"}` |
+| `variables` | Variables that exist only in the settings of GitLab, with a description or `{"description", "value"}`. A value is needed only where it decides which file is included. No secrets. |
+| `registries` | The registries runners can take images from. Empty: no hint about images. |
+| `disabledChecks` | Hints not to show |
+| `keywords`, `predefinedVariables` | `auto`, `on` or `off` in VS Code; `true` or `false` elsewhere |
+
+`roots` and `projects` count only in the settings of the user or machine, never in those of a
+workspace: a repository must not decide which folders are read.
+
+## Where included files come from
+
+**Repositories** are found by looking for `.git` in the workspace and in `roots`. The project of
+each is read from the addresses in `.git/config`, over https or ssh, with any number of groups;
+worktrees count as their repository. Where two servers have a project of the same path, the server
+of the including repository decides.
+
+**The version** follows `ref`. Without one, GitLab takes the default branch, and so does this:
+
+1. If the folder has that branch checked out, the files in it are used, unsaved changes included.
+   This is what somebody working on a module and its user at once expects.
+2. Otherwise the file is read from the local Git at the branch as last fetched, the tag or the
+   commit. A tag comes before a branch of the same name. The working copy stays as it is. Only
+   `git cat-file` and `git ls-tree` run for this, which know no hooks, filters or text converters;
+   fetching what a partial clone lacks is switched off.
+3. If Git does not have it, the files in the folder are used, a note says so, and nothing is
+   called wrong because of them.
+
+"As last fetched" can be older than the server. `git fetch` is left to you.
+
+**Merging** follows GitLab: includes in order and nested ones first, the including file last, maps
+merged deeply, lists replaced, then `extends` over at most eleven levels, then `!reference`.
+Inputs are filled in before that, each include with its own.
+
+## What it cannot know
+
+- `include:remote` and `include:template`: nothing is downloaded, and GitLab's own templates are
+  not part of this program.
+- Variables from the settings of a project, group or instance, unless you enter them, and those a
+  job hands on in a `dotenv` report.
+- Which `rules` will match. An include with `rules` counts as included. A job counts as there even
+  if its rules keep it out.
+- Expressions and functions in `$[[ ]]` beyond inputs, and conditions among the options of inputs.
+  Names and values that contain them are left alone.
+- Whether an image exists in a registry, or a runner has a tag.
+- Whether the installed GitLab knows a keyword. The list follows the current documentation, and an
+  unknown keyword is reported only if it is one letter off a known one.
+
+The last word has the pipeline editor or the CI Lint of your GitLab.
+
+Values that look like a credential, by their name or their form, are shown as hidden.
+
+## Beside other extensions
+
+The **YAML extension of Red Hat** also suggests and explains keywords in files called
+`*.gitlab-ci.yml`, from a schema it fetches from the internet. With `auto`, keywords are left to it
+there, and only there: it does not know a module called `python.yml`. If it cannot fetch the
+schema, set `codevello.gitlab.keywords` to `on`. It marks `!reference` as an unknown tag until its
+own setting says `"yaml.customTags": ["!reference sequence"]`.
+
+The **GitLab extension** suggests the variables GitLab sets in `*.gitlab-ci.yml`; `auto` leaves
+those to it there. The two get along otherwise.
+
+Colours for shell in `script`, `before_script` and `after_script` come from the package itself and
+apply to every YAML file with these keys. VS Code has no switch for that.
+
+In YAML files the package turns `editor.quickSuggestions` on for strings, because VS Code takes a
+half-written key for one. Your own setting for `[yaml]` comes first.
+
+## Limits
+
+Repositories are not trusted. A file counts up to 1 MB, 64 levels and 200,000 values, with aliases
+counted each time they are used. A pipeline has at most 400 includes; GitLab stops at 150 by
+default. The search for repositories goes six levels deep and stops at 30,000 folders. Links and
+`../` that lead out of a repository are not followed. If a search ends at a limit, nothing is
+called missing because of it.
+
+## Next: facts about a module
+
+*A design, of which only the images exist so far.*
+
+A repository with shared jobs or an SDK should say by itself what it offers: to the editor, to a
+person, and later to the agent. The wish is one file per repository that is always right. A file
+kept by hand is not, so the rule is: **the code is the source, and the file is printed from it.**
+
+**What there is already.** `spec:inputs` with types, options and descriptions is GitLab's own
+description of a module, and the CI/CD catalog is built on it. JSON Schema describes the settings of
+an SDK, and many libraries print it from their types. `pyproject.toml` names a package, its version
+and its commands. Images have the reference form of OCI. CycloneDX and SPDX list what a program
+is made of, which is another question, and a service catalogue such as Backstage describes owners.
+None of them says "these templates exist, this is what they do, and these variables steer them".
+So nothing of the above is repeated in a form of its own: the module file contains it as it is, or
+points to it, and adds only what is missing.
+
+**What it holds.** Each entry names the file and line it was read from.
+
+```json
+{
+  "$schema": "https://…/gitlab-module.schema.json",
+  "project": "platform/ci-modules",
+  "files": [{
+    "path": "python.yml",
+    "about": "Jobs for Python projects.",
+    "inputs": [],
+    "templates": [{ "name": ".python", "about": "Installs the packages a project names.",
+                    "line": 8, "image": "registry.example.com/python:3.12" }],
+    "variables": [{ "name": "PIP_CACHE_DIR", "line": 3 }]
+  }],
+  "packages": [{ "from": "pyproject.toml", "name": "example-sdk", "python": ">=3.11",
+                 "schemas": ["schema/settings.json"] }],
+  "images": ["registry.example.com/python:3.12"]
+}
+```
+
+**How it is made.** `codevello gitlab module` prints it, `--write` saves it, `--check` compares and
+fails with the difference. The order is fixed, and it holds no time, no commit and no path of the
+machine, or it would be out of date with every commit. The check needs the program and the checkout
+only, so it runs on a runner without internet once the program lies in an image of your registry.
+
+**Good code pays off, other code is not wrong.** What is missing is simply absent. A comment above a
+template becomes its description, a `description` that of an input. There is no score.
+
+**Code of the repository never runs.** A schema a package prints itself is written by a step of its
+own pipeline, which is trusted there, and picked up as a file.
+
+**A model may propose, not assert.** Descriptions it suggests go into the code as a comment, by way
+of a change you approve. The file then reads them there like any other, and holds no text whose
+origin is unclear.
+
+**Is the file needed at all?** For the editor no: with the repository at hand it reads the same
+facts directly, and they cannot be out of date. The file is for those who do not have the
+repository, for review, where a change of what a module offers becomes visible, and for other
+tools. So the facts come first, inside this program, and the file is a way to print them.
+
+**Images.** What local pipelines use is suggested at `image:` already, and `registries` marks what
+lies elsewhere. Two things keep that from being stricter. `python:3.12` may work without internet,
+if the runner has a mirror for Docker Hub, which no file says. And an address from a variable is
+known only on the runner. The one is settled by adding `docker.io` to the list, the other is left
+alone. What a registry really holds would have to be asked over the network, which stays a step of
+its own that somebody starts.
+
+**A picture and a tool for the agent** need the same: the pipeline put together, with jobs, stages,
+`needs` and the origin of every value. That is `Workspace::view` in `crates/codevello-gitlab`, which
+knows nothing of the protocol. A tool for the agent only reads, and passes the policy engine like
+any other.

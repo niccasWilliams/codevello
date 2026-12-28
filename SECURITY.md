@@ -77,6 +77,12 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   workspace the editor has not been told to trust, and it shows characters that hide or reorder
   text written out before you approve anything.
 
+- **Help with GitLab files.** `codevello gitlab lsp` reads the repositories of the workspace and of
+  the folders named in the user's settings, which a repository cannot extend. It writes nothing,
+  opens no connection and is given no credential and no model. The only program
+  it starts is `git`, with `cat-file` and `ls-tree`, which run no hook, filter or helper of a
+  repository, and with fetching switched off. Size, depth and number of what is read are limited,
+  links out of a repository are not followed, and values that look like a credential are not shown.
 - **Settings from an editor.** An editor can change connections, MCP servers and settings through
   methods the model cannot reach and no project file triggers. A credential goes in once and is in
   no answer, error or log. A local MCP server is saved or tested only after the user has seen the

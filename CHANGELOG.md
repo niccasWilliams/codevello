@@ -50,6 +50,9 @@ Notable changes are listed here. The format follows
   switches it off, for everybody if the organisation sets it.
 - Where there is no list of models, as for Azure deployments, editors can say why and what to enter,
   and remove models the user entered.
+- `codevello gitlab lsp`, a language server for GitLab pipeline files: suggestions, explanations,
+  definitions and hints across all local repositories, without a model and without the network. See
+  [docs/gitlab.md](docs/gitlab.md).
 - [docs/editor-protocol.md](docs/editor-protocol.md) describes everything Codevello adds to the
   Agent Client Protocol.
 

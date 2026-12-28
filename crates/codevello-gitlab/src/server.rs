@@ -300,6 +300,11 @@ impl<W: Write> Server<W> {
 
     fn found(&mut self, repos: Repos, images: Images, search: usize) {
         if search == self.search {
+            if repos.cut_short {
+                eprintln!(
+                    "there are too many folders to look through all of them; name closer ones in codevello.gitlab.roots"
+                );
+            }
             self.workspace.set_repos(repos);
             self.workspace.images = images;
             self.is_found = true;

@@ -36,6 +36,7 @@ cargo test --workspace
 | `codevello-llm` | Model providers: OpenAI-compatible, Anthropic, offline demo |
 | `codevello-mcp` | MCP client over stdio and streamable HTTP |
 | `codevello-tools` | Built-in tools: file access, search, edits, shell |
+| `codevello-gitlab` | GitLab pipeline files: reading, merging across local repositories, language server |
 | `codevello-agent` | System prompt and the tool loop |
 | `codevello-tui` | Terminal interface |
 | `codevello-acp` | The agent for editors: Agent Client Protocol over standard input and output |
