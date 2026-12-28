@@ -18,6 +18,7 @@ use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph, Wrap};
 use ratatui::Frame;
+use std::fmt::Display;
 use std::path::Path;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -165,8 +166,8 @@ fn list_row(selected: bool, mut spans: Vec<Span<'static>>, p: &Palette) -> Line<
 }
 
 /// Key hints in the one form every footer uses: `Enter save  ·  Esc close`.
-fn key_hints<K: Into<String>>(
-    hints: impl IntoIterator<Item = (K, Color, &'static str)>,
+fn key_hints<K: Into<String>, L: Display>(
+    hints: impl IntoIterator<Item = (K, Color, L)>,
     p: &Palette,
 ) -> Line<'static> {
     let mut spans = Vec::new();

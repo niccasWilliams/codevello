@@ -2,6 +2,7 @@
 
 pub mod brand;
 pub mod clock;
+mod command;
 pub mod config;
 pub mod context;
 pub mod endpoint;
@@ -25,7 +26,9 @@ pub use config::{
 pub use context::{ContextBundle, ContextSource, ContextSourceKind, DEFAULT_INSTRUCTIONS};
 pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback};
 pub use knowledge::KnowledgeIndex;
-pub use policy::{PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk};
+pub use policy::{
+    PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk, AUTO_MODE_WARNING,
+};
 pub use redact::SecretRedactor;
 pub use session::{
     SavedChange, SavedMessage, SavedToolCall, SavedToolStatus, SessionClaim, SessionError,

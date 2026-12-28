@@ -198,7 +198,7 @@ fn draw_help(frame: &mut Frame, area: Rect, state: &AppState, scroll: &Scroll, p
     let decisions = DECISIONS.iter().map(|(keys, _, label)| {
         (
             joined(keys.iter().map(ToString::to_string).collect()),
-            *label,
+            label.as_ref(),
         )
     });
     let answers = ANSWERS.map(|(keys, _, help)| (keys.to_owned(), help));

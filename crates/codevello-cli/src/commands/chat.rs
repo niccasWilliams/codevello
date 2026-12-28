@@ -4,7 +4,7 @@ use crate::cli::SessionArgs;
 use crate::context::Context;
 use anyhow::{bail, Result};
 use codevello_core::{
-    knowledge, AppConfig, ContextBundle, PolicyEngine, SessionStore, ThemeRegistry,
+    knowledge, AppConfig, ContextBundle, PermissionMode, PolicyEngine, SessionStore, ThemeRegistry,
 };
 use codevello_tui::{run_tui, TuiBootstrap};
 use std::sync::Arc;
@@ -21,6 +21,10 @@ pub async fn run(args: SessionArgs, ctx: Context) -> Result<()> {
         config.security.allow_shell_commands,
         config.security.require_diff_confirmation,
     );
+    policy.set_allow_auto_mode(config.security.allow_auto_mode);
+    if mode == PermissionMode::Auto {
+        policy.set_mode(mode).map_err(anyhow::Error::msg)?;
+    }
     let docs_dir = config.preferences.docs_dir.as_deref();
     policy.set_docs_dir(knowledge::locate(docs_dir, &ctx.workspace_root));
     let mcp = ctx.connect_mcp(&config).await;

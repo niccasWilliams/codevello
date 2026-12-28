@@ -103,7 +103,7 @@ impl Field {
             Self::BrandBadge => ("Badge", "Short tag next to the title, e.g. INTERNAL."),
             Self::DefaultMode => ("Default mode", "Mode of this and new sessions. Shift+Tab switches it for the session only."),
             Self::ConfirmDiffs => ("Confirm diffs", "In auto-edit mode, still show the first diff of each edit tool. Off never asks there."),
-            Self::AllowShell => ("Shell commands", "Let the agent propose shell commands. Each one asks unless allowed for the session."),
+            Self::AllowShell => ("Shell commands", "Let the agent propose shell commands. Each one asks unless allowed for the session or everyday work in auto mode."),
             Self::AuditMcp => ("MCP audit log", "Log MCP tool calls (tool, time, status) without tokens or payloads. Applies on restart."),
             Self::Language => ("Language", "Preferred language for replies, e.g. en or de."),
             Self::ResponseStyle => ("Response style", "Tells the agent how to structure and phrase its replies."),

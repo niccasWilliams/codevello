@@ -84,13 +84,14 @@ impl Palette {
             PermissionMode::ReadOnly => self.accent,
             PermissionMode::AskOnWrite => self.warning,
             PermissionMode::AutoEdit => self.success,
+            PermissionMode::Auto => self.error,
         }
     }
 
     pub fn decision(&self, decision: ApprovalDecision) -> Color {
         match decision {
             ApprovalDecision::AllowOnce => self.success,
-            ApprovalDecision::AllowForSession => self.accent,
+            ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike => self.accent,
             ApprovalDecision::Deny => self.error,
         }
     }

@@ -613,7 +613,10 @@ mod tests {
         let command = (0..40).map(|n| format!("echo step-{n}"));
         let command = command.collect::<Vec<_>>().join("\n");
         let (request, _decision) = approval_request();
-        let kind = ApprovalKind::ShellCommand { command };
+        let kind = ApprovalKind::ShellCommand {
+            command,
+            beginning: None,
+        };
         let request = ApprovalRequest { kind, ..request };
         app.state.apply(AgentEvent::ApprovalRequested(request));
 

@@ -15,6 +15,8 @@ const MAX_DIFF_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) const ALLOW_ONCE: &str = "allow-once";
 pub(crate) const ALLOW_SESSION: &str = "allow-session";
+/// Also the later commands that begin the same way.
+pub(crate) const ALLOW_ALIKE: &str = "allow-alike";
 pub(crate) const DENY: &str = "deny";
 
 /// Reads the parameters of a request; what does not fit is the editor's mistake. The text it
@@ -240,7 +242,7 @@ pub(crate) fn approval_call(
             });
             (title, content, input)
         }
-        ApprovalKind::ShellCommand { command } => (
+        ApprovalKind::ShellCommand { command, .. } => (
             "Run a shell command".to_owned(),
             json!({ "type": "content", "content": text(command) }),
             json!({ "command": command }),
@@ -278,29 +280,41 @@ pub(crate) fn approval_options(kind: &ApprovalKind, mode: PermissionMode) -> Val
     })];
     if kind.can_allow_for_session(mode) {
         let name = match kind {
-            ApprovalKind::ShellCommand { .. } => "Allow every command this session",
+            ApprovalKind::ShellCommand { .. } => "Allow this exact command for the session",
             _ => "Allow this tool for the session",
         };
         options.push(json!({ "optionId": ALLOW_SESSION, "name": name, "kind": "allow_always" }));
+    }
+    if let Some(beginning) = kind.beginning_to_allow(mode) {
+        options.push(json!({
+            "optionId": ALLOW_ALIKE,
+            "name": format!("Allow `{beginning} …` for the session"),
+            "kind": "allow_always",
+        }));
     }
     options.push(json!({ "optionId": DENY, "name": "Deny", "kind": "reject_once" }));
     Value::Array(options)
 }
 
-/// The decision in the editor's answer. Only an option this side offered counts as an
+/// The decision in the editor's answer. Only one of the `offered` options counts as an
 /// approval: a cancelled request, an unknown option or a failure all deny.
 pub(crate) fn approval_decision(
     answer: &Result<Value, RpcError>,
-    offered_session: bool,
+    offered: &Value,
 ) -> ApprovalDecision {
     let selected = answer.as_ref().ok().and_then(|answer| {
         let outcome = answer.get("outcome")?;
         (outcome.get("outcome")?.as_str()? == "selected").then_some(())?;
         outcome.get("optionId")?.as_str()
     });
-    match selected {
+    let was_offered = |id: &&str| {
+        let mut options = offered.as_array().into_iter().flatten();
+        options.any(|option| option["optionId"] == **id)
+    };
+    match selected.filter(was_offered) {
         Some(ALLOW_ONCE) => ApprovalDecision::AllowOnce,
-        Some(ALLOW_SESSION) if offered_session => ApprovalDecision::AllowForSession,
+        Some(ALLOW_SESSION) => ApprovalDecision::AllowForSession,
+        Some(ALLOW_ALIKE) => ApprovalDecision::AllowAlike,
         _ => ApprovalDecision::Deny,
     }
 }
@@ -433,6 +447,12 @@ mod tests {
                 ApprovalDecision::AllowForSession,
             ),
             (Ok(selected(ALLOW_SESSION)), false, ApprovalDecision::Deny),
+            (
+                Ok(selected(ALLOW_ALIKE)),
+                true,
+                ApprovalDecision::AllowAlike,
+            ),
+            (Ok(selected(ALLOW_ALIKE)), false, ApprovalDecision::Deny),
             (Ok(selected(DENY)), true, ApprovalDecision::Deny),
             (Ok(selected("allow")), true, ApprovalDecision::Deny),
             (cancelled, true, ApprovalDecision::Deny),
@@ -445,14 +465,24 @@ mod tests {
             (Err(RpcError::failed("gone")), true, ApprovalDecision::Deny),
         ];
         for (answer, offered, decision) in cases {
-            assert_eq!(approval_decision(&answer, offered), decision, "{answer:?}");
+            let mut ids = vec![ALLOW_ONCE, DENY];
+            if offered {
+                ids.extend([ALLOW_SESSION, ALLOW_ALIKE]);
+            }
+            let ids = ids.iter().map(|id| json!({ "optionId": id })).collect();
+            assert_eq!(approval_decision(&answer, &ids), decision, "{answer:?}");
         }
     }
 
     #[test]
     fn for_the_session_is_offered_only_where_the_policy_stops_asking() {
         let command = ApprovalKind::ShellCommand {
-            command: "ls".into(),
+            command: "npm test -- --watch=false".into(),
+            beginning: Some("npm test".into()),
+        };
+        let push = ApprovalKind::ShellCommand {
+            command: "git push".into(),
+            beginning: None,
         };
         let write = ApprovalKind::FileWrite {
             diff: UnifiedDiff::between("a", "", "b\n"),
@@ -467,8 +497,19 @@ mod tests {
 
         assert_eq!(
             ids(&command, PermissionMode::AskOnWrite),
-            [ALLOW_ONCE, ALLOW_SESSION, DENY]
+            [ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALIKE, DENY]
         );
+        let options = approval_options(&command, PermissionMode::AutoEdit);
+        assert_eq!(
+            options[1]["name"],
+            "Allow this exact command for the session"
+        );
+        assert_eq!(options[2]["name"], "Allow `npm test …` for the session");
+        assert_eq!(options[2]["kind"], "allow_always");
+        for mode in [PermissionMode::AskOnWrite, PermissionMode::Auto] {
+            assert_eq!(ids(&push, mode), [ALLOW_ONCE, ALLOW_SESSION, DENY]);
+        }
+        assert_eq!(ids(&write, PermissionMode::Auto), [ALLOW_ONCE, DENY]);
         assert_eq!(ids(&command, PermissionMode::ReadOnly), [ALLOW_ONCE, DENY]);
         assert_eq!(ids(&write, PermissionMode::AskOnWrite), [ALLOW_ONCE, DENY]);
         assert_eq!(

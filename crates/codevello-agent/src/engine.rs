@@ -250,6 +250,7 @@ impl AgentEngine {
             tool_name: "read_file".to_owned(),
             risk: ToolRisk::Read,
             target_path: Some(PathBuf::from(path)),
+            command: None,
             summary: format!("Read {path}"),
         };
         let policy = self.policy.read().await;
@@ -611,6 +612,7 @@ impl AgentEngine {
             tool_name: name.to_string(),
             risk: tool.risk(),
             target_path: tool.target_path().map(PathBuf::from),
+            command: tool.command().map(str::to_owned),
             summary: tool.summary(),
         };
         let (approval, staged) = {
@@ -643,6 +645,7 @@ impl AgentEngine {
             Staged::Shell { command, timeout } => {
                 let kind = ApprovalKind::ShellCommand {
                     command: command.clone(),
+                    beginning: self.policy.read().await.command_beginning(&command),
                 };
                 if !self.approved(approval, name, kind, None, events).await {
                     let content = format!("The user rejected the command `{command}`.");
@@ -720,6 +723,7 @@ impl AgentEngine {
                 ToolRisk::McpWrite
             },
             target_path: None,
+            command: None,
             summary: label.clone(),
         };
         let approval = match self.policy.read().await.evaluate(&action) {
@@ -778,6 +782,10 @@ impl AgentEngine {
             return true;
         };
         let (responder, decision) = oneshot::channel();
+        let command = match &kind {
+            ApprovalKind::ShellCommand { command, .. } => Some(command.clone()),
+            _ => None,
+        };
         let request = ApprovalRequest {
             tool_name: tool_name.to_string(),
             reason,
@@ -794,8 +802,15 @@ impl AgentEngine {
         }
         match decision.await {
             Ok(ApprovalDecision::AllowOnce) => true,
-            Ok(ApprovalDecision::AllowForSession) => {
-                self.policy.write().await.allow_for_session(tool_name);
+            Ok(decision @ (ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike)) => {
+                let mut policy = self.policy.write().await;
+                match (command, decision) {
+                    (None, _) => policy.allow_for_session(tool_name),
+                    (Some(command), ApprovalDecision::AllowAlike) => {
+                        policy.allow_commands_like(&command);
+                    }
+                    (Some(command), _) => policy.allow_command(&command),
+                }
                 true
             }
             // A dropped responder means the UI went away; treat it like a refusal.

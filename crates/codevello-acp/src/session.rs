@@ -2,7 +2,7 @@
 
 use crate::context::Usage;
 use crate::hub::McpHub;
-use crate::options::{choose_again, config_options, offered_efforts};
+use crate::options::{choose_again, config_options, offered_efforts, Modes};
 use crate::protocol::NewSession;
 use crate::rpc::{Id, RpcError};
 use crate::server::{locked, Host};
@@ -166,6 +166,7 @@ impl Session {
             security.allow_shell_commands,
             security.require_diff_confirmation,
         );
+        policy.set_allow_auto_mode(security.allow_auto_mode);
         policy.set_docs_dir(knowledge::locate(
             config.preferences.docs_dir.as_deref(),
             &root,
@@ -266,12 +267,20 @@ impl Session {
         self.policy.read().await.mode()
     }
 
+    pub(crate) async fn modes(&self) -> Modes {
+        let policy = self.policy.read().await;
+        Modes {
+            current: policy.mode(),
+            auto: policy.auto_mode_problem().is_none(),
+        }
+    }
+
     /// The complete list of options with their current values.
     pub(crate) async fn options(&self) -> Value {
-        let mode = self.mode().await;
+        let modes = self.modes().await;
         let settings = self.settings();
         let facts = |_: &str, profile: &ModelProfile, model: &str| settings.facts(profile, model);
-        config_options(&settings.config, mode, facts)
+        config_options(&settings.config, modes, facts)
     }
 
     /// The efforts the model in use can be asked for.

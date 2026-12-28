@@ -150,6 +150,12 @@ fn mode_section(mode: PermissionMode) -> String {
             "File changes are written without a prompt once the user approved the tool. Shell \
              commands and writing MCP calls still need approval."
         }
+        PermissionMode::Auto => {
+            "File changes and everyday commands inside the workspace run at once, without a \
+             prompt. Commands that reach further, delete much, publish or cannot be judged from \
+             their text ask the user, and so do writing MCP calls. Keep commands plain, one tool \
+             at a time, and never rephrase one to avoid the question."
+        }
     };
     format!(
         "<permission_mode name=\"{}\">\n{meaning}\n</permission_mode>",
@@ -328,6 +334,7 @@ mod tests {
             PermissionMode::ReadOnly,
             PermissionMode::AskOnWrite,
             PermissionMode::AutoEdit,
+            PermissionMode::Auto,
         ] {
             let prompt = build_system_prompt(&BrandIdentity::default(), "app", mode, &context, &[]);
             assert!(

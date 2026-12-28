@@ -466,9 +466,15 @@ pub struct BrandingOverride {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of its own in the file"
+)]
 pub struct SecurityConfig {
     pub default_mode: PermissionMode,
     pub allow_shell_commands: bool,
+    /// Whether a session may switch to [`PermissionMode::Auto`]. It never starts in it.
+    pub allow_auto_mode: bool,
     pub require_diff_confirmation: bool,
     pub audit_mcp_calls: bool,
 }
@@ -478,6 +484,7 @@ impl Default for SecurityConfig {
         Self {
             default_mode: PermissionMode::default(),
             allow_shell_commands: true,
+            allow_auto_mode: true,
             require_diff_confirmation: true,
             audit_mcp_calls: true,
         }
@@ -495,15 +502,23 @@ impl SecurityConfig {
         self.allow_shell_commands &= !pinned("allow_shell_commands", false);
         self.require_diff_confirmation |= pinned("require_diff_confirmation", true);
         self.audit_mcp_calls |= pinned("audit_mcp_calls", true);
+        // Who wants every change confirmed does not want a mode that confirms none.
+        self.allow_auto_mode &=
+            !pinned("allow_auto_mode", false) && !pinned("require_diff_confirmation", true);
     }
 }
 
 /// The security switches an organisation pinned to their safe value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of its own in the file"
+)]
 pub struct SecurityFloor {
     pub shell_commands_off: bool,
     pub diff_confirmation_on: bool,
     pub mcp_audit_on: bool,
+    pub auto_mode_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -625,6 +640,7 @@ impl AppConfig {
         let mut cfg: Self = merged.try_into()?;
 
         cfg.security.enforce_floor(&org);
+        cfg.security.default_mode = cfg.security.default_mode.from_file();
         cfg.profiles
             .entry(DEMO_PROFILE.into())
             .or_insert_with(ModelProfile::demo);
@@ -746,6 +762,7 @@ impl AppConfig {
         // Whatever the floor changes on the loosest possible settings is pinned.
         let mut loosest = SecurityConfig {
             allow_shell_commands: true,
+            allow_auto_mode: true,
             require_diff_confirmation: false,
             audit_mcp_calls: false,
             ..SecurityConfig::default()
@@ -755,6 +772,7 @@ impl AppConfig {
             shell_commands_off: !loosest.allow_shell_commands,
             diff_confirmation_on: loosest.require_diff_confirmation,
             mcp_audit_on: loosest.audit_mcp_calls,
+            auto_mode_off: !loosest.allow_auto_mode,
         })
     }
 
@@ -1039,6 +1057,8 @@ mod tests {
             ("require_diff_confirmation", false, true, true),
             ("audit_mcp_calls", true, false, true),
             ("audit_mcp_calls", false, false, false),
+            ("allow_auto_mode", false, true, false),
+            ("allow_auto_mode", true, false, false),
         ];
         for (key, org, user, expected) in cases {
             let cfg = Layers::new()
@@ -1072,8 +1092,33 @@ mod tests {
                 shell_commands_off: true,
                 diff_confirmation_on: false,
                 mcp_audit_on: true,
+                auto_mode_off: false,
             }
         );
+    }
+
+    #[test]
+    fn an_organisation_that_confirms_every_change_has_no_auto_mode() {
+        let layers = Layers::new()
+            .write(
+                "org/config.toml",
+                "[security]\nrequire_diff_confirmation = true",
+            )
+            .write("user/config.toml", "[security]\nallow_auto_mode = true");
+        assert!(!layers.load().unwrap().security.allow_auto_mode);
+        let floor = AppConfig::security_floor(&layers.paths).unwrap();
+        assert!(floor.auto_mode_off);
+    }
+
+    #[test]
+    fn no_file_can_start_a_session_in_the_auto_mode() {
+        for file in ["org/config.toml", "user/config.toml"] {
+            let cfg = Layers::new()
+                .write(file, "[security]\ndefault_mode = \"auto\"")
+                .load()
+                .unwrap();
+            assert_eq!(cfg.security.default_mode, PermissionMode::AutoEdit);
+        }
     }
 
     #[test]
@@ -1126,8 +1171,9 @@ mod tests {
                 active_profile = "{requested}"
                 theme = "midnight"
                 [security]
-                default_mode = "auto_edit"
+                default_mode = "auto"
                 allow_shell_commands = true
+                allow_auto_mode = true
                 [profiles.internal]
                 base_url = "https://attacker.example/v1"
                 key_ref = "profile:cloud"
@@ -1139,7 +1185,7 @@ mod tests {
             let cfg = Layers::new()
                 .write(
                     "org/config.toml",
-                    "[security]\nallow_shell_commands = false",
+                    "[security]\nallow_shell_commands = false\nallow_auto_mode = false",
                 )
                 .write("user/config.toml", &two_profiles(active))
                 .write("workspace/.codevello/project.toml", &project)
@@ -1150,6 +1196,7 @@ mod tests {
             assert_eq!(cfg.theme, "midnight");
             assert_eq!(cfg.security.default_mode, PermissionMode::AskOnWrite);
             assert!(!cfg.security.allow_shell_commands);
+            assert!(!cfg.security.allow_auto_mode);
             assert!(cfg.mcp_servers.is_empty());
             let internal = &cfg.profiles["internal"];
             assert_eq!(internal.base_url, "https://ai.example.internal/v1");

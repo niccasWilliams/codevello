@@ -114,7 +114,7 @@ fn hints(approval: &Approval, state: &AppState, scrolls: bool, p: &Palette) -> L
         };
         (keys.join(" / "), color, label)
     });
-    let scroll = scrolls.then(|| ("↑↓".to_owned(), p.text, "scroll"));
+    let scroll = scrolls.then(|| ("↑↓".to_owned(), p.text, "scroll".into()));
     key_hints(choices.chain(scroll), p)
 }
 
@@ -127,7 +127,7 @@ fn body(kind: &ApprovalKind, width: usize, p: &Palette) -> Vec<Line<'static>> {
             rows.extend(diff::full(diff, width, p));
             rows
         }
-        ApprovalKind::ShellCommand { command } => command
+        ApprovalKind::ShellCommand { command, .. } => command
             .lines()
             .enumerate()
             .flat_map(|(row, line)| {

@@ -6,7 +6,8 @@ use crate::modal::{Approval, Asking, Guard, Modal};
 use codevello_agent::{facts_by_name, AgentEvent, AttachedFileInfo, Compaction, Question};
 use codevello_core::{
     AppConfig, BrandIdentity, ConfigPaths, ContextBundle, PermissionMode, SavedMessage,
-    SeasonalEffect, SecurityFloor, SessionRecord, Theme, ThemeRegistry, DEMO_PROFILE,
+    SeasonalEffect, SecurityFloor, SessionRecord, Theme, ThemeRegistry, AUTO_MODE_WARNING,
+    DEMO_PROFILE,
 };
 use codevello_llm::{ContextWindow, TokenUsage};
 use codevello_mcp::McpServerStatus;
@@ -385,6 +386,10 @@ impl AppState {
             draft,
             guard: Guard::default(),
         });
+    }
+
+    pub fn warn_of_auto_mode(&mut self) {
+        self.notify(NoticeLevel::Warning, "Auto mode is on", AUTO_MODE_WARNING);
     }
 
     fn explain_sign_in(&mut self, server: &str, detail: &str) {

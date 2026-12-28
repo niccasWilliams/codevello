@@ -62,6 +62,8 @@ pub enum Mode {
     #[value(alias = "ask")]
     AskOnWrite,
     AutoEdit,
+    /// Changes and everyday commands in the project run without asking; this is no sandbox
+    Auto,
 }
 
 impl From<Mode> for PermissionMode {
@@ -70,6 +72,7 @@ impl From<Mode> for PermissionMode {
             Mode::ReadOnly => Self::ReadOnly,
             Mode::AskOnWrite => Self::AskOnWrite,
             Mode::AutoEdit => Self::AutoEdit,
+            Mode::Auto => Self::Auto,
         }
     }
 }
@@ -196,6 +199,7 @@ mod tests {
             ("ask-on-write", PermissionMode::AskOnWrite),
             ("ask", PermissionMode::AskOnWrite),
             ("auto-edit", PermissionMode::AutoEdit),
+            ("auto", PermissionMode::Auto),
         ];
         for (flag, expected) in cases {
             let mode = parse(&format!("codevello --mode {flag}"))

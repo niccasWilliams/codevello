@@ -9,7 +9,11 @@ use tokio::sync::oneshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalDecision {
     AllowOnce,
+    /// Also every later change or call of this tool; of commands only this one, word for word.
     AllowForSession,
+    /// Also every everyday command that starts like this one, see
+    /// [`ApprovalKind::ShellCommand::beginning`].
+    AllowAlike,
     Deny,
 }
 
@@ -20,6 +24,9 @@ pub enum ApprovalKind {
     },
     ShellCommand {
         command: String,
+        /// What [`ApprovalDecision::AllowAlike`] would cover, such as `npm test`. `None` where
+        /// that answer is not to be offered.
+        beginning: Option<String>,
     },
     McpWrite {
         server: String,
@@ -35,8 +42,26 @@ impl ApprovalKind {
     pub fn can_allow_for_session(&self, mode: PermissionMode) -> bool {
         !matches!(
             (self, mode),
-            (_, PermissionMode::ReadOnly) | (Self::FileWrite { .. }, PermissionMode::AskOnWrite)
+            (_, PermissionMode::ReadOnly)
+                | (
+                    Self::FileWrite { .. },
+                    // The auto mode asks only about files that are to be seen every time.
+                    PermissionMode::AskOnWrite | PermissionMode::Auto
+                )
         )
+    }
+
+    /// The beginning of a command that can be allowed for the session in `mode`, if any. The
+    /// auto mode runs such commands anyway.
+    pub fn beginning_to_allow(&self, mode: PermissionMode) -> Option<&str> {
+        match self {
+            Self::ShellCommand { beginning, .. }
+                if matches!(mode, PermissionMode::AskOnWrite | PermissionMode::AutoEdit) =>
+            {
+                beginning.as_deref()
+            }
+            _ => None,
+        }
     }
 }
 

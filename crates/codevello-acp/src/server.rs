@@ -20,7 +20,7 @@ use codevello_agent::Connection;
 use codevello_auth::SecretStore;
 use codevello_core::{
     knowledge, AppConfig, BrandIdentity, ConfigError, ConfigPaths, ModelProfile, PermissionMode,
-    SecretRedactor, SessionError, SessionSummary, UtcTime, DEMO_PROFILE,
+    SecretRedactor, SessionError, SessionSummary, UtcTime, AUTO_MODE_WARNING, DEMO_PROFILE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use futures_util::FutureExt;
@@ -573,9 +573,25 @@ impl Server {
     async fn apply_mode(&self, session: &Session, id: &str) -> Result<PermissionMode, RpcError> {
         let unknown = || RpcError::invalid_params(format!("unknown mode `{id}`"));
         let mode = mode_named(id).ok_or_else(unknown)?;
-        session.policy.write().await.set_mode(mode);
-        session.transcript.note(|record| record.mode = Some(mode));
-        self.channel().save(session).await;
+        let refused = |problem: &str| RpcError::invalid_params(problem.to_owned());
+        let before = session.mode().await;
+        session
+            .policy
+            .write()
+            .await
+            .set_mode(mode)
+            .map_err(refused)?;
+        // The auto mode is for as long as someone watches; a reopened chat starts below it.
+        let saved = mode.from_file();
+        session.transcript.note(|record| record.mode = Some(saved));
+        let channel = self.channel();
+        channel.save(session).await;
+        if mode == PermissionMode::Auto && before != mode {
+            let title = "Auto mode is on";
+            channel
+                .notice(session, "warning", title, AUTO_MODE_WARNING)
+                .await;
+        }
         Ok(mode)
     }
 
@@ -816,9 +832,9 @@ enum Adopted<'a> {
 
 /// What the editor is told of a session it opened.
 async fn session_state(session: &Session) -> Value {
-    let mode = session.mode().await;
+    let modes = session.modes().await;
     json!({
-        "modes": mode_state(mode),
+        "modes": mode_state(modes),
         "configOptions": session.options().await,
     })
 }

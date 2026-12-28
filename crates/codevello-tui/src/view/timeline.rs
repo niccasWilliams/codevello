@@ -7,7 +7,7 @@
 use super::{diff, duration, header, key_hints, SPINNER};
 use crate::layout::{LayoutCache, LayoutKey};
 use crate::markdown;
-use crate::modal::{describe, MODES};
+use crate::modal::{describe, DEFAULT_MODES};
 use crate::state::{AppState, NoticeLevel, Part, TimelineItem, ToolCard};
 use crate::style::Palette;
 use crate::text::{fit, hang, printable};
@@ -116,7 +116,9 @@ fn get_started(state: &AppState, width: usize, p: &Palette) -> Vec<Line<'static>
     lines.push(NOTICE_BAR.fg(p.border).into());
     lines.extend(basics.map(|(label, text)| row(label.to_owned(), text.to_owned())));
     // The three modes are listed under the row that introduces them.
-    lines.extend(MODES.map(|mode| row(format!("  {}", mode.label()), describe(mode).1.to_owned())));
+    lines.extend(
+        DEFAULT_MODES.map(|mode| row(format!("  {}", mode.label()), describe(mode).1.to_owned())),
+    );
     lines.push(Line::default());
     lines
 }

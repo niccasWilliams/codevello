@@ -320,6 +320,7 @@ async fn a_shell_approval_shows_the_whole_command_and_a_long_diff_scrolls() {
     let command = format!("cargo test {}", "--feature very-long-name ".repeat(8));
     app.state.apply(request(ApprovalKind::ShellCommand {
         command: command.trim().to_owned(),
+        beginning: Some("cargo test".into()),
     }));
     let screen = small_screen(&app);
     assert_shows(
@@ -327,7 +328,7 @@ async fn a_shell_approval_shows_the_whole_command_and_a_long_diff_scrolls() {
         &[
             "╭ Approve shell command ─",
             "│ $ cargo test --feature",
-            "A allow every command this session",
+            "A allow it this session",
         ],
     );
     let shown = screen.matches("very-long-name").count();
@@ -437,6 +438,7 @@ async fn control_characters_are_spelled_out_on_every_sheet() {
     let (mut app, _dir) = app().await;
     app.state.apply(request(ApprovalKind::ShellCommand {
         command: format!("echo {HOSTILE}"),
+        beginning: None,
     }));
     assert_defused(&roomy_screen(&app), 1);
 
@@ -771,6 +773,7 @@ async fn mode_picker_explains_what_each_mode_does() {
             "  ○ 1  read-only  Edits are refused; every shell command asks.",
             "▸ ● 2  ask        Every change is shown first and needs approval.",
             "  ○ 3  auto-edit  Edits approved once apply for the session.",
+            "  ○ 4  auto       Edits and everyday commands run at once.",
             "↑↓ select  ·  Enter apply  ·  Esc close",
         ],
     );
@@ -1272,5 +1275,6 @@ async fn print_key_screens() {
 fn request_for_shell() -> AgentEvent {
     request(ApprovalKind::ShellCommand {
         command: "cargo test --workspace -- --nocapture".to_owned(),
+        beginning: Some("cargo test".to_owned()),
     })
 }

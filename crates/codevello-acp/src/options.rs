@@ -3,7 +3,7 @@
 
 use crate::rpc::RpcError;
 use crate::META_PREFIX;
-use codevello_core::{AppConfig, Effort, ModelProfile, PermissionMode};
+use codevello_core::{AppConfig, Effort, ModelProfile, PermissionMode, AUTO_MODE_WARNING};
 use codevello_llm::ModelFacts;
 use serde_json::{json, Value};
 
@@ -13,7 +13,7 @@ pub(crate) const EFFORT: &str = "thought_level";
 /// Chooses no effort: the model decides, and nothing is sent.
 const DEFAULT_EFFORT: &str = "default";
 
-const MODES: [(PermissionMode, &str, &str); 3] = [
+const MODES: [(PermissionMode, &str, &str); 4] = [
     (
         PermissionMode::ReadOnly,
         "Read-only",
@@ -29,7 +29,39 @@ const MODES: [(PermissionMode, &str, &str); 3] = [
         "Auto-edit",
         "An edit tool you approved for the session applies its changes without asking again.",
     ),
+    (
+        PermissionMode::Auto,
+        "Auto",
+        "Changes and everyday commands in the project run without asking. Anything that reaches \
+         further, deletes much or publishes still asks.",
+    ),
 ];
+
+/// The modes a session can be in: the one it is in, and whether the auto mode is on offer.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Modes {
+    pub current: PermissionMode,
+    pub auto: bool,
+}
+
+impl Modes {
+    /// The entries for a list of choices, with the id under the name the list has for it.
+    fn offered(self, id: &str) -> Vec<Value> {
+        let modes = MODES
+            .iter()
+            .filter(|(mode, ..)| self.auto || *mode != PermissionMode::Auto);
+        modes
+            .map(|(mode, name, description)| {
+                let mut entry = json!({ "name": name, "description": description });
+                entry[id] = mode.label().into();
+                if *mode == PermissionMode::Auto {
+                    entry["_meta"] = json!({ format!("{META_PREFIX}warning"): AUTO_MODE_WARNING });
+                }
+                entry
+            })
+            .collect()
+    }
+}
 
 /// The mode an editor names by the id it was given in [`mode_state`].
 pub(crate) fn mode_named(id: &str) -> Option<PermissionMode> {
@@ -39,14 +71,8 @@ pub(crate) fn mode_named(id: &str) -> Option<PermissionMode> {
 }
 
 /// The protocol's older way to offer modes, for editors that do not read config options yet.
-pub(crate) fn mode_state(current: PermissionMode) -> Value {
-    let modes: Vec<Value> = MODES
-        .iter()
-        .map(|(mode, name, description)| {
-            json!({ "id": mode.label(), "name": name, "description": description })
-        })
-        .collect();
-    json!({ "currentModeId": current.label(), "availableModes": modes })
+pub(crate) fn mode_state(modes: Modes) -> Value {
+    json!({ "currentModeId": modes.current.label(), "availableModes": modes.offered("id") })
 }
 
 /// A model of a connection, as the value an editor sends back to choose it.
@@ -105,16 +131,10 @@ pub(crate) fn choose_again(config: &mut AppConfig, profile: &str, model: &str) -
 /// carries it.
 ///
 /// `facts` says what is known about a model of a connection.
-pub(crate) fn config_options<F>(config: &AppConfig, mode: PermissionMode, facts: F) -> Value
+pub(crate) fn config_options<F>(config: &AppConfig, modes: Modes, facts: F) -> Value
 where
     F: Fn(&str, &ModelProfile, &str) -> ModelFacts,
 {
-    let modes: Vec<Value> = MODES
-        .iter()
-        .map(|(mode, name, description)| {
-            json!({ "value": mode.label(), "name": name, "description": description })
-        })
-        .collect();
     let (active, profile) = config.active_model_profile();
     let mut options = vec![
         json!({
@@ -123,8 +143,8 @@ where
             "description": "What the agent may do without asking",
             "category": "mode",
             "type": "select",
-            "currentValue": mode.label(),
-            "options": modes,
+            "currentValue": modes.current.label(),
+            "options": modes.offered("value"),
         }),
         json!({
             "id": MODEL,
@@ -255,6 +275,13 @@ mod tests {
         config
     }
 
+    fn modes(current: PermissionMode) -> Modes {
+        Modes {
+            current,
+            auto: true,
+        }
+    }
+
     #[test]
     fn every_mode_has_an_id_the_editor_can_send_back() {
         for (mode, ..) in MODES {
@@ -262,14 +289,31 @@ mod tests {
         }
         assert_eq!(mode_named("yolo"), None);
         assert_eq!(
-            mode_state(PermissionMode::AutoEdit)["currentModeId"],
+            mode_state(modes(PermissionMode::AutoEdit))["currentModeId"],
             "auto-edit"
         );
     }
 
     #[test]
+    fn the_auto_mode_is_offered_with_its_warning_or_not_at_all() {
+        let mut modes = modes(PermissionMode::AskOnWrite);
+        let state = mode_state(modes);
+        let last = &state["availableModes"][3];
+        assert_eq!(last["id"], "auto");
+        assert_eq!(last["_meta"]["codevello/warning"], AUTO_MODE_WARNING);
+        let options = config_options(&config(), modes, by_name);
+        assert_eq!(options[0]["options"][3]["value"], "auto");
+
+        modes.auto = false;
+        let state = mode_state(modes);
+        assert_eq!(state["availableModes"].as_array().unwrap().len(), 3);
+        let options = config_options(&config(), modes, by_name);
+        assert_eq!(options[0]["options"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn models_are_grouped_by_connection_and_the_one_in_use_is_current() {
-        let options = config_options(&config(), PermissionMode::AskOnWrite, by_name);
+        let options = config_options(&config(), modes(PermissionMode::AskOnWrite), by_name);
 
         assert_eq!(options[0]["currentValue"], "ask");
         assert_eq!(options[1]["currentValue"], "team::gpt-4.1");
@@ -309,7 +353,7 @@ mod tests {
             let profile = config.profiles.get_mut("team").unwrap();
             profile.model = model.into();
             profile.reasoning_effort = configured;
-            let options = config_options(&config, PermissionMode::AskOnWrite, by_name);
+            let options = config_options(&config, modes(PermissionMode::AskOnWrite), by_name);
             let Some(option) = options.get(2) else {
                 assert!(values.is_empty(), "{model}");
                 continue;
@@ -329,7 +373,7 @@ mod tests {
 
     #[test]
     fn a_model_says_what_is_known_about_it() {
-        let options = config_options(&config(), PermissionMode::AskOnWrite, by_name);
+        let options = config_options(&config(), modes(PermissionMode::AskOnWrite), by_name);
         let team = options[1]["options"].as_array().unwrap();
         let team = team.iter().find(|group| group["group"] == "team").unwrap();
         assert_eq!(

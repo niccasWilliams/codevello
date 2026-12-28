@@ -1487,6 +1487,41 @@ async fn an_approval_for_the_session_ends_with_the_program_and_auto_edit_with_it
 }
 
 #[tokio::test]
+async fn the_auto_mode_edits_at_once_warns_and_does_not_come_back_with_the_conversation() {
+    let push = call("run_shell", json!({ "command": "git push" }));
+    let mut editor = Editor::greeted([edit_guide(), push]).await;
+    let session = editor.session().await;
+    let choose = json!({ "sessionId": session, "configId": "mode", "value": "auto" });
+
+    let chosen = editor.call("session/set_config_option", choose).await;
+
+    let option = &chosen.result()["configOptions"][0];
+    assert_eq!(option["currentValue"], "auto");
+    let warning = option["options"][3]["_meta"]["codevello/warning"].as_str();
+    assert!(warning.unwrap().contains("no sandbox"));
+    assert_eq!(chosen.updates("notice")[0]["title"], "Auto mode is on");
+
+    let turn = editor.turn(&session, "raise the timeout and push").await;
+    let [asked] = turn.asked.as_slice() else {
+        panic!("only the push has to ask: {:?}", turn.asked)
+    };
+    let asked = &asked["params"];
+    assert_eq!(asked["toolCall"]["rawInput"]["command"], "git push");
+    let reason = asked["toolCall"]["_meta"]["codevello/reason"].as_str();
+    assert!(reason.unwrap().contains("another machine"));
+    let options = asked["options"].as_array().unwrap().iter();
+    let ids: Vec<&Value> = options.map(|option| &option["optionId"]).collect();
+    assert_eq!(ids, ["allow-once", "allow-session", "deny"]);
+    assert_eq!(editor.guide(), "timeout = 60\n");
+
+    let dir = editor.dir.clone();
+    editor.hang_up().await.unwrap();
+    let mut editor = Editor::beside(&dir, []).await;
+    let loaded = editor.reopen("session/load", &session).await;
+    assert_eq!(loaded.result()["modes"]["currentModeId"], "ask");
+}
+
+#[tokio::test]
 async fn a_conversation_made_read_only_is_read_only_when_it_is_opened_again() {
     let mut editor = Editor::greeted([]).await;
     let session = editor.session().await;

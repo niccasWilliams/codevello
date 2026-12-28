@@ -48,6 +48,7 @@ const EVERYTHING_PINNED: SecurityFloor = SecurityFloor {
     shell_commands_off: true,
     diff_confirmation_on: true,
     mcp_audit_on: true,
+    auto_mode_off: true,
 };
 
 /// Everything the terminal UI needs from the process that starts it.
@@ -222,7 +223,7 @@ impl App {
             let files = mentionable_files(&boot.workspace_root, docs.as_deref(), &policy);
             (files, policy.mode())
         };
-        let state = AppState {
+        let mut state = AppState {
             session: new_session(&boot.workspace_root, &boot.config),
             theme: boot.theme_registry.get(&boot.config.theme),
             workspace_files,
@@ -253,6 +254,9 @@ impl App {
             busy_since: None,
             activity: String::new(),
         };
+        if mode == PermissionMode::Auto {
+            state.warn_of_auto_mode();
+        }
         Self {
             state,
             engine: Arc::new(Mutex::new(engine)),
@@ -419,13 +423,19 @@ impl App {
         self.state.notify(
             NoticeLevel::Warning,
             "Stopped",
-            "Request cancelled. No unapproved changes were written.",
+            "Request cancelled. What it had already done stays.",
         );
     }
 
     pub(crate) async fn set_mode(&mut self, mode: PermissionMode) {
+        if let Err(problem) = self.policy.write().await.set_mode(mode) {
+            let title = "Mode not changed";
+            return self.state.notify(NoticeLevel::Warning, title, problem);
+        }
+        if mode == PermissionMode::Auto && self.state.mode != mode {
+            self.state.warn_of_auto_mode();
+        }
         self.state.mode = mode;
-        self.policy.write().await.set_mode(mode);
     }
 
     /// The stored API key of the active connection, if it uses one.

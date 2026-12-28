@@ -67,6 +67,26 @@ async fn a_setting_changes_the_running_chat_and_keeps_the_file_as_it_was() {
 }
 
 #[tokio::test]
+async fn no_chat_can_be_set_to_start_in_the_auto_mode() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    let setting = editor.setting(&session, "defaultMode").await;
+    let offered = setting["options"].as_array().unwrap().iter();
+    let offered: Vec<&str> = offered.map(|mode| mode["id"].as_str().unwrap()).collect();
+    assert_eq!(offered, ["read-only", "ask", "auto-edit"]);
+
+    let refused = editor.set(&session, "defaultMode", "auto".into()).await;
+    let error = refused.outcome.unwrap_err();
+    assert_eq!(error["data"]["reason"], "invalid_value");
+    assert_eq!(editor.config_text(), "", "nothing was saved");
+
+    // Written by hand, it is shown as what a new chat makes of it.
+    editor.write_config("config", "[security]\ndefault_mode = \"auto\"\n");
+    let setting = editor.setting(&session, "defaultMode").await;
+    assert_eq!(setting["value"], "auto-edit");
+}
+
+#[tokio::test]
 async fn what_the_organisation_requires_cannot_be_loosened() {
     let editor = Editor::start([]);
     editor.write_config(

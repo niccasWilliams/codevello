@@ -112,6 +112,7 @@ struct Observed {
 struct Session {
     dir: TempDir,
     engine: AgentEngine,
+    policy: Arc<RwLock<PolicyEngine>>,
     provider: Arc<ScriptedProvider>,
     connection: Connection,
     /// How the user answers every approval and every question.
@@ -135,11 +136,12 @@ impl Session {
         fs::write(dir.path().join("guide.md"), "timeout = 30\n").unwrap();
 
         let policy = PolicyEngine::new(dir.path().to_path_buf(), mode, true, true);
+        let policy = Arc::new(RwLock::new(policy));
         let engine = AgentEngine::new(
             BrandIdentity::default(),
             "demo".into(),
             ContextBundle::default(),
-            Arc::new(RwLock::new(policy)),
+            policy.clone(),
             Arc::new(RwLock::new(mcp)),
             SecretRedactor::new(),
         );
@@ -155,6 +157,7 @@ impl Session {
         Self {
             dir,
             engine,
+            policy,
             connection: Connection::with_provider(provider.clone(), &profile),
             provider,
             decision: ApprovalDecision::Deny,
@@ -447,6 +450,61 @@ async fn the_same_long_text_is_sent_once() {
     assert!(!results[1].contains("one line of many"));
 }
 
+#[tokio::test]
+async fn an_answer_for_the_session_covers_commands_only_as_far_as_it_says() {
+    let run = |command: &str| {
+        let arguments = json!({ "command": command });
+        Reply::Say(call("run_shell", arguments))
+    };
+    // All of them read, so none counts as progress; each differs from the one before.
+    let list = if cfg!(windows) { "Get-ChildItem" } else { "ls" };
+    let other = format!("{list} guide.md");
+    // (decision, commands asked about)
+    let cases = [
+        (ApprovalDecision::AllowOnce, 3),
+        (ApprovalDecision::AllowForSession, 2),
+        (ApprovalDecision::AllowAlike, 1),
+    ];
+    for (decision, asked) in cases {
+        let replies = [run(list), run(&other), run(list)];
+        let mut session = Session::new(PermissionMode::AskOnWrite, replies);
+        session.decision = decision;
+        let seen = session.turn("go").await;
+        assert_eq!(seen.approvals.len(), asked, "{decision:?}");
+        assert_eq!(seen.tool_errors, [false; 3]);
+    }
+}
+
+#[tokio::test]
+async fn the_auto_mode_edits_and_runs_at_once_and_still_asks_for_what_is_risky() {
+    let list = if cfg!(windows) { "Get-ChildItem" } else { "ls" };
+    let replies = [
+        call("edit_file", edit_guide()),
+        call("run_shell", json!({ "command": list })),
+        call("run_shell", json!({ "command": "git push --force" })),
+        call(
+            "write_file",
+            json!({ "path": ".vscode/tasks.json", "content": "{}" }),
+        ),
+    ];
+    let mut session = Session::new(PermissionMode::AskOnWrite, replies.map(Reply::Say));
+    {
+        let mut policy = session.policy.write().await;
+        policy.set_allow_auto_mode(true);
+        policy.set_mode(PermissionMode::Auto).unwrap();
+    }
+    let seen = session.turn("go").await;
+
+    assert!(matches!(
+        seen.approvals.as_slice(),
+        [ApprovalKind::ShellCommand { command, beginning: None }, ApprovalKind::FileWrite { .. }]
+            if command == "git push --force"
+    ));
+    assert_eq!(seen.tool_errors, [false, false, true, true]);
+    assert_eq!(guide(&session.dir), "timeout = 60\n");
+    assert!(!session.dir.path().join(".vscode").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_approved_shell_command_reports_its_exit_code_and_output() {
@@ -460,7 +518,7 @@ async fn an_approved_shell_command_reports_its_exit_code_and_output() {
 
     assert!(matches!(
         seen.approvals.as_slice(),
-        [ApprovalKind::ShellCommand { command }] if command == "cat guide.md; exit 2"
+        [ApprovalKind::ShellCommand { command, .. }] if command == "cat guide.md; exit 2"
     ));
     assert_eq!(seen.tool_errors, [true]);
     assert_eq!(seen.answer, "exit code 2\ntimeout = 30\n");

@@ -363,7 +363,7 @@ impl Reporter<'_> {
     /// the editor is asked, the call counts as pending.
     async fn ask_approval(&self, request: ApprovalRequest) {
         let mode = self.session.mode().await;
-        let offers_session = request.kind.can_allow_for_session(mode);
+        let options = approval_options(&request.kind, mode);
         let call_id = self.call.as_deref().unwrap_or_default();
         let params = json!({
             "sessionId": self.session.id,
@@ -373,11 +373,11 @@ impl Reporter<'_> {
                 request.change.as_ref(),
                 &request.reason,
             ),
-            "options": approval_options(&request.kind, mode),
+            "options": &options,
         });
         let asked = "session/request_permission";
         let answer = self.channel.out.request(asked, params).await;
-        let decision = approval_decision(&answer, offers_session);
+        let decision = approval_decision(&answer, &options);
         if decision != ApprovalDecision::Deny {
             let fields = json!({ "toolCallId": call_id, "status": "in_progress" });
             self.update("tool_call_update", fields).await;

@@ -2,7 +2,7 @@
 //! and whether it can be changed: what the organisation requires stays required.
 
 use crate::mcp_view::layer_id;
-use crate::options::{mode_named, mode_state};
+use crate::options::{mode_named, mode_state, Modes};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
@@ -184,7 +184,12 @@ impl Key {
             Self::DefaultMode => {
                 let mode = value.as_str().and_then(mode_named);
                 let unknown = || refused("There is no such mode.".to_owned());
-                security.default_mode = mode.ok_or_else(unknown)?;
+                let mode = mode.ok_or_else(unknown)?;
+                if mode != mode.from_file() {
+                    let why = "The auto mode is switched on in a chat, for that chat only.";
+                    return Err(refused(why.to_owned()));
+                }
+                security.default_mode = mode;
             }
             Self::AllowShellCommands => security.allow_shell_commands = switch()?,
             Self::RequireDiffConfirmation => security.require_diff_confirmation = switch()?,
@@ -237,7 +242,11 @@ impl Current {
         }
         match key {
             Key::DefaultMode => {
-                let modes = mode_state(PermissionMode::default());
+                // No chat starts in the auto mode.
+                let modes = mode_state(Modes {
+                    current: PermissionMode::default(),
+                    auto: false,
+                });
                 setting["options"] = modes["availableModes"].clone();
             }
             Key::KnowledgeFolder => {

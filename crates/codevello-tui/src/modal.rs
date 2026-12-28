@@ -7,9 +7,18 @@ use crate::state::{NoticeLevel, Scroll};
 use codevello_agent::{ApprovalDecision, ApprovalKind, ApprovalRequest, Question};
 use codevello_core::{AppConfig, PermissionMode};
 use crossterm::event::{KeyCode, KeyEvent};
+use std::borrow::Cow;
 use std::cell::Cell;
 
-pub(crate) const MODES: [PermissionMode; 3] = [
+/// Every mode a session can be switched to.
+pub(crate) const MODES: [PermissionMode; 4] = [
+    PermissionMode::ReadOnly,
+    PermissionMode::AskOnWrite,
+    PermissionMode::AutoEdit,
+    PermissionMode::Auto,
+];
+/// Those a session can start in, which are also the ones Shift+Tab steps through.
+pub(crate) const DEFAULT_MODES: [PermissionMode; 3] = [
     PermissionMode::ReadOnly,
     PermissionMode::AskOnWrite,
     PermissionMode::AutoEdit,
@@ -29,6 +38,10 @@ pub(crate) fn describe(mode: PermissionMode) -> (&'static str, &'static str) {
         PermissionMode::AutoEdit => (
             "approved edits apply",
             "Edits approved once apply for the session.",
+        ),
+        PermissionMode::Auto => (
+            "asks for risky steps",
+            "Edits and everyday commands run at once.",
         ),
     }
 }
@@ -83,9 +96,9 @@ pub(crate) struct Approval {
     pub request: ApprovalRequest,
     pub scroll: Scroll,
     pub guard: Guard,
-    /// Whether the key that allows for the whole session was pressed once. It takes a second
-    /// press, and the sheet says so in between.
-    confirming: bool,
+    /// The answer for the whole session whose key was pressed once. It takes a second press,
+    /// and the sheet says so in between.
+    confirming: Option<ApprovalDecision>,
     /// Whether the last row of the body has been on screen. The view reports it.
     read: Cell<bool>,
 }
@@ -111,23 +124,31 @@ pub(crate) static ANSWERS: [(&str, &str, &str); 4] = [
 ];
 
 /// An answer to an approval: the keys that give it and how the footer names it.
-pub(crate) type Choice = (&'static [Chord], ApprovalDecision, &'static str);
+pub(crate) type Choice = (&'static [Chord], ApprovalDecision, Cow<'static, str>);
 
-pub(crate) static DECISIONS: [Choice; 3] = [
+/// Longest beginning of a command the footer names; "deny" has to fit behind it.
+const MAX_BEGINNING_CHARS: usize = 24;
+
+pub(crate) static DECISIONS: [Choice; 4] = [
     (
         &[Chord::Key(KeyCode::Char('y')), Chord::Key(KeyCode::Enter)],
         ApprovalDecision::AllowOnce,
-        "allow once",
+        Cow::Borrowed("allow once"),
     ),
     (
         &[Chord::Key(KeyCode::Char('a'))],
         ApprovalDecision::AllowForSession,
-        "allow for the session, pressed twice",
+        Cow::Borrowed("allow for the session, pressed twice"),
+    ),
+    (
+        &[Chord::Key(KeyCode::Char('p'))],
+        ApprovalDecision::AllowAlike,
+        Cow::Borrowed("allow commands that begin like it, pressed twice"),
     ),
     (
         &[Chord::Key(KeyCode::Char('n')), Chord::Key(KeyCode::Esc)],
         ApprovalDecision::Deny,
-        "deny",
+        Cow::Borrowed("deny"),
     ),
 ];
 
@@ -137,7 +158,7 @@ impl Approval {
             request,
             scroll: Scroll::from_top(),
             guard: Guard::default(),
-            confirming: false,
+            confirming: None,
             read: Cell::new(false),
         }
     }
@@ -156,18 +177,27 @@ impl Approval {
     /// again anyway, and it is named by what it covers, or by what its second press does.
     pub fn choices(&self, mode: PermissionMode) -> impl Iterator<Item = Choice> {
         let kind = &self.request.kind;
-        let scope = match kind {
-            _ if !kind.can_allow_for_session(mode) => None,
-            _ if self.confirming => Some("once more to allow for the whole session"),
-            ApprovalKind::ShellCommand { .. } => Some("allow every command this session"),
-            _ => Some("allow this tool for the session"),
+        let exact = kind.can_allow_for_session(mode).then_some(match kind {
+            ApprovalKind::ShellCommand { .. } => "allow it this session",
+            _ => "allow this tool for the session",
+        });
+        let alike = kind.beginning_to_allow(mode).map(|beginning| {
+            let short: String = beginning.chars().take(MAX_BEGINNING_CHARS).collect();
+            format!("allow `{short} …`")
+        });
+        let label = move |decision, label: &Cow<'static, str>| match decision {
+            ApprovalDecision::AllowForSession => exact.map(Cow::Borrowed),
+            ApprovalDecision::AllowAlike => alike.clone().map(Cow::Owned),
+            _ => Some(label.clone()),
         };
-        DECISIONS
-            .iter()
-            .filter_map(move |&(keys, decision, label)| match decision {
-                ApprovalDecision::AllowForSession => Some((keys, decision, scope?)),
-                _ => Some((keys, decision, label)),
-            })
+        let confirming = self.confirming;
+        DECISIONS.iter().filter_map(move |(keys, decision, text)| {
+            let mut label = label(*decision, text)?;
+            if confirming == Some(*decision) {
+                label = "once more to allow for the whole session".into();
+            }
+            Some((*keys, *decision, label))
+        })
     }
 
     /// What the key pressed at `tick` decides, if anything; a key that decides nothing may
@@ -194,8 +224,10 @@ impl Approval {
             }
             Some(ApprovalDecision::Deny) => Some(ApprovalDecision::Deny),
             Some(_) if !self.is_read() => None,
-            Some(ApprovalDecision::AllowForSession) if !confirming => {
-                self.confirming = true;
+            Some(decision @ (ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike))
+                if confirming != Some(decision) =>
+            {
+                self.confirming = Some(decision);
                 None
             }
             allowed => allowed,
@@ -439,7 +471,7 @@ impl App {
     async fn mode_key(&mut self, mut selected: usize, code: KeyCode) -> Option<Modal> {
         let chosen = match code {
             KeyCode::Enter => MODES.get(selected),
-            KeyCode::Char(c @ '1'..='3') => digit_index(c).and_then(|i| MODES.get(i)),
+            KeyCode::Char(c @ '1'..='4') => digit_index(c).and_then(|i| MODES.get(i)),
             KeyCode::Esc => None,
             _ => {
                 navigate(&mut selected, MODES.len(), code);
@@ -574,7 +606,15 @@ mod tests {
         // Every key the sheet binds, typed without a pause, then a last one just too early.
         type_keys(
             &mut app,
-            &[Char('y'), Char('a'), Char('a'), Char('n'), Enter],
+            &[
+                Char('y'),
+                Char('a'),
+                Char('a'),
+                Char('p'),
+                Char('p'),
+                Char('n'),
+                Enter,
+            ],
         )
         .await;
         app.state.tick += QUIET_TICKS - 1;
@@ -872,5 +912,48 @@ mod tests {
         app.on_key(key(KeyCode::Up)).await;
         app.on_key(key(KeyCode::Enter)).await;
         assert_eq!(app.state.mode, PermissionMode::AskOnWrite);
+    }
+    #[tokio::test]
+    async fn the_auto_mode_is_chosen_by_name_and_says_what_it_is_not() {
+        let (mut app, _dir) = test_app().await;
+        app.run_command("/mode").await;
+        app.on_key(key(KeyCode::Char('4'))).await;
+        assert_eq!(app.state.mode, PermissionMode::AskOnWrite);
+        assert!(render(&app.state, 100, 30).contains("turned off by the security configuration"));
+
+        app.policy.write().await.set_allow_auto_mode(true);
+        app.set_mode(PermissionMode::Auto).await;
+        assert_eq!(app.state.mode, PermissionMode::Auto);
+        assert_eq!(app.policy.read().await.mode(), PermissionMode::Auto);
+        let screen = render(&app.state, 100, 30);
+        assert!(screen.contains("Auto mode is on") && screen.contains("no sandbox"));
+        assert!(screen.contains("auto · asks for risky steps"));
+
+        app.on_key(key(KeyCode::BackTab)).await;
+        assert_eq!(app.state.mode, PermissionMode::ReadOnly);
+    }
+
+    #[tokio::test]
+    async fn commands_alike_are_allowed_by_a_key_of_their_own() {
+        let (mut app, _dir) = test_app().await;
+        let (request, mut decision) = approval_request();
+        let kind = ApprovalKind::ShellCommand {
+            command: "npm test -- --watch=false".into(),
+            beginning: Some("npm test".into()),
+        };
+        let request = ApprovalRequest { kind, ..request };
+        app.state.apply(AgentEvent::ApprovalRequested(request));
+        settle(&mut app);
+        let screen = render(&app.state, 100, 30);
+        let footer = "A allow it this session  ·  P allow `npm test …`  ·  N / Esc deny";
+        assert!(screen.contains(footer), "{screen}");
+
+        // The first press of one key is not half of the other.
+        for code in ['a', 'p'] {
+            app.on_key(key(KeyCode::Char(code))).await;
+            assert_eq!(decision.try_recv(), Err(TryRecvError::Empty), "{code}");
+        }
+        app.on_key(key(KeyCode::Char('p'))).await;
+        assert_eq!(decision.try_recv(), Ok(ApprovalDecision::AllowAlike));
     }
 }

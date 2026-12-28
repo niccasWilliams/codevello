@@ -162,7 +162,7 @@ fn value_span(field: &Field, state: &AppState, settings: &Settings, p: &Palette)
 /// The default mode as a three-way switch with the current choice marked.
 fn mode_switch(state: &AppState, p: &Palette) -> Vec<Span<'static>> {
     let current = state.config.security.default_mode;
-    let choices = crate::modal::MODES.iter().flat_map(|&mode| {
+    let choices = crate::modal::DEFAULT_MODES.iter().flat_map(|&mode| {
         let color = if mode == current {
             p.mode(mode)
         } else {
