@@ -12,12 +12,22 @@ Notable changes are listed here. The format follows
   a project (`session/list`), open one again with its messages and tool calls (`session/load`) or
   without them (`session/resume`), and delete one (`session/delete`). The title is the first line
   you wrote.
+- The output of a command is shown while it runs and with its result, in the terminal and in
+  editors. Before, only the exit code was.
 
 ### Changed
 
 - At most 200 conversations are kept, those of the terminal included. Saving another one removes
   the one that was not written to for the longest time.
 - The directory of saved conversations can be opened by its owner only.
+- A command that starts something in the background, such as `server &`, returns when the shell
+  ends instead of at the timeout. What it left running keeps running, and the model is told.
+
+### Fixed
+
+- What a command printed before it ran into its timeout or was stopped is kept, and the model is
+  told that the command did not get to its end.
+- On Windows, a command that times out or is stopped takes the processes it started with it.
 
 ## [0.1.0] - 2026-12-28
 

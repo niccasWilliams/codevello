@@ -33,6 +33,9 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   first. A conversation opens only in the project it belongs to. No approval is saved: opened
   again, a conversation starts with nothing approved, and its permission mode can be stricter than
   the configured one but never looser.
+- **Command output.** What a command prints is shown while it runs, with the same secrets removed
+  as from its result. The end of the text is held back for as long as it could be the first half
+  of a secret.
 - **Shell environment.** Commands do not inherit environment variables whose name marks them as
   credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, …).
 - **Model endpoint.** Requests to the model never follow a redirect, so neither the API key nor
@@ -68,9 +71,10 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   read a command before you approve it. Approving shell commands for the session approves every
   later command, not only similar ones.
 - A command that runs into the timeout or is interrupted is stopped together with the processes
-  it started. Two kinds escape: on Linux and macOS a process that moved to a session of its own
-  (`setsid`, a daemon), and on Windows every process but the shell itself. Ending the whole tree
-  there takes a job object, which needs `unsafe` code this project does not allow.
+  it started: its process group on Linux and macOS, its job object on Windows. On Linux and macOS
+  a process that moved to a session of its own (`setsid`, a daemon) escapes.
+- A command that ends by itself may leave something running in the background, such as a server.
+  That is left alone, also when you stop the turn later or quit, and it is up to you to end it.
 - The organisation configuration guards against mistakes and against what a repository asks
   for, not against the user: whoever controls the environment can point Codevello at another
   directory with `CODEVELLO_ORG_CONFIG_DIR`.
