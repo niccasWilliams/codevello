@@ -571,7 +571,8 @@ async function theProgramRunsInATerminalOfTheProject(): Promise<void> {
   const terminal = await until('the terminal', () => vscode.window.terminals.find((entry) => entry.name === 'Codevello'));
   const options = terminal.creationOptions as vscode.TerminalOptions;
   assert.match(options.shellPath ?? '', /codevello(\.exe)?$/);
-  assert.equal((options.cwd as vscode.Uri).fsPath, PROJECT);
+  // Through a Uri as well, which writes the drive letter of Windows its own way.
+  assert.equal((options.cwd as vscode.Uri).fsPath, vscode.Uri.file(PROJECT).fsPath);
   // Asking again shows the one that runs instead of starting a second.
   await vscode.commands.executeCommand('codevello.openInTerminal');
   assert.equal(vscode.window.terminals.length, before + 1);
