@@ -256,6 +256,8 @@ export interface JobLog {
 export interface ProtectedRefs {
   readonly branches: readonly { readonly name: string; readonly protected: boolean; readonly push?: string; readonly merge?: string; readonly forcePush: boolean; readonly default: boolean }[];
   readonly tags: readonly { readonly name: string; readonly commit: string; readonly created?: string; readonly protected: boolean; readonly release: boolean; readonly inCatalog?: boolean }[];
+  /** What GitLab does not show this user, or that there is more than is listed here. */
+  readonly unknown?: string;
 }
 // gitlab/mergeRequests
 export interface MergeRequest {
