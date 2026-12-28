@@ -7,6 +7,10 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 
+/// What is kept between two questions to a server.
+#[derive(Default)]
+pub(crate) struct Gitlab;
+
 pub(super) async fn handle(
     _server: &Arc<Server>,
     _root: &Path,
