@@ -47,6 +47,7 @@ export type FromView =
   | { readonly type: 'openSetup' }
   | { readonly type: 'closeSetup' }
   | { readonly type: 'dropProblems' }
+  | { readonly type: 'unqueue' }
   | {
       readonly type: 'testConnection';
       readonly draft: ConnectionDraft;
@@ -113,6 +114,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'openSetup':
     case 'closeSetup':
     case 'dropProblems':
+    case 'unqueue':
       return { type: value['type'] };
     case 'send': {
       const { text, withFile, withSelection } = value;

@@ -1,15 +1,14 @@
 // The conversation: prompts, answers, tool calls, and the decisions asked of the user.
 
-import type { Approval, Change, Item } from '../shared/model';
+import { type Approval, APPROVAL_GUARD_MS, type Change, type Item } from '../shared/model';
 import { send } from './api';
 import { add, button, h, icon } from './dom';
-import { duration, exact, markdown } from './render';
+import { duration, exact, Prose } from './render';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 type Question = Extract<Item, { kind: 'question' }>;
 
-/** An approval answers only after this long on screen: a key meant for the prompt must not approve. */
-const GUARD_MS = 700;
+const GUARD_MS = APPROVAL_GUARD_MS;
 /** How long "allow for the session" waits for its second press. */
 const ARMED_MS = 5_000;
 /** Within this distance from the end, new content keeps the view at the end. */
@@ -35,6 +34,8 @@ export class TranscriptView {
   private readonly expanded = new Set<string>();
   private readonly guards = new Map<string, Guard>();
   private readonly stale = new Set<string>();
+  /** The text of answers and thoughts on screen, each of which grows in place. */
+  private readonly prose = new Map<string, Prose>();
   private frameRequested = false;
   private readonly seen: IntersectionObserver;
 
@@ -80,6 +81,7 @@ export class TranscriptView {
     this.items.clear();
     this.nodes.clear();
     this.stale.clear();
+    this.prose.clear();
     this.element.replaceChildren();
     for (const item of items) {
       this.append(item);
@@ -134,13 +136,27 @@ export class TranscriptView {
       this.frameRequested = false;
       const atEnd = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < STICK_PX;
       for (const stale of this.stale) {
-        this.redraw(stale);
+        // Only the text grows: the item stays, and so does everything in it that did not change.
+        this.prose.get(stale)?.update(this.text(stale));
       }
       this.stale.clear();
       if (atEnd) {
         this.scroller.scrollTop = this.scroller.scrollHeight;
       }
     });
+  }
+
+  private text(id: string): string {
+    const item = this.items.get(id);
+    return item?.kind === 'assistant' || item?.kind === 'thought' ? item.text : '';
+  }
+
+  /** An element whose Markdown follows the text of an item. */
+  private written(id: string, element: HTMLElement): HTMLElement {
+    const prose = new Prose(element);
+    prose.update(this.text(id));
+    this.prose.set(id, prose);
+    return element;
   }
 
   private redraw(id: string): void {
@@ -174,17 +190,14 @@ export class TranscriptView {
         const attached = item.attached.length > 0 && h('div', { class: 'attached' }, `with ${item.attached.join(', ')}`);
         return h('div', { class: 'item user' }, h('div', { class: 'user-text' }, item.text), attached);
       }
-      case 'assistant': {
-        const node = h('div', { class: 'item prose' });
-        node.appendChild(markdown(item.text));
-        return node;
-      }
+      case 'assistant':
+        return this.written(item.id, h('div', { class: 'item prose' }));
       case 'thought':
-        return this.foldable(item.id, 'thought', [h('span', { class: 'row-title' }, 'Thought')], () => {
-          const body = h('div', { class: 'row-body prose muted' });
-          body.appendChild(markdown(item.text));
-          return body;
-        });
+        // Folded, a thought shows none of its text, so there is nothing to follow.
+        this.prose.delete(item.id);
+        return this.foldable(item.id, 'thought', [h('span', { class: 'row-title' }, 'Thought')], () =>
+          this.written(item.id, h('div', { class: 'row-body prose muted' })),
+        );
       case 'tool':
         return this.tool(item);
       case 'question':
@@ -372,6 +385,15 @@ export class TranscriptView {
     const text = h('div', { class: 'question-text' });
     text.appendChild(exact(item.question));
     const node = h('div', { class: 'item question', role: 'group', 'aria-label': 'Question' }, text);
+    if (item.answer === undefined) {
+      // Escape says no here as it does on an approval; anywhere else it stops the answer.
+      node.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          send({ type: 'decline', requestId: item.requestId });
+        }
+      });
+    }
     if (item.answer !== undefined) {
       const answered = h('div', { class: 'answered' });
       if (item.answer === null) {

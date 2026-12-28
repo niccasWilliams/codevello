@@ -5,6 +5,12 @@ import type { ChoiceGroup, QuestionOption } from '../agent/protocol';
 
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed';
 
+/**
+ * An approval takes an answer only after it has been in front of the user for this long:
+ * a press or a key meant for something else must not approve.
+ */
+export const APPROVAL_GUARD_MS = 700;
+
 /** How an approval ended. */
 export type ApprovalOutcome = 'allowed' | 'allowed-session' | 'denied' | 'cancelled';
 
@@ -110,6 +116,9 @@ export interface EditorContext {
   readonly problems?: { readonly label: string; readonly detail: string };
 }
 
+/** What of the editor goes with a prompt unless the user says otherwise. */
+export type AutoContext = 'fileAndSelection' | 'selection' | 'never';
+
 /** Everything around the transcript. */
 export interface Frame {
   readonly blocked?: Blocked;
@@ -121,6 +130,9 @@ export interface Frame {
   readonly model?: Select;
   readonly usage?: { readonly used: number; readonly size: number };
   readonly context: EditorContext;
+  readonly autoContext: AutoContext;
+  /** The message written while an answer was running, which is sent when that answer is done. */
+  readonly queued?: string;
   readonly canSetUp: boolean;
   readonly canSearchFiles: boolean;
   /** The built-in offline connection is in use, which answers without a model. */

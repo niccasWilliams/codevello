@@ -790,6 +790,33 @@ summary {
   padding: 6px 8px;
 }
 
+/* The message that waits for the answer to end. */
+.queued {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 4px 4px 8px;
+  border-radius: var(--radius);
+  background: var(--tint);
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+}
+
+.queued-label {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.9em;
+  line-height: 1.65;
+}
+
+.queued-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 4.5em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

@@ -2,7 +2,7 @@
 
 import type { ChoiceGroup } from '../agent/protocol';
 import { withMentions, withRequest } from '../shared/draft';
-import type { Frame, Select } from '../shared/model';
+import type { AutoContext, Frame, Select } from '../shared/model';
 import { draft, keepDraft, send } from './api';
 import { add, button, h, icon } from './dom';
 
@@ -24,12 +24,16 @@ export class Composer {
     'aria-controls': 'file-suggestions',
     'aria-expanded': 'false',
   });
+  private readonly queued = h('div', { class: 'queued' });
   private readonly chips = h('div', { class: 'chips' });
   private readonly suggestions = h('div', { class: 'suggestions', id: 'file-suggestions', role: 'listbox', 'aria-label': 'Files' });
   private readonly controls = h('div', { class: 'controls' });
   private frame: Frame | undefined;
-  /** What the user switched off, by label, so a new selection starts switched on again. */
-  private readonly without = new Set<string>();
+  /** What the user switched on or off, by label, so a new selection starts as the setting says. */
+  private readonly choice = new Map<string, boolean>();
+  /** What the parts above and below the prompt were last drawn from. */
+  private readonly drawn = { queued: '', chips: '', controls: '' };
+  private submitButton: HTMLButtonElement | undefined;
   private found: readonly string[] = [];
   private chosen = 0;
   private searchSeq = 0;
@@ -37,13 +41,14 @@ export class Composer {
 
   constructor() {
     this.suggestions.hidden = true;
-    this.element = h('div', { class: 'composer' }, this.suggestions, this.chips, this.input, this.controls);
+    this.queued.hidden = true;
+    this.element = h('div', { class: 'composer' }, this.suggestions, this.queued, this.chips, this.input, this.controls);
     this.input.value = draft();
     this.input.addEventListener('input', () => {
       keepDraft(this.input.value);
       this.grow();
       this.suggest();
-      this.drawControls();
+      this.enableSubmit();
     });
     this.input.addEventListener('keydown', (event) => this.key(event));
     this.input.addEventListener('blur', () => setTimeout(() => this.closeSuggestions(), 150));
@@ -63,16 +68,45 @@ export class Composer {
     keepDraft(this.input.value);
     this.grow();
     this.closeSuggestions();
-    this.drawControls();
+    this.enableSubmit();
     this.input.focus();
     this.input.setSelectionRange(this.input.value.length, this.input.value.length);
     this.input.scrollTop = this.input.scrollHeight;
   }
 
+  /**
+   * Takes a new state of the chat. A part is drawn again only if what it shows changed:
+   * a button that is replaced under the pointer between press and release gets no click.
+   */
   update(frame: Frame): void {
     this.frame = frame;
-    this.drawChips();
-    this.drawControls();
+    this.input.placeholder = frame.running
+      ? 'Write the next message; it is sent when this answer is done'
+      : 'Ask for a change, or type @ to add a file';
+    this.draw('queued', frame.queued ?? '', () => this.drawQueued());
+    this.draw('chips', JSON.stringify([frame.context, frame.autoContext]), () => this.drawChips());
+    this.draw('controls', JSON.stringify([frame.mode, frame.model, frame.usage, frame.running]), () => this.drawControls());
+  }
+
+  private draw(part: 'queued' | 'chips' | 'controls', from: string, draw: () => void): void {
+    if (this.drawn[part] !== from) {
+      this.drawn[part] = from;
+      draw();
+    }
+  }
+
+  /** The message that waits for the answer to end, and the way to take it back. */
+  private drawQueued(): void {
+    const text = this.frame?.queued;
+    this.queued.hidden = text === undefined;
+    if (text === undefined) {
+      this.queued.replaceChildren();
+      return;
+    }
+    const state = 'Sent when this answer is done. Press to take it back into the prompt.';
+    const back = button(`Next message: ${state}`, { class: 'ghost small' }, () => send({ type: 'unqueue' }), icon('cross'));
+    back.title = state;
+    this.queued.replaceChildren(h('span', { class: 'queued-label' }, 'Next'), h('span', { class: 'queued-text' }, text), back);
   }
 
   private grow(): void {
@@ -80,24 +114,30 @@ export class Composer {
     this.input.style.height = `${Math.min(this.input.scrollHeight + 2, MAX_ROWS_PX)}px`;
   }
 
+  private auto(): AutoContext {
+    return this.frame?.autoContext ?? 'fileAndSelection';
+  }
+
+  /** A choice for the file is kept apart for when lines of it are selected, where it starts off. */
+  private fileKey(): string {
+    const { file, selection } = this.frame?.context ?? {};
+    return `${selection === undefined ? 'file' : 'file-besides-selection'}:${file}`;
+  }
+
   private withFile(): boolean {
     const { file, selection } = this.frame?.context ?? {};
     // With a selection the whole file is extra, so it starts switched off.
-    const wanted = selection === undefined ? !this.without.has(`file:${file}`) : this.without.has(`nofile:${file}`);
-    return file !== undefined && wanted;
+    const usual = this.auto() === 'fileAndSelection' && selection === undefined;
+    return file !== undefined && (this.choice.get(this.fileKey()) ?? usual);
   }
 
   private withSelection(): boolean {
     const selection = this.frame?.context.selection;
-    return selection !== undefined && !this.without.has(`selection:${selection}`);
+    return selection !== undefined && (this.choice.get(`selection:${selection}`) ?? this.auto() !== 'never');
   }
 
-  private toggle(key: string): void {
-    if (this.without.has(key)) {
-      this.without.delete(key);
-    } else {
-      this.without.add(key);
-    }
+  private toggle(key: string, now: boolean): void {
+    this.choice.set(key, !now);
     this.drawChips();
   }
 
@@ -105,7 +145,7 @@ export class Composer {
     const text = h('span', { class: 'chip-label' }, label);
     const state = on ? 'Included with the next prompt. Press to leave it out.' : 'Not included. Press to include it.';
     const chip = button(`${label}: ${state}`, { class: on ? 'chip on' : 'chip', 'aria-pressed': String(on) }, () =>
-      this.toggle(key),
+      this.toggle(key, on),
     icon(sign), text, icon(on ? 'cross' : 'plus'));
     chip.title = state;
     return chip;
@@ -130,11 +170,13 @@ export class Composer {
       chips.push(this.chip(selection, this.withSelection(), `selection:${selection}`, 'lines'));
     }
     if (file !== undefined) {
-      const key = selection === undefined ? `file:${file}` : `nofile:${file}`;
-      chips.push(this.chip(file, this.withFile(), key, 'file'));
+      chips.push(this.chip(file, this.withFile(), this.fileKey(), 'file'));
     }
+    const focused = this.chips.contains(document.activeElement) ? [...this.chips.children].indexOf(document.activeElement as Element) : -1;
     this.chips.replaceChildren(...chips);
     this.chips.hidden = chips.length === 0;
+    // A chip that was pressed by key keeps the focus, so it can be pressed back.
+    (chips[focused] ?? (focused >= 0 ? this.input : undefined))?.focus();
   }
 
   private select(label: string, select: Select, change: (value: string) => void): HTMLSelectElement {
@@ -184,10 +226,12 @@ export class Composer {
       nodes.push(h('span', { class: percent >= 80 ? 'usage high' : 'usage', title, 'aria-label': title }, `${percent}%`));
     }
     if (frame.running) {
-      nodes.push(button('Stop', { class: 'send stop' }, () => send({ type: 'stop' }), icon('stop', true)));
+      this.submitButton = undefined;
+      nodes.push(button('Stop (Esc)', { class: 'send stop' }, () => send({ type: 'stop' }), icon('stop', true)));
     } else {
-      const submit = button('Send', { class: 'send', disabled: this.input.value.trim() === '' }, () => this.submit(), icon('send'));
-      nodes.push(submit);
+      this.submitButton = button('Send', { class: 'send' }, () => this.submit(), icon('send'));
+      this.enableSubmit();
+      nodes.push(this.submitButton);
     }
     const hadFocus = this.controls.contains(document.activeElement)
       ? (document.activeElement as HTMLElement).getAttribute('aria-label')
@@ -199,9 +243,16 @@ export class Composer {
     }
   }
 
+  private enableSubmit(): void {
+    if (this.submitButton !== undefined) {
+      this.submitButton.disabled = this.input.value.trim() === '';
+    }
+  }
+
+  /** Sends the prompt. While an answer is written, the chat keeps it as the next message. */
   private submit(): void {
     const text = this.input.value;
-    if (text.trim() === '' || this.frame?.running === true || this.frame?.blocked !== undefined) {
+    if (text.trim() === '' || this.frame?.blocked !== undefined) {
       return;
     }
     send({ type: 'send', text, withFile: this.withFile(), withSelection: this.withSelection() });
@@ -209,7 +260,7 @@ export class Composer {
     keepDraft('');
     this.grow();
     this.closeSuggestions();
-    this.drawControls();
+    this.enableSubmit();
   }
 
   private key(event: KeyboardEvent): void {

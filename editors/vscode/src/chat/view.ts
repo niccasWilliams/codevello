@@ -76,6 +76,12 @@ export class ChatView implements vscode.WebviewViewProvider {
     }
   }
 
+  /** Sends a message that must not be lost: now, or as soon as there is a page to take it. */
+  put(message: ToView): void {
+    this.waiting.push(message);
+    this.deliver();
+  }
+
   private async show(message: ToView): Promise<void> {
     this.waiting.push(message);
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`);

@@ -18,6 +18,7 @@ test('known messages pass with exactly their fields', () => {
     [{ type: 'command', name: 'restart' }, { type: 'command', name: 'restart' }],
     [{ type: 'command', name: 'addFileProblems' }, { type: 'command', name: 'addFileProblems' }],
     [{ type: 'dropProblems', problems: ['x'] }, { type: 'dropProblems' }],
+    [{ type: 'unqueue', text: 'x' }, { type: 'unqueue' }],
     [{ type: 'testConnection', draft: { ...draft, apiVersion: '' }, apiKey: '' }, { type: 'testConnection', draft, apiKey: '' }],
     [
       { type: 'saveConnection', draft, apiKey: 'k', models: ['a', 5, 'b'] },

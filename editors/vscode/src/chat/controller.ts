@@ -26,8 +26,9 @@ import {
 } from '../agent/protocol';
 import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
-import type { ApprovalOutcome, Blocked, Change, ConnectionDraft, Frame, Select } from '../shared/model';
+import type { ApprovalOutcome, AutoContext, Blocked, Change, ConnectionDraft, Frame, Select } from '../shared/model';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
+import { visible } from '../shared/untrusted';
 import type { DiffDocuments } from './diffs';
 import * as editorContext from './editorContext';
 import { problems } from './problems';
@@ -51,7 +52,17 @@ export interface Host {
   readonly version: string;
   log(line: string): void;
   showLog(): void;
+  /** Puts text back into the prompt, for the user to send or not. */
+  returnToPrompt(text: string): void;
 }
+
+interface Queued {
+  readonly text: string;
+  readonly withFile: boolean;
+  readonly withSelection: boolean;
+}
+
+const AUTO_CONTEXT: readonly AutoContext[] = ['fileAndSelection', 'selection', 'never'];
 
 export class ChatController {
   private post: ((message: ToView) => void) | undefined;
@@ -72,6 +83,10 @@ export class ChatController {
   private context = editorContext.current();
   /** Problems to go with the next prompt, until it is sent or the user takes them out. */
   private handed: Attached | undefined;
+  /** What the user sent while an answer was running. It is a prompt of its own, sent after it. */
+  private queued: Queued | undefined;
+  /** Counts prompts and new chats, so the end of an answer that was left behind changes nothing. */
+  private turn = 0;
   private started = false;
   private readonly changed = new vscode.EventEmitter<void>();
   /** Fires after every change of state; tests wait on it. */
@@ -129,6 +144,8 @@ export class ChatController {
         ...this.context,
         ...(this.handed === undefined ? {} : { problems: { label: label(this.handed), detail: summary(this.handed) } }),
       },
+      autoContext: this.autoContext(),
+      ...(this.queued === undefined ? {} : { queued: this.queued.text }),
       canSetUp: extensions['connections'] !== undefined,
       canSearchFiles: extensions['fileSearch'] !== undefined,
       demo: model?.current.startsWith(DEMO_CONNECTION) ?? false,
@@ -145,6 +162,16 @@ export class ChatController {
 
   private reset(): void {
     this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot() });
+  }
+
+  private autoContext(): AutoContext {
+    const chosen = vscode.workspace.getConfiguration('codevello').get<string>('autoContext');
+    return AUTO_CONTEXT.find((known) => known === chosen) ?? 'fileAndSelection';
+  }
+
+  /** A setting the view shows changed. */
+  settingsChanged(): void {
+    this.refresh();
   }
 
   /** The active editor, its selection or its problems changed. */
@@ -186,6 +213,38 @@ export class ChatController {
   /** How many approvals and questions wait for the user. */
   get waiting(): number {
     return this.asked.size;
+  }
+
+  /** What the newest of them asks, as a line for a notification. It is not the user's text. */
+  get waitingFor(): string {
+    const item = this.transcript.snapshot().findLast((candidate) =>
+      candidate.kind === 'tool'
+        ? candidate.approval !== undefined && candidate.approval.outcome === undefined
+        : candidate.kind === 'question' && candidate.answer === undefined,
+    );
+    const asked = item?.kind === 'tool' ? item.title : item?.kind === 'question' ? item.question : '';
+    const line = Array.from(visible(asked).replace(/\s+/g, ' ').trim());
+    return line.length > 120 ? `${line.slice(0, 120).join('')}\u2026` : line.join('');
+  }
+
+  /** Whether the change an item shows still waits for its approval. */
+  waitsFor(itemId: string): boolean {
+    const item = this.transcript.snapshot().find((candidate) => candidate.id === itemId);
+    return item?.kind === 'tool' && item.approval !== undefined && item.approval.outcome === undefined && this.asked.has(item.approval.requestId);
+  }
+
+  /**
+   * Answers the approval of an item from outside the view, with one of the answers that
+   * were offered for it. It takes the same way as an answer given in the chat.
+   */
+  decide(itemId: string, role: 'once' | 'deny'): void {
+    const item = this.transcript.snapshot().find((candidate) => candidate.id === itemId);
+    const requestId = item?.kind === 'tool' ? item.approval?.requestId : undefined;
+    const offered = requestId === undefined ? undefined : this.asked.get(requestId)?.choices;
+    const choice = [...(offered ?? [])].find(([, offeredRole]) => offeredRole === role)?.[0];
+    if (requestId !== undefined && choice !== undefined) {
+      this.approve(requestId, choice);
+    }
   }
 
   // ----- problems -----
@@ -402,6 +461,7 @@ export class ChatController {
     this.sessionId = undefined;
     this.running = false;
     this.abandonAsked();
+    this.unqueue();
   }
 
   dispose(): void {
@@ -510,6 +570,8 @@ export class ChatController {
         return this.send({ type: 'setup', open: false });
       case 'dropProblems':
         return this.hand([]);
+      case 'unqueue':
+        return this.unqueue();
       case 'testConnection':
         return this.testConnection(message.draft, message.apiKey);
       case 'saveConnection':
@@ -519,12 +581,34 @@ export class ChatController {
     }
   }
 
+  /** Takes the waiting message out of the queue and gives its text back to the prompt. */
+  private unqueue(): void {
+    const queued = this.queued;
+    if (queued !== undefined) {
+      this.queued = undefined;
+      this.host.returnToPrompt(queued.text);
+      this.refresh();
+    }
+  }
+
+  /**
+   * A prompt of the user. While an answer is running it waits, in sight, and is sent as
+   * the next prompt once that answer is done. It is never an answer to what the program
+   * asks meanwhile: an approval or a question is answered where it is shown, or not at all.
+   */
   private async prompt(prompt: string, withFile: boolean, withSelection: boolean): Promise<void> {
     const peer = this.peer;
     const sessionId = this.sessionId;
-    if (peer === undefined || sessionId === undefined || this.running) {
+    if (peer === undefined || sessionId === undefined) {
       return;
     }
+    if (this.running) {
+      const text = this.queued === undefined ? prompt : `${this.queued.text}\n\n${prompt}`;
+      this.queued = { text, withFile, withSelection };
+      return this.refresh();
+    }
+    let done = false;
+    const turn = ++this.turn;
     const context = editorContext.blocks(withFile, withSelection);
     const handed = this.handed;
     this.handed = undefined;
@@ -537,25 +621,35 @@ export class ChatController {
       const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
       const blocks = [{ type: 'text', text: prompt }, ...told, ...context.blocks];
       const result = record(await peer.request('session/prompt', { sessionId, prompt: blocks }));
-      if (generation !== this.generation) {
+      if (generation !== this.generation || turn !== this.turn) {
         return;
       }
       this.abandonAsked();
       this.apply(this.transcript.settle());
       if (result['stopReason'] === 'cancelled') {
         this.apply(this.transcript.notice('info', 'Stopped', 'You stopped this answer.'));
+      } else {
+        done = true;
       }
     } catch (error) {
-      if (generation !== this.generation || error instanceof ConnectionClosed) {
+      if (generation !== this.generation || turn !== this.turn || error instanceof ConnectionClosed) {
         return;
       }
       this.abandonAsked();
       this.apply(this.transcript.settle());
       this.apply(this.transcript.notice('error', 'The request failed', describe(error)));
     } finally {
-      if (generation === this.generation) {
+      if (generation === this.generation && turn === this.turn) {
         this.running = false;
-        this.refresh();
+        const next = this.queued;
+        if (next !== undefined && done) {
+          this.queued = undefined;
+          void this.prompt(next.text, next.withFile, next.withSelection);
+        } else {
+          // Stopped or failed: what was to follow is the user's to send again, or not.
+          this.unqueue();
+          this.refresh();
+        }
       }
     }
   }
@@ -581,6 +675,8 @@ export class ChatController {
       return this.start(this.folder);
     }
     this.stop();
+    this.turn += 1;
+    this.unqueue();
     const previous = this.sessionId;
     this.sessionId = undefined;
     this.running = false;
@@ -633,7 +729,7 @@ export class ChatController {
     const diff = this.transcript.diff(itemId);
     const item = this.transcript.snapshot().find((candidate) => candidate.id === itemId);
     if (diff !== undefined && item?.kind === 'tool') {
-      await this.diffs.open(diff, item.diff?.label ?? diff.path);
+      await this.diffs.open(diff, item.diff?.label ?? diff.path, this.waitsFor(itemId) ? itemId : undefined);
     }
   }
 

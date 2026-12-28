@@ -232,6 +232,21 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Make `codevello` a command in the integrated terminal, using the program that comes with the extension. A `codevello` you installed yourself is found first and keeps running."
+        },
+        "codevello.autoContext": {
+          "type": "string",
+          "enum": [
+            "fileAndSelection",
+            "selection",
+            "never"
+          ],
+          "enumDescriptions": [
+            "The open file goes with a prompt, or the selected lines if there are any.",
+            "Only selected lines go with a prompt.",
+            "Nothing goes with a prompt unless you switch it on above the prompt."
+          ],
+          "default": "fileAndSelection",
+          "markdownDescription": "What of the editor goes with a prompt by default. File and selection stay above the prompt either way, where one press switches each on or off."
         }
       }
     }

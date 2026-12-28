@@ -31,7 +31,9 @@ function inlines(children: readonly Inline[]): Node[] {
 
 function codeBlock(lang: string, text: string): HTMLElement {
   const copy = button('Copy', { class: 'ghost small' }, () => {
-    void navigator.clipboard.writeText(text).then(() => {
+    // Read where it is shown: a block that is still being written has grown since.
+    const shown = copy.closest('.code')?.querySelector('pre > code')?.textContent ?? text;
+    void navigator.clipboard.writeText(shown).then(() => {
       copy.textContent = 'Copied';
       setTimeout(() => (copy.textContent = 'Copy'), 1500);
     });
@@ -99,6 +101,68 @@ export function markdown(source: string): DocumentFragment {
   const fragment = document.createDocumentFragment();
   add(fragment, parse(source).map(block));
   return fragment;
+}
+
+/**
+ * Brings `old` to what `fresh` shows, keeping every node of it that can stay: one that is
+ * equal, a text of which only the end changed, an element whose children can be brought
+ * along the same way. What is selected in the part that stays, stays selected. Says no
+ * if `old` is something else altogether and has to be replaced.
+ */
+export function grown(old: Node, fresh: Node): boolean {
+  if (old instanceof Text && fresh instanceof Text) {
+    let same = 0;
+    while (same < old.data.length && old.data[same] === fresh.data[same]) {
+      same += 1;
+    }
+    old.replaceData(same, old.data.length - same, fresh.data.slice(same));
+    return true;
+  }
+  if (!(old instanceof Element) || !(fresh instanceof Element) || !old.cloneNode(false).isEqualNode(fresh.cloneNode(false))) {
+    return false;
+  }
+  const [had, wanted] = [[...old.childNodes], [...fresh.childNodes]];
+  wanted.forEach((want, at) => {
+    const have = had[at];
+    if (have === undefined) {
+      old.appendChild(want);
+    } else if (!have.isEqualNode(want) && !grown(have, want)) {
+      old.replaceChild(want, have);
+    }
+  });
+  had.slice(wanted.length).forEach((left) => left.remove());
+  return true;
+}
+
+/**
+ * Markdown that grows, as an answer does while it is written. Every block that reads the
+ * same as before keeps its elements, and the block that is being written is added to
+ * where it stands. So text that is selected stays selected, a button can be pressed, and
+ * a long answer costs no more per piece than its last block.
+ */
+export class Prose {
+  private drawn: string[] = [];
+
+  constructor(readonly element: HTMLElement) {}
+
+  update(source: string): void {
+    const blocks = parse(source);
+    const read = blocks.map((node) => JSON.stringify(node));
+    let same = 0;
+    while (same < read.length && same < this.drawn.length && read[same] === this.drawn[same]) {
+      same += 1;
+    }
+    const writing = this.element.childNodes[same];
+    const next = blocks[same];
+    if (writing !== undefined && next !== undefined && grown(writing, block(next))) {
+      same += 1;
+    }
+    while (this.element.childNodes.length > same) {
+      this.element.lastChild?.remove();
+    }
+    add(this.element, blocks.slice(same).map(block));
+    this.drawn = read;
+  }
 }
 
 /**

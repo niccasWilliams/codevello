@@ -30,6 +30,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       version,
       log: (line) => log.info(line),
       showLog: () => log.show(true),
+      returnToPrompt: (text) => view.put({ type: 'compose', request: text }),
     },
     diffs,
   );
@@ -84,6 +85,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('codevello.executablePath')) {
         restart();
+      } else if (change.affectsConfiguration('codevello.autoContext')) {
+        controller.settingsChanged();
       } else if (change.affectsConfiguration('codevello.terminal.addToPath')) {
         offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
       }

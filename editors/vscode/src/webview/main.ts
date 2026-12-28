@@ -56,12 +56,11 @@ function tick(): void {
   }
   const seconds = Math.floor((Date.now() - startedAt) / 1000);
   working.hidden = false;
-  if (transcript.waiting) {
-    // The clock would read as work being done, while it is the user's turn.
-    working.textContent = 'Waiting for your answer';
-    return;
+  // The clock would read as work being done while it is the user's turn.
+  const state = transcript.waiting ? 'Waiting for your answer' : seconds < 2 ? 'Working\u2026' : `Working\u2026 ${seconds} s`;
+  if (working.textContent !== state) {
+    working.textContent = state;
   }
-  working.textContent = seconds < 2 ? 'Working\u2026' : `Working\u2026 ${seconds} s`;
   ticker ??= setInterval(tick, 1000);
 }
 
@@ -75,15 +74,30 @@ function layout(): void {
   scroller.hidden = !chat;
   composer.element.hidden = !chat || blocked !== undefined;
   transcript.element.hidden = blocked !== undefined;
-  if (blocked !== undefined) {
-    before.replaceChildren(blockedPanel(blocked));
+  showBefore(true);
+  composer.update(frame);
+  tick();
+}
+
+let beforeDrawn = '';
+
+/** What stands in place of a conversation: why there is none, or how to begin one. */
+function showBefore(frameChanged = false): void {
+  if (frame === undefined) {
+    return;
+  }
+  const kind = frame.blocked !== undefined ? 'blocked' : transcript.empty ? 'welcome' : 'none';
+  if (!frameChanged && kind === beforeDrawn) {
+    return;
+  }
+  beforeDrawn = kind;
+  if (frame.blocked !== undefined) {
+    before.replaceChildren(blockedPanel(frame.blocked));
   } else if (transcript.empty) {
     before.replaceChildren(welcome(frame, (request) => composer.compose(request)));
   } else {
     before.replaceChildren();
   }
-  composer.update(frame);
-  tick();
 }
 
 /** Messages come from the extension host only; anything without a known type is dropped. */
@@ -97,8 +111,11 @@ function receive(message: ToView): void {
       frame = message.frame;
       return layout();
     case 'changes':
+      // The frame is the same, so nothing around the transcript is drawn again: while an
+      // answer is written this runs for every piece of it.
       transcript.apply(message.changes);
-      return layout();
+      showBefore();
+      return tick();
     case 'files':
       return composer.filesFound(message.seq, message.paths);
     case 'setup':
@@ -127,10 +144,16 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
   }
 });
 
-// Escape leaves the connection form, as it leaves any dialog.
+// Escape leaves the connection form, as it leaves any dialog, and stops an answer. An
+// approval and the list of files take the key first and keep it.
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && setupOpen) {
+  if (event.key !== 'Escape' || event.defaultPrevented) {
+    return;
+  }
+  if (setupOpen) {
     send({ type: 'closeSetup' });
+  } else if (frame?.running === true) {
+    send({ type: 'stop' });
   }
 });
 
