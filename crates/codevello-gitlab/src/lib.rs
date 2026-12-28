@@ -3,10 +3,13 @@
 //! Works from files alone: nothing is fetched, no program of a repository runs, and no model
 //! is asked. `docs/gitlab.md` says what is read and what cannot be known this way.
 
+pub mod cursor;
 pub mod git;
 pub mod include;
+pub mod keywords;
 pub mod merge;
 pub mod pipeline;
+pub mod predefined;
 pub mod repos;
 pub mod settings;
 pub mod source;
