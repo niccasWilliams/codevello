@@ -1,0 +1,208 @@
+// Help with GitLab pipeline files, in the editor: a project, and beside it the repository its
+// jobs come from. No model is asked and no chat is opened.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import * as vscode from 'vscode';
+
+/** What this scenario uses of the suite. */
+export interface Tools {
+  readonly until: <T>(what: string, probe: () => T | undefined | false | Promise<T | undefined | false>) => Promise<T>;
+  readonly shot: (name: string, size?: { width: number; height: number; scale: number; withoutTitle?: boolean }) => Promise<void>;
+  /** Presses a key where the focus is. */
+  readonly key: (name: string) => Promise<unknown>;
+  readonly theme: (name: string) => Promise<void>;
+}
+
+const SIZE = { width: 1180, height: 720, scale: 2, withoutTitle: true };
+
+const PYTHON = `# Jobs for Python projects.
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+# Installs the packages a project names, then runs what the job says.
+.python:
+  image: registry.example.com/python:3.12
+  before_script:
+    - pip install -r requirements.txt
+
+# Runs the tests and keeps the report.
+.python-test:
+  extends: .python
+  stage: test
+  script:
+    - pytest --junitxml=report.xml
+  artifacts:
+    reports:
+      junit: report.xml
+`;
+
+const DEPLOY = `spec:
+  inputs:
+    environment:
+      description: "Where to deploy to"
+      options: [staging, production]
+    replicas:
+      type: number
+      default: 2
+---
+"deploy-$[[ inputs.environment ]]":
+  stage: deploy
+  script:
+    - ./deploy --to $[[ inputs.environment ]] --replicas $[[ inputs.replicas ]]
+`;
+
+const PIPELINE = `stages: [build, test, deploy]
+
+include:
+  - project: platform/ci-modules
+    ref: v1.0.0
+    file: /python.yml
+  - project: platform/ci-modules
+    ref: v1.0.0
+    file: /deploy.yml
+    inputs:
+      environment: staging
+
+variables:
+  APP: storefront
+
+package:
+  stage: build
+  script:
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        echo "Release $APP $CI_COMMIT_TAG"
+      fi
+    - python -m build && ls -l dist
+
+unit:
+  extends: .python-test
+  needs: [package]
+`;
+
+function git(folder: string, ...args: string[]): void {
+  execFileSync('git', ['-C', folder, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { stdio: 'ignore' });
+}
+
+function repository(folder: string, address: string, files: Readonly<Record<string, string>>): void {
+  mkdirSync(folder, { recursive: true });
+  git(folder, 'init', '--quiet', '--initial-branch=main');
+  git(folder, 'remote', 'add', 'origin', address);
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(folder, name), content);
+  }
+  git(folder, 'add', '--', ...Object.keys(files));
+  git(folder, 'commit', '--quiet', '--message', 'First');
+}
+
+const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+const labels = (list: vscode.CompletionList): string[] => list.items.map((entry) => (typeof entry.label === 'string' ? entry.label : entry.label.label));
+
+export async function gitlab({ until, shot, key, theme }: Tools): Promise<void> {
+  const project = process.env['CODEVELLO_E2E_PROJECT'] ?? '';
+  const beside = join(dirname(project), 'repos');
+  repository(join(beside, 'ci-modules'), 'https://git.example.com/platform/ci-modules.git', { 'python.yml': PYTHON, 'deploy.yml': DEPLOY });
+  git(join(beside, 'ci-modules'), 'tag', 'v1.0.0');
+  repository(project, 'git@git.example.com:shop/storefront.git', { '.gitlab-ci.yml': PIPELINE });
+  const uri = vscode.Uri.file(join(project, '.gitlab-ci.yml'));
+  const hints = (): string[] => vscode.languages.getDiagnostics(uri).map((entry) => JSON.stringify(entry.code).replaceAll('"', ''));
+
+  const document = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(document);
+  // The modules are nowhere the program looks yet: that is said, and nothing is called wrong.
+  await until('the hint about the missing repository', () => hints().length > 0);
+  assert.deepEqual(hints(), ['include-not-read', 'include-not-read']);
+  const settings = vscode.workspace.getConfiguration('codevello.gitlab');
+  await settings.update('roots', [beside], vscode.ConfigurationTarget.Global);
+  await until('no hint once the folder is named', () => hints().length === 0);
+
+  const at = (what: string, after = 0): vscode.Position => document.positionAt(document.getText().indexOf(what) + after);
+  const suggested = async (place: vscode.Position): Promise<vscode.CompletionList> =>
+    vscode.commands.executeCommand<vscode.CompletionList>('vscode.executeCompletionItemProvider', uri, place);
+  const goTo = (place: vscode.Position): void => {
+    editor.selection = new vscode.Selection(place, place);
+    editor.revealRange(new vscode.Range(place, place), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  };
+
+  // Typed the way a hand does, so that the list opens by itself and keeps up with the word.
+  const end = document.positionAt(document.getText().length);
+  goTo(end);
+  for (const letter of '\nsmoke:') {
+    await vscode.commands.executeCommand('type', { text: letter });
+  }
+  await vscode.commands.executeCommand('editor.action.insertLineAfter');
+  if (!document.getText().endsWith('\n  ')) {
+    await vscode.commands.executeCommand('type', { text: '  ' });
+  }
+  for (const letter of 'extends: .py') {
+    await vscode.commands.executeCommand('type', { text: letter });
+  }
+  const offered = labels(await suggested(editor.selection.active));
+  assert.ok(offered.includes('.python') && offered.includes('.python-test'), offered.join(' '));
+  // The list is open by itself, and Enter takes its first entry.
+  await pause(1500);
+  await key('Enter');
+  await until('the chosen template', () => document.getText().endsWith('  extends: .python'));
+
+  for (const [name, look] of [['light', 'Default Light Modern'], ['dark', 'Default Dark Modern']] as const) {
+    await theme(look);
+    // Back to the half word, whose list is what the picture is to show.
+    const last = document.positionAt(document.getText().length);
+    const word = document.positionAt(document.getText().lastIndexOf('.py'));
+    await editor.edit((change) => change.replace(new vscode.Range(word, last), '.py'));
+    goTo(document.positionAt(document.getText().length));
+    editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenter);
+    await pause(1500);
+    await vscode.commands.executeCommand('editor.action.triggerSuggest');
+    await pause(900);
+    if (name === 'light') {
+      await vscode.commands.executeCommand('toggleSuggestionDetails');
+    }
+    await shot(`suggest-${name}`, SIZE);
+  }
+  await editor.edit((change) => change.insert(document.positionAt(document.getText().length), 'thon'));
+
+  const [hover] = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', uri, at('unit:', 1));
+  const shown = hover?.contents.map((part) => (part as vscode.MarkdownString).value).join('\n') ?? '';
+  assert.match(shown, /before_script: +# platform\/ci-modules python\.yml:8/);
+  for (const [name, look] of [['light', 'Default Light Modern'], ['dark', 'Default Dark Modern']] as const) {
+    await theme(look);
+    goTo(at('unit:', 1));
+    await vscode.commands.executeCommand('editor.action.showHover');
+    await pause(900);
+    await shot(`hover-${name}`, SIZE);
+  }
+
+  await vscode.commands.executeCommand('editor.action.hideHover');
+
+  // A mistake is marked where it is, and says what was probably meant.
+  await editor.edit((change) => change.replace(new vscode.Range(at('.python-test'), at('.python-test', 12)), '.python-tets'));
+  await until('the hint about the unknown template', () => hints().includes('unknown-job'));
+  goTo(at('.python-tets', 3));
+  await vscode.commands.executeCommand('editor.action.marker.next');
+  await pause(900);
+  await shot('hint-dark', SIZE);
+  await theme('Default Light Modern');
+  await shot('hint-light', SIZE);
+  await vscode.commands.executeCommand('closeMarkersNavigation');
+  await editor.edit((change) => change.replace(new vscode.Range(at('.python-tets'), at('.python-tets', 12)), '.python-test'));
+  // What was typed above is no whole job: the template leaves the script to it, and that is said.
+  await until('only the hint about the other job', () => hints().join() === 'job-without-script');
+
+  // The definition is in a tag of another repository, shown as it is there.
+  goTo(at('.python-test', 3));
+  await vscode.commands.executeCommand('editor.action.revealDefinition');
+  await until('the module', () => vscode.window.activeTextEditor?.document.uri.scheme === 'codevello-gitlab');
+  assert.equal(vscode.window.activeTextEditor?.document.getText(), PYTHON);
+  await pause(900);
+  await shot('definition-light', SIZE);
+  await theme('Default Dark Modern');
+  await shot('definition-dark', SIZE);
+
+  await settings.update('enabled', false, vscode.ConfigurationTarget.Global);
+  await until('no suggestion with the help switched off', async () => !labels(await suggested(at('.python-test', 3))).includes('.python'));
+  console.log('  ok  gitlab');
+}
