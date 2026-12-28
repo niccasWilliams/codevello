@@ -38,6 +38,9 @@ export interface AgentInfo {
   /** Extension methods the program offers, by name with their version. */
   readonly extensions: Readonly<Record<string, number>>;
   readonly canCloseSessions: boolean;
+  /** Saved chats can be listed and opened again. A program without this has one chat per start. */
+  readonly canOpenSessions: boolean;
+  readonly canDeleteSessions: boolean;
 }
 
 export function agentInfo(result: unknown): AgentInfo {
@@ -51,13 +54,65 @@ export function agentInfo(result: unknown): AgentInfo {
       extensions[name] = version;
     }
   }
+  const sessions = record(capabilities['sessionCapabilities']);
   return {
     protocolVersion: count(answer['protocolVersion']),
     name: text(info['title']) ?? text(info['name']) ?? 'Codevello',
     version: text(info['version']) ?? '',
     extensions,
-    canCloseSessions: isRecord(record(capabilities['sessionCapabilities'])['close']),
+    canCloseSessions: isRecord(sessions['close']),
+    canOpenSessions: capabilities['loadSession'] === true && isRecord(sessions['list']),
+    canDeleteSessions: isRecord(sessions['delete']),
   };
+}
+
+/** A saved chat as the program lists it. Its title is text of a file, not of this program. */
+export interface SavedSession {
+  readonly id: string;
+  readonly title: string | undefined;
+  /** When it was last written, in milliseconds since 1970. */
+  readonly updatedAt: number | undefined;
+}
+
+export interface SessionPage {
+  readonly sessions: readonly SavedSession[];
+  /** Names the next page, if there is one. */
+  readonly next: string | undefined;
+}
+
+export function sessionPage(result: unknown): SessionPage {
+  const answer = record(result);
+  const sessions = list(answer['sessions'])
+    .map((entry): SavedSession | undefined => {
+      const session = record(entry);
+      const id = text(session['sessionId']);
+      if (id === undefined || id === '') {
+        return undefined;
+      }
+      const written = Date.parse(text(session['updatedAt']) ?? '');
+      const title = text(session['title'])?.trim();
+      return {
+        id,
+        title: title === undefined || title === '' ? undefined : title,
+        updatedAt: Number.isFinite(written) ? written : undefined,
+      };
+    })
+    .filter(defined);
+  const next = text(answer['nextCursor']);
+  return { sessions, next: next === '' ? undefined : next };
+}
+
+/** Why the program does not open or delete a saved chat. */
+export type Refusal = 'unknown' | 'in_use' | 'damaged' | 'other_project' | 'storage' | 'other';
+
+const NOT_FOUND = -32002;
+const REASONS: readonly Refusal[] = ['in_use', 'damaged', 'other_project', 'storage'];
+
+/** Reads the reason from the error the program answered with; the message is not parsed. */
+export function refusal(error: unknown): Refusal {
+  const failed = record(error);
+  const reason = text(record(failed['data'])['reason']);
+  return REASONS.find((known) => known === reason) ?? (failed['code'] === NOT_FOUND ? 'unknown' : 'other');
 }
 
 export interface Choice {

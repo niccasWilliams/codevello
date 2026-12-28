@@ -3,6 +3,7 @@
 
 import type { ConnectionInfo, TestResult } from '../agent/protocol';
 import type { HostCommand } from '../shared/messages';
+import { ago, shownTitle } from '../shared/chats';
 import type { Blocked, ConnectionDraft, Frame } from '../shared/model';
 import { request } from '../shared/problems';
 import { send } from './api';
@@ -32,6 +33,8 @@ export function blockedPanel(blocked: Blocked): HTMLElement {
       );
     case 'starting':
       return h('div', { class: 'panel', role: 'status' }, h('p', { class: 'muted' }, 'Starting Codevello\u2026'));
+    case 'opening':
+      return h('div', { class: 'panel opening', role: 'status' }, h('p', { class: 'muted' }, 'Opening the chat\u2026'));
     case 'failed': {
       const log =
         blocked.log.length > 0 &&
@@ -81,6 +84,35 @@ function starters(frame: Frame, compose: (request: string) => void): HTMLElement
   );
 }
 
+/**
+ * The newest earlier chats of the project, to go on with one of them instead of beginning.
+ * A title is text of a saved file: it is drawn as text, with nothing hidden in it.
+ */
+function recent(frame: Frame): HTMLElement | false {
+  if (frame.recent.length === 0) {
+    return false;
+  }
+  const now = Date.now();
+  const rows = frame.recent.map((chat) => {
+    const open = h(
+      'button',
+      { type: 'button', class: 'starter earlier' },
+      icon('chevron'),
+      h('span', { class: 'earlier-title' }, shownTitle(chat.title)),
+      chat.updatedAt !== undefined && h('span', { class: 'earlier-when' }, ago(chat.updatedAt, now)),
+    );
+    open.addEventListener('click', () => send({ type: 'openChat', id: chat.id }));
+    return h('li', {}, open);
+  });
+  return h(
+    'section',
+    { class: 'recent', 'aria-labelledby': 'recent-chats' },
+    h('h3', { id: 'recent-chats' }, 'Recent chats'),
+    h('ul', { class: 'starters' }, ...rows),
+    button('All chats', { class: 'link' }, () => send({ type: 'command', name: 'previousChats' })),
+  );
+}
+
 /** The state before the first prompt: what this is, where it works, and the one thing to set up. */
 export function welcome(frame: Frame, compose: (request: string) => void): HTMLElement {
   const where =
@@ -107,6 +139,7 @@ export function welcome(frame: Frame, compose: (request: string) => void): HTMLE
     lead,
     demo,
     starters(frame, compose),
+    recent(frame),
     h(
       'dl',
       { class: 'keys' },

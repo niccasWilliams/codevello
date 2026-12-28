@@ -2,6 +2,7 @@
 // webview, which only draws: closing and reopening the view loses nothing.
 
 import type { ChoiceGroup, QuestionOption } from '../agent/protocol';
+import type { ChatEntry } from './chats';
 
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed';
 
@@ -38,7 +39,10 @@ export interface DiffSummary {
   readonly label: string;
   readonly additions?: number;
   readonly deletions?: number;
-  /** Both texts are known, so the editor's diff view can be opened. */
+  /**
+   * Both texts are known, so the editor's diff view can be opened. Of a change in a chat
+   * that was opened again only the counts were kept.
+   */
   readonly canOpen: boolean;
 }
 
@@ -81,6 +85,9 @@ export type Item =
 
 export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'kind'>> & {
   readonly answer?: string | null;
+  /** Of a prompt that is told again in pieces. */
+  readonly text?: string;
+  readonly attached?: readonly string[];
 };
 
 /** One change to the transcript, in the order it happened. */
@@ -99,6 +106,8 @@ export type Blocked =
   | { readonly kind: 'untrusted' }
   | { readonly kind: 'noFolder' }
   | { readonly kind: 'starting' }
+  /** A saved chat is being read. */
+  | { readonly kind: 'opening' }
   | {
       readonly kind: 'failed';
       readonly title: string;
@@ -138,6 +147,10 @@ export interface Frame {
   readonly queued?: string;
   readonly canSetUp: boolean;
   readonly canSearchFiles: boolean;
+  /** The program keeps chats, so earlier ones can be listed and opened. */
+  readonly canOpenChats: boolean;
+  /** The newest other chats of the project, which the empty chat offers. */
+  readonly recent: readonly ChatEntry[];
   /** The built-in offline connection is in use, which answers without a model. */
   readonly demo: boolean;
 }

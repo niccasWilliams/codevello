@@ -32,6 +32,7 @@ export type FromView =
     }
   | { readonly type: 'stop' }
   | { readonly type: 'newChat' }
+  | { readonly type: 'openChat'; readonly id: string }
   | { readonly type: 'approve'; readonly requestId: string; readonly choice: string }
   | {
       readonly type: 'answer';
@@ -69,6 +70,7 @@ export const HOST_COMMANDS = [
   'openFolder',
   'pickFolder',
   'openSettings',
+  'previousChats',
 ] as const;
 export type HostCommand = (typeof HOST_COMMANDS)[number];
 
@@ -143,7 +145,8 @@ export function fromView(value: unknown): FromView | undefined {
     case 'decline':
       return short(value['requestId']) ? { type: 'decline', requestId: value['requestId'] } : undefined;
     case 'openDiff':
-      return short(value['id']) ? { type: 'openDiff', id: value['id'] } : undefined;
+    case 'openChat':
+      return short(value['id']) && value['id'] !== '' ? { type: value['type'], id: value['id'] } : undefined;
     case 'setMode':
     case 'setModel':
       return short(value['value']) ? { type: value['type'], value: value['value'] } : undefined;

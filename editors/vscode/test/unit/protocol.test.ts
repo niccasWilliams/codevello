@@ -6,7 +6,9 @@ import {
   filePaths,
   permissionOptions,
   questionForm,
+  refusal,
   selectOptions,
+  sessionPage,
   testResult,
   toolContent,
 } from '../../src/agent/protocol';
@@ -30,6 +32,69 @@ test('what the program says about itself is read, and what it leaves out is abse
     assert.equal(bare.protocolVersion, undefined);
     assert.deepEqual(bare.extensions, {});
     assert.equal(bare.canCloseSessions, false);
+    assert.equal(bare.canOpenSessions, false);
+    assert.equal(bare.canDeleteSessions, false);
+  }
+});
+
+test('chats are kept only by a program that both lists and loads them', () => {
+  const says = (agentCapabilities: unknown): [boolean, boolean] => {
+    const info = agentInfo({ protocolVersion: 1, agentCapabilities });
+    return [info.canOpenSessions, info.canDeleteSessions];
+  };
+  // (what the program offers, [opens saved chats, deletes them])
+  const cases: [unknown, [boolean, boolean]][] = [
+    [{ loadSession: true, sessionCapabilities: { close: {}, delete: {}, list: {}, resume: {} } }, [true, true]],
+    [{ loadSession: true, sessionCapabilities: { list: {} } }, [true, false]],
+    // The first version of the program: one chat per start.
+    [{ sessionCapabilities: { close: {} } }, [false, false]],
+    [{ loadSession: true, sessionCapabilities: { close: {} } }, [false, false]],
+    [{ sessionCapabilities: { list: {}, delete: {} } }, [false, true]],
+    [{ loadSession: 'yes', sessionCapabilities: { list: true } }, [false, false]],
+  ];
+  for (const [offered, expected] of cases) {
+    assert.deepEqual(says(offered), expected, JSON.stringify(offered));
+  }
+});
+
+test('a page of saved chats is read entry by entry', () => {
+  const page = sessionPage({
+    sessions: [
+      { sessionId: 'sess_2', cwd: '/w', title: 'Raise the timeout', updatedAt: '2026-03-09T10:00:00.5Z' },
+      { sessionId: 'sess_1', cwd: '/w', title: null, updatedAt: 'last week' },
+      { sessionId: 'sess_0', title: '   ' },
+      { title: 'no id' },
+      { sessionId: '' },
+      'sess_9',
+    ],
+    nextCursor: '2026-03-09T10:00:00Z/sess_1',
+  });
+  assert.deepEqual(page.sessions, [
+    { id: 'sess_2', title: 'Raise the timeout', updatedAt: Date.UTC(2026, 2, 9, 10, 0, 0, 500) },
+    { id: 'sess_1', title: undefined, updatedAt: undefined },
+    { id: 'sess_0', title: undefined, updatedAt: undefined },
+  ]);
+  assert.equal(page.next, '2026-03-09T10:00:00Z/sess_1');
+  for (const answer of [undefined, null, [], {}, { sessions: 'all', nextCursor: 7 }, { sessions: [], nextCursor: '' }]) {
+    assert.deepEqual(sessionPage(answer), { sessions: [], next: undefined });
+  }
+});
+
+test('why a chat is not opened is read from the reason, not from the message', () => {
+  // (the error the program answers with, what it means)
+  const cases: [unknown, string][] = [
+    [{ code: -32600, message: 'x', data: { sessionId: 's', reason: 'in_use' } }, 'in_use'],
+    [{ code: -32603, message: 'x', data: { reason: 'damaged' } }, 'damaged'],
+    [{ code: -32603, message: 'x', data: { reason: 'storage' } }, 'storage'],
+    [{ code: -32602, message: 'x', data: { reason: 'other_project' } }, 'other_project'],
+    [{ code: -32002, message: 'Resource not found: no such session', data: { sessionId: 's' } }, 'unknown'],
+    [{ code: -32002, data: { reason: 'in_use' } }, 'in_use'],
+    [{ code: -32603, message: 'this session is in_use', data: { reason: 'something new' } }, 'other'],
+    [new Error('in_use'), 'other'],
+    [undefined, 'other'],
+  ];
+  for (const [error, expected] of cases) {
+    assert.equal(refusal(error), expected, JSON.stringify(error));
   }
 });
 

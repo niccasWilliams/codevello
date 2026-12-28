@@ -102,6 +102,11 @@ test('the quick fixes only run from where they are offered, and an answer at a d
   }
 });
 
+test('the list of chats is offered only where the program keeps chats', () => {
+  const places = ['view/title', 'commandPalette'].map((menu) => (contributes.menus[menu] ?? []).find((entry) => entry.command === 'codevello.previousChats'));
+  assert.deepEqual(places.map((entry) => entry?.when), ['view == codevello.chat && codevello.canOpenChats', 'codevello.canOpenChats']);
+});
+
 test('a terminal is opened in one place, with the program itself and no shell', () => {
   const opening = SOURCES.filter((source) => /createTerminal\(/.test(source.text));
   assert.deepEqual(opening.map((source) => source.path), ['src/terminal.ts']);

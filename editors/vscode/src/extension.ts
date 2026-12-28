@@ -7,6 +7,7 @@ import { ChatController } from './chat/controller';
 import { DiffDocuments, DIFF_SCHEME, REVIEW_SCHEME } from './chat/diffs';
 import { EXPLAIN_COMMAND, FIX_COMMAND, ProblemActions } from './chat/problems';
 import { Review } from './chat/review';
+import { pickChat } from './chat/previous';
 import { ChatView, VIEW_ID } from './chat/view';
 import { type Problem, type Request, request } from './shared/problems';
 import { offerInTerminals, openInTerminal } from './terminal';
@@ -19,10 +20,17 @@ export interface TestApi {
 
 /** How long the editor may move the cursor before the context shown follows. */
 const SELECTION_SETTLE_MS = 150;
+/** Where the window keeps the chat each folder was last in: ids, by the folder's address. */
+const LAST_CHATS = 'codevello.lastChats';
 
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
   const log = vscode.window.createOutputChannel('Codevello', { log: true });
   const diffs = new DiffDocuments();
+  const lastChats = (): Record<string, string> => {
+    const kept = context.workspaceState.get<unknown>(LAST_CHATS);
+    const entries = typeof kept === 'object' && kept !== null ? Object.entries(kept) : [];
+    return Object.fromEntries(entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  };
   const version = (context.extension.packageJSON as { version?: string }).version ?? '';
   const controller = new ChatController(
     {
@@ -32,12 +40,22 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log: (line) => log.info(line),
       showLog: () => log.show(true),
       returnToPrompt: (text) => view.put({ type: 'compose', request: text }),
+      recall: (folder) => lastChats()[folder],
+      remember: (folder, chat) => {
+        const others = Object.entries(lastChats()).filter(([key]) => key !== folder);
+        void context.workspaceState.update(LAST_CHATS, Object.fromEntries(chat === undefined ? others : [...others, [folder, chat]]));
+      },
+      confirm: async (message, detail, action) =>
+        (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action,
+      warn: (message) => void vscode.window.showWarningMessage(message),
+      previousChats: () => void vscode.commands.executeCommand('codevello.previousChats'),
     },
     diffs,
   );
   const view = new ChatView(context.extensionUri, controller, (line) => log.warn(line));
   const review = new Review(controller, diffs);
   let waited = 0;
+  let keepsChats: boolean | undefined;
 
   let settle: NodeJS.Timeout | undefined;
   const editorChanged = (): void => {
@@ -82,6 +100,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       if (controller.waiting !== waited) {
         waited = controller.waiting;
         review.sync();
+      }
+      // An older program keeps no chats; the list of them is then not offered.
+      if (controller.canOpenChats !== keepsChats) {
+        keepsChats = controller.canOpenChats;
+        void vscode.commands.executeCommand('setContext', 'codevello.canOpenChats', keepsChats);
       }
     }),
     vscode.window.tabGroups.onDidChangeTabs(() => review.sync()),
@@ -130,6 +153,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
     }),
     vscode.commands.registerCommand('codevello.newChat', () => controller.newChat()),
+    vscode.commands.registerCommand('codevello.previousChats', () => pickChat(controller, () => view.focus())),
     vscode.commands.registerCommand('codevello.stop', () => controller.stop()),
     vscode.commands.registerCommand('codevello.restart', start),
     vscode.commands.registerCommand('codevello.showLog', () => log.show(true)),

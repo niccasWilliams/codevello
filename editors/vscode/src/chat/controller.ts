@@ -19,12 +19,16 @@ import {
   type QuestionForm,
   questionForm,
   record,
+  type Refusal,
+  refusal,
   type SelectOption,
   selectOptions,
+  sessionPage,
   testResult,
   text,
 } from '../agent/protocol';
 import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
+import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, AutoContext, Blocked, Change, ConnectionDraft, Frame, Select } from '../shared/model';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
@@ -37,6 +41,12 @@ import { Transcript } from './transcript';
 /** How long the program gets to answer `initialize`. */
 const START_TIMEOUT_MS = 20_000;
 const DEMO_CONNECTION = 'demo::';
+/** How long a stopped answer gets to end before its chat is left anyway. */
+const STOP_TIMEOUT_MS = 5_000;
+/** A program that ends again this soon after it was started again is not started a third time. */
+const REVIVE_PAUSE_MS = 60_000;
+/** The program lists 50 chats at a time and keeps 200. */
+const MAX_LIST_PAGES = 4;
 
 interface Asked {
   readonly kind: 'approval' | 'question';
@@ -54,6 +64,39 @@ export interface Host {
   showLog(): void;
   /** Puts text back into the prompt, for the user to send or not. */
   returnToPrompt(text: string): void;
+  /**
+   * The chat a folder was last in, kept with the window's own state so it is there after
+   * a reload. Only its id is kept, never what was said.
+   */
+  recall(folder: string): string | undefined;
+  remember(folder: string, chat: string | undefined): void;
+  /** Asks before something is given up, and says whether the user went on. */
+  confirm(message: string, detail: string, action: string): Promise<boolean>;
+  /** Says that something asked for outside the chat did not happen. */
+  warn(message: string): void;
+  /** Shows the list of earlier chats. */
+  previousChats(): void;
+}
+
+/** A saved chat while the program tells it again, before it is the chat on screen. */
+interface Loading {
+  readonly id: string;
+  readonly transcript: Transcript;
+  title: string | undefined;
+  usage: { used: number; size: number } | undefined;
+}
+
+/** Why the program did not open a saved chat, in its reason and in its words. */
+interface Kept {
+  readonly why: Refusal;
+  readonly said: string;
+}
+
+/** A size of 0 says that the length of the window is not known; what is used is shown all the same. */
+function usageOf(update: Record<string, unknown>): { used: number; size: number } | undefined {
+  const used = count(update['used']);
+  const size = count(update['size']);
+  return used !== undefined && size !== undefined ? { used, size } : undefined;
 }
 
 interface Queued {
@@ -70,6 +113,11 @@ export class ChatController {
   private peer: RpcPeer | undefined;
   private info: AgentInfo | undefined;
   private sessionId: string | undefined;
+  /** What the program calls the chat, once something was said in it. */
+  private title: string | undefined;
+  private loading: Loading | undefined;
+  private recent: readonly ChatEntry[] = [];
+  private revivedAt = 0;
   private folder: vscode.WorkspaceFolder | undefined;
   private transcript = this.emptyTranscript();
   private blocked: Blocked | undefined = { kind: 'starting' };
@@ -148,6 +196,8 @@ export class ChatController {
       ...(this.queued === undefined ? {} : { queued: this.queued.text }),
       canSetUp: extensions['connections'] !== undefined,
       canSearchFiles: extensions['fileSearch'] !== undefined,
+      canOpenChats: this.canOpenChats,
+      recent: this.recent,
       demo: model?.current.startsWith(DEMO_CONNECTION) ?? false,
     };
   }
@@ -208,6 +258,26 @@ export class ChatController {
       .filter((uri) => uri.scheme === 'file')
       .map((uri) => this.shown(uri.fsPath))
       .filter((file) => !path.isAbsolute(file));
+  }
+
+  /** The system's number of the program's process, for a test that ends it from outside. */
+  get programId(): number | undefined {
+    return this.process?.id;
+  }
+
+  /** Whether the program keeps chats. An older one has a single chat per start. */
+  get canOpenChats(): boolean {
+    return this.info?.canOpenSessions === true;
+  }
+
+  /** The chat on screen, as the program knows it. */
+  get chat(): string | undefined {
+    return this.sessionId;
+  }
+
+  /** Its title, as saved: whoever shows it spells out what would hide in it. */
+  get chatTitle(): string | undefined {
+    return this.title;
   }
 
   /** How many approvals and questions wait for the user. */
@@ -305,7 +375,7 @@ export class ChatController {
   }
 
   /** Starts the program and a session, unless something the user has to change is missing. */
-  async start(folder?: vscode.WorkspaceFolder): Promise<void> {
+  async start(folder?: vscode.WorkspaceFolder, revived?: string): Promise<void> {
     this.started = true;
     this.shutDown();
     const generation = ++this.generation;
@@ -314,6 +384,8 @@ export class ChatController {
     this.usage = undefined;
     this.info = undefined;
     this.sessionId = undefined;
+    this.title = undefined;
+    this.recent = [];
     if (!vscode.workspace.isTrusted) {
       this.block({ kind: 'untrusted' });
       return;
@@ -364,7 +436,7 @@ export class ChatController {
     try {
       await this.greet(this.peer);
       if (generation === this.generation) {
-        await this.openSession();
+        await this.openLast(revived);
       }
     } catch (error) {
       if (generation === this.generation && !(error instanceof ConnectionClosed)) {
@@ -418,6 +490,236 @@ export class ChatController {
     this.options = selectOptions(opened['configOptions']);
     this.blocked = undefined;
     this.reset();
+    void this.findRecent();
+  }
+
+  // ----- saved chats -----
+
+  private remembered(): string | undefined {
+    return this.folder === undefined ? undefined : this.host.recall(this.folder.uri.toString());
+  }
+
+  private remember(chat: string | undefined): void {
+    if (this.folder !== undefined && this.remembered() !== chat) {
+      this.host.remember(this.folder.uri.toString(), chat);
+    }
+  }
+
+  /**
+   * The chat the project was last in, with all that was said in it, or a new one: where
+   * there is none to go back to, and where the last one cannot be had. That is said in the
+   * new chat, which works as any other.
+   */
+  private async openLast(revived?: string): Promise<void> {
+    const last = this.canOpenChats ? this.remembered() : undefined;
+    const kept = last === undefined ? undefined : await this.load(last);
+    if (last !== undefined && kept === undefined) {
+      if (revived !== undefined) {
+        this.transcript.notice('warning', 'Codevello restarted', `${revived} The chat was opened again. An answer that was being written is not finished.`);
+      }
+      this.blocked = undefined;
+      return this.reset();
+    }
+    if (kept !== undefined && kept.why !== 'in_use') {
+      // Still in use, it is tried again next time; anything else stays as it is.
+      this.remember(undefined);
+    }
+    await this.openSession();
+    if (kept !== undefined) {
+      const instead = insteadOfLast(kept.why, kept.said);
+      this.apply(this.transcript.notice('info', instead.title, instead.text));
+    } else if (revived !== undefined) {
+      this.apply(this.transcript.notice('warning', 'Codevello restarted', `${revived} This is a new chat.`));
+    }
+  }
+
+  /**
+   * Has the program tell a saved chat again and makes it the chat on screen. What it tells
+   * is collected first and shown at once. Returns why the program refused, if it did; the
+   * chat on screen is then the one it was.
+   */
+  private async load(id: string): Promise<Kept | undefined> {
+    const peer = this.peer;
+    const folder = this.folder;
+    if (peer === undefined || folder === undefined) {
+      throw new ConnectionClosed('The agent is not running.');
+    }
+    const loading: Loading = { id, transcript: this.emptyTranscript(), title: undefined, usage: undefined };
+    this.loading = loading;
+    try {
+      const opened = record(await peer.request('session/load', { sessionId: id, cwd: folder.uri.fsPath, mcpServers: [] }));
+      if (peer !== this.peer) {
+        throw new ConnectionClosed('The agent was stopped.');
+      }
+      // Nothing of a chat that is told again still runs or waits, whatever its file says.
+      loading.transcript.settle();
+      this.transcript = loading.transcript;
+      this.sessionId = id;
+      this.title = loading.title;
+      this.usage = loading.usage;
+      this.options = selectOptions(opened['configOptions']);
+      this.remember(id);
+      return undefined;
+    } catch (error) {
+      if (error instanceof ConnectionClosed) {
+        throw error;
+      }
+      return { why: refusal(error), said: describe(error) };
+    } finally {
+      if (this.loading === loading) {
+        this.loading = undefined;
+      }
+    }
+  }
+
+  /** The saved chats of the project, newest first. */
+  async chats(pages = MAX_LIST_PAGES): Promise<ChatEntry[]> {
+    const peer = this.peer;
+    const folder = this.folder;
+    if (peer === undefined || folder === undefined || !this.canOpenChats) {
+      return [];
+    }
+    const found: ChatEntry[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < pages; page += 1) {
+      const params = { cwd: folder.uri.fsPath, ...(cursor === undefined ? {} : { cursor }) };
+      const listed = sessionPage(await peer.request('session/list', params));
+      found.push(...listed.sessions.map((session) => ({ ...session, current: session.id === this.sessionId })));
+      cursor = listed.next;
+      if (cursor === undefined) {
+        break;
+      }
+    }
+    return found;
+  }
+
+  /** Looks up the newest other chats, which the empty chat offers. */
+  private async findRecent(): Promise<void> {
+    const session = this.sessionId;
+    try {
+      const found = await this.chats(1);
+      if (session === this.sessionId) {
+        this.recent = found.filter((entry) => !entry.current).slice(0, RECENT_CHATS);
+        this.refresh();
+      }
+    } catch {
+      // The empty chat then offers none, and the list says why when it is asked for.
+    }
+  }
+
+  /** Resolves once no answer is running, or after the time a stopped one gets to end. */
+  private settled(): Promise<void> {
+    if (!this.running) {
+      return Promise.resolve();
+    }
+    return new Promise((done) => {
+      const end = (): void => {
+        clearTimeout(timer);
+        watch.dispose();
+        done();
+      };
+      const timer = setTimeout(end, STOP_TIMEOUT_MS);
+      const watch = this.onDidChange(() => {
+        if (!this.running) {
+          end();
+        }
+      });
+    });
+  }
+
+  /**
+   * Before the chat on screen is left. One that is working is stopped, which the user has
+   * to want: an answer that is cut off is not written to its end later. Says whether the
+   * chat may be left.
+   */
+  private async leave(): Promise<boolean> {
+    if (!this.running && this.asked.size === 0) {
+      return true;
+    }
+    const peer = this.peer;
+    const sure = await this.host.confirm(
+      this.asked.size > 0 ? 'This chat waits for your answer. Stop it and leave?' : 'An answer is still being written. Stop it and leave?',
+      'What was said so far is kept, and the chat can be opened again.',
+      'Stop and Leave',
+    );
+    if (!sure || peer !== this.peer) {
+      return false;
+    }
+    this.stop();
+    await this.settled();
+    return peer === this.peer;
+  }
+
+  /** Opens a saved chat in place of the one on screen, which is kept. */
+  async openChat(id: string): Promise<void> {
+    if (!this.canOpenChats || id === this.sessionId || !(await this.leave())) {
+      return;
+    }
+    const peer = this.peer;
+    const previous = this.sessionId;
+    if (peer === undefined || this.blocked !== undefined) {
+      return;
+    }
+    this.turn += 1;
+    this.unqueue();
+    this.block({ kind: 'opening' });
+    let kept: Kept | undefined;
+    try {
+      kept = await this.load(id);
+    } catch {
+      // The program is gone, and what ended it says what comes next.
+      return;
+    }
+    this.blocked = undefined;
+    this.reset();
+    if (kept !== undefined) {
+      this.host.warn(refused('opened', kept.why, kept.said));
+    } else if (previous !== undefined && this.info?.canCloseSessions === true) {
+      peer.request('session/close', { sessionId: previous }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Deletes a saved chat for good, after asking. Says whether it is gone. In place of the
+   * chat on screen a new one is opened.
+   */
+  async deleteChat(chat: Pick<ChatEntry, 'id' | 'title'>): Promise<boolean> {
+    const peer = this.peer;
+    if (peer === undefined || this.info?.canDeleteSessions !== true) {
+      return false;
+    }
+    const sure = await this.host.confirm(
+      `Delete the chat "${shownTitle(chat.title)}"?`,
+      'It is removed from this machine for good, for the terminal agent too.',
+      'Delete',
+    );
+    if (!sure || peer !== this.peer) {
+      return false;
+    }
+    const shown = chat.id === this.sessionId;
+    if (shown) {
+      this.stop();
+      await this.settled();
+    }
+    try {
+      await peer.request('session/delete', { sessionId: chat.id });
+    } catch (error) {
+      const why = refusal(error);
+      if (error instanceof ConnectionClosed) {
+        return false;
+      }
+      if (why !== 'unknown') {
+        this.host.warn(refused('deleted', why, describe(error)));
+        return false;
+      }
+    }
+    if (shown && peer === this.peer) {
+      // The program closed it with the deletion.
+      await this.fresh(false);
+    } else {
+      void this.findRecent();
+    }
+    return true;
   }
 
   private exited(info: ExitInfo, configured: boolean): void {
@@ -449,7 +751,20 @@ export class ChatController {
       );
       return;
     }
-    this.fail('Codevello stopped unexpectedly', `The program ended with ${how}. The conversation is lost; restart to begin a new one.`, log);
+    if (!this.info.canOpenSessions) {
+      this.fail('Codevello stopped unexpectedly', `The program ended with ${how}. The conversation is lost; restart to begin a new one.`, log);
+      return;
+    }
+    // The chat is saved, so the program is started again and tells it again. Once: one
+    // that keeps ending is shown as what it is.
+    if (Date.now() - this.revivedAt > REVIVE_PAUSE_MS) {
+      this.revivedAt = Date.now();
+      this.host.log(`the program ended unexpectedly (${how}); starting it again`);
+      void this.start(this.folder, `The program ended unexpectedly (${how}).`);
+      return;
+    }
+    const next = this.remembered() === undefined ? 'Restart to begin a new chat.' : 'Restart to open the chat again.';
+    this.fail('Codevello stopped unexpectedly', `The program ended with ${how}, for the second time in a minute. ${next}`, log);
   }
 
   private shutDown(): void {
@@ -479,7 +794,10 @@ export class ChatController {
   }
 
   private agentAsks(method: string, params: unknown): Promise<unknown> {
-    const forThisSession = text(record(params)['sessionId']) === this.sessionId;
+    // Only the chat on screen can ask. One that is being told again asks nothing: what it
+    // once asked is over, and nothing in it can be answered.
+    const session = text(record(params)['sessionId']);
+    const forThisSession = session !== undefined && session === this.sessionId;
     if (method === 'session/request_permission' && forThisSession) {
       const requestId = `a${this.nextAsk++}`;
       const changes = this.transcript.approvalRequested(requestId, params);
@@ -508,18 +826,50 @@ export class ChatController {
     return Promise.reject(new RpcError(ErrorCode.MethodNotFound, `Method not found: ${method}`));
   }
 
+  /** What the program tells of a saved chat before it answers that it is open. */
+  private retold(loading: Loading, update: Record<string, unknown>): void {
+    switch (update['sessionUpdate']) {
+      case 'usage_update':
+        loading.usage = usageOf(update) ?? loading.usage;
+        return;
+      case 'session_info_update':
+        loading.title = text(update['title']) ?? loading.title;
+        return;
+      case 'config_option_update':
+      case 'current_mode_update':
+        // The answer carries the options.
+        return;
+      default:
+        loading.transcript.update(update);
+    }
+  }
+
   private agentTells(method: string, params: unknown): void {
     const message = record(params);
-    if (method !== 'session/update' || text(message['sessionId']) !== this.sessionId) {
+    const session = text(message['sessionId']);
+    if (method !== 'session/update' || session === undefined) {
       return;
     }
     const update = record(message['update']);
+    if (session === this.loading?.id) {
+      return this.retold(this.loading, update);
+    }
+    if (session !== this.sessionId) {
+      return;
+    }
     switch (update['sessionUpdate']) {
       case 'usage_update': {
-        const used = count(update['used']);
-        const size = count(update['size']);
-        if (used !== undefined && size !== undefined && size > 0) {
-          this.usage = { used, size };
+        const usage = usageOf(update);
+        if (usage !== undefined) {
+          this.usage = usage;
+          this.refresh();
+        }
+        return;
+      }
+      case 'session_info_update': {
+        const title = text(update['title']);
+        if (title !== undefined && title !== this.title) {
+          this.title = title;
           this.refresh();
         }
         return;
@@ -550,6 +900,8 @@ export class ChatController {
         return this.stop();
       case 'newChat':
         return this.newChat();
+      case 'openChat':
+        return this.openChat(message.id);
       case 'approve':
         return this.approve(message.requestId, message.choice);
       case 'answer':
@@ -599,7 +951,7 @@ export class ChatController {
   private async prompt(prompt: string, withFile: boolean, withSelection: boolean): Promise<void> {
     const peer = this.peer;
     const sessionId = this.sessionId;
-    if (peer === undefined || sessionId === undefined) {
+    if (peer === undefined || sessionId === undefined || this.blocked !== undefined) {
       return;
     }
     if (this.running) {
@@ -607,6 +959,8 @@ export class ChatController {
       this.queued = { text, withFile, withSelection };
       return this.refresh();
     }
+    // From here on there is something to come back to after a reload.
+    this.remember(sessionId);
     let done = false;
     const turn = ++this.turn;
     const context = editorContext.blocks(withFile, withSelection);
@@ -670,25 +1024,45 @@ export class ChatController {
     this.abandonAsked();
   }
 
+  /** A new chat in place of the one on screen, which is kept. It stays new after a reload. */
   async newChat(): Promise<void> {
+    if (this.blocked?.kind === 'opening') {
+      return;
+    }
     if (this.blocked !== undefined || this.peer === undefined) {
+      this.remember(undefined);
       return this.start(this.folder);
+    }
+    if (await this.leave()) {
+      await this.fresh(true);
+    }
+  }
+
+  /** Puts a new chat on screen. `close` tells the program to let go of the one before. */
+  private async fresh(close: boolean): Promise<void> {
+    const peer = this.peer;
+    if (peer === undefined) {
+      return;
     }
     this.stop();
     this.turn += 1;
     this.unqueue();
     const previous = this.sessionId;
     this.sessionId = undefined;
+    this.title = undefined;
     this.running = false;
     this.transcript = this.emptyTranscript();
     this.usage = undefined;
-    if (previous !== undefined && this.info?.canCloseSessions === true) {
-      this.peer.request('session/close', { sessionId: previous }).catch(() => undefined);
+    this.remember(undefined);
+    if (close && previous !== undefined && this.info?.canCloseSessions === true) {
+      peer.request('session/close', { sessionId: previous }).catch(() => undefined);
     }
     try {
       await this.openSession();
     } catch (error) {
-      this.fail('A new chat could not be opened', describe(error));
+      if (!(error instanceof ConnectionClosed)) {
+        this.fail('A new chat could not be opened', describe(error));
+      }
     }
   }
 
@@ -837,6 +1211,8 @@ export class ChatController {
       case 'openSettings':
         await vscode.commands.executeCommand('workbench.action.openSettings', 'codevello.executablePath');
         return;
+      case 'previousChats':
+        return this.host.previousChats();
       case 'pickFolder': {
         const picked = await vscode.window.showWorkspaceFolderPick({
           placeHolder: 'Folder for a new chat',

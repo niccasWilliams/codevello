@@ -38,6 +38,8 @@ export class TranscriptView {
   private readonly prose = new Map<string, Prose>();
   private frameRequested = false;
   private readonly seen: IntersectionObserver;
+  /** The end of the conversation was in sight when the view last moved or was drawn. */
+  private pinned = true;
 
   constructor(
     private readonly scroller: HTMLElement,
@@ -57,10 +59,34 @@ export class TranscriptView {
       },
       { root: scroller, threshold: 1 },
     );
+    // A view that showed the end still shows it when its room changes: the side bar is
+    // made narrower, the prompt grows by a line.
+    scroller.addEventListener('scroll', () => (this.pinned = this.atEnd()), { passive: true });
+    new ResizeObserver(() => {
+      if (this.pinned) {
+        this.toEnd();
+      }
+    }).observe(scroller);
   }
 
+  private atEnd(): boolean {
+    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < STICK_PX;
+  }
+
+  /** Nothing was said yet. A notice alone, such as why this is a new chat, is no conversation. */
   get empty(): boolean {
-    return this.items.size === 0;
+    for (const item of this.items.values()) {
+      if (item.kind !== 'notice') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Shows the end of the conversation, which is where it goes on. */
+  toEnd(): void {
+    this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.pinned = true;
   }
 
   /** Something in the chat waits for the user: an approval or a question. */
@@ -86,11 +112,11 @@ export class TranscriptView {
     for (const item of items) {
       this.append(item);
     }
-    this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.toEnd();
   }
 
   apply(changes: readonly Change[]): void {
-    const atEnd = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < STICK_PX;
+    const atEnd = this.atEnd();
     for (const change of changes) {
       if (change.type === 'append') {
         this.append(change.item);
@@ -114,7 +140,7 @@ export class TranscriptView {
       }
     }
     if (atEnd) {
-      this.scroller.scrollTop = this.scroller.scrollHeight;
+      this.toEnd();
     }
   }
 

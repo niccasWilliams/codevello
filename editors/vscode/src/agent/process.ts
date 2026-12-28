@@ -133,6 +133,11 @@ export class AgentProcess {
     return !this.exited;
   }
 
+  /** The system's number of the process, for a test that ends it from outside. */
+  get id(): number | undefined {
+    return this.child.pid;
+  }
+
   /**
    * Ends the program. Closing its input is the polite way: it then stops its turns and the
    * commands they started. If it does not end in time, it is killed with its children.

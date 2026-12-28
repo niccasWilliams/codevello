@@ -2,6 +2,7 @@
 
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import { shownTitle } from '../shared/chats';
 import { fromView, type ToView } from '../shared/messages';
 import type { ChatController } from './controller';
 
@@ -16,6 +17,8 @@ export class ChatView implements vscode.WebviewViewProvider {
   /** Shown in the status bar while the chat waits for the user, wherever the view is. */
   private readonly status = vscode.window.createStatusBarItem('codevello.waiting', vscode.StatusBarAlignment.Left);
   private marked = 0;
+  /** What the view is called while its chat has no title. */
+  private name = 'Chat';
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -39,6 +42,14 @@ export class ChatView implements vscode.WebviewViewProvider {
    * bar, and a notification if the view is not in sight when the wait begins.
    */
   private mark(): void {
+    // The chat's title is the view's while there is one. The editor shows no description
+    // for a view that has its container to itself, which is how this one comes. The title
+    // is text of a saved file.
+    const title = this.controller.chatTitle;
+    const named = title === undefined ? this.name : shownTitle(title);
+    if (this.view !== undefined && this.view.title !== named) {
+      this.view.title = named;
+    }
     const count = this.controller.waiting;
     const said = count === 1 ? 'Codevello waits for your answer' : `Codevello waits for ${count} answers`;
     if (this.view !== undefined && (this.view.badge?.value ?? 0) !== count) {
@@ -68,6 +79,7 @@ export class ChatView implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    this.name = view.title ?? this.name;
     const dist = vscode.Uri.joinPath(this.extensionUri, 'dist');
     view.webview.options = { enableScripts: true, localResourceRoots: [dist] };
     view.webview.html = this.html(view.webview, dist);

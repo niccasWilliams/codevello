@@ -731,6 +731,58 @@ button.row-head:hover {
   color: var(--vscode-textLink-activeForeground);
 }
 
+/* Earlier chats: the same rows, in the colour of text, each with its age at the end. */
+.recent {
+  margin-top: 18px;
+}
+
+.recent h3 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.recent .starters {
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.starter.earlier {
+  color: var(--vscode-foreground);
+}
+
+.starter.earlier:hover {
+  color: var(--vscode-foreground);
+}
+
+.earlier-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.earlier-when {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Most chats are read in an instant; the line shows only when one takes longer. */
+.panel.opening {
+  animation: late 200ms var(--ease) 300ms both;
+}
+
+@keyframes late {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A notice in a chat where nothing was said yet stands below the way to begin. */
+.before:not(:empty) + .transcript:not(:empty) {
+  margin-top: var(--gap);
+}
+
 .keys {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -1041,7 +1093,8 @@ summary {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse.running {
+  .pulse.running,
+  .panel.opening {
     animation: none;
   }
 

@@ -1,6 +1,7 @@
 // The conversation as a list of items, built from what the program reports. Pure: every
 // method returns the changes it made, which the caller forwards to the view.
 
+import { fileURLToPath } from 'node:url';
 import {
   count,
   type FileDiff,
@@ -21,6 +22,7 @@ import type {
   ItemPatch,
   ToolStatus,
 } from '../shared/model';
+import { PROBLEMS_LABEL, withoutProblems } from '../shared/problems';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -82,6 +84,8 @@ export class Transcript {
   private readonly tools = new Map<string, string>();
   /** Both texts of the changes shown, by item id, for the editor's diff view. */
   private readonly diffs = new Map<string, FileDiff>();
+  /** Item ids by the program's ids of the prompts it tells again. */
+  private readonly prompts = new Map<string, string>();
 
   constructor(private readonly label: Labeller) {}
 
@@ -120,6 +124,52 @@ export class Transcript {
     return [this.append({ id: this.id(), kind: 'notice', severity, title, text: body })];
   }
 
+  /** A file that went with a prompt, named the way the prompt named it: `src/a.ts:3-9`. */
+  private attachment(link: Record<string, unknown>): string | undefined {
+    const uri = text(link['uri']) ?? '';
+    try {
+      const address = new URL(uri);
+      const lines = /^#L(\d+)(?:-L(\d+))?$/.exec(address.hash);
+      const range = lines === null ? '' : lines[2] === undefined || lines[2] === lines[1] ? `:${lines[1]}` : `:${lines[1]}-${lines[2]}`;
+      address.hash = '';
+      return `${this.label(fileURLToPath(address))}${range}`;
+    } catch {
+      // Not a file of this machine: the name the program gave it, or nothing.
+      return text(link['name']);
+    }
+  }
+
+  /**
+   * A piece of a prompt in a chat that is opened again: what was written, or a file that
+   * went with it. Pieces under one id are one prompt.
+   */
+  private told(messageId: string | undefined, content: Record<string, unknown>): Change[] {
+    const written = content['type'] === 'text' ? (text(content['text']) ?? '') : '';
+    const file = content['type'] === 'resource_link' ? this.attachment(content) : undefined;
+    if (written === '' && file === undefined) {
+      return [];
+    }
+    const known = this.items.find((item) => messageId !== undefined && item.id === this.prompts.get(messageId));
+    const before = known?.kind === 'user' ? known : { text: '', attached: [] as readonly string[] };
+    // Problems that went with the prompt are a mark again, as they were when it was sent,
+    // and come after the files as they did then.
+    const sent = withoutProblems(before.text + written);
+    const marks = before.attached.filter((mark) => PROBLEMS_LABEL.test(mark));
+    const files = before.attached.filter((mark) => !PROBLEMS_LABEL.test(mark));
+    const now = {
+      text: sent?.text ?? before.text + written,
+      attached: [...files, ...(file === undefined ? [] : [file]), ...marks, ...(sent === undefined ? [] : [sent.label])],
+    };
+    if (known?.kind === 'user') {
+      return this.patch(known.id, now);
+    }
+    const id = this.id();
+    if (messageId !== undefined) {
+      this.prompts.set(messageId, id);
+    }
+    return [this.append({ id, kind: 'user', ...now })];
+  }
+
   /** Adds streamed text to the last item if it is of that kind, or starts a new one. */
   private stream(kind: 'assistant' | 'thought', delta: string): Change[] {
     if (delta === '') {
@@ -139,15 +189,39 @@ export class Transcript {
     return item?.kind === 'tool' ? item : undefined;
   }
 
-  private summary(diff: FileDiff, input: unknown): DiffSummary {
+  /**
+   * `known` is what an earlier message said of the same change. The one that ends a call
+   * carries the texts again but not the counts, which must not go for that.
+   */
+  private summary(diff: FileDiff, input: unknown, known?: DiffSummary): DiffSummary {
     const stats = record(input);
-    const additions = count(stats['additions']);
-    const deletions = count(stats['deletions']);
+    const additions = count(stats['additions']) ?? known?.additions;
+    const deletions = count(stats['deletions']) ?? known?.deletions;
     return {
       // The program names a change by where it lands, relative to the project. That is the
       // name to show; the absolute path is only for an agent that names nothing else.
-      label: text(stats['path']) ?? this.label(diff.path),
+      label: text(stats['path']) ?? known?.label ?? this.label(diff.path),
       canOpen: true,
+      ...(additions === undefined ? {} : { additions }),
+      ...(deletions === undefined ? {} : { deletions }),
+    };
+  }
+
+  /**
+   * What a saved chat kept of a change: where it was and how many lines. Its texts are not
+   * kept, so there is no comparison to open.
+   */
+  private kept(change: unknown): DiffSummary | undefined {
+    const saved = record(change);
+    const label = text(saved['path']);
+    const additions = count(saved['additions']);
+    const deletions = count(saved['deletions']);
+    if (label === undefined) {
+      return undefined;
+    }
+    return {
+      label,
+      canOpen: false,
       ...(additions === undefined ? {} : { additions }),
       ...(deletions === undefined ? {} : { deletions }),
     };
@@ -169,14 +243,20 @@ export class Transcript {
     const summary = text(raw['summary']);
     // A program that names its output never has it read from `content`, empty or not.
     const written = [output, summary, output === undefined ? content.texts.join('\n') : ''].find((said) => said !== undefined && said !== '') ?? '';
-    const detail = shortened(plain(written), status === 'done' || status === 'failed');
-    const note = written !== output || summary === undefined ? undefined : Array.from(summary).slice(0, MAX_NOTE_CHARS).join('');
+    // A call of a chat that is opened again which never ended says only that.
+    const cancelled = meta(update, 'cancelled') === true;
+    const detail = cancelled ? '' : shortened(plain(written), status === 'done' || status === 'failed');
+    const ended = written !== output || summary === undefined ? undefined : Array.from(summary).slice(0, MAX_NOTE_CHARS).join('');
+    const note = cancelled ? 'cancelled' : ended;
+    const before = this.items.find((candidate) => candidate.id === itemId);
+    const known = before?.kind === 'tool' ? before.diff : undefined;
+    const diff = content.diff === undefined ? this.kept(meta(update, 'change')) : this.summary(content.diff, update['rawInput'], known);
     return {
       ...(status === undefined ? {} : { status }),
       ...(title === undefined ? {} : { title }),
       ...(detail === '' ? {} : { detail }),
       ...(note === undefined ? {} : { note }),
-      ...(content.diff === undefined ? {} : { diff: this.summary(content.diff, update['rawInput']) }),
+      ...(diff === undefined ? {} : { diff }),
       ...(duration === undefined ? {} : { durationMs: duration }),
     };
   }
@@ -200,6 +280,8 @@ export class Transcript {
   update(value: unknown): Change[] {
     const update = record(value);
     switch (update['sessionUpdate']) {
+      case 'user_message_chunk':
+        return this.told(text(update['messageId']), record(update['content']));
       case 'agent_message_chunk':
         return this.stream('assistant', text(record(update['content'])['text']) ?? '');
       case 'agent_thought_chunk':

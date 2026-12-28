@@ -106,7 +106,9 @@ function receive(message: ToView): void {
     case 'reset':
       frame = message.frame;
       transcript.reset(message.items);
-      return layout();
+      layout();
+      // Only now is everything in sight that the end is measured by.
+      return transcript.toEnd();
     case 'frame':
       frame = message.frame;
       return layout();

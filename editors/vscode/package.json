@@ -80,6 +80,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "codevello.previousChats",
+        "title": "Open Previous Chat",
+        "category": "Codevello",
+        "icon": "$(history)"
+      },
+      {
         "command": "codevello.stop",
         "title": "Stop",
         "category": "Codevello"
@@ -160,9 +166,14 @@
           "group": "navigation@1"
         },
         {
+          "command": "codevello.previousChats",
+          "when": "view == codevello.chat && codevello.canOpenChats",
+          "group": "navigation@2"
+        },
+        {
           "command": "codevello.setupConnection",
           "when": "view == codevello.chat",
-          "group": "navigation@2"
+          "group": "navigation@3"
         },
         {
           "command": "codevello.restart",
@@ -186,6 +197,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "codevello.previousChats",
+          "when": "codevello.canOpenChats"
+        },
         {
           "command": "codevello.fixProblems",
           "when": "false"
