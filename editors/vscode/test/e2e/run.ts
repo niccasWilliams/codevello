@@ -5,8 +5,8 @@
 // scripted one in model.ts. The keychain is never touched, since that model needs no key.
 
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -73,32 +73,64 @@ function freePort(): Promise<number> {
   });
 }
 
-/** More than any scenario takes on a slow machine. On macOS an editor may stay open after a failure. */
+/** More than any scenario takes on a slow machine. */
 const EDITOR_TIMEOUT_MS = 8 * 60_000;
+/** What an editor gets to close once the steps have ended. */
+const CLOSING_TIMEOUT_MS = 30_000;
+
+/** Where a process that does not end is waiting; only macOS brings a tool for that along. */
+function whereItWaits(pid: number | undefined): string {
+  if (process.platform !== 'darwin' || pid === undefined) {
+    return '';
+  }
+  const seen = spawnSync('sample', [String(pid), '2', '-mayDie'], { encoding: 'utf8', timeout: 30_000 });
+  const lines = (seen.stdout ?? '').split('\n');
+  const from = lines.findIndex((line) => line.startsWith('Call graph'));
+  return lines.slice(Math.max(from, 0), Math.max(from, 0) + 60).join('\n');
+}
 
 /**
  * Starts the editor and waits for its end. The usual test launcher always switches
  * workspace trust off, which is the very thing one scenario is about.
+ *
+ * What the steps came to is in the file `result`. On macOS the editor now and then stays open
+ * although its extension host has ended; it is closed then, and says where it was waiting.
  */
-async function launch(editor: string, args: string[], env: Record<string, string>): Promise<void> {
+async function launch(editor: string, args: string[], env: Record<string, string>, result: string): Promise<void> {
+  rmSync(result, { force: true });
   const inherited = { ...process.env };
   // Set inside an editor's own terminal, it would make the editor start as plain Node.
   delete inherited['ELECTRON_RUN_AS_NODE'];
-  const child = spawn(editor, args, { env: { ...inherited, ...env }, stdio: 'inherit' });
-  let late = false;
-  const timer = setTimeout(() => {
-    late = true;
-    child.kill('SIGKILL');
-  }, EDITOR_TIMEOUT_MS);
+  const child = spawn(editor, args, { env: { ...inherited, ...env, CODEVELLO_E2E_RESULT: result }, stdio: 'inherit' });
+  const started = Date.now();
+  let ended: number | undefined;
+  let closed: 'late' | 'stuck' | undefined;
+  const timer = setInterval(() => {
+    if (closed !== undefined) {
+      return;
+    }
+    if (ended === undefined && existsSync(result)) {
+      ended = Date.now();
+    }
+    if (ended !== undefined && Date.now() - ended > CLOSING_TIMEOUT_MS) {
+      closed = 'stuck';
+      console.log(`  --  the editor did not close within ${CLOSING_TIMEOUT_MS / 1000} seconds after the steps\n${whereItWaits(child.pid)}`);
+      child.kill('SIGKILL');
+    } else if (Date.now() - started > EDITOR_TIMEOUT_MS) {
+      closed = 'late';
+      child.kill('SIGKILL');
+    }
+  }, 500);
   const code = await new Promise<number | null>((done, failed) => {
     child.on('error', failed);
     child.on('exit', done);
-  }).finally(() => clearTimeout(timer));
-  if (late) {
+  }).finally(() => clearInterval(timer));
+  if (closed === 'late') {
     throw new Error(`the editor was still open after ${EDITOR_TIMEOUT_MS / 60_000} minutes; what failed is above`);
   }
-  if (code !== 0) {
-    throw new Error(`the run in the editor failed (exit code ${String(code)})`);
+  const said = existsSync(result) ? readFileSync(result, 'utf8') : 'nothing';
+  if (said !== 'passed' || (closed === undefined && code !== 0)) {
+    throw new Error(`the run in the editor failed (exit code ${String(code)}, the steps said: ${said})`);
   }
 }
 
@@ -177,6 +209,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
           CODEVELLO_E2E_PACKED: executable === undefined ? 'yes' : 'no',
           ...(shots === undefined ? {} : { CODEVELLO_E2E_SHOTS: resolve(shots) }),
         },
+        at('result'),
       );
     }
     if (existsSync(again)) {

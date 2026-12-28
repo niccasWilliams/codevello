@@ -1929,5 +1929,14 @@ export async function run(): Promise<void> {
   // would read and write the folder of whoever runs the tests.
   const kept = process.env['CODEVELLO_CONFIG_DIR_PATH'] ?? '';
   assert.ok(kept !== '' && ASKED !== '' && dirname(kept) === dirname(ASKED), 'the program keeps its files inside the folder of this run');
-  await scenario(await extension());
+  // The launcher reads this: the editor may stay open after the steps have ended.
+  const result = process.env['CODEVELLO_E2E_RESULT'] ?? '';
+  assert.ok(result !== '' && dirname(result) === dirname(ASKED), 'the launcher says where the result goes');
+  try {
+    await scenario(await extension());
+  } catch (error) {
+    writeFileSync(result, 'failed');
+    throw error;
+  }
+  writeFileSync(result, 'passed');
 }
