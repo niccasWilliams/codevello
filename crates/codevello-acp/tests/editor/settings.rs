@@ -125,6 +125,68 @@ async fn what_the_organisation_requires_cannot_be_loosened() {
 }
 
 #[tokio::test]
+async fn turning_the_auto_mode_off_takes_it_from_open_chats() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    let setting = editor.setting(&session, "allowAutoMode").await;
+    assert_eq!(
+        (&setting["value"], &setting["source"], &setting["editable"]),
+        (&json!(true), &json!("default"), &json!(true))
+    );
+    let auto = json!({ "sessionId": session, "configId": "mode", "value": "auto" });
+    let chosen = editor.call("session/set_config_option", auto.clone()).await;
+    assert!(chosen.outcome.is_ok());
+
+    let off = editor.set(&session, "allowAutoMode", false.into()).await;
+
+    assert_eq!(off.result()["setting"]["source"], "user");
+    assert_eq!(off.result()["applies"], "now");
+    let mode = off.updates("current_mode_update");
+    assert_eq!(mode[0]["currentModeId"], "auto-edit");
+    let options = &off.updates("config_option_update")[0]["configOptions"][0];
+    assert_eq!(options["currentValue"], "auto-edit");
+    assert_eq!(options["options"].as_array().unwrap().len(), 3);
+    let refused = editor.call("session/set_config_option", auto.clone()).await;
+    let error = refused.outcome.unwrap_err();
+    assert_eq!(error["code"], -32602);
+    assert!(error["message"].as_str().unwrap().contains("turned off"));
+
+    let on = editor.set(&session, "allowAutoMode", true.into()).await;
+    let options = &on.updates("config_option_update")[0]["configOptions"][0];
+    assert_eq!(
+        options["currentValue"], "auto-edit",
+        "allowed, not switched on"
+    );
+    assert_eq!(options["options"][3]["value"], "auto");
+}
+
+#[tokio::test]
+async fn the_organisation_can_turn_the_auto_mode_off() {
+    for org in [
+        "allow_auto_mode = false",
+        // Who wants every change confirmed does not want a mode that confirms none.
+        "require_diff_confirmation = true",
+    ] {
+        let editor = Editor::start([]);
+        editor.write_config("org", &format!("[security]\n{org}\n"));
+        editor.write_config("config", "[security]\nallow_auto_mode = true\n");
+        let mut editor = Editor::beside(&editor.dir, []).await;
+        let session = editor.session().await;
+
+        let setting = editor.setting(&session, "allowAutoMode").await;
+        assert_eq!(
+            (&setting["value"], &setting["source"], &setting["editable"]),
+            (&json!(false), &json!("organization"), &json!(false)),
+            "{org}"
+        );
+        assert!(setting["lockedReason"].is_string());
+        let refused = editor.set(&session, "allowAutoMode", true.into()).await;
+        let error = refused.outcome.unwrap_err();
+        assert_eq!(error["data"]["reason"], "organization", "{org}");
+    }
+}
+
+#[tokio::test]
 async fn the_knowledge_folder_is_checked_before_it_is_saved() {
     let mut editor = Editor::greeted([]).await;
     let session = editor.session().await;

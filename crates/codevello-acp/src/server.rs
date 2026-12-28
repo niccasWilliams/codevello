@@ -595,6 +595,23 @@ impl Server {
         Ok(mode)
     }
 
+    /// Offers the auto mode in an open chat or takes it away, and leaves it if the chat is in it.
+    pub(crate) async fn allow_auto_mode(&self, session: &Session, allow: bool) {
+        let before = session.mode().await;
+        session.policy.write().await.set_allow_auto_mode(allow);
+        let mode = session.mode().await;
+        if mode != before {
+            self.mode_changed(session, mode).await;
+        }
+        self.options_changed(session).await;
+    }
+
+    async fn mode_changed(&self, session: &Session, mode: PermissionMode) {
+        let fields = json!({ "currentModeId": mode.label() });
+        let changed = update(&session.id, "current_mode_update", fields);
+        self.out.notify("session/update", changed).await;
+    }
+
     async fn set_option(&self, request: Value) -> Result<Value, RpcError> {
         let request: SetConfigOption = params(request)?;
         let session = self.session(&request.session_id)?;
@@ -602,9 +619,7 @@ impl Server {
         match request.config_id.as_str() {
             MODE => {
                 let mode = self.apply_mode(&session, value).await?;
-                let fields = json!({ "currentModeId": mode.label() });
-                let changed = update(&session.id, "current_mode_update", fields);
-                self.out.notify("session/update", changed).await;
+                self.mode_changed(&session, mode).await;
             }
             MODEL => self.choose_model(&session, value)?,
             EFFORT => self.choose_effort(&session, value)?,

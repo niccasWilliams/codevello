@@ -16,7 +16,8 @@ Notable changes are listed here. The format follows
   editors. Before, only the exit code was.
 - Permission mode `auto`: changes and everyday commands in the project run without asking, risky
   ones still ask. It is chosen for one session at a time with `/mode` or `--mode auto`;
-  `allow_auto_mode = false` turns it off. It is no sandbox, see [SECURITY.md](SECURITY.md).
+  `allow_auto_mode = false`, also among the settings of an editor, turns it off. It is no sandbox,
+  see [SECURITY.md](SECURITY.md).
 - Everyday commands that begin alike, such as `npm test`, can be allowed for the session.
 - When the model repeats a call that brings nothing new, it is told so, and the third time you are
   asked how to go on. The same happens after six steps in which nothing worked.

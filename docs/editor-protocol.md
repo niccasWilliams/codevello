@@ -10,6 +10,7 @@ way to reach them, and no file of a project changes what they do.
 - [Conventions](#conventions)
 - [Connections and models](#connections-and-models)
 - [Options and usage of a session](#options-and-usage-of-a-session)
+- [Modes and approvals](#modes-and-approvals)
 - [MCP servers](#mcp-servers)
 - [Import of MCP servers](#import-of-mcp-servers)
 - [Settings](#settings)
@@ -290,6 +291,72 @@ has said what the model takes. So always draw what the last message lists.
   percentage.
 - `cachedTokens` are part of `inputTokens`, `reasoningTokens` of `outputTokens`. All four are missing
   right after a conversation was opened again and after compacting.
+
+## Modes and approvals
+
+These, too, use the protocol's own messages. The modes are `read-only`, `ask`, `auto-edit` and
+`auto`, in `modes` and as the option `mode`.
+
+### The mode `auto`
+
+In it, changes in the project and everyday commands run without asking; what is risky or unknown
+still asks. It holds for one chat and is never the mode a chat starts in, not even one that was in
+it before and is opened again.
+
+```json
+{ "id": "mode", "category": "mode", "type": "select", "name": "Permission mode",
+  "currentValue": "ask",
+  "options": [
+    { "value": "ask", "name": "Ask", "description": "…" },
+    { "value": "auto", "name": "Auto", "description": "…",
+      "_meta": { "codevello/warning": "File changes in the project and everyday commands now run without asking. …" } }] }
+```
+
+- `codevello/warning` is there for modes the user should confirm first: show the text and switch
+  only after a yes. Codevello itself does not ask again.
+- The mode is missing from the list where it is not allowed: by the setting `allowAutoMode`, by the
+  organisation, or because the chat works in a folder that holds the home directory. The list can
+  change while a chat is open, with `config_option_update`. If the chat was in the mode, it goes
+  back to `auto-edit` and a `current_mode_update` says so.
+
+```json
+{ "sessionId": "sess_1", "configId": "mode", "value": "auto" }
+```
+```json
+{ "sessionId": "sess_1", "update": { "sessionUpdate": "notice", "severity": "warning",
+  "title": "Auto mode is on", "description": "File changes in the project and …" } }
+```
+```json
+{ "code": -32602, "message": "Invalid params: The auto mode is turned off by the security configuration." }
+```
+
+### Approving a command
+
+`session/request_permission` says in `_meta` why it asks, for the user to read:
+
+```json
+{ "sessionId": "sess_1",
+  "toolCall": { "toolCallId": "call_1", "status": "pending",
+    "title": "Run a shell command",
+    "rawInput": { "command": "npm test -- --watch=false" },
+    "_meta": { "codevello/reason": "…" } },
+  "options": [
+    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+    { "optionId": "allow-session", "name": "Allow this exact command for the session", "kind": "allow_always" },
+    { "optionId": "allow-alike", "name": "Allow `npm test …` for the session", "kind": "allow_always" },
+    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }] }
+```
+```json
+{ "outcome": { "outcome": "selected", "optionId": "allow-alike" } }
+```
+
+- Two options have the kind `allow_always`, so tell them apart by `optionId` and show their `name`.
+- `allow-session` covers this command, word for word. `allow-alike` covers everyday commands with
+  the same beginning, and never one that is risky or chained to others.
+- `allow-alike` is only there for a single everyday command, and `allow-session` not in
+  `read-only`. An `optionId` that was not offered counts as a refusal.
+- In `auto`, `codevello/reason` names what is risky: "The auto mode asks here: `git push` sends
+  commits to another machine."
 
 ## MCP servers
 
@@ -611,8 +678,9 @@ A `missing` value that is not given does not prevent saving: the server then has
 | `language` | text up to 40 characters; `auto` follows the user | `nextMessage` |
 | `responseStyle` | text up to 500 characters | `nextMessage` |
 | `knowledgeFolder` | path or `null`; `~` and variables are expanded, a relative one is looked for in each project | `nextMessage` |
-| `defaultMode` | an `id` of `options`; the mode a new chat starts in | `newChat` |
+| `defaultMode` | an `id` of `options`; the mode a new chat starts in, never `auto` | `newChat` |
 | `allowShellCommands` | whether commands may be proposed at all | `now` |
+| `allowAutoMode` | whether a chat may be switched to the [mode `auto`](#the-mode-auto) | `now` |
 | `requireDiffConfirmation` | whether the mode `auto-edit`, too, asks before the first change of each edit tool | `now` |
 | `auditMcpCalls` | whether MCP calls are logged | `now` |
 
@@ -639,6 +707,14 @@ One setting at a time. `null` goes back to the default. `"check": true` saves no
 { "code": -32602, "message": "Set by your organisation.",
   "data": { "reason": "organization", "key": "allowShellCommands" } }
 ```
+
+```json
+{ "code": -32602, "message": "The auto mode is switched on in a chat, for that chat only.",
+  "data": { "reason": "invalid_value", "key": "defaultMode" } }
+```
+
+An organisation locks `allowAutoMode` by setting it to `false`, or by requiring
+`requireDiffConfirmation`.
 
 `applies` is when open chats follow: `now`, `nextMessage`, or `newChat`, where the user should be
 told that this chat stays as it is.

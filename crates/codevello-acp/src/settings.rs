@@ -28,16 +28,18 @@ enum Key {
     KnowledgeFolder,
     DefaultMode,
     AllowShellCommands,
+    AllowAutoMode,
     RequireDiffConfirmation,
     AuditMcpCalls,
 }
 
-const KEYS: [Key; 7] = [
+const KEYS: [Key; 8] = [
     Key::Language,
     Key::ResponseStyle,
     Key::KnowledgeFolder,
     Key::DefaultMode,
     Key::AllowShellCommands,
+    Key::AllowAutoMode,
     Key::RequireDiffConfirmation,
     Key::AuditMcpCalls,
 ];
@@ -73,6 +75,7 @@ impl Key {
             Self::KnowledgeFolder => "knowledgeFolder",
             Self::DefaultMode => "defaultMode",
             Self::AllowShellCommands => "allowShellCommands",
+            Self::AllowAutoMode => "allowAutoMode",
             Self::RequireDiffConfirmation => "requireDiffConfirmation",
             Self::AuditMcpCalls => "auditMcpCalls",
         }
@@ -86,6 +89,7 @@ impl Key {
             Self::KnowledgeFolder => ["preferences", "docs_dir"],
             Self::DefaultMode => ["security", "default_mode"],
             Self::AllowShellCommands => ["security", "allow_shell_commands"],
+            Self::AllowAutoMode => ["security", "allow_auto_mode"],
             Self::RequireDiffConfirmation => ["security", "require_diff_confirmation"],
             Self::AuditMcpCalls => ["security", "audit_mcp_calls"],
         }
@@ -94,6 +98,7 @@ impl Key {
     fn is_pinned(self, floor: SecurityFloor) -> bool {
         match self {
             Self::AllowShellCommands => floor.shell_commands_off,
+            Self::AllowAutoMode => floor.auto_mode_off,
             Self::RequireDiffConfirmation => floor.diff_confirmation_on,
             Self::AuditMcpCalls => floor.mcp_audit_on,
             _ => false,
@@ -108,6 +113,7 @@ impl Key {
             Self::KnowledgeFolder => json!(preferences.docs_dir),
             Self::DefaultMode => json!(security.default_mode.label()),
             Self::AllowShellCommands => json!(security.allow_shell_commands),
+            Self::AllowAutoMode => json!(security.allow_auto_mode),
             Self::RequireDiffConfirmation => json!(security.require_diff_confirmation),
             Self::AuditMcpCalls => json!(security.audit_mcp_calls),
         }
@@ -127,6 +133,7 @@ impl Key {
             Self::AllowShellCommands => {
                 security.allow_shell_commands = from.security.allow_shell_commands;
             }
+            Self::AllowAutoMode => security.allow_auto_mode = from.security.allow_auto_mode,
             Self::RequireDiffConfirmation => {
                 security.require_diff_confirmation = from.security.require_diff_confirmation;
             }
@@ -192,6 +199,7 @@ impl Key {
                 security.default_mode = mode;
             }
             Self::AllowShellCommands => security.allow_shell_commands = switch()?,
+            Self::AllowAutoMode => security.allow_auto_mode = switch()?,
             Self::RequireDiffConfirmation => security.require_diff_confirmation = switch()?,
             Self::AuditMcpCalls => security.audit_mcp_calls = switch()?,
         }
@@ -426,6 +434,10 @@ impl Server {
                 Key::AllowShellCommands => {
                     let mut policy = session.policy.write().await;
                     policy.set_allow_shell_commands(security.allow_shell_commands);
+                }
+                Key::AllowAutoMode => {
+                    self.allow_auto_mode(&session, security.allow_auto_mode)
+                        .await;
                 }
                 Key::RequireDiffConfirmation => {
                     let mut policy = session.policy.write().await;
