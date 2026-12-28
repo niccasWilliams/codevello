@@ -6,11 +6,37 @@ version. What changed in the program is in the
 
 ## Unreleased
 
+- The chat is redrawn for a narrow side bar. Reading and searching steps of an answer are
+  summed up in one row that opens, a running step is marked, a failed one says why. Answers
+  show task lists, tables that scroll sideways, and code with syntax colours, its language
+  and buttons to copy it, insert it at the cursor or put a shell command into the terminal.
+  A whole answer can be copied. The view stays where you read while an answer is written,
+  and a button leads back to the end.
+- **View Changes** below an answer opens all its file changes in one editor, file below
+  file, with the number of files and of lines that came and went.
+- An approval says what is asked, what it touches and why. The two answers that hold for
+  the session are told apart, each takes two presses of its own, and `Ctrl+Enter` allows
+  once.
+- The mode, the model and the thinking level are chosen from lists that explain each entry.
+  The list of models can be searched and refreshed, names the size of each context window,
+  and marks models that are new.
+- The mode **Auto** is switched on only after the warning of the program was confirmed, by
+  pointer, keyboard or command, and a line above the prompt says for as long as it is on.
+- A ring beside the prompt shows how full the context window is. It opens what takes the
+  room and **Compact conversation**, and says whether the number was counted or estimated.
+- The settings have a tab of their own, opened by the gear above the view: connections with
+  a test that names each check, MCP servers with their state and tools, every setting of
+  the program with its source and lock, and the files it reads. The set-up in the side bar
+  is gone.
+- A local MCP server is started only after the editor has shown its command, its arguments
+  and the file behind it.
+- The empty chat asks what it can do, offers the last chats with their time and at most
+  three first requests, and leads to the first connection where there is none.
+- The title of a chat stands above the chat; the title bar of the view keeps its name.
 - Chats are kept. The chat a folder was last in is back when the window is reloaded, with
   everything that was said, and goes on from there. **Codevello: Open Previous Chat** lists
   the chats of the folder, those of the terminal agent included, to search, open and delete,
-  and the empty chat offers the last three. The title of the chat stands in the title bar of
-  the view.
+  and the empty chat offers the last three.
 - Leaving a chat while an answer is written or an approval waits asks first. The draft and
   a message that was waiting stay in the prompt.
 - If the program ends unexpectedly, it is started again and the chat is opened again.

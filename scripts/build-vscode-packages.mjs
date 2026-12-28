@@ -77,7 +77,7 @@ function packed(file) {
  */
 function verify(file, executable) {
   const expected = new Set([
-    ...['extension.js', 'webview.js', 'webview.css'].map((name) => `extension/dist/${name}`),
+    ...['extension.js', 'webview.js', 'webview.css', 'settings.js', 'settings.css'].map((name) => `extension/dist/${name}`),
     ...['icon.png', 'sidebar.svg', 'mark-dark.svg', 'mark-light.svg'].map((name) => `extension/media/${name}`),
     ...['package.json', 'readme.md', 'changelog.md', 'LICENSE.md', ...LICENCES].map(
       (name) => `extension/${name}`,
