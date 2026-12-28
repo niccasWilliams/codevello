@@ -1,22 +1,53 @@
 # Keeps the pinned actions, the locked crates and the build tools of the editor extension
-# current; each update arrives as a pull request.
+# current. What should fit arrives once a month in one pull request per ecosystem; a version that
+# may break the build comes alone, so it holds nothing else back. Security updates keep to none
+# of this and arrive at once.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    # A release that breaks something is often followed by a fixed one.
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     groups:
+      # Fit each other in certain versions only.
+      terminal:
+        patterns: ["ratatui", "crossterm", "unicode-width"]
       crates:
-        patterns: ["*"]
+        update-types: ["minor", "patch"]
+        # Below 1.0 a minor version may break, and in these it regularly does.
+        exclude-patterns: ["base64", "rand", "reqwest", "sha2"]
   - package-ecosystem: npm
     directory: /editors/vscode
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     groups:
       extension-tools:
-        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      # Describes the oldest VS Code the extension supports: moves with `engines.vscode`.
+      - dependency-name: "@types/vscode"
+      # Describes the Node the extension runs on, not the newest one.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint 8 works with TypeScript below 6.1.
+      - dependency-name: "typescript"
+        versions: [">=6.1.0"]
+      # Needs Node 24.5; the tools of the extension still run on Node 22.
+      - dependency-name: "@vscode/test-electron"
+        versions: [">=4.0.0"]
