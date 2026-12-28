@@ -191,10 +191,10 @@ function stream(response: ServerResponse): void {
   response.on('close', () => clearInterval(timer));
 }
 
-async function answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function answer(request: IncomingMessage, response: ServerResponse, models: readonly string[]): Promise<void> {
   if (request.method === 'GET' && request.url?.endsWith('/models') === true) {
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ object: 'list', data: [{ id: MODEL, object: 'model', max_model_len: 128_000 }] }));
+    response.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model', max_model_len: 128_000 })) }));
     return;
   }
   if (request.method !== 'POST' || request.url?.endsWith('/chat/completions') !== true) {
@@ -228,9 +228,10 @@ export interface Model {
   close(): void;
 }
 
-export function startModel(): Promise<Model> {
+/** `models` are the ones the endpoint lists, each with the length of its context window. */
+export function startModel(models: readonly string[] = [MODEL]): Promise<Model> {
   const server: Server = createServer((request, response) => {
-    answer(request, response).catch(() => response.destroy());
+    answer(request, response, models).catch(() => response.destroy());
   });
   return new Promise((resolve) => {
     // Loopback only, on a port the system picks.

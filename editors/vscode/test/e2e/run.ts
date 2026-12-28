@@ -187,7 +187,8 @@ async function main(): Promise<void> {
     version: EDITOR,
     ...(CACHE === undefined ? {} : { cachePath: resolve(CACHE) }),
   });
-  const model = await startModel();
+  // The picture shows a model that names its context window, as most endpoints do.
+  const model = await startModel(chosen.includes('readme') ? [MODEL, SAMPLE.model] : [MODEL]);
   try {
     for (const name of chosen.length === 0 ? SCENARIOS : chosen) {
       console.log(`\n=== scenario: ${name} ===`);
