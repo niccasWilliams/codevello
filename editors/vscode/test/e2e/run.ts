@@ -7,17 +7,18 @@
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { BEFORE, GUIDE, MODEL, startModel } from './model';
-import { servePictures } from './shots';
+import { dirname, join, resolve } from 'node:path';
+import { BEFORE, GUIDE, MODEL, SAMPLE, startModel } from './model';
+import { serve } from './shots';
 
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
+/** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
 const SCENARIOS = ['turn', 'untrusted', 'noFolder'] as const;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
 const EDITOR = process.env['CODEVELLO_E2E_VSCODE'] ?? 'stable';
-const DEBUG_PORT = 9333;
 /** Where the downloaded editor is kept between runs; by default next to the extension. */
 const CACHE = process.env['CODEVELLO_E2E_CACHE'];
 
@@ -53,7 +54,21 @@ function settings(scenario: string, executable: string | undefined): Record<stri
     'workbench.secondarySideBar.defaultVisibility': 'hidden',
     'workbench.tips.enabled': false,
     'window.restoreWindows': 'none',
+    // The picture is narrow, and the strips beside the text would cover the end of its lines.
+    ...(scenario === 'readme' ? { 'editor.minimap.enabled': false, 'diffEditor.renderOverviewRuler': false } : {}),
   };
+}
+
+/** A port of this machine that nothing listens on, for the editor's debugging port. */
+function freePort(): Promise<number> {
+  return new Promise((done, failed) => {
+    const probe = createServer();
+    probe.on('error', failed);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => (typeof address === 'object' && address !== null ? done(address.port) : failed(new Error('no port'))));
+    });
+  });
 }
 
 /**
@@ -79,32 +94,44 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
   // link, and on Windows its name may be given in the short 8.3 form.
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'codevello-e2e-')));
   const at = (...parts: string[]): string => join(root, ...parts);
-  for (const dir of ['user/User', 'extensions', 'config', 'project']) {
+  // The picture for the README shows a project one could have, under a name one could give it.
+  const readme = name === 'readme';
+  const project = readme ? SAMPLE.folder : 'project';
+  for (const dir of ['user/User', 'extensions', 'config', project]) {
     mkdirSync(at(dir), { recursive: true });
   }
   writeFileSync(at('user/User/settings.json'), JSON.stringify(settings(name, executable), null, 2));
-  writeFileSync(at('project', GUIDE), `# Guide\n\n${BEFORE}\n`);
+  if (readme) {
+    for (const [file, content] of Object.entries(SAMPLE.files)) {
+      mkdirSync(dirname(at(project, file)), { recursive: true });
+      writeFileSync(at(project, file), content);
+    }
+  } else {
+    writeFileSync(at(project, GUIDE), `# Guide\n\n${BEFORE}\n`);
+  }
+  const connection = readme ? SAMPLE.connection : 'scripted';
   writeFileSync(
     at('config/config.toml'),
     [
-      'active_profile = "scripted"',
+      `active_profile = "${connection}"`,
       '',
-      '[profiles.scripted]',
+      `[profiles.${connection}]`,
       'provider = "openai_compatible"',
       `base_url = "${baseUrl}"`,
-      `model = "${MODEL}"`,
+      `model = "${readme ? SAMPLE.model : MODEL}"`,
       'auth_type = "none"',
       '',
     ].join('\n'),
   );
   const shots = process.env['CODEVELLO_E2E_SHOTS'];
-  const debugPort = shots === undefined ? [] : [`--remote-debugging-port=${DEBUG_PORT}`];
-  const stopPictures = shots === undefined ? undefined : servePictures(resolve(shots), DEBUG_PORT);
+  // Loopback only, on a port of its own, and gone with the editor.
+  const port = await freePort();
+  const stopServing = serve(at('asked'), port, shots === undefined ? undefined : resolve(shots));
   try {
     await launch(
       editor,
       [
-        ...(name === 'noFolder' ? [] : [at('project')]),
+        ...(name === 'noFolder' ? [] : [at(project)]),
         `--user-data-dir=${at('user')}`,
         `--extensions-dir=${at('extensions')}`,
         `--extensionDevelopmentPath=${EXTENSION}`,
@@ -118,18 +145,20 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
         '--skip-welcome',
         '--skip-release-notes',
         '--no-cached-data',
-        ...debugPort,
+        `--remote-debugging-port=${port}`,
       ],
       {
         CODEVELLO_CONFIG_DIR_PATH: at('config'),
         CODEVELLO_E2E_SCENARIO: name,
-        CODEVELLO_E2E_PROJECT: at('project'),
+        CODEVELLO_E2E_PROJECT: at(project),
         CODEVELLO_E2E_MODEL_URL: baseUrl,
+        CODEVELLO_E2E_ASKED: at('asked'),
+        CODEVELLO_E2E_PACKED: executable === undefined ? 'yes' : 'no',
         ...(shots === undefined ? {} : { CODEVELLO_E2E_SHOTS: resolve(shots) }),
       },
     );
   } finally {
-    stopPictures?.();
+    stopServing();
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch {

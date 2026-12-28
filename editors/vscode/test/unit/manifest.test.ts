@@ -69,3 +69,71 @@ test('the page allows this extension\u2019s script and style and nothing else', 
   assert.match(view, /script-src 'nonce-\$\{nonce\}'/);
   assert.doesNotMatch(view, /unsafe-inline|unsafe-eval|https:|http:/);
 });
+
+const contributes = manifest['contributes'] as {
+  commands: { command: string; title: string }[];
+  menus: Record<string, { command: string; when?: string }[]>;
+  configuration: { properties: Record<string, { default?: unknown }> };
+};
+
+test('every command the package offers is one the extension registers, and every menu names one of them', () => {
+  const code = SOURCES.map((source) => source.text).join('\n');
+  const offered = contributes.commands.map((entry) => entry.command);
+  for (const command of offered) {
+    assert.ok(code.includes(`'${command}'`), `${command} is registered`);
+  }
+  for (const [menu, entries] of Object.entries(contributes.menus)) {
+    for (const entry of entries) {
+      assert.ok(offered.includes(entry.command), `${menu} names ${entry.command}`);
+    }
+  }
+});
+
+test('the quick fixes only run from where they are offered, and an answer at a diff only for a change that waits', () => {
+  const palette = new Map((contributes.menus['commandPalette'] ?? []).map((entry) => [entry.command, entry.when]));
+  assert.equal(palette.get('codevello.fixProblems'), 'false');
+  assert.equal(palette.get('codevello.explainProblems'), 'false');
+  for (const command of ['codevello.allowChange', 'codevello.denyChange']) {
+    assert.equal(palette.get(command), 'resourceScheme == codevello-review');
+    const shown = (contributes.menus['editor/title'] ?? []).find((entry) => entry.command === command);
+    assert.equal(shown?.when, 'resourceScheme == codevello-review');
+    const offered = contributes.commands.find((entry) => entry.command === command) as { enablement?: string };
+    assert.equal(offered.enablement, 'codevello.canDecide');
+  }
+});
+
+test('a terminal is opened in one place, with the program itself and no shell', () => {
+  const opening = SOURCES.filter((source) => /createTerminal\(/.test(source.text));
+  assert.deepEqual(opening.map((source) => source.path), ['src/terminal.ts']);
+  const terminal = opening[0]?.text ?? '';
+  assert.match(terminal, /shellPath: located\.path/);
+  assert.doesNotMatch(terminal, /shellArgs|sendText/);
+  assert.ok(terminal.indexOf('vscode.workspace.isTrusted') < terminal.indexOf('createTerminal('));
+});
+
+test('the README shows on the Marketplace: every address in it is absolute and secure, and no picture is an SVG', () => {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const targets = [...readme.matchAll(/\]\(([^)\s]+)[^)]*\)/g)].map((match) => match[1] ?? '');
+  assert.ok(targets.length > 4);
+  for (const target of targets) {
+    assert.match(target, /^https:\/\//, target);
+  }
+  const pictures = [...readme.matchAll(/!\[[^\]]*\]\(([^)\s]+)/g)].map((match) => match[1] ?? '');
+  assert.ok(pictures.length > 0);
+  for (const picture of pictures) {
+    assert.doesNotMatch(picture, /\.svg(\?|$)/i, picture);
+    // A picture of this repository has to be in it, at the path its address names.
+    const own = /^https:\/\/raw\.githubusercontent\.com\/niccasWilliams\/codevello\/main\/(.+)$/.exec(picture);
+    assert.ok(own, `${picture} is served from the main branch of this repository`);
+    assert.ok(statSync(join(ROOT, '../..', own[1] ?? '')).isFile(), picture);
+  }
+  assert.doesNotMatch(readme, /<img|<picture/i, 'pictures are written as Markdown, which every reader of it shows');
+});
+
+test('the picture in the README is sharp where it is shown at half its size', () => {
+  const png = readFileSync(join(ROOT, 'art/review.png'));
+  assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG');
+  const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.ok(width >= 1800 && width <= 2400, `width ${width}`);
+  assert.ok(height / width > 0.5 && height / width < 0.75, `${width}x${height}`);
+});
