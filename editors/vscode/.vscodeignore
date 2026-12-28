@@ -5,6 +5,8 @@
 !dist/webview.css
 !media/icon.png
 !media/sidebar.svg
+!media/mark-light.svg
+!media/mark-dark.svg
 !bin/**
 !package.json
 !README.md

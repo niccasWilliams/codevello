@@ -78,7 +78,7 @@ function layout(): void {
   if (blocked !== undefined) {
     before.replaceChildren(blockedPanel(blocked));
   } else if (transcript.empty) {
-    before.replaceChildren(welcome(frame));
+    before.replaceChildren(welcome(frame, (request) => composer.compose(request)));
   } else {
     before.replaceChildren();
   }
@@ -115,6 +115,8 @@ function receive(message: ToView): void {
       return setup.saved(message.error);
     case 'focus':
       return composer.focus();
+    case 'compose':
+      return composer.compose(message.request, message.mentions);
   }
 }
 

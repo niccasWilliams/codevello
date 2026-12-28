@@ -10,12 +10,30 @@ export const VIEW_ID = 'codevello.chat';
 export class ChatView implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private loaded = false;
+  /** What the page has to get once it runs: a page that is hidden or loading hears nothing. */
+  private waiting: ToView[] = [];
+  private readonly watch: vscode.Disposable;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly controller: ChatController,
     private readonly log: (line: string) => void,
-  ) {}
+  ) {
+    this.watch = controller.onDidChange(() => this.mark());
+  }
+
+  dispose(): void {
+    this.watch.dispose();
+  }
+
+  /** A number at the icon in the activity bar while an approval or a question waits. */
+  private mark(): void {
+    const count = this.controller.waiting;
+    if (this.view !== undefined && (this.view.badge?.value ?? 0) !== count) {
+      this.view.badge =
+        count === 0 ? undefined : { value: count, tooltip: count === 1 ? 'Codevello waits for your answer' : `Codevello waits for ${count} answers` };
+    }
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -31,15 +49,37 @@ export class ChatView implements vscode.WebviewViewProvider {
         return;
       }
       this.loaded = true;
-      this.controller.receive(message).catch((error: unknown) => {
-        this.log(`the view's request failed: ${error instanceof Error ? error.message : 'unknown error'}`);
-      });
+      this.controller
+        .receive(message)
+        .catch((error: unknown) => {
+          this.log(`the view's request failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+        })
+        .finally(() => this.deliver());
+    });
+    // A hidden view keeps no page; the next one reports in again.
+    view.onDidChangeVisibility(() => {
+      this.loaded = this.loaded && view.visible;
     });
     view.onDidDispose(() => {
       this.view = undefined;
       this.loaded = false;
       this.controller.detach();
     });
+    this.mark();
+  }
+
+  private deliver(): void {
+    if (this.loaded && this.view !== undefined) {
+      for (const message of this.waiting.splice(0)) {
+        void this.view.webview.postMessage(message);
+      }
+    }
+  }
+
+  private async show(message: ToView): Promise<void> {
+    this.waiting.push(message);
+    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    this.deliver();
   }
 
   /** The page ran its script and reported in, which a broken bundle or policy prevents. */
@@ -48,9 +88,16 @@ export class ChatView implements vscode.WebviewViewProvider {
   }
 
   /** Brings the view to the front and puts the cursor into the prompt. */
-  async focus(): Promise<void> {
-    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
-    void this.view?.webview.postMessage({ type: 'focus' } satisfies ToView);
+  focus(): Promise<void> {
+    return this.show({ type: 'focus' });
+  }
+
+  /**
+   * Brings the view to the front and puts a request or mentions of files into the prompt.
+   * Nothing is sent, and what the user has written there stays.
+   */
+  compose(draft: { readonly request?: string; readonly mentions?: readonly string[] }): Promise<void> {
+    return this.show({ type: 'compose', ...draft });
   }
 
   /**

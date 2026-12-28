@@ -37,7 +37,9 @@
   "extensionKind": [
     "workspace"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -102,6 +104,34 @@
         "command": "codevello.focus",
         "title": "Focus Chat",
         "category": "Codevello"
+      },
+      {
+        "command": "codevello.fixProblems",
+        "title": "Fix with Codevello"
+      },
+      {
+        "command": "codevello.explainProblems",
+        "title": "Explain with Codevello"
+      },
+      {
+        "command": "codevello.addFileProblems",
+        "title": "Codevello: Add Problems of This File to Chat"
+      },
+      {
+        "command": "codevello.addAllProblems",
+        "title": "Codevello: Add All Problems to Chat",
+        "icon": {
+          "light": "media/mark-light.svg",
+          "dark": "media/mark-dark.svg"
+        }
+      },
+      {
+        "command": "codevello.addSelection",
+        "title": "Codevello: Add Selection to Chat"
+      },
+      {
+        "command": "codevello.addFile",
+        "title": "Codevello: Add File to Chat"
       }
     ],
     "menus": {
@@ -125,6 +155,44 @@
           "command": "codevello.showLog",
           "when": "view == codevello.chat",
           "group": "agent@2"
+        },
+        {
+          "command": "codevello.addAllProblems",
+          "when": "view == workbench.panel.markers.view",
+          "group": "navigation@9"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "codevello.fixProblems",
+          "when": "false"
+        },
+        {
+          "command": "codevello.explainProblems",
+          "when": "false"
+        },
+        {
+          "command": "codevello.addSelection",
+          "when": "editorHasSelection"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "codevello.addSelection",
+          "when": "editorHasSelection && resourceScheme == file",
+          "group": "codevello@1"
+        },
+        {
+          "command": "codevello.addFileProblems",
+          "when": "codevello.fileHasProblems && resourceScheme == file",
+          "group": "codevello@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "codevello.addFile",
+          "when": "!explorerResourceIsFolder && resourceScheme == file",
+          "group": "codevello@1"
         }
       ]
     },
@@ -143,6 +211,11 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Absolute path of the `codevello` program to use instead of the one that comes with the extension. Leave empty for the built-in one."
+        },
+        "codevello.quickFixes": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Offer **Fix with Codevello** and **Explain with Codevello** for problems, at the light bulb and in the Problems view. Either one fills the prompt; nothing is sent until you send it."
         }
       }
     }

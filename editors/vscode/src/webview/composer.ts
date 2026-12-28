@@ -1,6 +1,7 @@
 // The prompt: text, the context that goes with it, mode and model, send and stop.
 
 import type { ChoiceGroup } from '../agent/protocol';
+import { withMentions, withRequest } from '../shared/draft';
 import type { Frame, Select } from '../shared/model';
 import { draft, keepDraft, send } from './api';
 import { add, button, h, icon } from './dom';
@@ -17,9 +18,14 @@ export class Composer {
     placeholder: 'Ask for a change, or type @ to add a file',
     'aria-label': 'Prompt',
     spellcheck: 'false',
+    // A text field with a list of files that opens at `@`, which is how it is announced.
+    role: 'combobox',
+    'aria-autocomplete': 'list',
+    'aria-controls': 'file-suggestions',
+    'aria-expanded': 'false',
   });
   private readonly chips = h('div', { class: 'chips' });
-  private readonly suggestions = h('div', { class: 'suggestions', role: 'listbox', 'aria-label': 'Files' });
+  private readonly suggestions = h('div', { class: 'suggestions', id: 'file-suggestions', role: 'listbox', 'aria-label': 'Files' });
   private readonly controls = h('div', { class: 'controls' });
   private frame: Frame | undefined;
   /** What the user switched off, by label, so a new selection starts switched on again. */
@@ -46,6 +52,21 @@ export class Composer {
 
   focus(): void {
     this.input.focus();
+  }
+
+  /**
+   * Puts a request or mentions of files into the prompt and the cursor behind them. What
+   * is written there stays, and nothing is sent: that is the user's step.
+   */
+  compose(request: string | undefined, mentions: readonly string[] = []): void {
+    this.input.value = withMentions(withRequest(this.input.value, request ?? ''), mentions);
+    keepDraft(this.input.value);
+    this.grow();
+    this.closeSuggestions();
+    this.drawControls();
+    this.input.focus();
+    this.input.setSelectionRange(this.input.value.length, this.input.value.length);
+    this.input.scrollTop = this.input.scrollHeight;
   }
 
   update(frame: Frame): void {
@@ -90,9 +111,21 @@ export class Composer {
     return chip;
   }
 
+  /** Problems are there because the user put them there, so one press takes them out again. */
+  private problemsChip(label: string, detail: string): HTMLElement {
+    const state = `${detail}. Goes with the next prompt. Press to take it out.`;
+    const chip = button(`${label}: ${state}`, { class: 'chip on' }, () => send({ type: 'dropProblems' }),
+    icon('problem'), h('span', { class: 'chip-label count' }, label), icon('cross'));
+    chip.title = state;
+    return chip;
+  }
+
   private drawChips(): void {
-    const { file, selection } = this.frame?.context ?? {};
+    const { file, selection, problems } = this.frame?.context ?? {};
     const chips: HTMLElement[] = [];
+    if (problems !== undefined) {
+      chips.push(this.problemsChip(problems.label, problems.detail));
+    }
     if (selection !== undefined) {
       chips.push(this.chip(selection, this.withSelection(), `selection:${selection}`, 'lines'));
     }
@@ -244,7 +277,7 @@ export class Composer {
       const cut = path.lastIndexOf('/') + 1;
       const row = h(
         'div',
-        { class: 'suggestion', role: 'option', 'aria-selected': String(index === this.chosen) },
+        { class: 'suggestion', id: `file-suggestion-${index}`, role: 'option', 'aria-selected': String(index === this.chosen) },
         h('span', { class: 'suggestion-name' }, path.slice(cut)),
         cut > 0 && h('span', { class: 'suggestion-dir' }, path.slice(0, cut - 1)),
       );
@@ -257,6 +290,12 @@ export class Composer {
     });
     this.suggestions.replaceChildren(...rows);
     this.suggestions.hidden = rows.length === 0;
+    this.input.setAttribute('aria-expanded', String(rows.length > 0));
+    if (rows.length > 0) {
+      this.input.setAttribute('aria-activedescendant', `file-suggestion-${this.chosen}`);
+    } else {
+      this.input.removeAttribute('aria-activedescendant');
+    }
     this.suggestions.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }
 
@@ -264,6 +303,8 @@ export class Composer {
     clearTimeout(this.searchTimer);
     this.found = [];
     this.suggestions.hidden = true;
+    this.input.setAttribute('aria-expanded', 'false');
+    this.input.removeAttribute('aria-activedescendant');
   }
 
   private insert(path: string): void {

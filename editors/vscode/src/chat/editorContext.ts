@@ -3,6 +3,7 @@
 import * as vscode from 'vscode';
 import { selectedLines } from '../shared/lines';
 import type { EditorContext } from '../shared/model';
+import { countIn } from './problems';
 
 /** Unsaved text up to this size is sent along; beyond it the agent reads the saved file. */
 const MAX_SUPPLIED_CHARS = 256 * 1024;
@@ -26,11 +27,13 @@ export function current(): EditorContext {
     return {};
   }
   const file = label(editor.document.uri);
+  const found = countIn(editor.document.uri);
+  const context = { file, ...(found === 0 ? {} : { fileProblems: found }) };
   if (editor.selection.isEmpty) {
-    return { file };
+    return context;
   }
   const [first, last] = selectedLines(editor.selection);
-  return { file, selection: first === last ? `${file}:${first}` : `${file}:${first}-${last}` };
+  return { ...context, selection: first === last ? `${file}:${first}` : `${file}:${first}-${last}` };
 }
 
 /**

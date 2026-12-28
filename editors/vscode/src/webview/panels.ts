@@ -4,6 +4,7 @@
 import type { ConnectionInfo, TestResult } from '../agent/protocol';
 import type { HostCommand } from '../shared/messages';
 import type { Blocked, ConnectionDraft, Frame } from '../shared/model';
+import { request } from '../shared/problems';
 import { send } from './api';
 import { add, button, h, icon } from './dom';
 
@@ -58,8 +59,30 @@ export function blockedPanel(blocked: Blocked): HTMLElement {
   }
 }
 
+/**
+ * Ways to begin that fit what is open. Each one puts a request into the prompt, to be
+ * sent, changed or deleted; none sends anything.
+ */
+function starters(frame: Frame, compose: (request: string) => void): HTMLElement {
+  const { file, fileProblems } = frame.context;
+  const entry = (label: string, begin: () => void): HTMLElement =>
+    h('li', {}, button(label, { class: 'starter' }, begin, icon('chevron'), h('span', {}, label)));
+  return h(
+    'ul',
+    { class: 'starters', 'aria-label': 'Ways to begin' },
+    file !== undefined &&
+      fileProblems !== undefined &&
+      entry(`Fix the ${fileProblems === 1 ? 'problem' : `${fileProblems} problems`} in ${file}`, () => {
+        send({ type: 'command', name: 'addFileProblems' });
+        compose(request('fix', fileProblems));
+      }),
+    file !== undefined && entry(`Explain ${file}`, () => compose('Explain what this file does and how it fits into the project.')),
+    entry('Explain this project', () => compose('Explain what this project does and how it is organised.')),
+  );
+}
+
 /** The state before the first prompt: what this is, where it works, and the one thing to set up. */
-export function welcome(frame: Frame): HTMLElement {
+export function welcome(frame: Frame, compose: (request: string) => void): HTMLElement {
   const where =
     frame.folders > 1
       ? button(frame.folder, { class: 'link', title: 'Choose another folder' }, () =>
@@ -83,6 +106,7 @@ export function welcome(frame: Frame): HTMLElement {
     h('h2', {}, 'Codevello'),
     lead,
     demo,
+    starters(frame, compose),
     h(
       'dl',
       { class: 'keys' },

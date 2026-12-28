@@ -104,6 +104,10 @@ export interface EditorContext {
   readonly file?: string;
   /** The selection in it, as a label such as `src/main.rs:3-9`. */
   readonly selection?: string;
+  /** How many problems the editor lists for that file. */
+  readonly fileProblems?: number;
+  /** Problems the user put next to the prompt: `3 problems`, and what and where they are. */
+  readonly problems?: { readonly label: string; readonly detail: string };
 }
 
 /** Everything around the transcript. */

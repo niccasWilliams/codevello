@@ -18,7 +18,9 @@ export type ToView =
     }
   | { readonly type: 'tested'; readonly result: TestResult }
   | { readonly type: 'saved'; readonly error?: string }
-  | { readonly type: 'focus' };
+  | { readonly type: 'focus' }
+  /** Puts a request or mentions of files into the prompt, below what is written there. */
+  | { readonly type: 'compose'; readonly request?: string; readonly mentions?: readonly string[] };
 
 export type FromView =
   | { readonly type: 'ready' }
@@ -44,6 +46,7 @@ export type FromView =
   | { readonly type: 'searchFiles'; readonly seq: number; readonly query: string }
   | { readonly type: 'openSetup' }
   | { readonly type: 'closeSetup' }
+  | { readonly type: 'dropProblems' }
   | {
       readonly type: 'testConnection';
       readonly draft: ConnectionDraft;
@@ -59,6 +62,7 @@ export type FromView =
 
 export const HOST_COMMANDS = [
   'restart',
+  'addFileProblems',
   'showLog',
   'manageTrust',
   'openFolder',
@@ -108,6 +112,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'newChat':
     case 'openSetup':
     case 'closeSetup':
+    case 'dropProblems':
       return { type: value['type'] };
     case 'send': {
       const { text, withFile, withSelection } = value;

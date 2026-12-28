@@ -3,10 +3,10 @@
 // The controller draws nothing and decides nothing. It passes what the program reports to
 // the view and the user's answers back; whether something may happen is the program's call.
 
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { locate } from '../agent/locate';
+import { program } from '../agent/program';
 import { AgentProcess, ensureExecutable, type ExitInfo } from '../agent/process';
 import {
   type AgentInfo,
@@ -27,8 +27,10 @@ import {
 import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, Blocked, Change, ConnectionDraft, Frame, Select } from '../shared/model';
+import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import type { DiffDocuments } from './diffs';
 import * as editorContext from './editorContext';
+import { problems } from './problems';
 import { Transcript } from './transcript';
 
 /** How long the program gets to answer `initialize`. */
@@ -68,6 +70,9 @@ export class ChatController {
   /** Raised on every start, so answers of a program that was replaced are dropped. */
   private generation = 0;
   private context = editorContext.current();
+  /** Problems to go with the next prompt, until it is sent or the user takes them out. */
+  private handed: Attached | undefined;
+  private started = false;
   private readonly changed = new vscode.EventEmitter<void>();
   /** Fires after every change of state; tests wait on it. */
   readonly onDidChange = this.changed.event;
@@ -79,8 +84,12 @@ export class ChatController {
 
   // ----- the view -----
 
+  /** The view is there. The program starts with the first one, not with the window. */
   attach(post: (message: ToView) => void): void {
     this.post = post;
+    if (!this.started) {
+      void this.start();
+    }
   }
 
   detach(): void {
@@ -116,7 +125,10 @@ export class ChatController {
       ...(mode === undefined ? {} : { mode }),
       ...(model === undefined ? {} : { model }),
       ...(this.usage === undefined ? {} : { usage: this.usage }),
-      context: this.context,
+      context: {
+        ...this.context,
+        ...(this.handed === undefined ? {} : { problems: { label: label(this.handed), detail: summary(this.handed) } }),
+      },
       canSetUp: extensions['connections'] !== undefined,
       canSearchFiles: extensions['fileSearch'] !== undefined,
       demo: model?.current.startsWith(DEMO_CONNECTION) ?? false,
@@ -135,27 +147,83 @@ export class ChatController {
     this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot() });
   }
 
-  /** The active editor or its selection changed. */
+  /** The active editor, its selection or its problems changed. */
   editorChanged(): void {
     const context = editorContext.current();
-    if (context.file !== this.context.file || context.selection !== this.context.selection) {
+    const same =
+      context.file === this.context.file &&
+      context.selection === this.context.selection &&
+      context.fileProblems === this.context.fileProblems;
+    if (!same) {
       this.context = context;
       this.refresh();
     }
   }
 
+  /** Whether the program was asked for in this window; before that, nothing is restarted. */
+  get wasStarted(): boolean {
+    return this.started;
+  }
+
+  /** The folder this chat works in, or would. */
+  get project(): vscode.WorkspaceFolder | undefined {
+    return this.folder ?? this.chooseFolder();
+  }
+
+  /** Whether a chat can be had here at all; if not, the view says what is missing. */
+  get usable(): boolean {
+    return vscode.workspace.isTrusted && this.project !== undefined;
+  }
+
+  /** The files among `uris` that the prompt can name: those inside the project. */
+  mentionable(uris: readonly vscode.Uri[]): string[] {
+    return uris
+      .filter((uri) => uri.scheme === 'file')
+      .map((uri) => this.shown(uri.fsPath))
+      .filter((file) => !path.isAbsolute(file));
+  }
+
+  /** How many approvals and questions wait for the user. */
+  get waiting(): number {
+    return this.asked.size;
+  }
+
+  // ----- problems -----
+
+  /** A path as the user knows it: relative to the project where it is inside. */
+  private shown(file: string): string {
+    const root = this.project?.uri.fsPath;
+    if (root === undefined) {
+      return file;
+    }
+    const relative = path.relative(root, file);
+    const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+    return inside ? relative.replace(/\\/g, '/') : file;
+  }
+
+  problemsOf(uri: vscode.Uri, diagnostics: readonly vscode.Diagnostic[]): Problem[] {
+    return problems(uri, diagnostics, (file) => this.shown(file));
+  }
+
+  /** Every problem in the project of this chat. Other folders are not the agent's to change. */
+  problemsOfProject(): Problem[] {
+    const root = this.project;
+    return vscode.languages
+      .getDiagnostics()
+      .filter(([uri]) => root !== undefined && vscode.workspace.getWorkspaceFolder(uri) === root)
+      .flatMap(([uri, diagnostics]) => this.problemsOf(uri, diagnostics));
+  }
+
+  /** Puts problems next to the prompt. They go with the next one the user sends. */
+  hand(found: readonly Problem[]): void {
+    this.handed = found.length === 0 ? undefined : attached(found);
+    this.refresh();
+  }
+
   // ----- the program -----
 
   private emptyTranscript(): Transcript {
-    return new Transcript((file) => {
-      const root = this.folder?.uri.fsPath;
-      if (root === undefined) {
-        return file;
-      }
-      const relative = path.relative(root, file);
-      const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-      return inside ? relative.replace(/\\/g, '/') : file;
-    });
+    return new Transcript((file) => this.shown(file));
   }
 
   private block(blocked: Blocked): void {
@@ -179,6 +247,7 @@ export class ChatController {
 
   /** Starts the program and a session, unless something the user has to change is missing. */
   async start(folder?: vscode.WorkspaceFolder): Promise<void> {
+    this.started = true;
     this.shutDown();
     const generation = ++this.generation;
     this.transcript = this.emptyTranscript();
@@ -196,15 +265,7 @@ export class ChatController {
       return;
     }
     this.block({ kind: 'starting' });
-    const configured = vscode.workspace
-      .getConfiguration('codevello')
-      .get<string>('executablePath', '');
-    const located = locate(configured, this.host.extensionDir, {
-      os: process.platform,
-      join: (...parts) => path.join(...parts),
-      isAbsolute: (file) => path.isAbsolute(file),
-      isFile: (file) => existsSync(file) && statSync(file).isFile(),
-    });
+    const located = program(this.host.extensionDir);
     if (located.kind === 'missing') {
       this.fail('The codevello program was not found', located.reason, [], true);
       return;
@@ -447,6 +508,8 @@ export class ChatController {
         return this.openSetup();
       case 'closeSetup':
         return this.send({ type: 'setup', open: false });
+      case 'dropProblems':
+        return this.hand([]);
       case 'testConnection':
         return this.testConnection(message.draft, message.apiKey);
       case 'saveConnection':
@@ -463,12 +526,16 @@ export class ChatController {
       return;
     }
     const context = editorContext.blocks(withFile, withSelection);
+    const handed = this.handed;
+    this.handed = undefined;
+    const labels = handed === undefined ? context.labels : [...context.labels, label(handed)];
     this.running = true;
-    this.apply(this.transcript.user(prompt, context.labels));
+    this.apply(this.transcript.user(prompt, labels));
     this.refresh();
     const generation = this.generation;
     try {
-      const blocks = [{ type: 'text', text: prompt }, ...context.blocks];
+      const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
+      const blocks = [{ type: 'text', text: prompt }, ...told, ...context.blocks];
       const result = record(await peer.request('session/prompt', { sessionId, prompt: blocks }));
       if (generation !== this.generation) {
         return;
@@ -659,6 +726,10 @@ export class ChatController {
     switch (name) {
       case 'restart':
         return this.start(this.folder);
+      case 'addFileProblems': {
+        const editor = vscode.window.activeTextEditor;
+        return this.hand(editor === undefined ? [] : this.problemsOf(editor.document.uri, vscode.languages.getDiagnostics(editor.document.uri)));
+      }
       case 'showLog':
         return this.host.showLog();
       case 'manageTrust':

@@ -43,6 +43,7 @@ const ICONS = {
   stop: 'M4.5 4.5h7v7h-7z',
   file: 'M4 2.5h5l3 3v8H4zM9 2.5v3h3',
   lines: 'M3 4.5h10M3 8h10M3 11.5h6',
+  problem: 'M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1',
   folder: 'M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z',
   back: 'M9.5 3.5 5 8l4.5 4.5',
   copy: 'M5.5 5.5h7v7h-7zM3.5 10.5v-7h7',

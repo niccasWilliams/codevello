@@ -4,7 +4,9 @@
 import * as vscode from 'vscode';
 import { ChatController } from './chat/controller';
 import { DiffDocuments, DIFF_SCHEME } from './chat/diffs';
+import { EXPLAIN_COMMAND, FIX_COMMAND, ProblemActions } from './chat/problems';
 import { ChatView, VIEW_ID } from './chat/view';
+import { type Problem, type Request, request } from './shared/problems';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
@@ -34,18 +36,46 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   let settle: NodeJS.Timeout | undefined;
   const editorChanged = (): void => {
     clearTimeout(settle);
-    settle = setTimeout(() => controller.editorChanged(), SELECTION_SETTLE_MS);
+    settle = setTimeout(() => {
+      controller.editorChanged();
+      // Lets the editor's menu offer the file's problems only where there are some.
+      const found = controller.frame().context.fileProblems ?? 0;
+      void vscode.commands.executeCommand('setContext', 'codevello.fileHasProblems', found > 0);
+    }, SELECTION_SETTLE_MS);
   };
-  const restart = (): void => void controller.start();
+  const start = (): void => void controller.start();
+  /** A change that asks for another program or folder. Before the first chat it starts nothing. */
+  const restart = (): void => {
+    if (controller.wasStarted) {
+      start();
+    }
+  };
+
+  /** Puts problems next to the prompt, with a request for the user to send or change. */
+  const hand = async (found: readonly Problem[], kind?: Request): Promise<void> => {
+    if (!controller.usable) {
+      return view.focus();
+    }
+    if (found.length === 0) {
+      void vscode.window.showInformationMessage('Codevello: there are no problems to add.');
+      return;
+    }
+    controller.hand(found);
+    await view.compose(kind === undefined ? {} : { request: request(kind, found.length) });
+  };
+  const handOne = (kind: Request) => (uri?: vscode.Uri, diagnostics?: readonly vscode.Diagnostic[]) =>
+    hand(uri === undefined || diagnostics === undefined ? [] : controller.problemsOf(uri, diagnostics), kind);
 
   context.subscriptions.push(
     log,
+    view,
     { dispose: () => controller.dispose() },
     { dispose: () => clearTimeout(settle) },
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffs),
     vscode.window.registerWebviewViewProvider(VIEW_ID, view),
     vscode.window.onDidChangeActiveTextEditor(editorChanged),
     vscode.window.onDidChangeTextEditorSelection(editorChanged),
+    vscode.languages.onDidChangeDiagnostics(editorChanged),
     vscode.workspace.onDidGrantWorkspaceTrust(restart),
     vscode.workspace.onDidChangeWorkspaceFolders(restart),
     vscode.workspace.onDidChangeConfiguration((change) => {
@@ -53,9 +83,25 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         restart();
       }
     }),
+    vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, new ProblemActions(), {
+      providedCodeActionKinds: ProblemActions.kinds,
+    }),
+    vscode.commands.registerCommand(FIX_COMMAND, handOne('fix')),
+    vscode.commands.registerCommand(EXPLAIN_COMMAND, handOne('explain')),
+    vscode.commands.registerCommand('codevello.addFileProblems', () => {
+      const document = vscode.window.activeTextEditor?.document;
+      return hand(document === undefined ? [] : controller.problemsOf(document.uri, vscode.languages.getDiagnostics(document.uri)));
+    }),
+    vscode.commands.registerCommand('codevello.addAllProblems', () => hand(controller.problemsOfProject())),
+    vscode.commands.registerCommand('codevello.addSelection', () => view.focus()),
+    vscode.commands.registerCommand('codevello.addFile', (clicked?: vscode.Uri, chosen?: readonly vscode.Uri[]) => {
+      const files = chosen ?? (clicked === undefined ? [] : [clicked]);
+      const active = vscode.window.activeTextEditor?.document.uri;
+      return view.compose({ mentions: controller.mentionable(files.length === 0 && active !== undefined ? [active] : files) });
+    }),
     vscode.commands.registerCommand('codevello.newChat', () => controller.newChat()),
     vscode.commands.registerCommand('codevello.stop', () => controller.stop()),
-    vscode.commands.registerCommand('codevello.restart', restart),
+    vscode.commands.registerCommand('codevello.restart', start),
     vscode.commands.registerCommand('codevello.showLog', () => log.show(true)),
     vscode.commands.registerCommand('codevello.focus', () => view.focus()),
     vscode.commands.registerCommand('codevello.setupConnection', async () => {
@@ -63,7 +109,6 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       await controller.openSetup();
     }),
   );
-  restart();
   return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view } : undefined;
 }
 
