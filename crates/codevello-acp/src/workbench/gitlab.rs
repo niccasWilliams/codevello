@@ -1,31 +1,302 @@
 //! Its project on a GitLab server.
+//!
+//! Which server a repository belongs to is read from its remotes, and a repository is not
+//! trusted. So a remote never decides where a token goes: it only selects among the servers the
+//! user signed in to by name.
 
-use super::unknown;
+mod changes;
+mod replace;
+mod servers;
+
+use super::{actions, unknown};
+use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::Server;
-use serde_json::Value;
+use codevello_forge::{
+    features_without_token, Address, Client, Feature, ForgeError, Project, READ, WRITE,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use servers::Remote;
 use std::path::Path;
 use std::sync::Arc;
 
-/// What is kept between two questions to a server.
-#[derive(Default)]
-pub(crate) struct Gitlab;
+pub(crate) use servers::Gitlab;
+
+/// The project of a repository, on a server the user is signed in to.
+struct Place {
+    client: Arc<Client>,
+    project: Project,
+}
+
+/// What `gitlab/status` answers.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    signed_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires: Option<String>,
+    features: Vec<Feature>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_page: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignInRequest {
+    host: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct SignOutRequest {
+    host: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PipelinesRequest {
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct PipelineRequest {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct LogRequest {
+    job: u64,
+    from: Option<usize>,
+    lines: Option<usize>,
+}
+
+/// The error for the editor. `scope` names what the token lacks, `retryAfter` is in seconds.
+fn refused(error: &ForgeError) -> RpcError {
+    let refused = RpcError::refused(error.reason(), error.to_string());
+    match error {
+        ForgeError::Forbidden {
+            scope: Some(scope), ..
+        } => refused.with("scope", json!(scope)),
+        ForgeError::RateLimited(Some(seconds)) => refused.with("retryAfter", json!(seconds)),
+        _ => refused,
+    }
+}
 
 pub(super) async fn handle(
-    _server: &Arc<Server>,
-    _root: &Path,
+    server: &Arc<Server>,
+    root: &Path,
     action: &str,
-    _request: Value,
+    request: Value,
 ) -> Result<Value, RpcError> {
-    Err(unknown("gitlab", action))
+    match action {
+        "status" => status(server, root).await,
+        "signIn" => sign_in(server, root, params(request)?).await,
+        "signOut" => sign_out(server, root, params(request)?).await,
+        "pipelines" | "pipeline" | "log" | "refs" | "mergeRequests" => {
+            read(server, root, action, request).await
+        }
+        _ => Err(unknown("gitlab", action)),
+    }
+}
+
+async fn read(
+    server: &Arc<Server>,
+    root: &Path,
+    action: &str,
+    request: Value,
+) -> Result<Value, RpcError> {
+    let Place { client, project } = place(server, root).await?;
+    let id = project.id;
+    let answer = match action {
+        "pipelines" => {
+            let wanted: PipelinesRequest = params(request)?;
+            let reference = wanted.reference.as_deref();
+            let runs = client.pipelines(id, reference, wanted.limit).await;
+            runs.map(|runs| json!(runs))
+        }
+        "pipeline" => {
+            let wanted: PipelineRequest = params(request)?;
+            let pipeline = client.pipeline(id, wanted.id).await;
+            pipeline.map(|pipeline| json!(pipeline))
+        }
+        "log" => {
+            let wanted: LogRequest = params(request)?;
+            let log = client.log(id, wanted.job, wanted.from, wanted.lines).await;
+            log.map(|log| json!(log))
+        }
+        "refs" => client.refs(id).await.map(|refs| json!(refs)),
+        _ => {
+            // Without knowing who the user is, only `mine` is missing.
+            let user = client.sign_in().await.ok().and_then(|user| user.user_id);
+            let requests = client.merge_requests(id, user).await;
+            requests.map(|requests| json!(requests))
+        }
+    };
+    answer.map_err(|error| refused(&error))
+}
+
+/// The project behind the remotes of `root`. Asks the server only where that is needed.
+async fn place(server: &Arc<Server>, root: &Path) -> Result<Place, RpcError> {
+    let remotes = servers::remotes(root);
+    if remotes.is_empty() {
+        let why = "This folder has no remote on a server, so there is no project to look at.";
+        return Err(RpcError::refused("no_remote", why));
+    }
+    let Some((client, path)) = servers::matching(server, &remotes).await? else {
+        let host = &remotes[0].host;
+        let why = format!("You are not signed in to {host}. Sign in with a token to see more.");
+        return Err(RpcError::refused("signed_out", why));
+    };
+    let project = client.project(&path).await;
+    let project = project.map_err(|error| refused(&error))?;
+    Ok(Place { client, project })
+}
+
+/// The page for a new token, if the host of a remote can be a web address.
+fn token_page(remote: &Remote) -> Option<String> {
+    let address = Address::parse(&remote.host).ok()?;
+    Some(address.token_page(READ))
+}
+
+async fn status(server: &Arc<Server>, root: &Path) -> Result<Value, RpcError> {
+    let remotes = servers::remotes(root);
+    let signed_out = Status {
+        host: remotes.first().map(|remote| remote.host.clone()),
+        project: remotes.first().map(|remote| remote.path.clone()),
+        signed_in: false,
+        user: None,
+        expires: None,
+        features: features_without_token(),
+        problem: None,
+        token_page: remotes.first().and_then(token_page),
+    };
+    let Some((client, path)) = servers::matching(server, &remotes).await? else {
+        return Ok(json!(signed_out));
+    };
+    let address = client.address();
+    let mut status = Status {
+        host: Some(address.name()),
+        project: Some(path.clone()),
+        token_page: Some(address.token_page(WRITE)),
+        ..signed_out
+    };
+    let who = match client.sign_in().await {
+        Ok(who) => who,
+        Err(error) => {
+            // An expired token is as good as none; without a network nothing can be said.
+            status.signed_in = !matches!(error, ForgeError::SignedOut(_));
+            status.problem = Some(error.to_string());
+            return Ok(json!(status));
+        }
+    };
+    if who.is_complete() {
+        status.token_page = None;
+    }
+    status.signed_in = true;
+    status.user = who.user;
+    status.expires = who.expires;
+    status.features = who.features;
+    status.problem = who.notice;
+    match client.project(&path).await {
+        Ok(project) => status.project = Some(project.path),
+        Err(error) => status.problem = Some(error.to_string()),
+    }
+    Ok(json!(status))
+}
+
+async fn sign_in(
+    server: &Arc<Server>,
+    root: &Path,
+    wanted: SignInRequest,
+) -> Result<Value, RpcError> {
+    let address = Address::parse(&wanted.host).map_err(|error| refused(&error))?;
+    let redactor = server.host.redactor.clone();
+    let token = wanted.token.trim().to_owned();
+    if token.is_empty() {
+        return Err(RpcError::refused("token", "Paste a token to sign in."));
+    }
+    let client = Client::new(address, &token, redactor).map_err(|error| refused(&error))?;
+    let who = client.sign_in().await.map_err(|error| refused(&error))?;
+    if who.features.iter().all(|feature| !feature.available) {
+        let why = "This token can neither read nor change anything here. Create one with the \
+                   scope read_api, or api to also start jobs and create merge requests.";
+        return Err(RpcError::refused("forbidden", why).with("scope", json!(READ)));
+    }
+    let client = Arc::new(client);
+    let aliases = aliases(&client, &servers::remotes(root)).await;
+    servers::keep(server, client, token, aliases).await?;
+    status(server, root).await
+}
+
+/// Names that remotes for SSH use for this server. A name is only believed if the project is
+/// there: the hosts may have nothing to do with each other.
+async fn aliases(client: &Client, remotes: &[Remote]) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for remote in remotes {
+        let is_other = remote.is_ssh && remote.host != client.address().bare_host();
+        if is_other && client.project(&remote.path).await.is_ok() {
+            aliases.push(remote.host.clone());
+        }
+    }
+    aliases
+}
+
+async fn sign_out(
+    server: &Arc<Server>,
+    root: &Path,
+    wanted: SignOutRequest,
+) -> Result<Value, RpcError> {
+    let host = if let Some(host) = wanted.host {
+        host
+    } else {
+        let signed_in = servers::matching(server, &servers::remotes(root)).await?;
+        let Some((client, _)) = signed_in else {
+            return status(server, root).await;
+        };
+        client.address().url().to_owned()
+    };
+    let address = Address::parse(&host).map_err(|error| refused(&error))?;
+    servers::forget(server, &address).await?;
+    status(server, root).await
 }
 
 /// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.
 pub(super) async fn prepare(
-    _server: &Arc<Server>,
-    _root: &Path,
+    server: &Arc<Server>,
+    root: &Path,
     kind: &str,
-    _request: Value,
-) -> Result<super::actions::Prepared, RpcError> {
-    Err(super::actions::unknown_kind("gitlab", kind))
+    request: Value,
+) -> Result<actions::Prepared, RpcError> {
+    match kind {
+        "retryJob" => changes::start_job(server, root, params(request)?, false).await,
+        "runManualJob" => changes::start_job(server, root, params(request)?, true).await,
+        "cancelPipeline" => changes::cancel_pipeline(server, root, params(request)?).await,
+        "createMergeRequest" => changes::create_merge_request(server, root, params(request)?).await,
+        "replaceVersion" => replace::prepare(server, root, params(request)?).await,
+        _ => Err(actions::unknown_kind("gitlab", kind)),
+    }
+}
+
+/// Why the token is not enough for the feature `id`, if it is not.
+async fn lacks(client: &Client, id: &str) -> Result<Option<String>, RpcError> {
+    let who = client.sign_in().await.map_err(|error| refused(&error))?;
+    let feature = who.features.iter().find(|feature| feature.id == id);
+    let lacking = feature.filter(|feature| !feature.available);
+    Ok(lacking.map(|feature| {
+        format!(
+            "Your token may not do this: it needs the scope {}. Create one that has it at {} and \
+             sign in again.",
+            feature.scope,
+            client.address().token_page(feature.scope)
+        )
+    }))
 }
