@@ -614,6 +614,42 @@ async fn cancelling_while_an_approval_is_open_writes_nothing() {
     assert_eq!(editor.guide(), "timeout = 30\n");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_shows_its_output_while_it_runs_and_when_it_ended() {
+    let command = json!({ "command": "echo one; sleep 0.4; echo two; exit 3" });
+    let mut editor = Editor::greeted([call("run_shell", command)]).await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let turn = editor.turn(&session, "go").await;
+
+    let id = &turn.updates("tool_call")[0]["toolCallId"];
+    let updates = turn.updates("tool_call_update");
+    let printed: Vec<_> = updates
+        .iter()
+        .filter(|update| update["rawOutput"]["output"].is_string())
+        .collect();
+    let [live, .., ended] = printed[..] else {
+        panic!("{updates:?}");
+    };
+    let block =
+        |text: &str| json!({ "type": "content", "content": { "type": "text", "text": text } });
+    assert_eq!(
+        **live,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "content": [block("```\none\n```")],
+            "rawOutput": { "output": "one\n" },
+        })
+    );
+    assert_eq!(ended["status"], "failed");
+    let content = json!([block("```\none\ntwo\n```"), block("exit code 3")]);
+    assert_eq!(ended["content"], content);
+    let raw = json!({ "summary": "exit code 3", "output": "one\ntwo\n" });
+    assert_eq!(ended["rawOutput"], raw);
+}
+
 /// Whether the process is still there, asked the way a shell would.
 #[cfg(unix)]
 fn alive(pid: &str) -> bool {

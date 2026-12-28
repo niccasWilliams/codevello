@@ -145,6 +145,16 @@ pub(crate) fn text(text: &str) -> Value {
     json!({ "type": "text", "text": text })
 }
 
+/// What a command printed, as tool call content. An editor renders text as Markdown, so it
+/// goes into a fence that nothing in it can close.
+pub(crate) fn output_content(output: &str) -> Value {
+    let longest = output.split(|c| c != '`').map(str::len).max();
+    let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
+    let end = if output.ends_with('\n') { "" } else { "\n" };
+    let block = format!("{fence}\n{output}{end}{fence}");
+    json!({ "type": "content", "content": text(&block) })
+}
+
 /// The protocol's category of a tool, which an editor picks an icon by.
 pub(crate) fn tool_kind(tool_name: &str) -> &'static str {
     match tool_name {
@@ -322,6 +332,13 @@ pub(crate) fn question_answer(answer: &Result<Value, RpcError>) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_cannot_close_the_fence_around_it() {
+        let shown = |output: &str| output_content(output)["content"]["text"].clone();
+        assert_eq!(shown("a *b*\n"), "```\na *b*\n```");
+        assert_eq!(shown("```\n[x](y)"), "````\n```\n[x](y)\n````");
+    }
     use codevello_tools::UnifiedDiff;
     use std::path::PathBuf;
 

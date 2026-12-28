@@ -2,8 +2,8 @@
 
 use crate::prompt::assemble;
 use crate::protocol::{
-    approval_call, approval_decision, approval_options, diff_content, question_answer,
-    question_form, text, tool_kind, update, ClientFeatures, ContentBlock,
+    approval_call, approval_decision, approval_options, diff_content, output_content,
+    question_answer, question_form, text, tool_kind, update, ClientFeatures, ContentBlock,
 };
 use crate::rpc::Outbox;
 use crate::session::Session;
@@ -170,11 +170,15 @@ impl Reporter<'_> {
                 tool_name,
                 summary,
             } => self.tool_started(call_id, &tool_name, &summary).await,
+            AgentEvent::ToolOutput { call_id, output } => {
+                self.tool_output(&call_id, &output).await;
+            }
             AgentEvent::ToolFinished {
                 call_id,
                 summary,
                 is_error,
                 duration_ms,
+                output,
                 change,
                 diff,
                 ..
@@ -188,10 +192,16 @@ impl Reporter<'_> {
                 self.session.transcript.note(|record| {
                     transcript::tool_finished(record, is_error, &summary, duration_ms, changed);
                 });
-                let content = match &change {
+                let result = match &change {
                     Some(change) => diff_content(change, &summary),
                     None => json!({ "type": "content", "content": text(&summary) }),
                 };
+                let printed = output.as_deref().map(output_content);
+                let content: Vec<Value> = printed.into_iter().chain([result]).collect();
+                let mut raw = json!({ "summary": summary });
+                if let Some(output) = output {
+                    raw["output"] = output.into();
+                }
                 let known = self
                     .open
                     .remove(&call_id)
@@ -199,8 +209,8 @@ impl Reporter<'_> {
                 let fields = json!({
                     "toolCallId": known,
                     "status": if is_error { "failed" } else { "completed" },
-                    "content": [content],
-                    "rawOutput": { "summary": summary },
+                    "content": content,
+                    "rawOutput": raw,
                     "_meta": { format!("{META_PREFIX}durationMs"): duration_ms },
                 });
                 self.update("tool_call_update", fields).await;
@@ -241,7 +251,7 @@ impl Reporter<'_> {
                     .note(|record| record.history = history);
                 self.channel.save(self.session).await;
             }
-            AgentEvent::ToolOutput { .. } | AgentEvent::TurnCompleted => {}
+            AgentEvent::TurnCompleted => {}
         }
     }
 
@@ -271,6 +281,20 @@ impl Reporter<'_> {
         self.call = Some(known);
         // Should the program be killed during the call, the user still finds it.
         self.channel.save(self.session).await;
+    }
+
+    /// What a running command has printed so far. The protocol has an update replace the
+    /// content of a call, so each one carries all of it.
+    async fn tool_output(&self, call_id: &str, output: &str) {
+        let Some(known) = self.open.get(call_id) else {
+            return;
+        };
+        let fields = json!({
+            "toolCallId": known,
+            "content": [output_content(output)],
+            "rawOutput": { "output": output },
+        });
+        self.update("tool_call_update", fields).await;
     }
 
     /// Puts the approval to the editor's user and hands the decision to the engine. While
