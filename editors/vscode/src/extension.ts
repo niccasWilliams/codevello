@@ -4,8 +4,9 @@
 import * as vscode from 'vscode';
 import { program } from './agent/program';
 import { ChatController } from './chat/controller';
-import { DiffDocuments, DIFF_SCHEME } from './chat/diffs';
+import { DiffDocuments, DIFF_SCHEME, REVIEW_SCHEME } from './chat/diffs';
 import { EXPLAIN_COMMAND, FIX_COMMAND, ProblemActions } from './chat/problems';
+import { Review } from './chat/review';
 import { ChatView, VIEW_ID } from './chat/view';
 import { type Problem, type Request, request } from './shared/problems';
 import { offerInTerminals, openInTerminal } from './terminal';
@@ -35,6 +36,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     diffs,
   );
   const view = new ChatView(context.extensionUri, controller, (line) => log.warn(line));
+  const review = new Review(controller, diffs);
+  let waited = 0;
 
   let settle: NodeJS.Timeout | undefined;
   const editorChanged = (): void => {
@@ -73,6 +76,19 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   context.subscriptions.push(
     log,
     view,
+    review,
+    controller.onDidChange(() => {
+      // An answer given in the chat closes the diff that asked for it.
+      if (controller.waiting !== waited) {
+        waited = controller.waiting;
+        review.sync();
+      }
+    }),
+    vscode.window.tabGroups.onDidChangeTabs(() => review.sync()),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => review.sync()),
+    vscode.workspace.registerTextDocumentContentProvider(REVIEW_SCHEME, diffs),
+    vscode.commands.registerCommand('codevello.allowChange', (uri?: vscode.Uri) => review.decide('once', uri)),
+    vscode.commands.registerCommand('codevello.denyChange', (uri?: vscode.Uri) => review.decide('deny', uri)),
     { dispose: () => controller.dispose() },
     { dispose: () => clearTimeout(settle) },
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffs),

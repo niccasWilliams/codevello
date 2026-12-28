@@ -138,6 +138,18 @@
         "title": "Open in Terminal",
         "category": "Codevello",
         "icon": "$(terminal)"
+      },
+      {
+        "command": "codevello.allowChange",
+        "title": "Allow Once",
+        "category": "Codevello",
+        "enablement": "codevello.canDecide"
+      },
+      {
+        "command": "codevello.denyChange",
+        "title": "Deny",
+        "category": "Codevello",
+        "enablement": "codevello.canDecide"
       }
     ],
     "menus": {
@@ -185,6 +197,14 @@
         {
           "command": "codevello.addSelection",
           "when": "editorHasSelection"
+        },
+        {
+          "command": "codevello.allowChange",
+          "when": "resourceScheme == codevello-review"
+        },
+        {
+          "command": "codevello.denyChange",
+          "when": "resourceScheme == codevello-review"
         }
       ],
       "editor/context": [
@@ -204,6 +224,18 @@
           "command": "codevello.addFile",
           "when": "!explorerResourceIsFolder && resourceScheme == file",
           "group": "codevello@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "codevello.allowChange",
+          "when": "resourceScheme == codevello-review",
+          "group": "navigation@-2"
+        },
+        {
+          "command": "codevello.denyChange",
+          "when": "resourceScheme == codevello-review",
+          "group": "navigation@-1"
         }
       ]
     },
