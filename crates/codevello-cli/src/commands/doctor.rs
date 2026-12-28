@@ -34,7 +34,7 @@ pub async fn run(ctx: &Context) -> Result<()> {
         Err(unavailable) => Err(unavailable),
     };
     let reached = endpoint.is_ok();
-    let endpoint = endpoint.map_or_else(|err| format!("failed: {err:#}"), |()| "ok".to_owned());
+    let endpoint = endpoint.unwrap_or_else(|err| format!("failed: {err:#}"));
     println!("Model endpoint  {endpoint}");
     println!(
         "Themes          {themes} available, '{}' active",

@@ -15,7 +15,7 @@ use codevello_core::{
     ModelProfile, PermissionMode, PolicyEngine, SecretRedactor, SecurityFloor, SessionStore,
     ThemeRegistry,
 };
-use codevello_llm::{LlmError, TokenUsage};
+use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use codevello_mcp::McpManager;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -79,6 +79,8 @@ pub(crate) struct App {
     models: Option<ModelQuery>,
     /// The connection last used, with the profile and key it was opened from.
     connection: Option<(ModelProfile, Option<String>, Connection)>,
+    /// What connections learned about their endpoints, kept when their settings change.
+    memory: ModelMemory,
 }
 
 /// What a turn asks of the agent.
@@ -240,6 +242,7 @@ impl App {
             layout: RefCell::default(),
             scroll: Scroll::default(),
             token_usage: TokenUsage::default(),
+            context_window: None,
             composer: Composer::default(),
             queue: VecDeque::new(),
             approval: None,
@@ -261,6 +264,7 @@ impl App {
             turn: None,
             models: None,
             connection: None,
+            memory: ModelMemory::default(),
         }
     }
 
@@ -350,7 +354,12 @@ impl App {
         {
             return Ok(connection.clone());
         }
-        let connection = Connection::open(profile, key.clone(), self.redactor.clone())?;
+        let connection = Connection::open_with(
+            profile,
+            key.clone(),
+            self.redactor.clone(),
+            self.memory.clone(),
+        )?;
         self.connection = Some((profile.clone(), key, connection.clone()));
         Ok(connection)
     }

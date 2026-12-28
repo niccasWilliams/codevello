@@ -14,8 +14,8 @@ use codevello_core::{
     ToolRisk,
 };
 use codevello_llm::{
-    ChatMessage, ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, StreamEvent,
-    TokenUsage, ToolCall, ToolDefinition,
+    ChatMessage, ChatRequest, ChatResponse, LlmError, MessageRole, StreamEvent, TokenUsage,
+    ToolCall, ToolDefinition,
 };
 use codevello_mcp::{McpError, McpManager};
 use codevello_tools::{
@@ -47,6 +47,8 @@ const CUT_OFF: &str = "Not run: your response reached the output token limit whi
 const DECLINED: &str = "The user declined to answer. Decide yourself where that is safe; \
     otherwise stop and say what you need to know.";
 const STREAM_BUFFER: usize = 128;
+/// For telling the user roughly how much a request holds when the endpoint does not.
+const CHARS_PER_TOKEN: usize = 4;
 /// How often the output of a running command is shown at most, and how much of it.
 const OUTPUT_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_LIVE_OUTPUT_CHARS: usize = 8_000;
@@ -260,7 +262,7 @@ impl AgentEngine {
     ) {
         let added = self.history.get(self.usage_covers..).unwrap_or_default();
         let reported = self.last_usage.total_tokens;
-        if !auto.is_due(connection.context_window, reported, added) {
+        if !auto.is_due(connection.compact_at(), reported, added) {
             return;
         }
         let event = match compaction::try_compact(&mut self.history, prompt, connection).await {
@@ -288,6 +290,7 @@ impl AgentEngine {
         self.set_running(None);
         // An aborted turn can leave tool calls without results, which providers reject outright.
         self.history = well_formed(std::mem::take(&mut self.history));
+        connection.look_up().await;
         let mut auto = AutoCompaction::default();
         // Before the prompt joins the history, so that it is never part of the summary.
         self.compact_automatically(&mut auto, None, connection, &events)
@@ -309,8 +312,9 @@ impl AgentEngine {
         events: &Events,
     ) -> Option<String> {
         McpManager::refresh_tool_lists(&self.mcp).await;
-        let tools = self.tool_definitions(connection.context_window).await;
+        let tools = self.tool_definitions(connection.planned_window()).await;
         let mut truncation_reported = false;
+        let mut made_room = false;
         for _ in 0..MAX_TOOL_ROUNDS {
             // Only calls and results follow the prompt, so it is the last user message.
             let prompt = self
@@ -320,17 +324,29 @@ impl AgentEngine {
             self.compact_automatically(auto, prompt, connection, events)
                 .await;
             let request = connection.request(self.request_messages().await, tools.clone());
-            let response = stream_model_turn(connection.provider.as_ref(), request, events).await;
+            let max_tokens = request.max_tokens;
+            let size = characters(&request) / CHARS_PER_TOKEN;
+            let response = stream_model_turn(connection, request, events).await;
             let response = match response {
                 Ok(response) => response,
+                Err(LlmError::ContextTooLong { .. })
+                    if !made_room
+                        && self.make_room(prompt, max_tokens, connection, events).await =>
+                {
+                    made_room = true;
+                    continue;
+                }
                 Err(error) => return Some(self.redactor.redact(&error.to_string())),
             };
             let cut_off = response.truncated;
             if cut_off && !std::mem::replace(&mut truncation_reported, true) {
-                let max_tokens = connection.max_tokens;
                 let _ = events
                     .send(AgentEvent::OutputTruncated { max_tokens })
                     .await;
+            }
+            if response.usage.total_tokens == 0 {
+                let answer = response.content.chars().count() / CHARS_PER_TOKEN;
+                report_estimate(connection, size, answer, events).await;
             }
             let tool_calls = response.tool_calls.clone();
             self.history.push(ChatMessage {
@@ -358,6 +374,29 @@ impl AgentEngine {
             "Stopped after {MAX_TOOL_ROUNDS} tool rounds without a final answer. \
              Send a message to continue."
         ))
+    }
+
+    /// Shortens a request the endpoint refused as too long, and says whether trying again is
+    /// worthwhile: the history was summarised, or the refusal taught that the answer had
+    /// claimed too much of the window.
+    async fn make_room(
+        &mut self,
+        prompt: Option<usize>,
+        max_tokens: u32,
+        connection: &Connection,
+        events: &Events,
+    ) -> bool {
+        let done = compaction::try_compact(&mut self.history, prompt, connection).await;
+        match done {
+            Ok(done) if done.after < done.before => {
+                self.last_usage = TokenUsage::default();
+                let automatic = true;
+                let done = Compaction { automatic, ..done };
+                let _ = events.send(AgentEvent::Compacted(done)).await;
+                true
+            }
+            _ => connection.output_limit() < max_tokens,
+        }
     }
 
     fn set_running(&self, command: Option<RunningCommand>) {
@@ -692,19 +731,54 @@ impl AgentEngine {
 }
 
 /// Streams one model response, forwarding deltas to the UI while the provider is still writing.
+/// All text of a request, for an endpoint that does not count tokens.
+fn characters(request: &ChatRequest) -> usize {
+    let calls = |message: &ChatMessage| {
+        let calls = message.tool_calls.iter();
+        calls.map(|c| c.arguments.to_string().len()).sum::<usize>()
+    };
+    let messages = request.messages.iter();
+    let messages = messages.map(|message| message.content.chars().count() + calls(message));
+    let tools = request.tools.iter();
+    let tools = tools.map(|tool| tool.description.len() + tool.parameters.to_string().len());
+    messages.sum::<usize>() + tools.sum::<usize>()
+}
+
+async fn report_estimate(connection: &Connection, prompt: usize, answer: usize, events: &Events) {
+    let usage = TokenUsage {
+        prompt_tokens: prompt,
+        completion_tokens: answer,
+        total_tokens: prompt + answer,
+        estimated: true,
+        ..TokenUsage::default()
+    };
+    let window = connection.facts().window;
+    let _ = events
+        .send(AgentEvent::UsageUpdated { usage, window })
+        .await;
+}
+
 async fn stream_model_turn(
-    provider: &dyn LlmProvider,
+    connection: &Connection,
     request: ChatRequest,
     events: &Events,
 ) -> Result<ChatResponse, LlmError> {
     let (stream_tx, mut stream_rx) = mpsc::channel::<StreamEvent>(STREAM_BUFFER);
     let forward = async {
         while let Some(event) = stream_rx.recv().await {
-            let _ = events.send(event.into()).await;
+            let event = match event {
+                StreamEvent::ThinkingDelta(delta) => AgentEvent::ThinkingDelta(delta),
+                StreamEvent::TextDelta(delta) => AgentEvent::TextDelta(delta),
+                StreamEvent::Usage(usage) => {
+                    let window = connection.facts().window;
+                    AgentEvent::UsageUpdated { usage, window }
+                }
+            };
+            let _ = events.send(event).await;
         }
     };
     // `stream_chat` owns the sender, so `forward` ends as soon as the provider is done.
-    let (response, ()) = tokio::join!(provider.stream_chat(request, stream_tx), forward);
+    let (response, ()) = tokio::join!(connection.provider.stream_chat(request, stream_tx), forward);
     response
 }
 

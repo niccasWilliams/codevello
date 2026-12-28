@@ -134,7 +134,7 @@ async fn verify(ctx: &Context, profile: &ModelProfile, key: Option<String>) -> R
     print!("Testing {} … ", profile.model);
     io::stdout().flush()?;
     match ctx.probe(profile, key).await {
-        Ok(()) => println!("ok"),
+        Ok(answer) => println!("{answer}"),
         Err(error) => {
             println!("failed\n  {error}");
             if !confirm("Save the connection anyway?")? {
@@ -193,7 +193,7 @@ mod tests {
         ids.iter()
             .map(|id| ModelInfo {
                 id: (*id).to_owned(),
-                owned_by: None,
+                ..ModelInfo::default()
             })
             .collect()
     }

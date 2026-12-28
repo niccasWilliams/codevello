@@ -11,7 +11,7 @@ use codevello_acp::{serve, Host, MAX_MESSAGE_BYTES};
 use codevello_agent::Connection;
 use codevello_auth::{MemorySecretStore, SecretStore};
 use codevello_core::{
-    BrandIdentity, ConfigPaths, SavedMessage, SecretRedactor, SessionRecord, SessionStore,
+    BrandIdentity, ConfigPaths, Effort, SavedMessage, SecretRedactor, SessionRecord, SessionStore,
 };
 use codevello_llm::MessageRole::{Assistant, Tool, User};
 use codevello_llm::{
@@ -35,6 +35,7 @@ const PIPE_BYTES: usize = 64 * 1024;
 
 enum Reply {
     Say(ChatResponse),
+    Refuse(&'static str),
     /// The model never answers, as a request to a stalled endpoint does not.
     Hang,
 }
@@ -58,6 +59,12 @@ impl LlmProvider for Scripted {
         let reply = self.replies.lock().unwrap().pop_front();
         let response = match reply {
             Some(Reply::Say(response)) => response,
+            Some(Reply::Refuse(why)) => {
+                return Err(LlmError::Api {
+                    status: 400,
+                    message: why.into(),
+                })
+            }
             Some(Reply::Hang) => std::future::pending().await,
             None => say("done"),
         };
@@ -76,7 +83,7 @@ impl LlmProvider for Scripted {
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
         let model = |id: &str| ModelInfo {
             id: id.to_owned(),
-            owned_by: None,
+            ..ModelInfo::default()
         };
         Ok(vec![model("small"), model("large")])
     }
@@ -89,6 +96,7 @@ fn say(content: &str) -> ChatResponse {
             prompt_tokens: 40,
             completion_tokens: 2,
             total_tokens: 42,
+            ..TokenUsage::default()
         },
         ..ChatResponse::default()
     }
@@ -191,7 +199,7 @@ impl Editor {
         let scripted = provider.clone();
         let host = Host {
             brand: BrandIdentity::default(),
-            paths: ConfigPaths::new(dir.path().join("config"), None),
+            paths: ConfigPaths::new(dir.path().join("config"), Some(dir.path().join("org"))),
             secrets: Arc::new(secrets.clone()),
             redactor,
             connect: Arc::new(move |profile, _key, _redactor| {
@@ -1027,6 +1035,239 @@ async fn a_connection_that_cannot_be_used_is_not_saved() {
         assert_eq!(refused.error_code(), -32602, "{name} {base_url} {model}");
     }
     assert!(!editor.dir.path().join("config/config.toml").exists());
+}
+
+fn named<'a>(listed: &'a Value, name: &str) -> &'a Value {
+    let connections = listed["connections"].as_array().unwrap();
+    let found = connections.iter().find(|entry| entry["name"] == name);
+    found.unwrap_or(&Value::Null)
+}
+
+fn team() -> Value {
+    json!({
+        "name": "team",
+        "provider": "openai_compatible",
+        "baseUrl": "https://ai.example.internal/v1",
+        "model": "o3",
+    })
+}
+
+#[tokio::test]
+async fn the_reasoning_effort_is_chosen_like_the_model_and_sent_with_the_next_request() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    let save = json!({ "sessionId": session, "connection": team() });
+    let saved = editor.call("_codevello/connections/save", save).await;
+    let options = &saved.updates("config_option_update")[0]["configOptions"];
+    assert_eq!(options[2]["id"], "thought_level");
+    assert_eq!(options[2]["category"], "thought_level");
+    assert_eq!(options[2]["currentValue"], "default");
+
+    let choose =
+        |value: &str| json!({ "sessionId": session, "configId": "thought_level", "value": value });
+    let refused = editor
+        .call("session/set_config_option", choose("max"))
+        .await;
+    assert_eq!(refused.error_code(), -32602, "o3 does not know it");
+    let chosen = editor
+        .call("session/set_config_option", choose("high"))
+        .await;
+    assert_eq!(chosen.result()["configOptions"][2]["currentValue"], "high");
+
+    let prompt = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "hi" }] });
+    editor.call("session/prompt", prompt.clone()).await;
+    editor
+        .call("session/set_config_option", choose("default"))
+        .await;
+    editor.call("session/prompt", prompt).await;
+    let requests = editor.provider.requests.lock().unwrap();
+    let efforts: Vec<_> = requests.iter().map(|request| request.effort).collect();
+    assert_eq!(efforts, [Some(Effort::High), None]);
+}
+
+#[tokio::test]
+async fn a_connection_keeps_what_a_form_leaves_out_and_never_shows_a_header_value() {
+    let mut editor = Editor::greeted([]).await;
+    let mut connection = team();
+    connection["maxTokens"] = 16_000.into();
+    connection["wireApi"] = "responses".into();
+    connection["extraHeaders"] = json!({ "X-Team": "header-secret" });
+    let saved = editor
+        .call(
+            "_codevello/connections/save",
+            json!({ "connection": connection }),
+        )
+        .await;
+    let shown = named(saved.result(), "team");
+    assert_eq!(shown["extraHeaders"], json!(["X-Team"]));
+    assert_eq!(
+        shown["contextWindow"],
+        Value::Null,
+        "nothing was configured"
+    );
+    assert_eq!(shown["modelDetails"][0]["contextWindow"], 200_000);
+    assert_eq!(shown["managed"], false);
+
+    let change =
+        json!({ "name": "team", "extraHeaders": { "X-Team": null }, "idleTimeoutSecs": 900 });
+    let saved = editor
+        .call(
+            "_codevello/connections/save",
+            json!({ "connection": change }),
+        )
+        .await;
+    let shown = named(saved.result(), "team");
+    assert_eq!(
+        (&shown["maxTokens"], &shown["wireApi"]),
+        (&json!(16_000), &json!("responses"))
+    );
+    assert_eq!(shown["effectiveIdleTimeoutSecs"], 900);
+    let config = fs::read_to_string(editor.dir.path().join("config/config.toml")).unwrap();
+    assert!(
+        config.contains("header-secret"),
+        "the value is kept: {config}"
+    );
+    assert!(!editor.lines.join("\n").contains("header-secret"));
+}
+
+#[tokio::test]
+async fn a_connection_is_renamed_chosen_and_deleted_along_with_its_key() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    let save = |connection: Value, activate: bool| json!({ "connection": connection, "apiKey": "test-key-0123456789", "activate": activate });
+    let method = "_codevello/connections/save";
+    editor.call(method, save(team(), true)).await.result();
+    let mut other = team();
+    other["name"] = "other".into();
+    let listed = editor.call(method, save(other, false)).await;
+    assert_eq!(
+        listed.result()["active"],
+        "team",
+        "saved without choosing it"
+    );
+
+    let rename = |to: &str| json!({ "name": "team", "newName": to });
+    let taken = editor
+        .call("_codevello/connections/rename", rename("other"))
+        .await;
+    assert_eq!(taken.error_code(), -32602);
+    let renamed = editor
+        .call("_codevello/connections/rename", rename("blue"))
+        .await;
+    assert_eq!(renamed.result()["active"], "blue");
+    assert!(named(renamed.result(), "team").is_null());
+    assert_eq!(named(renamed.result(), "blue")["hasKey"], true);
+    assert_eq!(named(renamed.result(), "blue")["label"], "blue");
+    assert_eq!(editor.secrets.get_secret("profile:team").unwrap(), None);
+    let options = &renamed.updates("config_option_update")[0]["configOptions"];
+    assert_eq!(
+        options[1]["currentValue"], "blue::o3",
+        "the session follows"
+    );
+
+    let params = json!({ "sessionId": session, "name": "other" });
+    let chosen = editor.call("_codevello/connections/activate", params).await;
+    assert_eq!(chosen.result()["active"], "other");
+    let deleted = editor
+        .call("_codevello/connections/delete", json!({ "name": "other" }))
+        .await;
+    assert_eq!(
+        deleted.result()["active"],
+        "blue",
+        "another one takes its place"
+    );
+    assert_eq!(editor.secrets.get_secret("profile:other").unwrap(), None);
+    for name in ["demo", "nobody"] {
+        let refused = editor
+            .call("_codevello/connections/delete", json!({ "name": name }))
+            .await;
+        assert_eq!(refused.error_code(), -32602, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_connection_of_the_organisation_is_marked_and_cannot_be_changed() {
+    let dir = tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("work")).unwrap();
+    fs::create_dir_all(dir.path().join("org")).unwrap();
+    let org = "[profiles.company]\nprovider = \"openai_compatible\"\n\
+               base_url = \"https://ai.example.internal/v1\"\nmodel = \"o3\"\n";
+    fs::write(dir.path().join("org/config.toml"), org).unwrap();
+    let mut editor = Editor::beside(&Arc::new(dir), []).await;
+
+    let listed = editor.call("_codevello/connections/list", json!({})).await;
+    assert_eq!(named(listed.result(), "company")["managed"], true);
+    let save = |extra: Value| {
+        let mut connection = json!({ "name": "company" });
+        let fields = extra.as_object().unwrap().clone();
+        connection.as_object_mut().unwrap().extend(fields);
+        json!({ "connection": connection })
+    };
+    let moved = save(json!({ "baseUrl": "https://elsewhere.example/v1" }));
+    let refused = editor.call("_codevello/connections/save", moved).await;
+    assert_eq!(refused.error_code(), -32602);
+    let own_choice = save(json!({ "model": "o4-mini", "reasoningEffort": "low" }));
+    let saved = editor.call("_codevello/connections/save", own_choice).await;
+    assert_eq!(named(saved.result(), "company")["model"], "o4-mini");
+    let rename = json!({ "name": "company", "newName": "mine" });
+    let refused = editor.call("_codevello/connections/rename", rename).await;
+    assert_eq!(refused.error_code(), -32602);
+    let refused = editor
+        .call(
+            "_codevello/connections/delete",
+            json!({ "name": "company" }),
+        )
+        .await;
+    assert_eq!(refused.error_code(), -32602);
+}
+
+#[tokio::test]
+async fn a_test_says_what_works_what_does_not_and_what_to_do() {
+    let statuses = |report: &Value| {
+        let checks = report["checks"].as_array().unwrap().iter();
+        let checks = checks.map(|check| format!("{} {}", check["id"], check["status"]));
+        checks.collect::<Vec<_>>().join(", ").replace('"', "")
+    };
+    let calls_tool = || call("report_ready", json!({ "status": "ok" }));
+    let no_tools = "\"auto\" tool choice requires --enable-auto-tool-choice";
+    // (replies, usable, statuses, part of the suggestion)
+    let cases = [
+        (vec![calls_tool()], true, "answer ok, tools ok", ""),
+        (
+            vec![Reply::Say(say("ready"))],
+            true,
+            "answer ok, tools warning",
+            "supports tool calls",
+        ),
+        (
+            vec![Reply::Refuse(no_tools), Reply::Say(say("ok"))],
+            true,
+            "answer ok, tools failed",
+            "--enable-auto-tool-choice",
+        ),
+        (
+            vec![
+                Reply::Refuse("no such model"),
+                Reply::Refuse("no such model"),
+            ],
+            false,
+            "answer failed",
+            "",
+        ),
+    ];
+    for (replies, usable, expected, advice) in cases {
+        let mut editor = Editor::greeted(replies).await;
+        let params = json!({ "connection": team() });
+        let tested = editor.call("_codevello/connections/test", params).await;
+        let report = tested.result();
+        assert_eq!(report["ok"], usable, "{report}");
+        assert_eq!(statuses(report), expected);
+        let suggestion = report["suggestion"].as_str().unwrap_or_default();
+        assert!(suggestion.contains(advice), "{report}");
+        assert_eq!(suggestion.is_empty(), advice.is_empty(), "{report}");
+        assert_eq!(report["models"], json!(["small", "large"]));
+        assert_eq!(report["modelDetails"][0]["id"], "small");
+    }
 }
 
 #[tokio::test]

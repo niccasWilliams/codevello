@@ -11,6 +11,7 @@ use codevello_agent::{
     Question,
 };
 use codevello_core::{ModelProfile, PermissionMode, SeasonalEffect};
+use codevello_llm::ContextWindow;
 use codevello_tools::{AnswerOption, UnifiedDiff};
 use crossterm::event::KeyCode;
 use ratatui::backend::TestBackend;
@@ -697,7 +698,7 @@ async fn settings_stay_usable_when_the_dialog_is_shorter_than_its_rows() {
     let (mut app, _dir) = app().await;
     app.run_command("/config").await;
     app.on_key(key(KeyCode::Char('e'))).await;
-    for _ in 0..9 {
+    for _ in 0..11 {
         app.on_key(key(KeyCode::Down)).await;
     }
     let screen = render(&app.state, TINY.0, TINY.1);
@@ -1123,6 +1124,29 @@ async fn a_cut_off_answer_and_a_compaction_are_each_explained_in_a_notice() {
             &screen(&app),
             &["▎ History compacted", line, "Context ░░░░░░░░░░ 0%"],
         );
+    }
+}
+
+#[tokio::test]
+async fn the_meter_tells_measured_estimated_and_unknown_apart() {
+    let (mut app, _dir) = app().await;
+    let model = app.state.config.active_model_profile().1.model.clone();
+    let window = |tokens| ContextWindow {
+        tokens,
+        ..ContextWindow::default()
+    };
+    // (window, estimated, shown)
+    let cases = [
+        (Some(100_000), false, "50% (50.0k/100.0k)"),
+        (Some(100_000), true, "~50% (~50.0k/100.0k)"),
+        (None, false, "Context 50.0k tokens"),
+        (None, true, "Context ~50.0k tokens"),
+    ];
+    for (tokens, estimated, shown) in cases {
+        app.state.context_window = Some((model.clone(), window(tokens)));
+        app.state.token_usage.total_tokens = 50_000;
+        app.state.token_usage.estimated = estimated;
+        assert_shows(&screen(&app), &[shown]);
     }
 }
 

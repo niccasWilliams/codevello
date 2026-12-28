@@ -2,18 +2,21 @@
 
 mod replay;
 
-use crate::http::{self, Http};
+use crate::http::{self, Http, Retries};
+use crate::memory::{ModelMemory, Recall};
+use crate::models::Family;
+use crate::prefix::Prefix;
 use crate::sse::EventStream;
 use crate::turn::{count, text, Turn};
 use crate::types::{
-    ChatMessage, ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, Replay,
-    StreamEvent, ToolCall, ToolDefinition,
+    ChatMessage, ChatRequest, ChatResponse, ContextWindow, LlmError, LlmProvider, MessageRole,
+    ModelFacts, ModelInfo, Replay, StreamEvent, TokenUsage, ToolCall, ToolDefinition, WindowSource,
 };
 use async_trait::async_trait;
-use codevello_core::{AuthType, ModelProfile, SecretRedactor, Thinking};
-use replay::{Prefix, Recorder};
+use codevello_core::{AuthType, Effort, ModelProfile, SecretRedactor, Thinking};
+use replay::Recorder;
 use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::Url;
+use reqwest::{Response, Url};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
@@ -28,6 +31,7 @@ pub struct AnthropicProvider {
     http: Http,
     /// Cleared once the API has rejected `temperature`, as current Claude models do.
     temperature: AtomicBool,
+    recall: Recall,
 }
 
 impl AnthropicProvider {
@@ -36,9 +40,27 @@ impl AnthropicProvider {
         api_key: Option<String>,
         redactor: SecretRedactor,
     ) -> Result<Self, LlmError> {
-        let http = Http::new(profile, api_key, redactor)?;
-        let temperature = AtomicBool::new(true);
-        Ok(Self { http, temperature })
+        Self::with_memory(profile, api_key, redactor, ModelMemory::default())
+    }
+
+    pub(crate) fn with_memory(
+        profile: ModelProfile,
+        api_key: Option<String>,
+        redactor: SecretRedactor,
+        memory: ModelMemory,
+    ) -> Result<Self, LlmError> {
+        let recall = Recall::new(memory, &profile);
+        Ok(Self {
+            http: Http::new(profile, api_key, redactor)?,
+            temperature: AtomicBool::new(true),
+            recall,
+        })
+    }
+
+    /// The efforts of `model`: as the API lists them, else as documented.
+    fn efforts(&self, model: &str) -> Vec<Effort> {
+        let listed = self.recall.of(model).efforts;
+        listed.unwrap_or_else(|| Family::of(model).efforts)
     }
 
     fn headers(&self) -> Result<HeaderMap, LlmError> {
@@ -71,8 +93,17 @@ impl AnthropicProvider {
         let (block, delta) = (&event["content_block"], &event["delta"]);
         match text(&event["type"]) {
             "message_start" => {
-                let input_tokens = count(&event["message"]["usage"]["input_tokens"]);
-                turn.report_usage(input_tokens, 0).await;
+                let usage = &event["message"]["usage"];
+                // The API counts what it reads from or writes to its cache separately.
+                let cached = count(&usage["cache_read_input_tokens"]);
+                let written = count(&usage["cache_creation_input_tokens"]);
+                let input = count(&usage["input_tokens"]);
+                turn.usage(TokenUsage {
+                    prompt_tokens: input.saturating_add(cached).saturating_add(written),
+                    cached_tokens: cached,
+                    ..TokenUsage::default()
+                })
+                .await;
             }
             "content_block_start" => {
                 recorder.start(index, block);
@@ -91,8 +122,11 @@ impl AnthropicProvider {
             "message_delta" => {
                 // The input size was reported by `message_start` and is not repeated here.
                 let output_tokens = count(&event["usage"]["output_tokens"]);
-                let input_tokens = turn.response.usage.prompt_tokens;
-                turn.report_usage(input_tokens, output_tokens).await;
+                turn.usage(TokenUsage {
+                    completion_tokens: output_tokens,
+                    ..turn.response.usage.clone()
+                })
+                .await;
                 let stop_reason = text(&delta["stop_reason"]);
                 turn.finished |= !stop_reason.is_empty();
                 match stop_reason {
@@ -117,25 +151,109 @@ impl LlmProvider for AnthropicProvider {
         req: ChatRequest,
         tx: mpsc::Sender<StreamEvent>,
     ) -> Result<ChatResponse, LlmError> {
+        let mut retries = Retries::default();
+        loop {
+            let mut turn = Turn::new(&tx);
+            let failed = match self.attempt(&req, &mut turn, &mut retries).await {
+                Ok((recorder, prefix)) => {
+                    let mut response = turn.finish();
+                    response.replay = recorder.finish(&response).map(|blocks| Replay {
+                        model: req.model,
+                        prefix,
+                        blocks,
+                    });
+                    return Ok(response);
+                }
+                Err(error) => error,
+            };
+            // Once something was shown, saying it again would be a second answer.
+            let again = failed.is_transient() && !turn.has_started();
+            if !again || !self.http.pause(&mut retries, None).await {
+                return Err(failed);
+            }
+        }
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        let mut url = self.url("/models")?;
+        url.query_pairs_mut().append_pair("limit", "1000");
+        let mut models = self.http.list_models(&url, &self.headers()?).await?;
+        self.recall.learn_listing(&models);
+        for model in &mut models {
+            let facts = self.facts(&model.id);
+            model.context_window = facts.window.tokens;
+            model.efforts = facts.efforts.unwrap_or_default();
+        }
+        Ok(models)
+    }
+
+    fn facts(&self, model: &str) -> ModelFacts {
+        let mut facts = Family::of(model).facts();
+        facts.efforts = Some(self.efforts(model));
+        if let Some(window) = self.recall.of(model).window {
+            facts.window = ContextWindow {
+                tokens: Some(window),
+                source: WindowSource::Server,
+            };
+        }
+        facts
+    }
+
+    async fn look_up(&self, model: &str) {
+        let known = self.recall.of(model);
+        if known.asked || known.window.is_some() {
+            return;
+        }
+        // Noted first: a caller that runs out of patience must not wait again next time.
+        self.recall.learn(model, |known| known.asked = true);
+        let _ = self.list_models().await;
+    }
+}
+
+impl AnthropicProvider {
+    /// Sends the request, again without an optional field if that is what the API objects to.
+    async fn post(
+        &self,
+        req: &ChatRequest,
+        retries: &mut Retries,
+    ) -> Result<(Response, u64), LlmError> {
         let (url, headers) = (self.url(MESSAGES)?, self.headers()?);
-        let thinking = thinking(&self.http.profile, req.max_tokens);
-        // Sent again without `temperature` if that is what the API objects to.
-        let (response, prefix) = loop {
+        loop {
+            let effort = req
+                .effort
+                .and_then(|e| e.nearest(&self.efforts(&req.model)));
+            let thinking = thinking(&self.http.profile, req, effort);
             let allowed = self.temperature.load(Ordering::Relaxed);
             // The API refuses any temperature but its default next to thinking.
             let temperature = req.temperature.filter(|_| allowed && thinking.is_none());
-            let (mut body, prefix) = body(&req, temperature);
+            let (mut body, prefix) = body(req, temperature);
             if let Some(thinking) = &thinking {
                 body["thinking"] = thinking.clone();
             }
-            let result = self.http.send(&url, &headers, Some(&body)).await;
-            let rejection = http::rejection(&result).filter(|_| temperature.is_some());
-            if !rejection.is_some_and(|why| why.contains("temperature")) {
-                break (result?, prefix);
+            if let Some(effort) = effort {
+                body["output_config"] = json!({ "effort": effort });
             }
-            self.temperature.store(false, Ordering::Relaxed);
-        };
-        let mut turn = Turn::new(&tx);
+            let result = self.http.send(&url, &headers, Some(&body), retries).await;
+            let blames = |field| http::rejection(&result).is_some_and(|why| why.contains(field));
+            if temperature.is_some() && blames("temperature") {
+                self.temperature.store(false, Ordering::Relaxed);
+            } else if effort.is_some() && blames("effort") {
+                self.recall
+                    .learn(&req.model, |known| known.efforts = Some(Vec::new()));
+            } else {
+                return Ok((result?, prefix));
+            }
+        }
+    }
+
+    /// One attempt at an answer, up to where `turn` can be finished.
+    async fn attempt(
+        &self,
+        req: &ChatRequest,
+        turn: &mut Turn<'_>,
+        retries: &mut Retries,
+    ) -> Result<(Recorder, u64), LlmError> {
+        let (response, prefix) = self.post(req, retries).await?;
         let mut recorder = Recorder::default();
         let mut events = EventStream::new(&self.http, response);
         while let Some(data) = events.next().await? {
@@ -146,37 +264,29 @@ impl LlmProvider for AnthropicProvider {
                     continue;
                 }
             };
-            self.apply(&event, &mut turn, &mut recorder).await?;
+            self.apply(&event, turn, &mut recorder).await?;
             // Some gateways keep the connection open afterwards, so this has to end the loop.
             if event["type"] == "message_stop" {
                 turn.finished = true;
                 break;
             }
         }
-        let mut response = turn.finish_stream()?;
-        response.replay = recorder.finish(&response).map(|blocks| Replay {
-            model: req.model,
-            prefix,
-            blocks,
-        });
-        Ok(response)
-    }
-
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
-        let mut url = self.url("/models")?;
-        url.query_pairs_mut().append_pair("limit", "1000");
-        self.http.list_models(&url, &self.headers()?).await
+        turn.ended()?;
+        Ok((recorder, prefix))
     }
 }
 
 /// The `thinking` field the profile asks for. `None` also where an extended budget has no room,
 /// as in the short request that tests a connection.
-fn thinking(profile: &ModelProfile, max_tokens: u32) -> Option<Value> {
+fn thinking(profile: &ModelProfile, req: &ChatRequest, effort: Option<Effort>) -> Option<Value> {
     let display = profile.thinking_display;
-    match profile.thinking? {
+    // An effort steers how much the model thinks, which some models do only when asked to.
+    let implied = effort.filter(|_| Family::of(&req.model).adaptive);
+    let implied = implied.map(|_| Thinking::Adaptive);
+    match profile.thinking.or(implied)? {
         Thinking::Adaptive => Some(json!({ "type": "adaptive", "display": display })),
         Thinking::Extended => {
-            let budget = max_tokens / 2;
+            let budget = req.max_tokens / 2;
             (budget >= MIN_THINKING_TOKENS)
                 .then(|| json!({ "type": "enabled", "budget_tokens": budget, "display": display }))
         }

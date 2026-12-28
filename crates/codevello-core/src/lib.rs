@@ -16,9 +16,9 @@ pub mod theme;
 pub use brand::BrandIdentity;
 pub use clock::UtcTime;
 pub use config::{
-    AppConfig, AuthType, ConfigError, ConfigPaths, DataBoundary, McpServerConfig,
+    AppConfig, AuthType, ConfigError, ConfigPaths, DataBoundary, Effort, McpServerConfig,
     McpTransportConfig, ModelProfile, OAuthConfig, ProviderKind, SeasonalEffect, SecurityFloor,
-    Thinking, ThinkingDisplay, UserPreferences, DEFAULT_PROFILE, DEMO_PROFILE,
+    Thinking, ThinkingDisplay, UserPreferences, WireApi, DEFAULT_PROFILE, DEMO_PROFILE,
 };
 pub use context::{ContextBundle, ContextSource, ContextSourceKind, DEFAULT_INSTRUCTIONS};
 pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback};

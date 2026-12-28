@@ -26,6 +26,8 @@ pub(crate) struct Turn<'a> {
     pub(crate) truncated: bool,
     /// Set when the provider said that the response is complete.
     pub(crate) finished: bool,
+    /// Finds reasoning a model writes into its answer, where that is possible.
+    inline: Option<InlineThinking>,
 }
 
 #[derive(Default)]
@@ -44,10 +46,42 @@ impl<'a> Turn<'a> {
             calls: Vec::new(),
             truncated: false,
             finished: false,
+            inline: None,
         }
     }
 
+    /// Takes a leading `<think>` block out of the answer and reports it as thinking.
+    pub(crate) fn with_inline_thinking(self) -> Self {
+        let inline = Some(InlineThinking::default());
+        Self { inline, ..self }
+    }
+
+    /// Whether anything has arrived that the caller may already have shown.
+    pub(crate) fn has_started(&self) -> bool {
+        let response = &self.response;
+        !response.content.is_empty() || response.thinking.is_some() || !self.calls.is_empty()
+    }
+
     pub(crate) async fn text(&mut self, delta: &str) {
+        let Some(inline) = &mut self.inline else {
+            return self.answer(delta).await;
+        };
+        let (thinking, answer) = inline.feed(delta);
+        self.thinking(&thinking).await;
+        self.answer(&answer).await;
+    }
+
+    /// Hands out what was held back because it could have been the start of a marker.
+    pub(crate) async fn flush(&mut self) {
+        let Some(inline) = self.inline.take() else {
+            return;
+        };
+        let (thinking, answer) = inline.finish();
+        self.thinking(&thinking).await;
+        self.answer(&answer).await;
+    }
+
+    async fn answer(&mut self, delta: &str) {
         if !delta.is_empty() {
             self.response.content.push_str(delta);
             self.emit(StreamEvent::TextDelta(delta.into())).await;
@@ -62,14 +96,24 @@ impl<'a> Turn<'a> {
         }
     }
 
-    /// Records the token counts and forwards them, unless the provider sent none.
+    /// [`Self::usage`] without details.
     pub(crate) async fn report_usage(&mut self, prompt_tokens: usize, completion_tokens: usize) {
-        let total_tokens = prompt_tokens.saturating_add(completion_tokens);
+        self.usage(TokenUsage {
+            prompt_tokens,
+            completion_tokens,
+            ..TokenUsage::default()
+        })
+        .await;
+    }
+
+    /// Records the token counts and forwards them, unless the provider sent none. The total
+    /// is worked out here.
+    pub(crate) async fn usage(&mut self, usage: TokenUsage) {
+        let total_tokens = usage.prompt_tokens.saturating_add(usage.completion_tokens);
         if total_tokens > 0 {
             self.response.usage = TokenUsage {
-                prompt_tokens,
-                completion_tokens,
                 total_tokens,
+                ..usage
             };
             self.emit(StreamEvent::Usage(self.response.usage.clone()))
                 .await;
@@ -99,14 +143,14 @@ impl<'a> Turn<'a> {
         call.arguments.push_str(arguments);
     }
 
-    /// [`Self::finish`] for a stream, which can break off without a transport error. What
+    /// Checks the end of a stream, which can break off without a transport error. What
     /// arrived until then is no answer, and a tool call in it was never meant to run alone.
-    pub(crate) fn finish_stream(self) -> Result<ChatResponse, LlmError> {
+    pub(crate) fn ended(&self) -> Result<(), LlmError> {
         if !self.finished {
             let message = "the response stream ended before the model had finished; try again";
             return Err(LlmError::Network(message.to_owned()));
         }
-        Ok(self.finish())
+        Ok(())
     }
 
     /// A tool call with unusable arguments is kept and carries the reason: the model can only
@@ -123,6 +167,79 @@ impl<'a> Turn<'a> {
         // is still assembled for the return value.
         let _ = self.events.send(event).await;
     }
+}
+
+const THINK_TAGS: [(&str, &str); 2] = [("<think>", "</think>"), ("<thinking>", "</thinking>")];
+
+/// Separates the reasoning some open models write in front of their answer. Only a block that
+/// opens the answer counts: further down, the tag is something the model writes about.
+#[derive(Default)]
+struct InlineThinking {
+    state: Inline,
+    /// Text that may turn out to be part of a tag.
+    held: String,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Inline {
+    #[default]
+    Start,
+    /// Inside the block this tag closes.
+    Thinking(&'static str),
+    /// Behind the block, where blank lines belong to neither.
+    Gap,
+    Answer,
+}
+
+impl InlineThinking {
+    /// The thinking and the answer that `delta` adds.
+    fn feed(&mut self, delta: &str) -> (String, String) {
+        self.held.push_str(delta);
+        let mut thinking = String::new();
+        if self.state == Inline::Start {
+            let text = self.held.trim_start();
+            let opened = THINK_TAGS.iter().find(|(open, _)| text.starts_with(open));
+            if let Some((open, close)) = opened {
+                self.held = text[open.len()..].to_owned();
+                self.state = Inline::Thinking(close);
+            } else if THINK_TAGS.iter().any(|(open, _)| open.starts_with(text)) {
+                return (thinking, String::new());
+            } else {
+                self.state = Inline::Answer;
+            }
+        }
+        if let Inline::Thinking(close) = self.state {
+            if let Some((thought, rest)) = self.held.split_once(close) {
+                thinking.push_str(thought);
+                self.held = rest.to_owned();
+                self.state = Inline::Gap;
+            } else {
+                let held = partial_suffix(&self.held, close);
+                let rest = self.held.split_off(self.held.len() - held);
+                return (std::mem::replace(&mut self.held, rest), String::new());
+            }
+        }
+        if self.state == Inline::Gap {
+            self.held = self.held.trim_start().to_owned();
+            if !self.held.is_empty() {
+                self.state = Inline::Answer;
+            }
+        }
+        (thinking, std::mem::take(&mut self.held))
+    }
+
+    fn finish(self) -> (String, String) {
+        match self.state {
+            Inline::Thinking(_) => (self.held, String::new()),
+            _ => (String::new(), self.held),
+        }
+    }
+}
+
+/// How many bytes at the end of `text` could be the beginning of `tag`.
+fn partial_suffix(text: &str, tag: &str) -> usize {
+    let mut lengths = (1..tag.len()).rev();
+    lengths.find(|&n| text.ends_with(&tag[..n])).unwrap_or(0)
 }
 
 impl PartialCall {
@@ -274,6 +391,59 @@ mod tests {
         let calls = [turn(), turn()].concat();
         let ids: HashSet<&str> = calls.iter().map(|call| call.id.as_str()).collect();
         assert_eq!(ids.len(), 4, "{ids:?}");
+    }
+
+    /// Streams `pieces` through a turn; returns the thinking and the answer.
+    async fn separated(pieces: &[&str]) -> (String, String) {
+        let (events, receiver) = mpsc::channel(1);
+        drop(receiver);
+        let mut turn = Turn::new(&events).with_inline_thinking();
+        for piece in pieces {
+            turn.text(piece).await;
+        }
+        turn.flush().await;
+        let response = turn.finish();
+        (response.thinking.unwrap_or_default(), response.content)
+    }
+
+    #[tokio::test]
+    async fn thinking_written_into_the_answer_is_separated_at_every_split() {
+        let text = "\n<think>\nIs a < b? </thin\u{fc}\n</think>\n\nYes, <think> is a tag.";
+        let expected = ("\nIs a < b? </thin\u{fc}\n", "Yes, <think> is a tag.");
+        for (at, _) in text.char_indices() {
+            let (head, tail) = text.split_at(at);
+            let (thinking, answer) = separated(&[head, tail]).await;
+            assert_eq!(
+                (thinking.as_str(), answer.as_str()),
+                expected,
+                "split at {at}"
+            );
+        }
+        let letters: Vec<String> = text.chars().map(String::from).collect();
+        let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+        let (thinking, answer) = separated(&letters).await;
+        assert_eq!((thinking.as_str(), answer.as_str()), expected);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_leading_block_stays_as_it_is() {
+        // (pieces, thinking, answer)
+        let cases: [(&[&str], &str, &str); 6] = [
+            (
+                &["Use `<think>`", " here</think>"],
+                "",
+                "Use `<think>` here</think>",
+            ),
+            (&["<th", "ree"], "", "<three"),
+            (&["<thi"], "", "<thi"),
+            (&["  indented"], "", "  indented"),
+            (&["<think>cut off </th"], "cut off </th", ""),
+            (&["<thinking>a</think>b</thinking>c"], "a</think>b", "c"),
+        ];
+        for (pieces, thinking, answer) in cases {
+            let expected = (thinking.to_owned(), answer.to_owned());
+            assert_eq!(separated(pieces).await, expected, "{pieces:?}");
+        }
     }
 
     #[tokio::test]

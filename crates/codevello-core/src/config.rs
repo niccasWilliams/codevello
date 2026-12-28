@@ -5,7 +5,7 @@ use crate::fsutil;
 use crate::policy::PermissionMode;
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, mem};
 
@@ -191,6 +191,68 @@ pub enum ThinkingDisplay {
     Omitted,
 }
 
+/// The request format spoken to an OpenAI-compatible endpoint.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WireApi {
+    /// Chosen by model and endpoint, and corrected when the endpoint refuses the choice.
+    #[default]
+    Auto,
+    /// `/chat/completions`, which every gateway has.
+    Chat,
+    /// `/responses`, which newer reasoning models require for tool calls.
+    Responses,
+}
+
+/// How long a model reasons before it answers, ordered from least to most.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl Effort {
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+
+    /// The name model APIs use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        let named = |effort: &Self| effort.as_str().eq_ignore_ascii_case(name);
+        Self::ALL.into_iter().find(named)
+    }
+
+    /// Of `offered`, the level closest to this one; the lower of two equally close.
+    pub fn nearest(self, offered: &[Self]) -> Option<Self> {
+        let distance = |other: &Self| (*other as u8).abs_diff(self as u8);
+        offered.iter().copied().min_by_key(|e| (distance(e), *e))
+    }
+}
+
 /// One model endpoint: base URL, model and how to authenticate.
 ///
 /// Secrets never live here. `key_ref` only names an entry in the OS credential store.
@@ -213,9 +275,15 @@ pub struct ModelProfile {
     /// Credential store entry; defaults to `profile:<name>`.
     pub key_ref: Option<String>,
     pub data_boundary: DataBoundary,
-    pub context_window: usize,
+    /// Tokens the model accepts. Unset, the endpoint is asked and known models are looked up.
+    pub context_window: Option<usize>,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
+    pub wire_api: WireApi,
+    /// Unset leaves it to the model's default and sends nothing.
+    pub reasoning_effort: Option<Effort>,
+    /// Longest silence of the endpoint before a request counts as failed.
+    pub idle_timeout_secs: Option<u64>,
     /// Anthropic API only. Unset leaves both thinking and its display to the model's default.
     pub thinking: Option<Thinking>,
     /// Takes effect together with `thinking`.
@@ -244,9 +312,12 @@ impl Default for ModelProfile {
             extra_headers: BTreeMap::new(),
             key_ref: None,
             data_boundary: DataBoundary::default(),
-            context_window: 128_000,
+            context_window: None,
             max_tokens: 8_192,
             temperature: None,
+            wire_api: WireApi::default(),
+            reasoning_effort: None,
+            idle_timeout_secs: None,
             thinking: None,
             thinking_display: ThinkingDisplay::default(),
             use_max_completion_tokens: None,
@@ -265,6 +336,7 @@ impl ModelProfile {
             provider: ProviderKind::Demo,
             base_url: "local://demo".into(),
             model: DEMO_MODEL.into(),
+            context_window: Some(128_000),
             available_models: vec![DEMO_MODEL.into()],
             auth_type: AuthType::None,
             data_boundary: DataBoundary::Local,
@@ -659,6 +731,21 @@ impl AppConfig {
         })
     }
 
+    /// The connections the organisation file defines. They come back after being deleted, and
+    /// a value it sets cannot be unset by the user, so front ends show them as fixed.
+    pub fn managed_profiles(paths: &ConfigPaths) -> Result<BTreeSet<String>> {
+        let org = match &paths.org_dir {
+            Some(dir) => read_layer(&dir.join(CONFIG_FILE))?,
+            None => toml::Table::new(),
+        };
+        let profiles = org.get("profiles").and_then(toml::Value::as_table);
+        Ok(profiles
+            .into_iter()
+            .flat_map(toml::Table::keys)
+            .cloned()
+            .collect())
+    }
+
     pub fn effective_brand(&self, base: &BrandIdentity) -> BrandIdentity {
         let custom = &self.branding;
         BrandIdentity {
@@ -804,6 +891,54 @@ mod tests {
             (Some(Thinking::Extended), ThinkingDisplay::Omitted)
         );
         assert!(read("thinking = \"on\"").is_err());
+    }
+
+    #[test]
+    fn a_profile_can_choose_how_a_model_is_asked() {
+        let file = "[profiles.a]\nwire_api = \"responses\"\nreasoning_effort = \"xhigh\"\n\
+                    idle_timeout_secs = 900\n[profiles.b]\nmodel = \"m\"";
+        let layers = Layers::new().write("user/config.toml", file);
+        let check = |cfg: &AppConfig| {
+            let (a, b) = (&cfg.profiles["a"], &cfg.profiles["b"]);
+            assert_eq!(a.wire_api, WireApi::Responses);
+            assert_eq!(a.reasoning_effort, Some(Effort::XHigh));
+            assert_eq!(a.idle_timeout_secs, Some(900));
+            assert_eq!((b.wire_api, b.reasoning_effort), (WireApi::Auto, None));
+            assert_eq!(b.context_window, None, "not claimed to be known");
+        };
+        let cfg = layers.load().unwrap();
+        check(&cfg);
+        cfg.save_user_config(&layers.paths).unwrap();
+        check(&layers.load().unwrap());
+    }
+
+    #[test]
+    fn the_nearest_effort_is_one_that_is_offered() {
+        use Effort::{High, Low, Max, Medium, Minimal, XHigh};
+        let offered = [Low, Medium, High, XHigh];
+        let cases = [
+            (Effort::None, Low),
+            (Minimal, Low),
+            (Medium, Medium),
+            (Max, XHigh),
+        ];
+        for (wanted, expected) in cases {
+            assert_eq!(wanted.nearest(&offered), Some(expected));
+        }
+        assert_eq!(Medium.nearest(&[Low, High]), Some(Low));
+        assert_eq!(Medium.nearest(&[]), None);
+        for effort in Effort::ALL {
+            assert_eq!(Effort::parse(effort.as_str()), Some(effort));
+        }
+    }
+
+    #[test]
+    fn connections_of_the_organisation_are_told_apart() {
+        let layers = Layers::new()
+            .write("org/config.toml", "[profiles.team]\nmodel = \"m\"")
+            .write("user/config.toml", "[profiles.own]\nmodel = \"m\"");
+        let managed = AppConfig::managed_profiles(&layers.paths).unwrap();
+        assert_eq!(managed.into_iter().collect::<Vec<_>>(), ["team"]);
     }
 
     #[test]

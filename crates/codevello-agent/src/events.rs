@@ -2,7 +2,7 @@
 
 use crate::saved::SavedHistory;
 use codevello_core::PermissionMode;
-use codevello_llm::{StreamEvent, TokenUsage};
+use codevello_llm::{ContextWindow, TokenUsage};
 use codevello_tools::{AnswerOption, FileChange, UnifiedDiff};
 use tokio::sync::oneshot;
 
@@ -117,20 +117,14 @@ pub enum AgentEvent {
         server: String,
         detail: String,
     },
-    UsageUpdated(TokenUsage),
+    /// How full the context is, and how much there is as far as anyone knows.
+    UsageUpdated {
+        usage: TokenUsage,
+        window: ContextWindow,
+    },
     /// The history after a step of the turn, for a front end that stores conversations. The
     /// answer that ends a turn is not reported: by then the engine can be asked itself.
     HistoryChanged(SavedHistory),
     TurnCompleted,
     Error(String),
-}
-
-impl From<StreamEvent> for AgentEvent {
-    fn from(event: StreamEvent) -> Self {
-        match event {
-            StreamEvent::ThinkingDelta(delta) => Self::ThinkingDelta(delta),
-            StreamEvent::TextDelta(delta) => Self::TextDelta(delta),
-            StreamEvent::Usage(usage) => Self::UsageUpdated(usage),
-        }
-    }
 }

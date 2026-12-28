@@ -14,6 +14,19 @@ Notable changes are listed here. The format follows
   you wrote.
 - The output of a command is shown while it runs and with its result, in the terminal and in
   editors. Before, only the exit code was.
+- OpenAI's Responses API for `openai_compatible` and `azure_openai`. A model that refuses tools on
+  `/chat/completions` is asked on `/responses` instead, once, and the program remembers it.
+  `wire_api` of a connection fixes the route. Conversations are not stored at the provider.
+- `reasoning_effort` of a connection, also in the settings of the terminal and as an option of a
+  session in editors. Only levels the model knows are offered.
+- The context window is read from the endpoint or known by the model's name. `context_window` is
+  needed only for other models, and the status bar no longer assumes 128,000 tokens for them.
+- `idle_timeout_secs` of a connection. Local models get 20 minutes unless it says otherwise.
+- The test of a connection also checks whether the model calls tools, in `setup`, `doctor` and
+  editors, and says what to do if it does not.
+- Editors can change every setting of a connection, and rename, delete and choose connections.
+  Connections of the organisation are marked and stay as they are.
+- `<think>` text in an answer is shown as the model's reasoning.
 
 ### Changed
 
@@ -25,6 +38,10 @@ Notable changes are listed here. The format follows
 
 ### Fixed
 
+- A request the endpoint refuses as too long is summarised and sent once more instead of ending
+  the turn.
+- Requests are also repeated after 408, 500 and connections that break before an answer begins,
+  and wait as long as `Retry-After` asks, up to 20 seconds. An answer that has begun is never requested again.
 - What a command printed before it ran into its timeout or was stopped is kept, and the model is
   told that the command did not get to its end.
 - On Windows, a command that times out or is stopped takes the processes it started with it.

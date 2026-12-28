@@ -27,6 +27,7 @@ fn request() -> ChatRequest {
         tools: Vec::new(),
         max_tokens: 64,
         temperature: None,
+        effort: None,
     }
 }
 
@@ -224,8 +225,8 @@ async fn reports_what_ended_a_response_early() {
     let overloaded = json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } });
     let cases: [(Vec<Value>, Check, &str); 4] = [
         (
-            vec![start(1), overloaded],
-            |e| matches!(e, LlmError::Aborted(_)),
+            vec![start(1), text.clone(), overloaded],
+            |e| matches!(e, LlmError::Unavailable(_)),
             "Overloaded",
         ),
         (
@@ -358,6 +359,81 @@ async fn asks_for_thinking_as_the_profile_says() {
             "temperature with {case}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_effort_is_sent_in_the_closest_form_the_model_has() {
+    use codevello_core::Effort::{High, Max, Medium, XHigh};
+    let adaptive = json!({ "type": "adaptive", "display": "summarized" });
+    // (model, chosen, sent, thinking)
+    let cases = [
+        ("claude-opus-5-6", Max, json!("max"), adaptive.clone()),
+        ("claude-opus-4-6", XHigh, json!("high"), adaptive),
+        ("claude-opus-4-5", Medium, json!("medium"), Value::Null),
+        ("claude-haiku-4-5", High, Value::Null, Value::Null),
+    ];
+    for (model, effort, sent, thinking) in cases {
+        let server = MockServer::start([greeting()]).await;
+        let req = ChatRequest {
+            model: model.into(),
+            effort: Some(effort),
+            ..request()
+        };
+        chat(&provider(&server), req).await.0.unwrap();
+        let body = &server.received()[0].body;
+        assert_eq!(body["output_config"]["effort"], sent, "{model}");
+        assert_eq!(body["thinking"], thinking, "{model}");
+    }
+}
+
+#[tokio::test]
+async fn an_effort_the_api_refuses_is_not_offered_again() {
+    let refusal = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "This model does not support the effort parameter." } });
+    let server = MockServer::start([Reply::json(400, &refusal), greeting(), greeting()]).await;
+    let provider = provider(&server);
+    let req = ChatRequest {
+        effort: Some(Effort::Low),
+        ..request()
+    };
+    assert_eq!(provider.facts(&req.model).efforts.map(|e| e.len()), Some(5));
+    chat(&provider, req.clone()).await.0.unwrap();
+    chat(&provider, req.clone()).await.0.unwrap();
+    let sent = server.received();
+    let sent = sent
+        .iter()
+        .map(|sent| sent.body.get("output_config").is_some());
+    assert_eq!(sent.collect::<Vec<_>>(), [true, false, false]);
+    assert_eq!(provider.facts(&req.model).efforts, Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn reads_limits_and_efforts_from_the_model_list() {
+    let yes = json!({ "supported": true });
+    let listing = json!({ "data": [{
+        "id": "claude-next",
+        "max_input_tokens": 1_000_000,
+        "capabilities": { "effort": { "supported": true, "low": yes, "high": yes, "max": { "supported": false } } },
+    }] });
+    let server = MockServer::start([Reply::json(200, &listing)]).await;
+    let provider = provider(&server);
+    provider.look_up("claude-next").await;
+    provider.look_up("claude-next").await;
+    let facts = provider.facts("claude-next");
+    assert_eq!(facts.window.tokens, Some(1_000_000));
+    assert_eq!(facts.window.source, WindowSource::Server);
+    assert_eq!(facts.efforts, Some(vec![Effort::Low, Effort::High]));
+    assert_eq!(server.received().len(), 1, "asked once");
+}
+
+#[tokio::test]
+async fn cached_input_counts_towards_the_context() {
+    let mut first = start(10);
+    first["message"]["usage"]["cache_read_input_tokens"] = json!(900);
+    first["message"]["usage"]["cache_creation_input_tokens"] = json!(90);
+    let server = MockServer::start([stream(&[first, stop("end_turn", 5)])]).await;
+    let usage = chat(&provider(&server), request()).await.0.unwrap().usage;
+    assert_eq!((usage.prompt_tokens, usage.cached_tokens), (1_000, 900));
+    assert_eq!(usage.total_tokens, 1_005);
 }
 
 #[tokio::test]

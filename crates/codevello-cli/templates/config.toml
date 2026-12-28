@@ -44,8 +44,17 @@
 # available_models = ["gpt-4.1"]
 # auth_type = "bearer"
 # data_boundary = "internal"
-# context_window = 128000
+# Longest answer to ask for, in tokens.
 # max_tokens = 8192
+# Tokens the model takes. Left out, it is read from the endpoint or known by the model's name.
+# context_window = 200000
+# "auto" finds out whether a model needs "responses" or "chat" (/chat/completions).
+# wire_api = "auto"
+# How long the model thinks: none, minimal, low, medium, high, xhigh or max, as far as it knows
+# them. Left out, the model decides.
+# reasoning_effort = "medium"
+# Seconds without a sign of life before a request is given up. Default: 300, local models 1200.
+# idle_timeout_secs = 600
 # Only for the provider "anthropic": "adaptive", or "extended" for Claude 4.5 and older. The
 # display is "summarized" (shown with Ctrl+T) or "omitted".
 # thinking = "adaptive"

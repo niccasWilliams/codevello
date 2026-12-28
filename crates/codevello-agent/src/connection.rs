@@ -1,10 +1,22 @@
 //! The model a turn talks to: one provider with the limits of its profile.
 
-use codevello_core::{ModelProfile, SecretRedactor};
+use codevello_core::{Effort, ModelProfile, SecretRedactor};
 use codevello_llm::{
-    build_provider, ChatMessage, ChatRequest, LlmError, LlmProvider, ToolDefinition,
+    build_provider_with, known_facts, ChatMessage, ChatRequest, ContextWindow, LlmError,
+    LlmProvider, ModelFacts, ModelMemory, ToolDefinition, WindowSource,
 };
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Share of the context window, in percent, at which a turn compacts on its own.
+const AUTO_COMPACT_PERCENT: usize = 80;
+/// The same where the endpoint limits the input by itself and leaves the output its own room.
+const INPUT_LIMIT_PERCENT: usize = 95;
+/// Planned with while nobody knows better, and never shown as a fact. A model with less says
+/// so when it refuses a request, which compacts the conversation.
+const ASSUMED_WINDOW: usize = 128_000;
+/// How long a turn waits to learn the context window. It goes on without.
+const LOOK_UP_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Open one per profile and keep it: the provider holds the HTTP connections to the endpoint.
 #[derive(Clone)]
@@ -13,7 +25,8 @@ pub struct Connection {
     pub model: String,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
-    pub context_window: usize,
+    pub effort: Option<Effort>,
+    configured_window: Option<usize>,
 }
 
 impl Connection {
@@ -22,7 +35,17 @@ impl Connection {
         api_key: Option<String>,
         redactor: SecretRedactor,
     ) -> Result<Self, LlmError> {
-        let provider = build_provider(profile, api_key, redactor)?;
+        Self::open_with(profile, api_key, redactor, ModelMemory::default())
+    }
+
+    /// [`Self::open`] with what earlier connections learned about their endpoints.
+    pub fn open_with(
+        profile: &ModelProfile,
+        api_key: Option<String>,
+        redactor: SecretRedactor,
+        memory: ModelMemory,
+    ) -> Result<Self, LlmError> {
+        let provider = build_provider_with(profile, api_key, redactor, memory)?;
         Ok(Self::with_provider(provider, profile))
     }
 
@@ -33,8 +56,48 @@ impl Connection {
             model: profile.model.clone(),
             max_tokens: profile.max_tokens,
             temperature: profile.temperature,
-            context_window: profile.context_window,
+            effort: profile.reasoning_effort,
+            configured_window: profile.context_window.filter(|tokens| *tokens > 0),
         }
+    }
+
+    /// What is known about the model by now, the settings of the connection included.
+    pub fn facts(&self) -> ModelFacts {
+        self.facts_of(&self.model)
+    }
+
+    /// [`Self::facts`] for another model of the same connection.
+    pub fn facts_of(&self, model: &str) -> ModelFacts {
+        let facts = self.provider.facts(model);
+        let window = resolved(self.configured_window, facts.window);
+        ModelFacts { window, ..facts }
+    }
+
+    /// Asks the endpoint for the context window if it is still open. Costs no tokens.
+    pub(crate) async fn look_up(&self) {
+        let asked = self.provider.look_up(&self.model);
+        let _ = tokio::time::timeout(LOOK_UP_PATIENCE, asked).await;
+    }
+
+    /// The context window to plan with.
+    pub(crate) fn planned_window(&self) -> usize {
+        self.facts().window.tokens.unwrap_or(ASSUMED_WINDOW)
+    }
+
+    /// The longest answer to ask for. The input shares the window with it, so on a small model
+    /// a generous `max_tokens` would leave no room for a question.
+    pub(crate) fn output_limit(&self) -> u32 {
+        let half = u32::try_from(self.planned_window() / 2).unwrap_or(u32::MAX);
+        self.max_tokens.min(half.max(1))
+    }
+
+    /// The size of a request, in tokens, at which the history should be summarised first.
+    pub(crate) fn compact_at(&self) -> usize {
+        let facts = self.facts();
+        let window = facts.window.tokens.unwrap_or(ASSUMED_WINDOW);
+        let nearly_full = window / 100 * AUTO_COMPACT_PERCENT;
+        let input = facts.input_limit.unwrap_or(usize::MAX);
+        nearly_full.min(input / 100 * INPUT_LIMIT_PERCENT)
     }
 
     pub(crate) fn request(
@@ -46,8 +109,91 @@ impl Connection {
             model: self.model.clone(),
             messages,
             tools,
-            max_tokens: self.max_tokens,
+            max_tokens: self.output_limit(),
             temperature: self.temperature,
+            effort: self.effort,
         }
+    }
+}
+
+/// What can be said about a model of `profile` without a connection to its endpoint.
+pub fn facts_by_name(profile: &ModelProfile, model: &str) -> ModelFacts {
+    let facts = known_facts(profile.provider, model);
+    let configured = profile.context_window.filter(|tokens| *tokens > 0);
+    let window = resolved(configured, facts.window);
+    ModelFacts { window, ..facts }
+}
+
+/// The window that holds: a configured one, unless the endpoint itself says it takes less.
+fn resolved(configured: Option<usize>, known: ContextWindow) -> ContextWindow {
+    let Some(configured) = configured else {
+        return known;
+    };
+    let stricter = known.tokens.is_some_and(|tokens| tokens < configured);
+    if known.source == WindowSource::Server && stricter {
+        return known;
+    }
+    ContextWindow {
+        tokens: Some(configured),
+        source: WindowSource::Configured,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codevello_llm::DemoProvider;
+
+    fn connection(model: &str, window: Option<usize>, max_tokens: u32) -> Connection {
+        let profile = ModelProfile {
+            model: model.into(),
+            context_window: window,
+            max_tokens,
+            ..ModelProfile::default()
+        };
+        Connection::open(&profile, None, SecretRedactor::new()).unwrap()
+    }
+
+    #[test]
+    fn a_configured_window_holds_unless_the_endpoint_takes_less() {
+        let known = |tokens, source| ContextWindow {
+            tokens: Some(tokens),
+            source,
+        };
+        let (server, by_name) = (WindowSource::Server, WindowSource::KnownModel);
+        let configured = known(100, WindowSource::Configured);
+        let cases = [
+            (Some(100), ContextWindow::default(), configured),
+            (Some(100), known(50, server), known(50, server)),
+            (Some(100), known(200, server), configured),
+            (Some(100), known(50, by_name), configured),
+            (None, known(50, by_name), known(50, by_name)),
+            (None, ContextWindow::default(), ContextWindow::default()),
+        ];
+        for (set, stated, expected) in cases {
+            assert_eq!(resolved(set, stated), expected, "{set:?} {stated:?}");
+        }
+    }
+
+    #[test]
+    fn plans_within_the_limits_of_the_model() {
+        // (model, configured window, max tokens, longest answer, size to compact at)
+        let cases = [
+            ("m", Some(8_192), 8_192, 4_096, 6_480),
+            ("m", None, 8_192, 8_192, 102_400),
+            ("gpt-5", None, 8_192, 8_192, 258_400),
+        ];
+        for (model, window, max_tokens, output, compact_at) in cases {
+            let connection = connection(model, window, max_tokens);
+            assert_eq!(connection.output_limit(), output, "{model}");
+            assert_eq!(connection.compact_at(), compact_at, "{model}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_window_is_not_stated() {
+        let unknown =
+            Connection::with_provider(Arc::new(DemoProvider::new()), &ModelProfile::default());
+        assert_eq!(unknown.facts().window, ContextWindow::default());
     }
 }

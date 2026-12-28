@@ -8,7 +8,7 @@ mod mcp_tools;
 mod prompt;
 mod saved;
 
-pub use connection::Connection;
+pub use connection::{facts_by_name, Connection};
 pub use engine::AgentEngine;
 pub use events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,

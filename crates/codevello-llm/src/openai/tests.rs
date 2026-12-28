@@ -1,6 +1,10 @@
+mod facts;
+mod routes;
+
 use super::*;
 use crate::testing::{MockServer, Reply};
-use crate::types::{TokenUsage, ToolCall};
+use crate::types::{ChatMessage, TokenUsage, ToolCall, ToolDefinition};
+use serde_json::json;
 use std::time::Duration;
 
 const KEY: &str = "gw-test-key-0123456789";
@@ -30,6 +34,7 @@ fn request(model: &str) -> ChatRequest {
         tools: Vec::new(),
         max_tokens: 64,
         temperature: Some(0.5),
+        effort: None,
     }
 }
 
@@ -77,7 +82,11 @@ async fn streams_text_reasoning_and_usage() {
         delta(json!({ "content": "Hel" })),
         delta(json!({ "content": "lo", "tool_calls": null })),
         json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": null }),
-        json!({ "choices": [], "usage": { "prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10 } }),
+        json!({ "choices": [], "usage": {
+            "prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10,
+            "prompt_tokens_details": { "cached_tokens": 5 },
+            "completion_tokens_details": { "reasoning_tokens": 2 },
+        } }),
     ])])
     .await;
 
@@ -91,6 +100,9 @@ async fn streams_text_reasoning_and_usage() {
         prompt_tokens: 7,
         completion_tokens: 3,
         total_tokens: 10,
+        cached_tokens: 5,
+        reasoning_tokens: 2,
+        estimated: false,
     };
     assert_eq!(response.usage, usage);
     assert_eq!(
@@ -395,8 +407,16 @@ async fn maps_failures_to_actionable_errors() {
                 "This model's maximum context length is 8192 tokens",
             )],
             1,
-            |e| matches!(e, LlmError::Api { status: 400, .. }),
-            &["maximum context length"],
+            |e| {
+                matches!(
+                    e,
+                    LlmError::ContextTooLong {
+                        limit: Some(8_192),
+                        ..
+                    }
+                )
+            },
+            &["maximum context length", "too long"],
         ),
         (
             vec![rejection(429, "Slow down").header("retry-after", "120")],
@@ -405,8 +425,10 @@ async fn maps_failures_to_actionable_errors() {
             &["Slow down", "retry in 120 s"],
         ),
         (
-            vec![Reply::new(500, "text/plain", "boom")],
-            1,
+            (0..4)
+                .map(|_| Reply::new(500, "text/plain", "boom"))
+                .collect(),
+            4,
             |e| matches!(e, LlmError::Api { status: 500, .. }),
             &["boom", "try again shortly"],
         ),
@@ -488,6 +510,57 @@ async fn retries_transient_failures_before_any_output() {
 }
 
 #[tokio::test]
+async fn repeats_a_turn_that_broke_before_its_first_content() {
+    let empty = delta(json!({ "role": "assistant", "content": "" }));
+    let overloaded = json!({ "error": { "message": "busy", "type": "server_error" } });
+    let server = MockServer::start([
+        Reply::new(408, "text/plain", ""),
+        Reply::sse([&empty]),
+        Reply::sse([&empty, &overloaded]),
+        greeting(),
+    ])
+    .await;
+    let (result, events) = chat(&provider(&server), request("gpt-4.1")).await;
+    assert_eq!(result.unwrap().content, "Hello");
+    assert_eq!(events.len(), 1, "nothing is shown twice: {events:?}");
+    assert_eq!(server.received().len(), 4);
+
+    let server = MockServer::start((0..8).map(|_| Reply::sse([&empty]))).await;
+    chat(&provider(&server), request("gpt-4.1"))
+        .await
+        .0
+        .unwrap_err();
+    assert_eq!(server.received().len(), 4, "all retries share one budget");
+}
+
+#[tokio::test]
+async fn waits_as_long_as_the_server_asks_before_a_retry() {
+    let busy = rejection(429, "Slow down").header("retry-after-ms", "300");
+    let server = MockServer::start([busy, greeting()]).await;
+    let started = std::time::Instant::now();
+    chat(&provider(&server), request("gpt-4.1"))
+        .await
+        .0
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+}
+
+#[tokio::test]
+async fn shows_thinking_written_into_the_answer_apart_from_it() {
+    let chunks = ["<thi", "nk>Hm", "m</th", "ink>\n\nHel", "lo"];
+    let chunks: Vec<Value> = chunks
+        .iter()
+        .map(|part| delta(json!({ "content": part })))
+        .collect();
+    let server = MockServer::start([stream(&chunks)]).await;
+    let (result, events) = chat(&provider(&server), request("qwq")).await;
+    let response = result.unwrap();
+    assert_eq!(response.content, "Hello");
+    assert_eq!(response.thinking.as_deref(), Some("Hmm"));
+    assert!(events[0].starts_with("ThinkingDelta"), "{events:?}");
+}
+
+#[tokio::test]
 async fn gives_up_after_a_bounded_number_of_retries() {
     let server = MockServer::start((0..8).map(|_| Reply::new(503, "text/plain", "down"))).await;
     let error = chat(&provider(&server), request("gpt-4.1"))
@@ -506,7 +579,7 @@ async fn reports_errors_raised_inside_a_stream() {
     let cases = [
         (
             json!({ "error": { "message": "upstream model overloaded", "code": 502 } }),
-            "upstream model overloaded",
+            "upstream model overloaded; try again",
         ),
         (
             json!({ "choices": [{ "delta": {}, "finish_reason": "content_filter" }] }),
@@ -519,9 +592,11 @@ async fn reports_errors_raised_inside_a_stream() {
         let (result, events) = chat(&provider(&server), request("gpt-4.1")).await;
         let error = result.unwrap_err();
         assert!(
-            matches!(&error, LlmError::Aborted(m) if m.contains(expected)),
-            "{error}"
+            matches!(error, LlmError::Aborted(_) | LlmError::Unavailable(_)),
+            "{error:?}"
         );
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(server.received().len(), 1, "text was shown already");
         assert_eq!(
             events.len(),
             1,
@@ -631,7 +706,8 @@ async fn reports_a_stalled_gateway_as_a_timeout() {
         .unwrap();
     let error = chat(&provider, request("gpt-4.1")).await.0.unwrap_err();
     assert!(
-        matches!(&error, LlmError::Network(m) if m.contains("timed out")),
+        matches!(&error, LlmError::Timeout(m) if m.contains("timed out")
+            && m.contains("idle_timeout_secs")),
         "{error}"
     );
     assert_eq!(
@@ -804,7 +880,7 @@ async fn lists_configured_deployments_for_azure_without_a_request() {
         models,
         [ModelInfo {
             id: "prod-gpt".into(),
-            owned_by: None
+            ..ModelInfo::default()
         }]
     );
     assert!(server.received().is_empty());

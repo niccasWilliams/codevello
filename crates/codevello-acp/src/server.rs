@@ -1,8 +1,10 @@
 //! The connection to one editor: reads its messages, answers them and keeps its sessions.
 
-use crate::connections::{self, Submitted};
+use crate::connections::{self, Named, Renaming, Submitted};
 use crate::files;
-use crate::options::{choose, config_options, mode_named, mode_state, model_choices, MODE, MODEL};
+use crate::options::{
+    choose, effort_named, mode_named, mode_state, model_choices, EFFORT, MODE, MODEL,
+};
 use crate::protocol::{
     params, update, CancelRequest, ClientFeatures, ContentBlock, ListSessions, NewSession, Prompt,
     SavedSession, SessionRef, SetConfigOption, SetMode,
@@ -19,7 +21,7 @@ use codevello_core::{
     knowledge, AppConfig, BrandIdentity, ConfigPaths, ModelProfile, PermissionMode, SecretRedactor,
     SessionError, SessionSummary, UtcTime,
 };
-use codevello_llm::LlmError;
+use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -69,7 +71,10 @@ pub struct Host {
 impl Host {
     /// Connections to the endpoints the profiles name.
     pub fn live_connections() -> Connect {
-        Arc::new(Connection::open)
+        let memory = ModelMemory::default();
+        Arc::new(move |profile, key, redactor| {
+            Connection::open_with(profile, key, redactor, memory.clone())
+        })
     }
 }
 
@@ -251,6 +256,7 @@ impl Server {
                 "_meta": {
                     format!("{META_PREFIX}extensions"): {
                         "connections": 1,
+                        "connectionEditing": 1,
                         "fileSearch": 1,
                         "modelRefresh": 1,
                     },
@@ -300,10 +306,14 @@ impl Server {
         });
         channel.update(&session, "session_info_update", info).await;
         let config = session.config();
-        let (active, profile) = config.active_model_profile();
-        let used = session.engine.lock().await.last_usage().total_tokens;
-        if used > 0 {
-            let usage = json!({ "used": used, "size": profile.context_window });
+        let (active, _) = config.active_model_profile();
+        let total_tokens = session.engine.lock().await.last_usage().total_tokens;
+        if total_tokens > 0 {
+            let usage = TokenUsage {
+                total_tokens,
+                ..TokenUsage::default()
+            };
+            let usage = turn::usage_fields(&usage, session.window());
             channel.update(&session, "usage_update", usage).await;
         }
         if !connected && channel.features.notices {
@@ -445,7 +455,12 @@ impl Server {
         let server = self.clone();
         self.later(id, async move {
             let channel = server.channel();
+            let offered = session.options().await;
             let outcome = server.turn(&channel, &session, blocks, &stop).await;
+            // The endpoint may have taught what its model can do.
+            if session.options().await != offered {
+                server.options_changed(&session).await;
+            }
             turn::close(&channel, &session).await;
             session.end_turn();
             outcome
@@ -516,14 +531,14 @@ impl Server {
                 self.out.notify("session/update", changed).await;
             }
             MODEL => self.choose_model(&session, value)?,
+            EFFORT => self.choose_effort(&session, value)?,
             other => {
                 return Err(RpcError::invalid_params(format!(
                     "unknown option `{other}`"
                 )));
             }
         }
-        let options = config_options(&session.config(), session.mode().await);
-        Ok(json!({ "configOptions": options }))
+        Ok(json!({ "configOptions": session.options().await }))
     }
 
     /// Switches the session to a model and remembers the choice for the next one, as the
@@ -533,19 +548,32 @@ impl Server {
         let unknown = || RpcError::invalid_params(format!("unknown model `{value}`"));
         let choice = choices.into_iter().find(|choice| choice.value == value);
         let choice = choice.ok_or_else(unknown)?;
-        let config = session.configure(|config| {
-            choose(config, &choice);
-        });
-        if let Err(error) = config.save_user_config(&self.host.paths) {
-            tracing::warn!(%error, "the chosen model could not be saved");
-        }
+        self.remember(session, |config| choose(config, &choice));
         Ok(())
+    }
+
+    /// Sets how long the model in use reasons, for the connection it belongs to.
+    fn choose_effort(&self, session: &Session, value: &str) -> Result<(), RpcError> {
+        let effort = effort_named(value, &session.efforts())?;
+        self.remember(session, |config| {
+            let active = config.active_model_profile().0.to_owned();
+            if let Some(profile) = config.profiles.get_mut(&active) {
+                profile.reasoning_effort = effort;
+            }
+        });
+        Ok(())
+    }
+
+    fn remember(&self, session: &Session, change: impl FnOnce(&mut AppConfig)) {
+        let config = session.configure(change);
+        if let Err(error) = config.save_user_config(&self.host.paths) {
+            tracing::warn!(%error, "the choice could not be saved");
+        }
     }
 
     /// Tells the editor the session's options as they are now.
     async fn options_changed(&self, session: &Session) {
-        let options = config_options(&session.config(), session.mode().await);
-        let fields = json!({ "configOptions": options });
+        let fields = json!({ "configOptions": session.options().await });
         let changed = update(&session.id, "config_option_update", fields);
         self.out.notify("session/update", changed).await;
     }
@@ -554,13 +582,28 @@ impl Server {
         match method.strip_prefix(EXTENSION_PREFIX).unwrap_or_default() {
             "connections/list" => {
                 let config = self.config_for(&request)?;
-                Ok(connections::list(&self.host, &config).await)
+                connections::list(&self.host, &config).await
             }
             "connections/test" => {
                 let config = self.config_for(&request)?;
                 connections::test(&self.host, &config, &params::<Submitted>(request)?).await
             }
             "connections/save" => self.save_connection(request).await,
+            "connections/rename" => self.rename_connection(request).await,
+            "connections/delete" => {
+                let mut config = self.config_for(&request)?;
+                let name = params::<Named>(request)?.name;
+                connections::delete(&self.host, &mut config, &name).await?;
+                self.adopt(&config, None).await;
+                connections::list(&self.host, &config).await
+            }
+            "connections/activate" => {
+                let mut config = self.config_for(&request)?;
+                let name = params::<Named>(request)?.name;
+                connections::activate(&self.host, &mut config, &name)?;
+                self.adopt(&config, Some(Adopted::InUse)).await;
+                connections::list(&self.host, &config).await
+            }
             "models/refresh" => self.refresh_models(request).await,
             "files/search" => self.search_files(request).await,
             _ => Err(RpcError::method_not_found(method)),
@@ -581,16 +624,37 @@ impl Server {
         let mut config = self.config_for(&request)?;
         let submitted: Submitted = params(request)?;
         connections::save(&self.host, &mut config, &submitted).await?;
-        self.adopt(&config).await;
-        Ok(connections::list(&self.host, &config).await)
+        self.adopt(&config, submitted.activate.then_some(Adopted::InUse))
+            .await;
+        connections::list(&self.host, &config).await
     }
 
-    /// Hands the saved connections to every open session and tells the editor.
-    async fn adopt(&self, saved: &AppConfig) {
+    async fn rename_connection(&self, request: Value) -> Result<Value, RpcError> {
+        let mut config = self.config_for(&request)?;
+        let renaming: Renaming = params(request)?;
+        connections::rename(&self.host, &mut config, &renaming).await?;
+        self.adopt(&config, Some(Adopted::Renamed(&renaming))).await;
+        connections::list(&self.host, &config).await
+    }
+
+    /// Hands the saved connections to every open session and tells the editor. A session keeps
+    /// the connection it uses while that one exists, unless `how` says otherwise.
+    async fn adopt(&self, saved: &AppConfig, how: Option<Adopted<'_>>) {
         for session in self.sessions() {
             session.configure(|config| {
                 config.profiles.clone_from(&saved.profiles);
-                config.active_profile.clone_from(&saved.active_profile);
+                match how {
+                    Some(Adopted::InUse) => {
+                        config.active_profile.clone_from(&saved.active_profile);
+                    }
+                    Some(Adopted::Renamed(to)) if config.active_profile == to.name => {
+                        config.active_profile.clone_from(&to.new_name);
+                    }
+                    _ => {}
+                }
+                if !config.profiles.contains_key(&config.active_profile) {
+                    config.active_profile.clone_from(&saved.active_profile);
+                }
             });
             self.options_changed(&session).await;
         }
@@ -605,8 +669,7 @@ impl Server {
         let provider = connection.provider.as_ref();
         connections::refresh_models(&self.host, &mut config, provider).await?;
         session.configure(|current| current.profiles.clone_from(&config.profiles));
-        let options = config_options(&session.config(), session.mode().await);
-        Ok(json!({ "configOptions": options }))
+        Ok(json!({ "configOptions": session.options().await }))
     }
 
     async fn search_files(&self, request: Value) -> Result<Value, RpcError> {
@@ -641,12 +704,20 @@ impl Server {
     }
 }
 
+/// What a change of the connections means for a session beyond the connections themselves.
+#[derive(Clone, Copy)]
+enum Adopted<'a> {
+    /// It uses the connection that was just saved or chosen.
+    InUse,
+    Renamed(&'a Renaming),
+}
+
 /// What the editor is told of a session it opened.
 async fn session_state(session: &Session) -> Value {
     let mode = session.mode().await;
     json!({
         "modes": mode_state(mode),
-        "configOptions": config_options(&session.config(), mode),
+        "configOptions": session.options().await,
     })
 }
 

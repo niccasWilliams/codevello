@@ -13,6 +13,7 @@ use codevello_agent::{
     AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Question,
 };
 use codevello_core::{BrandIdentity, SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER};
+use codevello_llm::{ContextWindow, TokenUsage};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -77,7 +78,6 @@ pub(crate) async fn run(
     let mut reporter = Reporter {
         channel,
         session,
-        context_window: connection.context_window,
         open: HashMap::new(),
         call: None,
         error: None,
@@ -117,10 +117,30 @@ pub(crate) async fn close(channel: &Channel, session: &Session) {
     channel.save(session).await;
 }
 
+/// How full the context is. A size nobody knows is 0, which no meter can be drawn from; the
+/// protocol has no word for that, nor for where the numbers come from, so `_meta` says it.
+pub(crate) fn usage_fields(usage: &TokenUsage, window: ContextWindow) -> Value {
+    let mut details = json!({
+        "used": if usage.estimated { "estimated" } else { "measured" },
+        "window": window.source,
+    });
+    // A conversation that was opened again only knows its total.
+    if usage.prompt_tokens > 0 {
+        details["inputTokens"] = usage.prompt_tokens.into();
+        details["cachedTokens"] = usage.cached_tokens.into();
+        details["outputTokens"] = usage.completion_tokens.into();
+        details["reasoningTokens"] = usage.reasoning_tokens.into();
+    }
+    json!({
+        "used": usage.total_tokens,
+        "size": window.tokens.unwrap_or(0),
+        "_meta": { format!("{META_PREFIX}usage"): details },
+    })
+}
+
 struct Reporter<'a> {
     channel: &'a Channel,
     session: &'a Session,
-    context_window: usize,
     /// Calls that have started and not finished: the model's id, and the id the editor knows.
     open: HashMap<String, String>,
     /// The tool call that is running; approvals and questions belong to it.
@@ -237,9 +257,9 @@ impl Reporter<'_> {
                 let title = format!("MCP sign-in required ({server})");
                 self.notice("warning", &title, &body).await;
             }
-            AgentEvent::UsageUpdated(usage) => {
-                let fields = json!({ "used": usage.total_tokens, "size": self.context_window });
-                self.update("usage_update", fields).await;
+            AgentEvent::UsageUpdated { usage, window } => {
+                self.update("usage_update", usage_fields(&usage, window))
+                    .await;
             }
             AgentEvent::Error(message) => {
                 self.error.get_or_insert(message);
@@ -371,5 +391,51 @@ impl Reporter<'_> {
         self.channel
             .notice(self.session, severity, title, description)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codevello_llm::WindowSource;
+
+    #[test]
+    fn a_meter_can_tell_measured_estimated_and_unknown_apart() {
+        let measured = TokenUsage {
+            prompt_tokens: 90,
+            completion_tokens: 10,
+            total_tokens: 100,
+            cached_tokens: 60,
+            reasoning_tokens: 4,
+            estimated: false,
+        };
+        let known = ContextWindow {
+            tokens: Some(1_000),
+            source: WindowSource::Server,
+        };
+        assert_eq!(
+            usage_fields(&measured, known),
+            json!({
+                "used": 100,
+                "size": 1_000,
+                "_meta": { "codevello/usage": {
+                    "used": "measured", "window": "server", "inputTokens": 90,
+                    "cachedTokens": 60, "outputTokens": 10, "reasoningTokens": 4,
+                } },
+            })
+        );
+        let estimated = TokenUsage {
+            total_tokens: 100,
+            estimated: true,
+            ..TokenUsage::default()
+        };
+        assert_eq!(
+            usage_fields(&estimated, ContextWindow::default()),
+            json!({
+                "used": 100,
+                "size": 0,
+                "_meta": { "codevello/usage": { "used": "estimated", "window": "unknown" } },
+            })
+        );
     }
 }

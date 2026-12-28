@@ -1,7 +1,10 @@
 //! HTTP plumbing shared by the network providers: client setup, retries, error mapping.
 
+use crate::overflow::{is_overflow, named_limit};
 use crate::types::{LlmError, ModelInfo};
-use codevello_core::{ca_bundle, is_exposed, is_loopback, ModelProfile, SecretRedactor};
+use codevello_core::{
+    ca_bundle, is_exposed, is_loopback, Effort, ModelProfile, ProviderKind, SecretRedactor,
+};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use reqwest::{Certificate, Client, Response, Url};
@@ -15,11 +18,25 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Longest silence tolerated while waiting for response headers or the next body chunk.
 /// Only idleness is bounded: a limit on the whole request would cut long generations short.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// The same for a model on this machine, which may first have to be loaded from disk and then
+/// reads a long conversation at the speed of the hardware.
+const LOCAL_IDLE_TIMEOUT: Duration = Duration::from_secs(1_200);
+/// For questions whose answer is merely nice to have.
+const ASIDE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RETRIES: u32 = 3;
 /// A server that asks for a longer pause than this is not retried automatically.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(20);
-/// Rate limiting, gateway failures and Anthropic's "overloaded".
-const RETRYABLE: [u16; 5] = [429, 502, 503, 504, 529];
+/// Timeouts, rate limiting, server and gateway failures and Anthropic's "overloaded".
+const RETRYABLE: [u16; 7] = [408, 429, 500, 502, 503, 504, 529];
+/// Error codes inside a stream that stand for the same.
+const TRANSIENT_CODES: [&str; 6] = [
+    "server_error",
+    "internal_server_error",
+    "rate_limit_exceeded",
+    "overloaded_error",
+    "api_error",
+    "rate_limit_error",
+];
 const MAX_ERROR_CHARS: usize = 400;
 
 /// An HTTP client set up for one profile.
@@ -30,6 +47,26 @@ pub(crate) struct Http {
     redactor: SecretRedactor,
     /// Pause before the first retry; doubles with every further attempt.
     pub(crate) retry_delay: Duration,
+    idle_timeout: Duration,
+}
+
+/// The retries of one model turn, shared by everything that can fail in it.
+#[derive(Default)]
+pub(crate) struct Retries(u32);
+
+fn is_local(profile: &ModelProfile) -> bool {
+    let endpoint = Url::parse(profile.base_url.trim());
+    endpoint.is_ok_and(|url| is_loopback(&url))
+}
+
+/// The longest silence tolerated while waiting for the endpoint of `profile`: what the profile
+/// says, or else what suits the place the model runs in.
+pub fn idle_timeout(profile: &ModelProfile) -> Duration {
+    match profile.idle_timeout_secs {
+        Some(seconds) => Duration::from_secs(seconds.max(1)),
+        None if is_local(profile) || profile.provider == ProviderKind::Ollama => LOCAL_IDLE_TIMEOUT,
+        None => IDLE_TIMEOUT,
+    }
 }
 
 impl Http {
@@ -44,13 +81,13 @@ impl Http {
         }
         // Following a redirect would hand the key header and the conversation to whatever
         // host the answer names; reqwest only withholds `Authorization` and cookies.
+        let idle_timeout = idle_timeout(&profile);
         let mut builder = Client::builder()
             .redirect(Policy::none())
             .referer(false)
             .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(IDLE_TIMEOUT);
-        let endpoint = Url::parse(profile.base_url.trim());
-        if endpoint.is_ok_and(|url| is_loopback(&url)) {
+            .read_timeout(idle_timeout);
+        if is_local(&profile) {
             // Through a proxy, a request to this machine would leave it.
             builder = builder.no_proxy();
         }
@@ -65,6 +102,7 @@ impl Http {
             api_key,
             redactor,
             retry_delay: Duration::from_millis(500),
+            idle_timeout,
         })
     }
 
@@ -116,36 +154,62 @@ impl Http {
         url: &Url,
         headers: &HeaderMap,
         body: Option<&Value>,
+        retries: &mut Retries,
     ) -> Result<Response, LlmError> {
-        let mut attempt = 0;
         loop {
             let request = match body {
                 Some(body) => self.client.post(url.clone()).json(body),
                 None => self.client.get(url.clone()),
             };
             let result = request.headers(headers.clone()).send().await;
-            let backoff = self.retry_delay * 2u32.pow(attempt);
-            let pause = match &result {
-                Ok(response) if RETRYABLE.contains(&response.status().as_u16()) => {
-                    retry_after(response).or(Some(backoff))
-                }
-                // A connect timeout is not retried: it already took long enough, and it
-                // usually means a missing proxy setting rather than a blip.
-                Err(error) if error.is_connect() && !error.is_timeout() => Some(backoff),
-                _ => None,
+            let (transient, wait) = match &result {
+                Ok(response) => (
+                    RETRYABLE.contains(&response.status().as_u16()),
+                    retry_after(response),
+                ),
+                // A timeout is not retried: it already took long enough. While connecting, it
+                // usually means a missing proxy setting rather than a blip; later on, the
+                // endpoint may still be working on the request.
+                Err(error) => (!error.is_timeout() && !error.is_builder(), None),
             };
-            let retry = pause.filter(|pause| attempt < MAX_RETRIES && *pause <= MAX_RETRY_WAIT);
-            let Some(pause) = retry else {
-                return match result {
-                    Ok(response) if response.status().is_success() => Ok(response),
-                    Ok(response) => Err(self.status_error(response).await),
-                    Err(error) => Err(self.transport_error(error)),
-                };
+            if transient && self.pause(retries, wait).await {
+                continue;
+            }
+            return match result {
+                Ok(response) if response.status().is_success() => Ok(response),
+                Ok(response) => Err(self.status_error(response).await),
+                Err(error) => Err(self.transport_error(error)),
             };
-            tracing::debug!(attempt, ?pause, "retrying the model request");
-            tokio::time::sleep(pause).await;
-            attempt += 1;
         }
+    }
+
+    /// Waits before another attempt, for as long as the server asked or else a little longer
+    /// each time. `false` if there should not be one.
+    pub(crate) async fn pause(&self, retries: &mut Retries, wait: Option<Duration>) -> bool {
+        let pause = wait.unwrap_or(self.retry_delay * 2u32.pow(retries.0));
+        if retries.0 >= MAX_RETRIES || pause > MAX_RETRY_WAIT {
+            return false;
+        }
+        retries.0 += 1;
+        tracing::debug!(attempt = retries.0, ?pause, "retrying the model request");
+        tokio::time::sleep(pause).await;
+        true
+    }
+
+    /// A question that may go unanswered: no retries, little patience, `None` for any failure.
+    pub(crate) async fn aside(
+        &self,
+        url: Url,
+        headers: &HeaderMap,
+        body: Option<&Value>,
+    ) -> Option<Value> {
+        let request = match body {
+            Some(body) => self.client.post(url).json(body),
+            None => self.client.get(url),
+        };
+        let request = request.headers(headers.clone()).timeout(ASIDE_TIMEOUT);
+        let response = request.send().await.ok()?.error_for_status().ok()?;
+        serde_json::from_str(&response.text().await.ok()?).ok()
     }
 
     pub(crate) async fn list_models(
@@ -155,9 +219,9 @@ impl Http {
     ) -> Result<Vec<ModelInfo>, LlmError> {
         #[derive(serde::Deserialize)]
         struct Listing {
-            data: Vec<ModelInfo>,
+            data: Vec<Value>,
         }
-        let response = self.send(url, headers, None).await;
+        let response = self.send(url, headers, None, &mut Retries::default()).await;
         // Many gateways have no such endpoint; the profile's own list stands in.
         if matches!(
             response,
@@ -168,14 +232,19 @@ impl Http {
         ) {
             return Ok(self.configured_models());
         }
-        let mut models = self.json::<Listing>(response?).await?.data;
+        let cards = self.json::<Listing>(response?).await?.data;
+        let mut models: Vec<ModelInfo> = cards.iter().filter_map(model_info).collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(models)
     }
 
     pub(crate) fn configured_models(&self) -> Vec<ModelInfo> {
         let ids = self.profile.available_models.iter().cloned();
-        ids.map(|id| ModelInfo { id, owned_by: None }).collect()
+        let named = |id| ModelInfo {
+            id,
+            ..ModelInfo::default()
+        };
+        ids.map(named).collect()
     }
 
     pub(crate) async fn json<T: DeserializeOwned>(&self, body: Response) -> Result<T, LlmError> {
@@ -192,13 +261,37 @@ impl Http {
         // reqwest keeps the informative part of an error in its source chain.
         let causes = std::iter::successors(error.source(), |&cause| cause.source());
         let detail = causes.fold(error.to_string(), |text, cause| format!("{text}: {cause}"));
-        let message = diagnose(error.is_timeout(), error.is_connect(), &detail);
-        LlmError::Network(self.redactor.redact(&message))
+        let mut message = diagnose(error.is_timeout(), error.is_connect(), &detail);
+        if !error.is_timeout() {
+            return LlmError::Network(self.redactor.redact(&message));
+        }
+        if !error.is_connect() {
+            let seconds = self.idle_timeout.as_secs();
+            message = format!(
+                "{message}. It may stay silent for {seconds} s; raise `idle_timeout_secs` of the \
+                 connection if the model needs longer"
+            );
+        }
+        LlmError::Timeout(self.redactor.redact(&message))
     }
 
     /// An error the provider reported inside an otherwise successful response.
     pub(crate) fn aborted(&self, payload: &Value) -> LlmError {
-        LlmError::Aborted(self.scrub(&error_text(payload)))
+        let message = self.scrub(&error_text(payload));
+        let code = error_code(payload);
+        if is_overflow(code, &message) {
+            let limit = named_limit(&message);
+            return LlmError::ContextTooLong { message, limit };
+        }
+        let status = payload["code"]
+            .as_u64()
+            .and_then(|code| code.try_into().ok());
+        let transient = TRANSIENT_CODES.contains(&code)
+            || status.is_some_and(|status| RETRYABLE.contains(&status));
+        if transient {
+            return LlmError::Unavailable(message);
+        }
+        LlmError::Aborted(message)
     }
 
     async fn status_error(&self, response: Response) -> LlmError {
@@ -212,17 +305,28 @@ impl Http {
         // Some gateways carry a key in the query.
         url.set_query(None);
         let body = response.text().await.unwrap_or_default();
-        let detail = match serde_json::from_str(&body) {
-            Ok(payload) => error_text(&payload),
-            Err(_) if body.trim_start().starts_with('<') => HTML_PAGE.to_owned(),
-            Err(_) => body.trim().to_owned(),
+        let payload: Option<Value> = serde_json::from_str(&body).ok();
+        let detail = match &payload {
+            Some(payload) => error_text(payload),
+            None if body.trim_start().starts_with('<') => HTML_PAGE.to_owned(),
+            None => body.trim().to_owned(),
         };
+        let code = payload
+            .as_ref()
+            .map_or("", |payload| error_code(&payload["error"]));
+        if [400, 413, 422].contains(&status) && is_overflow(code, &detail) {
+            return LlmError::ContextTooLong {
+                message: self.scrub(&detail),
+                limit: named_limit(&detail),
+            };
+        }
         let hint = match status {
             401 => return LlmError::Unauthorized(status),
             403 => " (the key is not permitted to use this endpoint or model)".to_owned(),
             404 => format!(" (check `base_url`, which led to {url}, and the model id)"),
             429 if wait > 0 => format!(" (rate limited; retry in {wait} s)"),
             429 => " (rate limit or quota reached)".to_owned(),
+            408 => " (the gateway gave up waiting for the model; try again)".to_owned(),
             500..=599 => " (the gateway or model backend failed; try again shortly)".to_owned(),
             _ => String::new(),
         };
@@ -255,11 +359,52 @@ pub(crate) fn setting(value: Option<&str>) -> Option<&str> {
 }
 
 /// The server's explanation when it refused a request as malformed.
-pub(crate) fn rejection(result: &Result<Response, LlmError>) -> Option<&str> {
+pub(crate) fn rejection<T>(result: &Result<T, LlmError>) -> Option<&str> {
     match result {
         Err(LlmError::Api { status, message }) if [400, 422].contains(status) => Some(message),
         _ => None,
     }
+}
+
+/// Where the servers that name the context window of a model put it.
+const WINDOW_FIELDS: [&str; 6] = [
+    // vLLM
+    "/max_model_len",
+    // OpenRouter; the provider that answers may allow less than the model.
+    "/top_provider/context_length",
+    "/context_length",
+    "/context_window",
+    // Anthropic
+    "/max_input_tokens",
+    "/model_info/max_input_tokens",
+];
+
+/// A positive number of tokens at the first of `pointers` that has one.
+pub(crate) fn tokens_at(card: &Value, pointers: &[&str]) -> Option<usize> {
+    let found = pointers.iter().find_map(|at| card.pointer(at)?.as_u64());
+    found.and_then(|n| n.try_into().ok()).filter(|n| *n > 0)
+}
+
+/// One entry of a model listing, with whatever the server says about the model.
+fn model_info(card: &Value) -> Option<ModelInfo> {
+    let named = card.pointer("/reasoning/supported_efforts");
+    let named = named.and_then(Value::as_array).into_iter().flatten();
+    let named = named.filter_map(|effort| Effort::parse(effort.as_str()?));
+    let levels = &card["capabilities"]["effort"];
+    let supported = |effort: &Effort| levels[effort.as_str()]["supported"] == true;
+    let mut efforts: Vec<Effort> = named
+        .chain(Effort::ALL.into_iter().filter(supported))
+        .collect();
+    efforts.sort_unstable();
+    efforts.dedup();
+    let parameters = card["supported_parameters"].as_array();
+    Some(ModelInfo {
+        id: card["id"].as_str()?.to_owned(),
+        owned_by: card["owned_by"].as_str().map(str::to_owned),
+        context_window: tokens_at(card, &WINDOW_FIELDS),
+        efforts,
+        tools: parameters.map(|names| names.iter().any(|name| name == "tools")),
+    })
 }
 
 /// Extra trust anchors for TLS-inspecting corporate proxies, on top of the OS trust store.
@@ -278,8 +423,14 @@ fn extra_root_certificates(profile: &ModelProfile) -> Result<Vec<Certificate>, L
     Ok(certificates)
 }
 
-/// `Retry-After` in its delay-seconds form; the HTTP-date form is not used by model APIs.
+/// `Retry-After` in its delay-seconds form; the HTTP-date form is not used by model APIs. Some
+/// add the same in milliseconds, which is more exact.
 fn retry_after(response: &Response) -> Option<Duration> {
+    let exact = response.headers().get("retry-after-ms");
+    let exact = exact.and_then(|value| value.to_str().ok()?.trim().parse().ok());
+    if let Some(milliseconds) = exact {
+        return Some(Duration::from_millis(milliseconds));
+    }
     let value = response.headers().get(RETRY_AFTER)?.to_str().ok()?;
     Some(Duration::from_secs(value.trim().parse().ok()?))
 }
@@ -311,6 +462,16 @@ fn error_text(payload: &Value) -> String {
         .map_or_else(|| payload.to_string(), str::to_owned)
 }
 
+/// The machine-readable part of an error object, `""` without one.
+fn error_code(error: &Value) -> &str {
+    let texts = [&error["code"], &error["type"]].map(|value| value.as_str().unwrap_or_default());
+    // An `error` event of the Responses API is its own error object.
+    let mut texts = texts
+        .into_iter()
+        .filter(|text| !matches!(*text, "" | "error"));
+    texts.next().unwrap_or_default()
+}
+
 fn diagnose(timeout: bool, connect: bool, detail: &str) -> String {
     let lower = detail.to_ascii_lowercase();
     let cause = if lower.contains("certificate") || lower.contains("unknownissuer") {
@@ -336,6 +497,46 @@ mod tests {
         ModelProfile {
             ca_cert_path: Some(path.to_owned()),
             ..ModelProfile::default()
+        }
+    }
+
+    #[test]
+    fn a_local_model_gets_more_time_and_a_configured_limit_holds() {
+        // (base URL, provider, configured, seconds)
+        let cases = [
+            (
+                "https://ai.example.com/v1",
+                ProviderKind::OpenAiCompatible,
+                None,
+                300,
+            ),
+            (
+                "http://localhost:8000/v1",
+                ProviderKind::OpenAiCompatible,
+                None,
+                1_200,
+            ),
+            (
+                "http://gpu.example.com:11434",
+                ProviderKind::Ollama,
+                None,
+                1_200,
+            ),
+            (
+                "http://localhost:8000/v1",
+                ProviderKind::OpenAiCompatible,
+                Some(60),
+                60,
+            ),
+        ];
+        for (base_url, provider, idle_timeout_secs, expected) in cases {
+            let profile = ModelProfile {
+                base_url: base_url.into(),
+                provider,
+                idle_timeout_secs,
+                ..ModelProfile::default()
+            };
+            assert_eq!(idle_timeout(&profile).as_secs(), expected, "{base_url}");
         }
     }
 

@@ -61,7 +61,11 @@ impl LlmProvider for DemoProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
         let (id, owned_by) = (ModelProfile::demo().model, Some("local-demo".to_owned()));
-        Ok(vec![ModelInfo { id, owned_by }])
+        Ok(vec![ModelInfo {
+            id,
+            owned_by,
+            ..ModelInfo::default()
+        }])
     }
 }
 
@@ -118,6 +122,7 @@ mod tests {
             tools: tools.collect(),
             max_tokens: 256,
             temperature: None,
+            effort: None,
         }
     }
 

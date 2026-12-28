@@ -2,8 +2,10 @@
 
 use anyhow::{Context as _, Result};
 use codevello_auth::{OsKeyringStore, SecretStore};
-use codevello_core::{AppConfig, BrandIdentity, ConfigPaths, ModelProfile, SecretRedactor};
-use codevello_llm::{build_provider, LlmProvider};
+use codevello_core::{
+    AppConfig, BrandIdentity, ConfigPaths, ModelProfile, ProviderKind, SecretRedactor,
+};
+use codevello_llm::{build_provider, check, LlmProvider, ToolCheck};
 use codevello_mcp::{AuditLogger, McpManager, StdioDirs};
 use std::env;
 use std::path::PathBuf;
@@ -66,10 +68,24 @@ impl Context {
         Ok(build_provider(profile, key, self.redactor.clone())?)
     }
 
-    /// Sends a minimal chat request to prove that URL, key and model work together.
-    pub async fn probe(&self, profile: &ModelProfile, key: Option<String>) -> Result<()> {
+    /// Sends a short request to prove that URL, key and model work together, and says whether
+    /// the model calls tools as the agent needs it to.
+    pub async fn probe(&self, profile: &ModelProfile, key: Option<String>) -> Result<String> {
         let provider = self.provider(profile, key)?;
-        Ok(codevello_llm::probe(provider.as_ref(), &profile.model).await?)
+        let report = check(provider.as_ref(), &profile.model, profile.reasoning_effort).await;
+        report.answer?;
+        Ok(match report.tools {
+            _ if profile.provider == ProviderKind::Demo => "ok".to_owned(),
+            ToolCheck::Untested => "ok".to_owned(),
+            ToolCheck::Works => "ok, tool calls work".to_owned(),
+            ToolCheck::Unused => "ok, but the model did not call the tool it was asked to call; \
+                                  the agent needs one that does"
+                .to_owned(),
+            ToolCheck::Refused(why) => {
+                let why = format!("ok, but requests that offer tools are refused: {why}");
+                self.redactor.redact(&why)
+            }
+        })
     }
 
     pub async fn connect_mcp(&self, config: &AppConfig) -> McpManager {

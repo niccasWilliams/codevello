@@ -1,10 +1,17 @@
-//! What a session lets the editor choose: the permission mode and the model.
+//! What a session lets the editor choose: the permission mode, the model and how long it
+//! reasons.
 
-use codevello_core::{AppConfig, PermissionMode};
+use crate::rpc::RpcError;
+use crate::META_PREFIX;
+use codevello_core::{AppConfig, Effort, ModelProfile, PermissionMode};
+use codevello_llm::ModelFacts;
 use serde_json::{json, Value};
 
 pub(crate) const MODE: &str = "mode";
 pub(crate) const MODEL: &str = "model";
+pub(crate) const EFFORT: &str = "thought_level";
+/// Chooses no effort: the model decides, and nothing is sent.
+const DEFAULT_EFFORT: &str = "default";
 
 const MODES: [(PermissionMode, &str, &str); 3] = [
     (
@@ -96,7 +103,12 @@ pub(crate) fn choose_again(config: &mut AppConfig, profile: &str, model: &str) -
 
 /// The complete list of options with their current values, as every answer about them
 /// carries it.
-pub(crate) fn config_options(config: &AppConfig, mode: PermissionMode) -> Value {
+///
+/// `facts` says what is known about a model of a connection.
+pub(crate) fn config_options<F>(config: &AppConfig, mode: PermissionMode, facts: F) -> Value
+where
+    F: Fn(&str, &ModelProfile, &str) -> ModelFacts,
+{
     let modes: Vec<Value> = MODES
         .iter()
         .map(|(mode, name, description)| {
@@ -104,8 +116,8 @@ pub(crate) fn config_options(config: &AppConfig, mode: PermissionMode) -> Value 
         })
         .collect();
     let (active, profile) = config.active_model_profile();
-    json!([
-        {
+    let mut options = vec![
+        json!({
             "id": MODE,
             "name": "Permission mode",
             "description": "What the agent may do without asking",
@@ -113,27 +125,101 @@ pub(crate) fn config_options(config: &AppConfig, mode: PermissionMode) -> Value 
             "type": "select",
             "currentValue": mode.label(),
             "options": modes,
-        },
-        {
+        }),
+        json!({
             "id": MODEL,
             "name": "Model",
             "description": "The connection and model that answer",
             "category": "model",
             "type": "select",
             "currentValue": format!("{active}::{}", profile.model),
-            "options": model_groups(config),
-        },
-    ])
+            "options": model_groups(config, &facts),
+        }),
+    ];
+    let efforts = offered_efforts(profile, facts(active, profile, &profile.model));
+    options.extend(effort_option(profile.reasoning_effort, &efforts));
+    options.into()
+}
+
+/// The efforts to choose from; none where the model has none or nobody knows them. One that is
+/// configured for a model nothing is known about is shown, because it is sent.
+pub(crate) fn offered_efforts(profile: &ModelProfile, facts: ModelFacts) -> Vec<Effort> {
+    let configured = || profile.reasoning_effort.into_iter().collect();
+    facts.efforts.unwrap_or_else(configured)
+}
+
+/// The effort the editor names by a value of [`effort_option`], or why there is none.
+pub(crate) fn effort_named(value: &str, offered: &[Effort]) -> Result<Option<Effort>, RpcError> {
+    if value == DEFAULT_EFFORT {
+        return Ok(None);
+    }
+    let effort = Effort::parse(value).filter(|effort| offered.contains(effort));
+    let unknown = || RpcError::invalid_params(format!("unknown reasoning effort `{value}`"));
+    effort.map(Some).ok_or_else(unknown)
+}
+
+fn effort_option(chosen: Option<Effort>, offered: &[Effort]) -> Option<Value> {
+    if offered.is_empty() {
+        return None;
+    }
+    // What is sent for a choice made for another model.
+    let current = chosen.and_then(|effort| effort.nearest(offered));
+    let choice = |effort: &Effort| {
+        let (name, description) = effort_text(*effort);
+        json!({ "value": effort.as_str(), "name": name, "description": description })
+    };
+    let default = json!({
+        "value": DEFAULT_EFFORT,
+        "name": "Model default",
+        "description": "The model decides",
+    });
+    Some(json!({
+        "id": EFFORT,
+        "name": "Reasoning effort",
+        "description": "How long the model thinks before it answers. More takes longer and costs more tokens.",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": current.map_or(DEFAULT_EFFORT, Effort::as_str),
+        "options": std::iter::once(default).chain(offered.iter().map(choice)).collect::<Vec<_>>(),
+    }))
+}
+
+fn effort_text(effort: Effort) -> (&'static str, &'static str) {
+    match effort {
+        Effort::None => ("Off", "Answers at once"),
+        Effort::Minimal => ("Minimal", "Hardly thinks"),
+        Effort::Low => ("Low", "Quick, for simple tasks"),
+        Effort::Medium => ("Medium", "For everyday work"),
+        Effort::High => ("High", "For difficult problems"),
+        Effort::XHigh => ("Extra high", "For long, demanding work"),
+        Effort::Max => ("Maximum", "No holding back"),
+    }
+}
+
+/// What an editor can show about a model: its limits and efforts, as far as they are known.
+pub(crate) fn model_details(facts: &ModelFacts) -> Value {
+    json!({
+        "contextWindow": facts.window.tokens,
+        "contextWindowSource": facts.window.source,
+        "efforts": facts.efforts,
+    })
 }
 
 /// The models grouped by connection, each group named by the connection and where its
 /// data goes.
-fn model_groups(config: &AppConfig) -> Vec<Value> {
+fn model_groups<F>(config: &AppConfig, facts: &F) -> Vec<Value>
+where
+    F: Fn(&str, &ModelProfile, &str) -> ModelFacts,
+{
     let choices = model_choices(config);
     let groups = config.profiles.iter().map(|(name, profile)| {
         let of_profile = choices.iter().filter(|choice| &choice.profile == name);
         let options: Vec<Value> = of_profile
-            .map(|choice| json!({ "value": choice.value, "name": choice.model }))
+            .map(|choice| {
+                let details = model_details(&facts(name, profile, &choice.model));
+                let meta = json!({ format!("{META_PREFIX}model"): details });
+                json!({ "value": choice.value, "name": choice.model, "_meta": meta })
+            })
             .collect();
         let label = profile.effective_label(name);
         let boundary = profile.data_boundary.label();
@@ -151,7 +237,11 @@ fn model_groups(config: &AppConfig) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codevello_core::ModelProfile;
+    use codevello_agent::facts_by_name;
+
+    fn by_name(_: &str, profile: &ModelProfile, model: &str) -> ModelFacts {
+        facts_by_name(profile, model)
+    }
 
     fn config() -> AppConfig {
         let mut config = AppConfig::default();
@@ -179,7 +269,7 @@ mod tests {
 
     #[test]
     fn models_are_grouped_by_connection_and_the_one_in_use_is_current() {
-        let options = config_options(&config(), PermissionMode::AskOnWrite);
+        let options = config_options(&config(), PermissionMode::AskOnWrite, by_name);
 
         assert_eq!(options[0]["currentValue"], "ask");
         assert_eq!(options[1]["currentValue"], "team::gpt-4.1");
@@ -196,5 +286,59 @@ mod tests {
             .collect();
         assert_eq!(values, ["team::gpt-4.1", "team::o3"]);
         assert!(groups.iter().any(|group| group["group"] == "demo"));
+    }
+
+    #[test]
+    fn the_effort_is_offered_as_the_model_in_use_knows_it() {
+        use Effort::{High, Low, Max};
+        // (model, configured, values, current)
+        let cases: [(&str, Option<Effort>, &[&str], &str); 5] = [
+            ("gpt-4.1", Some(High), &[], ""),
+            ("o3", None, &["default", "low", "medium", "high"], "default"),
+            (
+                "o3",
+                Some(Max),
+                &["default", "low", "medium", "high"],
+                "high",
+            ),
+            ("our-model", None, &[], ""),
+            ("our-model", Some(Low), &["default", "low"], "low"),
+        ];
+        for (model, configured, values, current) in cases {
+            let mut config = config();
+            let profile = config.profiles.get_mut("team").unwrap();
+            profile.model = model.into();
+            profile.reasoning_effort = configured;
+            let options = config_options(&config, PermissionMode::AskOnWrite, by_name);
+            let Some(option) = options.get(2) else {
+                assert!(values.is_empty(), "{model}");
+                continue;
+            };
+            assert_eq!(option["category"], "thought_level");
+            assert_eq!(option["currentValue"], current, "{model}");
+            let offered = option["options"].as_array().unwrap().iter();
+            let offered: Vec<_> = offered
+                .map(|choice| choice["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(offered, values, "{model}");
+        }
+        assert_eq!(effort_named("default", &[Low]).unwrap(), None);
+        assert_eq!(effort_named("low", &[Low]).unwrap(), Some(Low));
+        assert!(effort_named("max", &[Low]).is_err());
+    }
+
+    #[test]
+    fn a_model_says_what_is_known_about_it() {
+        let options = config_options(&config(), PermissionMode::AskOnWrite, by_name);
+        let team = options[1]["options"].as_array().unwrap();
+        let team = team.iter().find(|group| group["group"] == "team").unwrap();
+        assert_eq!(
+            team["options"][1]["_meta"]["codevello/model"],
+            json!({
+                "contextWindow": 200_000,
+                "contextWindowSource": "known_model",
+                "efforts": ["low", "medium", "high"],
+            })
+        );
     }
 }

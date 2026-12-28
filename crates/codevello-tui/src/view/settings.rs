@@ -8,7 +8,7 @@ use crate::settings::{model_list, Field, Settings, Tab};
 use crate::state::AppState;
 use crate::style::Palette;
 use crate::text::fit;
-use codevello_core::AuthType;
+use codevello_core::{AuthType, Effort, WireApi};
 use codevello_mcp::McpServerHealth;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
@@ -208,6 +208,16 @@ fn value(field: &Field, state: &AppState, has_api_key: bool, p: &Palette) -> Spa
         Field::AuthScheme => profile.auth_type.label().fg(p.text),
         Field::AuthHeader => optional(&profile.auth_header_name, "(default)").fg(p.muted),
         Field::TokenParameter => token_parameter(profile.use_max_completion_tokens).fg(p.accent),
+        Field::Route => match profile.wire_api {
+            WireApi::Auto => "auto",
+            WireApi::Chat => "/chat/completions",
+            WireApi::Responses => "/responses",
+        }
+        .fg(p.accent),
+        Field::Effort => profile
+            .reasoning_effort
+            .map_or("model default", Effort::as_str)
+            .fg(p.accent),
         Field::Boundary => profile
             .data_boundary
             .label()

@@ -1,17 +1,17 @@
 //! One conversation: its workspace, its policy, its engine and the turn that may be running.
 
-use crate::options::choose_again;
+use crate::options::{choose_again, config_options, offered_efforts};
 use crate::protocol::NewSession;
 use crate::rpc::{Id, RpcError};
 use crate::server::Host;
 use crate::transcript::{self, Transcript};
-use codevello_agent::{AgentEngine, Connection, SavedHistory};
+use codevello_agent::{facts_by_name, AgentEngine, Connection, SavedHistory};
 use codevello_core::{
-    knowledge, AppConfig, AuthType, ContextBundle, McpServerConfig, McpTransportConfig,
+    knowledge, AppConfig, AuthType, ContextBundle, Effort, McpServerConfig, McpTransportConfig,
     ModelProfile, PermissionMode, PolicyEngine, SessionClaim, SessionError, SessionRecord,
     SessionStore,
 };
-use codevello_llm::LlmError;
+use codevello_llm::{ContextWindow, LlmError, ModelFacts};
 use codevello_mcp::{AuditLogger, McpManager, StdioDirs};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -37,6 +37,27 @@ struct Settings {
     config: AppConfig,
     /// Kept until the profile or its key changes: the provider holds the HTTP connections.
     opened: Option<(ModelProfile, Option<String>, Connection)>,
+}
+
+impl Settings {
+    /// What is known about a model: from its endpoint where a connection to it is open.
+    fn facts(&self, profile: &ModelProfile, model: &str) -> ModelFacts {
+        match &self.opened {
+            Some((of, _, connection)) if same_endpoint(of, profile) => connection.facts_of(model),
+            _ => facts_by_name(profile, model),
+        }
+    }
+}
+
+/// Whether two profiles differ in nothing but what is chosen per session.
+fn same_endpoint(one: &ModelProfile, other: &ModelProfile) -> bool {
+    let as_other = ModelProfile {
+        model: other.model.clone(),
+        available_models: other.available_models.clone(),
+        reasoning_effort: other.reasoning_effort,
+        ..one.clone()
+    };
+    as_other == *other
 }
 
 struct RunningTurn {
@@ -178,6 +199,28 @@ impl Session {
 
     pub(crate) async fn mode(&self) -> PermissionMode {
         self.policy.read().await.mode()
+    }
+
+    /// The complete list of options with their current values.
+    pub(crate) async fn options(&self) -> Value {
+        let mode = self.mode().await;
+        let settings = self.settings();
+        let facts = |_: &str, profile: &ModelProfile, model: &str| settings.facts(profile, model);
+        config_options(&settings.config, mode, facts)
+    }
+
+    /// The efforts the model in use can be asked for.
+    pub(crate) fn efforts(&self) -> Vec<Effort> {
+        let settings = self.settings();
+        let (_, profile) = settings.config.active_model_profile();
+        offered_efforts(profile, settings.facts(profile, &profile.model))
+    }
+
+    /// The context window of the model in use, as far as it is known.
+    pub(crate) fn window(&self) -> ContextWindow {
+        let settings = self.settings();
+        let (_, profile) = settings.config.active_model_profile();
+        settings.facts(profile, &profile.model).window
     }
 
     /// The connection of the active profile, opened once and kept while profile and key

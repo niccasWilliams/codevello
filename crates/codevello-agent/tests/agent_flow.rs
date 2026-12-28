@@ -13,8 +13,8 @@ use codevello_core::{
     BrandIdentity, ContextBundle, ModelProfile, PermissionMode, PolicyEngine, SecretRedactor,
 };
 use codevello_llm::{
-    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, Replay, StreamEvent,
-    TokenUsage, ToolCall,
+    ChatRequest, ChatResponse, ContextWindow, LlmError, LlmProvider, MessageRole, ModelInfo,
+    Replay, StreamEvent, TokenUsage, ToolCall, WindowSource,
 };
 use codevello_mcp::{AuditLogger, McpManager};
 use serde_json::{json, Value};
@@ -25,11 +25,12 @@ use tempfile::{tempdir, TempDir};
 use tokio::sync::{mpsc, RwLock};
 
 const CONTEXT_WINDOW: usize = 1_000;
-const MAX_TOKENS: u32 = 1_024;
+const MAX_TOKENS: u32 = 256;
 
 enum Reply {
     Say(ChatResponse),
     Fail,
+    TooLong,
 }
 
 /// Plays its replies in order and records every request. Once they are used up it repeats
@@ -52,6 +53,12 @@ impl LlmProvider for ScriptedProvider {
         let response = match self.replies.lock().unwrap().pop_front() {
             Some(Reply::Say(response)) => response,
             Some(Reply::Fail) => return Err(LlmError::Network("scripted failure".into())),
+            Some(Reply::TooLong) => {
+                return Err(LlmError::ContextTooLong {
+                    message: "maximum context length is 1000 tokens".into(),
+                    limit: Some(1_000),
+                })
+            }
             None => text(&last.unwrap()),
         };
         let _ = tx
@@ -95,6 +102,7 @@ struct Observed {
     compactions: Vec<Compaction>,
     failed_compactions: Vec<String>,
     errors: Vec<String>,
+    usages: Vec<(TokenUsage, ContextWindow)>,
     answer: String,
     /// Every report of a running command, then what it had printed in the end.
     output: Vec<String>,
@@ -140,7 +148,7 @@ impl Session {
             ..ScriptedProvider::default()
         });
         let profile = ModelProfile {
-            context_window: CONTEXT_WINDOW,
+            context_window: Some(CONTEXT_WINDOW),
             max_tokens: MAX_TOKENS,
             ..ModelProfile::default()
         };
@@ -187,6 +195,9 @@ impl Session {
                     AgentEvent::Compacted(compaction) => seen.compactions.push(compaction),
                     AgentEvent::CompactionFailed(why) => seen.failed_compactions.push(why),
                     AgentEvent::TextDelta(delta) => seen.answer.push_str(&delta),
+                    AgentEvent::UsageUpdated { usage, window } => {
+                        seen.usages.push((usage, window));
+                    }
                     AgentEvent::Error(message) => seen.errors.push(message),
                     _ => {}
                 }
@@ -874,6 +885,70 @@ async fn a_failed_automatic_summary_is_reported_and_costs_no_history() {
         assert_eq!(session.history().len(), 12);
         assert_eq!(session.history()[0], (MessageRole::User, "first"));
     }
+}
+
+#[tokio::test]
+async fn a_refused_length_is_summarised_and_tried_again_without_repeating_a_tool() {
+    let mut session = three_exchanges([]).await;
+    session.decision = ApprovalDecision::AllowOnce;
+    let write = json!({ "path": "new.md", "content": "once" });
+    let replies = [
+        Reply::Say(call("write_file", write)),
+        Reply::TooLong,
+        Reply::Say(text("Open work: none.")),
+        Reply::Say(text("done")),
+    ];
+    session.provider.replies.lock().unwrap().extend(replies);
+
+    let seen = session.turn("fourth").await;
+
+    assert_eq!(seen.compactions.len(), 1);
+    assert!(seen.compactions[0].automatic && seen.compactions[0].summarised);
+    assert_eq!(seen.approvals.len(), 1, "the tool ran once");
+    assert!(seen.answer.ends_with("done"));
+    assert_calls_and_results_pair(session.requests().last().unwrap());
+}
+
+#[tokio::test]
+async fn a_length_refused_twice_ends_the_turn() {
+    let mut session = three_exchanges([]).await;
+    let before = session.requests().len();
+    let replies = [
+        Reply::TooLong,
+        Reply::Say(text("Open work: none.")),
+        Reply::TooLong,
+    ];
+    session.provider.replies.lock().unwrap().extend(replies);
+
+    let seen = session.turn_with_errors("fourth").await;
+
+    assert_eq!(session.requests().len() - before, 3, "no loop");
+    let [why] = seen.errors.as_slice() else {
+        panic!("expected one error: {:?}", seen.errors)
+    };
+    assert!(
+        why.contains("maximum context length") && why.contains("Start a new"),
+        "{why}"
+    );
+}
+
+#[tokio::test]
+async fn a_length_refused_with_nothing_to_summarise_is_reported_at_once() {
+    let mut session = Session::new(PermissionMode::AskOnWrite, [Reply::TooLong]);
+    let seen = session.turn_with_errors("first").await;
+    assert_eq!((seen.errors.len(), session.requests().len()), (1, 1));
+}
+
+#[tokio::test]
+async fn an_endpoint_that_does_not_count_tokens_gets_an_estimate() {
+    let mut session = Session::new(PermissionMode::AskOnWrite, [Reply::Say(text("hello"))]);
+    let seen = session.turn("first").await;
+    let [(usage, window)] = seen.usages.as_slice() else {
+        panic!("expected one report: {:?}", seen.usages)
+    };
+    assert!(usage.estimated && usage.total_tokens > 100, "{usage:?}");
+    assert_eq!(window.tokens, Some(CONTEXT_WINDOW));
+    assert_eq!(window.source, WindowSource::Configured);
 }
 
 #[cfg(unix)]

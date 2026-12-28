@@ -2,12 +2,14 @@
 
 use crate::app::{add_missing, App};
 use crate::modal::{digit_index, navigate, Modal};
+use codevello_agent::facts_by_name;
 use codevello_core::{
-    knowledge, AppConfig, ModelProfile, SecurityFloor, ThemeRegistry, DEFAULT_PROFILE,
+    knowledge, AppConfig, ModelProfile, SecurityFloor, ThemeRegistry, WireApi, DEFAULT_PROFILE,
 };
 use crossterm::event::KeyCode;
 
 const MAX_IMPORTED_MODELS: usize = 20;
+const WIRE_APIS: [WireApi; 3] = [WireApi::Auto, WireApi::Chat, WireApi::Responses];
 const TOKEN_PARAMETERS: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub(crate) enum Field {
     AuthScheme,
     AuthHeader,
     TokenParameter,
+    Route,
+    Effort,
     Boundary,
     Theme(String),
     Seasonal,
@@ -90,6 +94,8 @@ impl Field {
             Self::AuthScheme => ("Auth scheme", "How the key is sent: bearer token, api-key header or a custom header."),
             Self::AuthHeader => ("Auth header", "Header name for the api-key and custom schemes. Defaults to api-key."),
             Self::TokenParameter => ("Token parameter", "Auto detects models that need max_completion_tokens and recovers from HTTP 400."),
+            Self::Route => ("Request format", "Auto finds out whether a model needs /responses or /chat/completions and remembers it."),
+            Self::Effort => ("Reasoning effort", "How long the model thinks before it answers. The default leaves it to the model."),
             Self::Boundary => ("Data boundary", "Label in the header that shows where prompts are sent: local, internal or cloud."),
             Self::Theme(_) => ("Theme", "Arrow keys preview a theme. Enter saves it."),
             Self::Seasonal => ("Seasonal effect", "Light snowfall on empty background cells: automatic in December, always or never."),
@@ -122,6 +128,15 @@ impl Field {
             Self::Provider => profile.provider = profile.provider.next(),
             Self::AuthScheme => profile.auth_type = profile.auth_type.next(),
             Self::Boundary => profile.data_boundary = profile.data_boundary.next(),
+            Self::Route => {
+                profile.wire_api = next_in(&WIRE_APIS, &profile.wire_api);
+            }
+            Self::Effort => {
+                let known = facts_by_name(profile, &profile.model).efforts;
+                let mut choices = vec![None];
+                choices.extend(known.unwrap_or_default().into_iter().map(Some));
+                profile.reasoning_effort = next_in(&choices, &profile.reasoning_effort);
+            }
             Self::TokenParameter => {
                 let current = &profile.use_max_completion_tokens;
                 profile.use_max_completion_tokens = next_in(&TOKEN_PARAMETERS, current);
@@ -226,6 +241,8 @@ impl Settings {
                         Field::AuthScheme,
                         Field::AuthHeader,
                         Field::TokenParameter,
+                        Field::Route,
+                        Field::Effort,
                         Field::Boundary,
                     ]);
                 }
@@ -427,7 +444,12 @@ impl App {
                 settings.testing = false;
                 self.forget_models();
             }
-            Field::Provider | Field::AuthScheme | Field::Boundary | Field::TokenParameter => {
+            Field::Provider
+            | Field::AuthScheme
+            | Field::Boundary
+            | Field::TokenParameter
+            | Field::Route
+            | Field::Effort => {
                 field.cycle(config.editable_profile());
             }
             Field::Theme(id) => {
@@ -557,7 +579,7 @@ fn slug(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{key, test_app};
-    use codevello_core::DEMO_PROFILE;
+    use codevello_core::{Effort, DEMO_PROFILE};
 
     fn open(app: &App) -> &Settings {
         match &app.state.modal {
@@ -604,6 +626,24 @@ mod tests {
         assert_eq!(next_in(&[1, 2, 3], &1), 2);
         assert_eq!(next_in(&[1, 2, 3], &3), 1);
         assert_eq!(next_in(&[1, 2, 3], &9), 1);
+    }
+
+    #[test]
+    fn only_efforts_the_model_knows_can_be_chosen() {
+        let mut profile = ModelProfile {
+            model: "o3".into(),
+            ..ModelProfile::default()
+        };
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            Field::Effort.cycle(&mut profile);
+            seen.push(profile.reasoning_effort.map(Effort::as_str));
+        }
+        assert_eq!(seen, [Some("low"), Some("medium"), Some("high"), None]);
+
+        profile.model = "our-model".into();
+        Field::Effort.cycle(&mut profile);
+        assert_eq!(profile.reasoning_effort, None);
     }
 
     #[test]

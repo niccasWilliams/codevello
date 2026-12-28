@@ -3,12 +3,12 @@
 use crate::composer::{Completions, Composer};
 use crate::layout::LayoutCache;
 use crate::modal::{Approval, Asking, Guard, Modal};
-use codevello_agent::{AgentEvent, AttachedFileInfo, Compaction, Question};
+use codevello_agent::{facts_by_name, AgentEvent, AttachedFileInfo, Compaction, Question};
 use codevello_core::{
     AppConfig, BrandIdentity, ConfigPaths, ContextBundle, PermissionMode, SavedMessage,
     SeasonalEffect, SecurityFloor, SessionRecord, Theme, ThemeRegistry, DEMO_PROFILE,
 };
-use codevello_llm::TokenUsage;
+use codevello_llm::{ContextWindow, TokenUsage};
 use codevello_mcp::McpServerStatus;
 use codevello_tools::UnifiedDiff;
 use std::cell::{Cell, RefCell};
@@ -142,6 +142,8 @@ pub(crate) struct AppState {
     pub scroll: Scroll,
     pub show_thinking: bool,
     pub token_usage: TokenUsage,
+    /// The context window the last turn reported, and the model it belongs to.
+    pub context_window: Option<(String, ContextWindow)>,
     pub composer: Composer,
     /// Messages sent while a turn was running; each starts a turn of its own when one ends.
     pub queue: VecDeque<String>,
@@ -237,6 +239,16 @@ impl AppState {
     pub fn record(&mut self, role: &str, content: String) {
         let message = SavedMessage::new(role, content);
         self.session.messages.push(message);
+    }
+
+    /// The context window of the model in use: as its last turn found it, or else as its name
+    /// and the configuration say.
+    pub fn window(&self) -> ContextWindow {
+        let (_, profile) = self.config.active_model_profile();
+        match &self.context_window {
+            Some((model, window)) if *model == profile.model => *window,
+            _ => facts_by_name(profile, &profile.model).window,
+        }
     }
 
     /// Forgets the conversation: the timeline, the token count, and the session that would
@@ -342,7 +354,11 @@ impl AppState {
             AgentEvent::McpAuthRequired { server, detail } => {
                 self.explain_sign_in(&server, &detail);
             }
-            AgentEvent::UsageUpdated(usage) => self.token_usage = usage,
+            AgentEvent::UsageUpdated { usage, window } => {
+                self.token_usage = usage;
+                let (_, profile) = self.config.active_model_profile();
+                self.context_window = Some((profile.model.clone(), window));
+            }
             AgentEvent::Error(error) => {
                 // What failed this request would fail the queued ones too.
                 self.unqueue();

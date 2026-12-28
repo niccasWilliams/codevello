@@ -106,10 +106,15 @@ the older part of the conversation (open work, decisions, files touched and what
 keep in mind) and keeps the latest messages as they are. If that summary request fails, one-line
 previews of the older messages take its place.
 
-The same happens on its own once the next request is estimated to reach 80 % of the connection's
-`context_window`, before a turn and between two rounds of tool calls; the prompt being worked on
-stays as you wrote it. If no summary can be written then, the history is kept as it is, a warning
-says so and the turn goes on.
+The same happens on its own once the next request is estimated to reach 80 % of the context
+window, before a turn and between two rounds of tool calls; the prompt being worked on stays as
+you wrote it. If no summary can be written then, the history is kept as it is, a warning says so
+and the turn goes on. A request the endpoint refuses as too long is summarised and sent once more.
+
+How large the window is comes from the endpoint where it says so (vLLM, LM Studio, LiteLLM,
+OpenRouter, Ollama, Anthropic), else from the name of a known model. Of any other model the status
+bar shows the tokens used without a percentage until you set `context_window`. A `~` marks counts
+that are estimated because the endpoint reports none.
 
 An answer that stops at the connection's `max_tokens` is marked as cut off. Tool calls of such a
 response are not run; the agent is told so and repeats them in smaller steps.
@@ -127,7 +132,7 @@ instructions and MCP servers are the ones described below, shared with the termi
 The extension speaks to the program through `codevello acp`, the
 [Agent Client Protocol](https://agentclientprotocol.com) over standard input and output. Any
 editor with a client for that protocol can start the program the same way. What the protocol
-has no message for (listing, testing and saving connections, refreshing the model list,
+has no message for (listing, testing and changing connections, refreshing the model list,
 searching files) is offered as `_codevello/…` methods and announced in the capabilities of
 `initialize`; an editor that does not know them loses nothing else.
 
@@ -162,9 +167,21 @@ provider = "openai_compatible"   # or azure_openai, ollama, anthropic
 base_url = "https://ai.example.internal/v1"
 model = "gpt-4.1"
 data_boundary = "internal"       # shown in the UI: local, internal or external
-context_window = 128000          # tokens the model accepts; compaction starts at 80 % of it
 max_tokens = 8192                # longest answer; raise it when answers are cut off
 ```
+
+These settings are optional, because Codevello finds out what they should be:
+
+| Setting | What it does |
+| --- | --- |
+| `context_window` | Tokens the model takes. Compaction starts at 80 % of it. |
+| `wire_api` | `"chat"` for `/chat/completions`, `"responses"` for `/responses`. With `"auto"`, the default, a model that refuses one is asked on the other, once, and the answer is remembered while the program runs. Newer OpenAI models take tools and reasoning together only on `/responses`. |
+| `reasoning_effort` | How long the model thinks: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The closest level the model knows is sent. Left out, the model decides. |
+| `idle_timeout_secs` | Seconds without a sign of life before a request is given up: 300, or 1200 for Ollama and models on this machine. |
+
+On `/responses` every request asks the endpoint not to store the conversation (`store: false`).
+Requests that fail before an answer begins, for example with 429 or 503, are sent up to three more
+times, after the wait the endpoint asks for if that is no longer than 20 seconds.
 
 With `provider = "anthropic"` a connection can also say how the model thinks before it answers and
 whether the API returns that for `Ctrl+T`. Left out, both follow the model's default, and newer

@@ -10,7 +10,7 @@ use crate::style::Palette;
 use crate::text::{fit, line_columns, printable};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::ops::Range;
@@ -176,15 +176,6 @@ pub(super) fn draw_input(
 /// meter. The right side keeps its width; the left is cut to what remains.
 pub(super) fn draw_status_bar(frame: &mut Frame, area: Rect, state: &AppState, p: &Palette) {
     let (_, profile) = state.config.active_model_profile();
-    let window = profile.context_window.max(1);
-    let used = state.token_usage.total_tokens;
-    let percent = (used * 100 / window).min(100);
-    let filled = (percent + 5) / METER_CELLS;
-    let meter_color = match percent {
-        80.. => p.error,
-        55.. => p.warning,
-        _ => p.primary,
-    };
     let mode_color = p.mode(state.mode);
     let separator = || "  ·  ".fg(p.border);
 
@@ -202,15 +193,7 @@ pub(super) fn draw_status_bar(frame: &mut Frame, area: Rect, state: &AppState, p
             separator(),
         ]);
     }
-    right.extend([
-        "Context ".fg(p.muted),
-        "▓".repeat(filled).fg(meter_color),
-        "░".repeat(METER_CELLS - filled).fg(p.border),
-        format!(" {percent}%").fg(p.muted),
-    ]);
-    if area.width >= ROOMY_WIDTH {
-        right.push(format!(" ({}/{})", tokens(used), tokens(window)).fg(p.muted));
-    }
+    right.extend(meter(state, p, area.width >= ROOMY_WIDTH));
     right.push("  ".into());
 
     let right = Line::from(right);
@@ -224,6 +207,36 @@ pub(super) fn draw_status_bar(frame: &mut Frame, area: Rect, state: &AppState, p
         left_area,
     );
     frame.render_widget(right, right_area);
+}
+
+/// How full the context is. Counts the endpoint did not report are marked with `~`, and without
+/// a known window there is no share to show.
+fn meter(state: &AppState, p: &Palette, roomy: bool) -> Vec<Span<'static>> {
+    let used = state.token_usage.total_tokens;
+    let about = if state.token_usage.estimated { "~" } else { "" };
+    let label = "Context ".fg(p.muted);
+    let Some(window) = state.window().tokens.filter(|window| *window > 0) else {
+        let used = format!("{about}{} tokens", tokens(used));
+        return vec![label, used.fg(p.muted)];
+    };
+    let percent = (used.saturating_mul(100) / window).min(100);
+    let filled = (percent + 5) / METER_CELLS;
+    let color = match percent {
+        80.. => p.error,
+        55.. => p.warning,
+        _ => p.primary,
+    };
+    let mut meter = vec![
+        label,
+        "▓".repeat(filled).fg(color),
+        "░".repeat(METER_CELLS - filled).fg(p.border),
+        format!(" {about}{percent}%").fg(p.muted),
+    ];
+    if roomy {
+        let counts = format!(" ({about}{}/{})", tokens(used), tokens(window));
+        meter.push(counts.fg(p.muted));
+    }
+    meter
 }
 
 /// Token counts in the short form used by the context meter, e.g. `12.3k`.

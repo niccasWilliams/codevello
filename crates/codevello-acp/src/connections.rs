@@ -1,39 +1,32 @@
-//! Model connections, set up from the editor: list them, test one, save one.
+//! Model connections, set up from the editor: list, test, save, rename, delete and choose them.
 //!
 //! This is the editor's counterpart of `setup`: base URL, key and model are entered in a
 //! form instead of a terminal. A key arrives in one message and goes to the credential
-//! store; it is never written to the configuration, never logged and never sent back.
+//! store; it is never written to the configuration, never logged and never sent back. Neither
+//! are the values of extra headers, which can carry a credential as well.
 
+mod draft;
+mod report;
+
+use crate::options::model_details;
 use crate::rpc::RpcError;
 use crate::server::Host;
-use codevello_core::{
-    boundary_of, is_exposed, AppConfig, AuthType, ModelProfile, ProviderKind, DEMO_PROFILE,
-};
-use codevello_llm::probe;
+use codevello_agent::facts_by_name;
+use codevello_core::{AppConfig, AuthType, ModelProfile, DEMO_PROFILE};
+use codevello_llm::{check, idle_timeout};
+use draft::{check_name, Draft};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::time::Duration;
-use url::Url;
 
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(8);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a test may take, unless the connection allows its model less.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// The same for a local model, which may first have to be loaded.
+const LOCAL_CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 /// Models remembered per connection; gateways can list hundreds.
 const MAX_REMEMBERED_MODELS: usize = 200;
-const MAX_NAME_CHARS: usize = 64;
-
-/// A connection as the form holds it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Draft {
-    name: String,
-    provider: ProviderKind,
-    base_url: String,
-    #[serde(default)]
-    model: String,
-    /// Azure `OpenAI` only.
-    #[serde(default)]
-    api_version: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,16 +35,32 @@ pub(crate) struct Submitted {
     /// A newly typed key. Left out or empty, the stored one stays in use.
     #[serde(default)]
     api_key: Option<String>,
+    /// Forgets the stored key.
+    #[serde(default)]
+    remove_key: bool,
     /// Models the endpoint listed in a test, to be remembered with the connection.
     #[serde(default)]
     models: Vec<String>,
     /// Whether the saved connection becomes the one in use.
     #[serde(default = "yes")]
-    activate: bool,
+    pub(crate) activate: bool,
 }
 
 fn yes() -> bool {
     true
+}
+
+/// The connection a request is about.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Named {
+    pub(crate) name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Renaming {
+    pub(crate) name: String,
+    pub(crate) new_name: String,
 }
 
 impl Submitted {
@@ -61,88 +70,86 @@ impl Submitted {
     }
 }
 
+/// The connections the organisation provides. Without knowing them none could be told from
+/// the user's own, so a file that cannot be read is an error.
+fn managed(host: &Host) -> Result<BTreeSet<String>, RpcError> {
+    AppConfig::managed_profiles(&host.paths).map_err(|error| RpcError::failed(error.to_string()))
+}
+
 /// Every connection with what a form needs to show it. Keys are named as present or
 /// absent, nothing more.
-pub(crate) async fn list(host: &Host, config: &AppConfig) -> Value {
+pub(crate) async fn list(host: &Host, config: &AppConfig) -> Result<Value, RpcError> {
+    let managed = managed(host)?;
     let mut connections = Vec::new();
     for (name, profile) in &config.profiles {
-        let needs_key = profile.auth_type != AuthType::None;
-        connections.push(json!({
-            "name": name,
-            "label": profile.effective_label(name),
-            "provider": profile.provider,
-            "providerLabel": profile.provider.label(),
-            "baseUrl": profile.base_url,
-            "model": profile.model,
-            "models": profile.available_models,
-            "apiVersion": profile.api_version,
-            "dataBoundary": profile.data_boundary,
-            "dataBoundaryLabel": profile.data_boundary.label(),
-            "needsKey": needs_key,
-            "hasKey": host.stored_key(name, profile).await.is_some(),
-            "builtIn": name == DEMO_PROFILE,
-        }));
+        let has_key = host.stored_key(name, profile).await.is_some();
+        let mut entry = described(name, profile);
+        entry["hasKey"] = has_key.into();
+        entry["managed"] = managed.contains(name).into();
+        connections.push(entry);
     }
-    json!({
+    Ok(json!({
         "active": config.active_model_profile().0,
         "connections": connections,
         "configFile": host.paths.user_config_file.to_string_lossy(),
+    }))
+}
+
+fn described(name: &str, profile: &ModelProfile) -> Value {
+    let models = std::iter::once(&profile.model).chain(&profile.available_models);
+    let mut seen = BTreeSet::new();
+    let details = models.filter(|model| !model.is_empty() && seen.insert(*model));
+    let details = details.map(|model| {
+        let mut details = model_details(&facts_by_name(profile, model));
+        details["id"] = model.as_str().into();
+        details
+    });
+    json!({
+        "name": name,
+        "label": profile.effective_label(name),
+        "provider": profile.provider,
+        "providerLabel": profile.provider.label(),
+        "baseUrl": profile.base_url,
+        "model": profile.model,
+        "models": profile.available_models,
+        "modelDetails": details.collect::<Vec<_>>(),
+        "apiVersion": profile.api_version,
+        "dataBoundary": profile.data_boundary,
+        "dataBoundaryLabel": profile.data_boundary.label(),
+        "needsKey": profile.auth_type != AuthType::None,
+        "builtIn": name == DEMO_PROFILE,
+        "authType": profile.auth_type,
+        "authHeaderName": profile.auth_header_name,
+        "contextWindow": profile.context_window,
+        "maxTokens": profile.max_tokens,
+        "temperature": profile.temperature,
+        "wireApi": profile.wire_api,
+        "reasoningEffort": profile.reasoning_effort,
+        "thinking": profile.thinking,
+        "thinkingDisplay": profile.thinking_display,
+        "idleTimeoutSecs": profile.idle_timeout_secs,
+        "effectiveIdleTimeoutSecs": idle_timeout(profile).as_secs(),
+        "caCertPath": profile.ca_cert_path,
+        "allowInsecureHttp": profile.allow_insecure_http,
+        "extraHeaders": profile.extra_headers.keys().collect::<Vec<_>>(),
     })
 }
 
-/// The profile a draft describes: the configured one of that name with the form's values
-/// in it, or a new one.
-fn profile_of(config: &AppConfig, draft: &Draft) -> Result<ModelProfile, RpcError> {
-    let name = draft.name.as_str();
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if name.is_empty() || name.len() > MAX_NAME_CHARS || !name.chars().all(plain) {
-        return Err(RpcError::invalid_params(
-            "a connection name consists of up to 64 letters, digits, `-` and `_`",
-        ));
-    }
-    if name == DEMO_PROFILE || draft.provider == ProviderKind::Demo {
-        return Err(RpcError::invalid_params(format!(
-            "'{DEMO_PROFILE}' is the built-in offline connection; choose another name"
-        )));
-    }
-    let base_url = draft.base_url.trim().trim_end_matches('/');
-    let address = Url::parse(base_url).ok();
-    if !address.is_some_and(|url| matches!(url.scheme(), "http" | "https")) {
-        return Err(RpcError::invalid_params(
-            "the base URL must start with http:// or https://",
-        ));
-    }
-    let configured = config.profiles.get(name);
-    let mut profile = configured.cloned().unwrap_or_else(|| ModelProfile {
-        label: name.to_owned(),
-        ..ModelProfile::default()
-    });
-    // A label is kept only while it describes the address it was given for.
-    if configured.is_none_or(|known| known.base_url != base_url) {
-        profile.data_boundary = boundary_of(base_url);
-    }
-    profile.provider = draft.provider;
-    base_url.clone_into(&mut profile.base_url);
-    draft.model.trim().clone_into(&mut profile.model);
-    if let Some(version) = draft.api_version.as_deref().map(str::trim) {
-        profile.api_version = Some(version.to_owned()).filter(|version| !version.is_empty());
-    }
-    Ok(profile)
-}
-
 /// The draft's profile with the key it would use: the typed one, or else the stored one.
-/// Whether it authenticates at all follows from there being a key, as in `setup`.
+/// Unless the form says how to authenticate, whether to do so follows from there being a key,
+/// as in `setup`.
 async fn with_key(
     host: &Host,
     config: &AppConfig,
     submitted: &Submitted,
 ) -> Result<(ModelProfile, Option<String>), RpcError> {
-    let mut profile = profile_of(config, &submitted.connection)?;
+    let draft = &submitted.connection;
+    let mut profile = draft.profile(config)?;
     let typed = submitted.typed_key();
     if let Some(key) = &typed {
         host.redactor.register_secret(key);
     }
-    let stored = if typed.is_some() {
+    let stored = if typed.is_some() || submitted.remove_key {
         None
     } else {
         // Asked with authentication on, or a connection saved without it hides its key.
@@ -150,60 +157,69 @@ async fn with_key(
             auth_type: AuthType::default(),
             ..profile.clone()
         };
-        host.stored_key(&submitted.connection.name, &asking).await
+        host.stored_key(&draft.name, &asking).await
     };
     let key = typed.or(stored);
-    profile.auth_type = match (key.is_some(), profile.auth_type) {
-        (false, _) => AuthType::None,
-        (true, AuthType::None) => AuthType::default(),
-        (true, configured) => configured,
-    };
+    if draft.auth_type.is_none() && !managed(host)?.contains(&draft.name) {
+        profile.auth_type = match (key.is_some(), profile.auth_type) {
+            (false, _) => AuthType::None,
+            (true, AuthType::None) => AuthType::default(),
+            (true, configured) => configured,
+        };
+    }
     Ok((profile, key))
 }
 
-/// Asks the endpoint for its models and, when a model is chosen, for one short answer.
-/// Nothing is saved: a key that fails here has not replaced one that worked.
+/// Asks the endpoint for its models and, when a model is chosen, for one short answer with a
+/// harmless tool call. Nothing is saved: a key that fails here has not replaced one that worked.
 pub(crate) async fn test(
     host: &Host,
     config: &AppConfig,
     submitted: &Submitted,
 ) -> Result<Value, RpcError> {
     let (profile, key) = with_key(host, config, submitted).await?;
-    let redact = |error: &dyn std::fmt::Display| host.redactor.redact(&error.to_string());
     let connection = match (host.connect)(&profile, key, host.redactor.clone()) {
         Ok(connection) => connection,
-        Err(error) => return Ok(json!({ "ok": false, "error": redact(&error), "models": [] })),
+        Err(error) => {
+            let why = Err(host.redactor.redact(&error.to_string()));
+            return Ok(report::of(&profile, &[], why, &host.redactor));
+        }
     };
     let provider = connection.provider.as_ref();
     let listed = tokio::time::timeout(MODEL_LIST_TIMEOUT, provider.list_models()).await;
-    let models: Vec<String> = match listed {
-        Ok(Ok(models)) => models.into_iter().map(|model| model.id).collect(),
-        Ok(Err(_)) | Err(_) => Vec::new(),
-    };
+    let listed = listed.ok().and_then(Result::ok).unwrap_or_default();
     let outcome = if profile.model.is_empty() {
         Err("Choose a model to test the connection with.".to_owned())
     } else {
-        match tokio::time::timeout(PROBE_TIMEOUT, probe(provider, &profile.model)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(redact(&error)),
-            Err(_) => Err(format!("no answer after {} s", PROBE_TIMEOUT.as_secs())),
-        }
+        let silence = idle_timeout(&profile);
+        let local = silence > LOCAL_CHECK_TIMEOUT;
+        let patience = silence.min(if local {
+            LOCAL_CHECK_TIMEOUT
+        } else {
+            CHECK_TIMEOUT
+        });
+        let checked = check(provider, &profile.model, profile.reasoning_effort);
+        let checked = tokio::time::timeout(patience, checked).await;
+        checked.map_err(|_| format!("no answer after {} s", patience.as_secs()))
     };
-    Ok(json!({
-        "ok": outcome.is_ok(),
-        "error": outcome.err(),
-        "models": models,
-        "warning": exposure_warning(&profile),
-    }))
+    Ok(report::of(&profile, &listed, outcome, &host.redactor))
 }
 
-/// What the user should know about an address before sending code to it.
-fn exposure_warning(profile: &ModelProfile) -> Option<&'static str> {
-    let exposed = Url::parse(&profile.base_url).is_ok_and(|url| is_exposed(&url));
-    exposed.then_some(
-        "This address is not encrypted; your code travels in clear. An API key is only sent \
-         there with `allow_insecure_http = true` in the connection.",
-    )
+/// Runs `work` on the credential store off the runtime's threads: it may wait for the user to
+/// unlock it.
+async fn on_secrets<F>(host: &Host, what: &str, work: F) -> Result<(), RpcError>
+where
+    F: FnOnce(&dyn codevello_auth::SecretStore) -> Result<(), String> + Send + 'static,
+{
+    let secrets = host.secrets.clone();
+    let done = tokio::task::spawn_blocking(move || work(secrets.as_ref())).await;
+    let done = done.unwrap_or_else(|error| Err(error.to_string()));
+    done.map_err(|error| RpcError::failed(format!("The key could not be {what}: {error}")))
+}
+
+fn store(host: &Host, config: &AppConfig) -> Result<(), RpcError> {
+    let failed = |error| RpcError::failed(format!("The connection could not be saved: {error}"));
+    config.save_user_config(&host.paths).map_err(failed)
 }
 
 /// Stores the key, if one was typed, and writes the connection to the user's configuration.
@@ -212,30 +228,161 @@ pub(crate) async fn save(
     config: &mut AppConfig,
     submitted: &Submitted,
 ) -> Result<(), RpcError> {
+    let name = submitted.connection.name.clone();
     let (mut profile, _) = with_key(host, config, submitted).await?;
     if profile.model.is_empty() {
         return Err(RpcError::invalid_params("no model chosen"));
     }
-    let name = submitted.connection.name.clone();
+    if managed(host)?.contains(&name) {
+        only_choices_changed(config.profiles.get(&name), &profile)?;
+    }
+    let key_ref = profile.effective_key_ref(&name);
     if let Some(key) = submitted.typed_key() {
-        let (secrets, key_ref) = (host.secrets.clone(), profile.effective_key_ref(&name));
-        let stored = tokio::task::spawn_blocking(move || secrets.set_secret(&key_ref, &key));
-        let failed = |error: &dyn std::fmt::Display| {
-            RpcError::failed(format!("The key could not be stored: {error}"))
+        let write = move |secrets: &dyn codevello_auth::SecretStore| {
+            let stored = secrets.set_secret(&key_ref, &key);
+            stored.map_err(|error| error.to_string())
         };
-        stored
-            .await
-            .map_err(|error| failed(&error))?
-            .map_err(|error| failed(&error))?;
+        on_secrets(host, "stored", write).await?;
+    } else if submitted.remove_key {
+        forget_key(host, config, &name, key_ref).await?;
     }
     remember_models(&mut profile, submitted.models.iter().cloned());
     config.profiles.insert(name.clone(), profile);
     if submitted.activate {
         config.active_profile = name;
     }
-    config
-        .save_user_config(&host.paths)
-        .map_err(|error| RpcError::failed(format!("The connection could not be saved: {error}")))
+    store(host, config)
+}
+
+/// Of a connection the organisation provides, only what each user chooses may differ.
+fn only_choices_changed(
+    configured: Option<&ModelProfile>,
+    wanted: &ModelProfile,
+) -> Result<(), RpcError> {
+    let Some(configured) = configured else {
+        return Ok(());
+    };
+    let as_configured = ModelProfile {
+        model: configured.model.clone(),
+        reasoning_effort: configured.reasoning_effort,
+        ..wanted.clone()
+    };
+    if as_configured == *configured {
+        return Ok(());
+    }
+    Err(RpcError::invalid_params(
+        "this connection is provided by your organisation; only its key, model and reasoning \
+         effort can be changed. Save it under another name to change more",
+    ))
+}
+
+/// Removes the key of `name` unless another connection uses the same entry.
+async fn forget_key(
+    host: &Host,
+    config: &AppConfig,
+    name: &str,
+    key_ref: String,
+) -> Result<(), RpcError> {
+    let mut others = config.profiles.iter().filter(|(other, _)| *other != name);
+    if others.any(|(other, profile)| profile.effective_key_ref(other) == key_ref) {
+        return Ok(());
+    }
+    let remove = move |secrets: &dyn codevello_auth::SecretStore| {
+        let removed = secrets.delete_secret(&key_ref);
+        removed.map_err(|error| error.to_string())
+    };
+    on_secrets(host, "removed", remove).await
+}
+
+/// The profile of a connection the user may rename or delete.
+fn own<'a>(host: &Host, config: &'a AppConfig, name: &str) -> Result<&'a ModelProfile, RpcError> {
+    if name == DEMO_PROFILE {
+        return Err(RpcError::invalid_params("the demo connection is built in"));
+    }
+    if managed(host)?.contains(name) {
+        return Err(RpcError::invalid_params(
+            "this connection is provided by your organisation and cannot be renamed or deleted",
+        ));
+    }
+    config.profiles.get(name).ok_or_else(|| unknown(name))
+}
+
+fn unknown(name: &str) -> RpcError {
+    RpcError::invalid_params(format!("there is no connection `{name}`"))
+}
+
+/// Gives a connection another name. Its key moves along, so that a new connection under the
+/// old name does not inherit it.
+pub(crate) async fn rename(
+    host: &Host,
+    config: &mut AppConfig,
+    renaming: &Renaming,
+) -> Result<(), RpcError> {
+    let (name, new_name) = (&renaming.name, &renaming.new_name);
+    let mut profile = own(host, config, name)?.clone();
+    check_name(new_name)?;
+    if config.profiles.contains_key(new_name) {
+        let why = format!("there already is a connection `{new_name}`");
+        return Err(RpcError::invalid_params(why));
+    }
+    let (from, to) = (
+        profile.effective_key_ref(name),
+        profile.effective_key_ref(new_name),
+    );
+    let moves = from != to;
+    if moves {
+        let (source, target) = (from.clone(), to);
+        let copy = move |secrets: &dyn codevello_auth::SecretStore| {
+            let copied = secrets.get_secret(&source).and_then(|key| match key {
+                Some(key) => secrets.set_secret(&target, &key),
+                None => Ok(()),
+            });
+            copied.map_err(|error| error.to_string())
+        };
+        on_secrets(host, "moved", copy).await?;
+    }
+    if profile.label == *name {
+        profile.label.clone_from(new_name);
+    }
+    let previous = config.clone();
+    config.profiles.remove(name);
+    config.profiles.insert(new_name.clone(), profile);
+    if config.active_profile == *name {
+        config.active_profile.clone_from(new_name);
+    }
+    store(host, config)?;
+    // Last, so that a failure before leaves the connection as it was. A copy that stays behind
+    // does no harm.
+    if moves && forget_key(host, &previous, name, from).await.is_err() {
+        tracing::warn!("the key of a renamed connection was left under its old name");
+    }
+    Ok(())
+}
+
+/// Removes a connection and its key. If it was in use, another one takes its place.
+pub(crate) async fn delete(
+    host: &Host,
+    config: &mut AppConfig,
+    name: &str,
+) -> Result<(), RpcError> {
+    let key_ref = own(host, config, name)?.effective_key_ref(name);
+    forget_key(host, config, name, key_ref).await?;
+    config.profiles.remove(name);
+    if config.active_profile == name {
+        let next = config.profiles.keys().find(|other| *other != DEMO_PROFILE);
+        let next = next.cloned();
+        config.active_profile = next.unwrap_or_else(|| DEMO_PROFILE.to_owned());
+    }
+    store(host, config)
+}
+
+/// Makes a connection the one in use.
+pub(crate) fn activate(host: &Host, config: &mut AppConfig, name: &str) -> Result<(), RpcError> {
+    if !config.profiles.contains_key(name) {
+        return Err(unknown(name));
+    }
+    name.clone_into(&mut config.active_profile);
+    store(host, config)
 }
 
 /// Adds the models that are not listed yet, the chosen one among them, keeping the order.
@@ -279,62 +426,6 @@ pub(crate) async fn refresh_models(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn draft(name: &str, base_url: &str) -> Draft {
-        Draft {
-            name: name.into(),
-            provider: ProviderKind::OpenAiCompatible,
-            base_url: base_url.into(),
-            model: " gpt-4.1 ".into(),
-            api_version: None,
-        }
-    }
-
-    #[test]
-    fn a_draft_needs_a_plain_name_and_an_http_address() {
-        let config = AppConfig::default();
-        // (name, base URL, accepted)
-        let cases = [
-            ("team", "https://ai.example.internal/v1/", true),
-            ("team-2_b", "http://localhost:11434/v1", true),
-            ("demo", "https://ai.example.internal/v1", false),
-            ("", "https://ai.example.internal/v1", false),
-            ("two words", "https://ai.example.internal/v1", false),
-            ("a.b", "https://ai.example.internal/v1", false),
-            ("team", "ftp://ai.example.internal", false),
-            ("team", "ai.example.internal/v1", false),
-            ("team", "", false),
-        ];
-        for (name, base_url, accepted) in cases {
-            let profile = profile_of(&config, &draft(name, base_url));
-            assert_eq!(profile.is_ok(), accepted, "{name} {base_url}");
-        }
-    }
-
-    #[test]
-    fn a_new_address_is_labelled_by_where_it_is_and_a_kept_one_keeps_its_label() {
-        use codevello_core::DataBoundary::{External, Internal, Local};
-        let mut config = AppConfig::default();
-        let known = ModelProfile {
-            base_url: "https://ai.example.internal/v1".into(),
-            data_boundary: Internal,
-            max_tokens: 99,
-            ..ModelProfile::default()
-        };
-        config.profiles.insert("team".into(), known);
-
-        let kept = profile_of(&config, &draft("team", "https://ai.example.internal/v1/")).unwrap();
-        let moved = profile_of(&config, &draft("team", "http://127.0.0.1:4000")).unwrap();
-        let new = profile_of(&config, &draft("other", "https://api.example.com/v1")).unwrap();
-
-        assert_eq!((kept.data_boundary, kept.max_tokens), (Internal, 99));
-        assert_eq!(
-            (kept.base_url.as_str(), kept.model.as_str()),
-            ("https://ai.example.internal/v1", "gpt-4.1")
-        );
-        assert_eq!((moved.data_boundary, moved.max_tokens), (Local, 99));
-        assert_eq!((new.data_boundary, new.label.as_str()), (External, "other"));
-    }
 
     #[test]
     fn remembered_models_keep_their_order_and_include_the_chosen_one() {

@@ -2,12 +2,11 @@
 
 use crate::connection::Connection;
 use crate::events::Compaction;
+use codevello_core::Effort;
 use codevello_llm::{ChatMessage, ChatRequest, LlmError, MessageRole};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-/// Share of the context window, in percent, at which a turn compacts on its own.
-const AUTO_COMPACT_PERCENT: usize = 80;
 /// Characters counted as one token when estimating what messages add to a request. Text is
 /// usually closer to four; three errs on the side of compacting early.
 const CHARS_PER_TOKEN: usize = 3;
@@ -43,14 +42,14 @@ pub(crate) enum AutoCompaction {
 }
 
 impl AutoCompaction {
-    /// `reported` is what the provider counted for its last response and the request before
-    /// it, 0 if it never said; `added` are the messages that joined the history since.
-    pub fn is_due(&self, context_window: usize, reported: usize, added: &[ChatMessage]) -> bool {
+    /// `limit` is the size of a request that is too close to the context window. `reported` is
+    /// what the provider counted for its last response and the request before it, 0 if it never
+    /// said; `added` are the messages that joined the history since.
+    pub fn is_due(&self, limit: usize, reported: usize, added: &[ChatMessage]) -> bool {
         if matches!(self, Self::Failed) {
             return false;
         }
         let tokens = reported.saturating_add(estimated_tokens(added));
-        let limit = context_window * AUTO_COMPACT_PERCENT / 100;
         limit > 0 && reported > 0 && tokens >= limit
     }
 }
@@ -138,7 +137,9 @@ async fn summarise(connection: &Connection, older: &[ChatMessage]) -> Result<Str
         ChatMessage::user(transcript(older)),
     ];
     let request = ChatRequest {
-        max_tokens: connection.max_tokens.min(SUMMARY_MAX_TOKENS),
+        max_tokens: connection.output_limit().min(SUMMARY_MAX_TOKENS),
+        // Reasoning at length would use up the room for the summary itself.
+        effort: connection.effort.map(|effort| effort.min(Effort::Low)),
         ..connection.request(messages, Vec::new())
     };
     // Nobody watches this answer being written; providers carry on when the channel is closed.
@@ -204,7 +205,7 @@ mod tests {
     #[test]
     fn a_summary_is_due_once_the_next_request_is_estimated_over_the_limit() {
         let added = [ChatMessage::user("x".repeat(30))];
-        let due = |reported| AutoCompaction::Ready.is_due(1_000, reported, &added);
+        let due = |reported| AutoCompaction::Ready.is_due(800, reported, &added);
 
         assert!(!due(789));
         assert!(due(790), "30 characters count as 10 tokens");
@@ -217,6 +218,6 @@ mod tests {
 
     #[test]
     fn a_failed_attempt_is_not_repeated() {
-        assert!(!AutoCompaction::Failed.is_due(1_000, 2_000, &[]));
+        assert!(!AutoCompaction::Failed.is_due(800, 2_000, &[]));
     }
 }
