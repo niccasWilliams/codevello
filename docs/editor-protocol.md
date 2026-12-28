@@ -761,9 +761,12 @@ step. `sessionId` is required.
 ```
 
 - `reportedTokens` is what the provider counted for the last request and answer; `null` before the
-  first one, after compacting and where the provider does not count. `contextWindow` is `null` when
+  first one, after the conversation got shorter and where the provider does not count. `contextWindow` is `null` when
   nobody knows it. `tokens` are estimates (four characters each), so show the parts
   as shares, not as exact numbers.
+- Older long tool results are shortened once that saves enough. `parts` and `estimatedTokens` count
+  them the way the next request carries them. If the conversation has to be summarised first, that
+  request is smaller still.
 - `fixed` parts go out with every request, `conversation` grows. `kind` is `systemPrompt`,
   `defaultInstructions`, `organizationInstructions`, `userInstructions`, `preferences`,
   `teamInstructions`, `environment`, `knowledgeIndex`, `projectRules`, `personalNotes`,

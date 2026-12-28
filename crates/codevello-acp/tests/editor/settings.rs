@@ -339,6 +339,106 @@ async fn the_context_is_broken_down_also_while_a_turn_runs() {
     editor.finish(turn).await;
 }
 
+/// A turn that reads 13 long files, which is enough to shorten the results of the first ones.
+/// A model that `thinks` keeps them until its turn is over.
+async fn reads_long_files(thinks: bool, last: Reply) -> Editor {
+    let read = |file: usize| ChatResponse {
+        tool_calls: vec![ToolCall {
+            id: format!("call-{file}"),
+            name: "read_file".into(),
+            arguments: json!({ "path": format!("{file}.txt") }),
+            argument_error: None,
+        }],
+        replay: thinks.then(|| Replay {
+            model: "small".into(),
+            prefix: 1,
+            blocks: Vec::new(),
+        }),
+        ..say("")
+    };
+    let replies = (0..13).map(|file| Reply::Say(read(file))).chain([last]);
+    let editor = Editor::greeted(replies).await;
+    for file in 0..13 {
+        let line = format!("{file} {}\n", "x".repeat(97));
+        fs::write(editor.work().join(format!("{file}.txt")), line.repeat(300)).unwrap();
+    }
+    editor
+}
+
+impl Editor {
+    /// The results of tools in the last request: how many, and about how many tokens.
+    fn results_sent(&self) -> (usize, usize) {
+        let requests = self.provider.requests.lock().unwrap();
+        let messages = requests.last().unwrap().messages.iter();
+        let results = messages.filter(|message| message.role == MessageRole::Tool);
+        let sizes: Vec<usize> = results.map(|m| m.content.chars().count()).collect();
+        (sizes.len(), sizes.iter().sum::<usize>().div_ceil(4))
+    }
+
+    /// The same as [`Self::results_sent`], as the context has it, and what is reported.
+    async fn results_shown(&mut self, session: &str) -> ((usize, usize), Value) {
+        let request = json!({ "sessionId": session });
+        let context = self.own("context/get", request).await;
+        let context = context.result();
+        let mut parts = context["parts"].as_array().unwrap().iter();
+        let results = parts.find(|part| part["kind"] == "toolResults");
+        let number = |field: &str| {
+            let number = results.map_or(0, |part| part[field].as_u64().unwrap());
+            usize::try_from(number).unwrap()
+        };
+        (
+            (number("count"), number("tokens")),
+            context["reportedTokens"].clone(),
+        )
+    }
+}
+
+#[tokio::test]
+async fn the_context_shows_results_as_short_as_the_running_turn_sent_them() {
+    let mut editor = reads_long_files(false, Reply::Hang).await;
+    let session = editor.session().await;
+    let turn = editor.prompt(&session, "read them all").await;
+    editor.model_asked(14).await;
+
+    let sent = editor.results_sent();
+    assert!(
+        sent.0 == 13 && sent.1 < 90_000,
+        "three are short in {sent:?}"
+    );
+    // The model is asked while the last events are still on their way to the editor.
+    let caught_up = async {
+        while editor.results_shown(&session).await != (sent, Value::Null) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let caught_up = tokio::time::timeout(PATIENCE, caught_up).await;
+    assert!(caught_up.is_ok(), "never shown as {sent:?}, uncounted");
+
+    editor
+        .notify("session/cancel", json!({ "sessionId": session }))
+        .await;
+    editor.finish(turn).await;
+}
+
+#[tokio::test]
+async fn the_context_shows_what_the_next_message_will_send_not_what_the_last_one_did() {
+    let mut editor = reads_long_files(true, Reply::Say(say("All read."))).await;
+    let session = editor.session().await;
+    editor.turn(&session, "read them all").await;
+    let before = editor.results_sent();
+
+    let (shown, reported) = editor.results_shown(&session).await;
+    assert!(shown.1 < before.1, "{shown:?} after {before:?}");
+    assert_eq!(reported, Value::Null, "the count was for the longer one");
+    let again = editor.results_shown(&session).await;
+    assert_eq!(again.0, shown, "looking changes nothing");
+
+    editor.turn(&session, "go on").await;
+    assert_eq!(editor.results_sent(), shown);
+    let (_, reported) = editor.results_shown(&session).await;
+    assert_eq!(reported, 42);
+}
+
 #[tokio::test]
 async fn compact_shortens_the_conversation_without_becoming_part_of_it() {
     let mut editor = Editor::greeted([]).await;

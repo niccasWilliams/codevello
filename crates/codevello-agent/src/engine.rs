@@ -315,8 +315,9 @@ impl AgentEngine {
     /// Makes room by shortening old tool results, which costs no request. Returns whether it did.
     fn shorten_old_results(&mut self, connection: &Connection) -> bool {
         let freed = thrift::shorten_old_results(&mut self.history, connection.planned_window());
-        let used = &mut self.last_usage.total_tokens;
-        *used = used.saturating_sub(freed);
+        if freed > 0 {
+            self.last_usage = reduced(&self.last_usage, freed);
+        }
         freed > 0
     }
 
@@ -355,9 +356,7 @@ impl AgentEngine {
         let mut attempts = Attempts::default();
         let mut made_room = false;
         for _ in 0..MAX_TOOL_ROUNDS {
-            if self.shorten_old_results(connection) {
-                attempts.forget();
-            }
+            let mut reworked = self.shorten_old_results(connection);
             // Only calls and results follow the prompt, so it is the last user message.
             let prompt = self
                 .history
@@ -366,8 +365,17 @@ impl AgentEngine {
             let messages = self.history.len();
             self.compact_automatically(auto, prompt, connection, events)
                 .await;
-            if self.history.len() < messages {
+            reworked |= self.history.len() < messages;
+            if reworked {
                 attempts.forget();
+                self.report_history(events).await;
+                let usage = self.last_usage.clone();
+                if usage.total_tokens > 0 {
+                    let window = connection.facts().window;
+                    let _ = events
+                        .send(AgentEvent::UsageUpdated { usage, window })
+                        .await;
+                }
             }
             let request = connection.request(self.request_messages().await, tools.clone());
             let max_tokens = request.max_tokens;
@@ -380,6 +388,8 @@ impl AgentEngine {
                         && self.make_room(prompt, max_tokens, connection, events).await =>
                 {
                     made_room = true;
+                    attempts.forget();
+                    self.report_history(events).await;
                     continue;
                 }
                 Err(error) => return Some(self.redactor.redact(&error.to_string())),
@@ -523,8 +533,16 @@ impl AgentEngine {
         builtin_definitions().chain(remote).collect()
     }
 
-    /// Everything the next request carries besides what the user is about to write.
-    pub async fn context_parts(&self, context_window: usize) -> Vec<ContextPart> {
+    /// Everything the next request carries besides what the user is about to write, and what
+    /// was counted last. Old results the next turn is going to shorten are counted short.
+    pub async fn next_request(&self, context_window: usize) -> (Vec<ContextPart>, TokenUsage) {
+        let mut history = self.history.clone();
+        history.extend(self.interrupted_command());
+        let mut history = well_formed(history);
+        let usage = match thrift::shorten_old_results(&mut history, context_window) {
+            0 => self.last_usage.clone(),
+            freed => reduced(&self.last_usage, freed),
+        };
         let mode = self.policy.read().await.mode();
         let mcp = self.mcp.read().await;
         let (name, servers) = (&self.workspace_name, mcp.statuses());
@@ -533,8 +551,8 @@ impl AgentEngine {
         let kind = ContextPartKind::BuiltinTools;
         parts.push(tools_part(kind, "Built-in tools", &builtin));
         parts.extend(mcp_tools::parts(&mcp.tools(), context_window));
-        parts.extend(conversation_parts(&self.history));
-        parts
+        parts.extend(conversation_parts(&history));
+        (parts, usage)
     }
 
     /// Runs one tool call and returns the text that goes back to the model and what the call
@@ -816,6 +834,15 @@ impl AgentEngine {
             // A dropped responder means the UI went away; treat it like a refusal.
             Ok(ApprovalDecision::Deny) | Err(_) => false,
         }
+    }
+}
+
+/// What is left of a count after the history lost `freed` tokens. Nobody has counted that.
+fn reduced(usage: &TokenUsage, freed: usize) -> TokenUsage {
+    TokenUsage {
+        total_tokens: usage.total_tokens.saturating_sub(freed),
+        estimated: true,
+        ..TokenUsage::default()
     }
 }
 

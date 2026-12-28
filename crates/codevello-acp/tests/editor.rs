@@ -15,7 +15,7 @@ use codevello_core::{
 };
 use codevello_llm::MessageRole::{Assistant, Tool, User};
 use codevello_llm::{
-    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, StreamEvent,
+    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, Replay, StreamEvent,
     TokenUsage, ToolCall,
 };
 use serde_json::{json, Value};

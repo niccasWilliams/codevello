@@ -23,10 +23,8 @@ pub(crate) struct Usage {
 
 impl Usage {
     async fn count(engine: &AgentEngine, context_window: usize) -> Self {
-        Self {
-            parts: engine.context_parts(context_window).await,
-            last: engine.last_usage().clone(),
-        }
+        let (parts, last) = engine.next_request(context_window).await;
+        Self { parts, last }
     }
 
     /// Replaces the conversation in it and leaves the rest.
@@ -60,7 +58,7 @@ impl Server {
             "contextWindow": window.tokens,
             "contextWindowSource": window.source,
             "maxOutputTokens": profile.max_tokens,
-            // Nothing is known before the first answer and after compacting.
+            // Nothing is known before the first answer and once the conversation got shorter.
             "reportedTokens": reported.then_some(usage.last.total_tokens),
             "estimatedTokens": usage.estimate(),
             "parts": parts,
