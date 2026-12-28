@@ -146,8 +146,8 @@ response are not run; the agent is told so and repeats them in smaller steps.
 ## In VS Code
 
 The same agent runs in the side bar of VS Code. The extension
-[Codevello](https://marketplace.visualstudio.com/items?itemName=Niccaswilliams.codevello), a
-preview, contains the program for your platform, so there is nothing to install in a terminal.
+[Codevello](https://marketplace.visualstudio.com/items?itemName=Niccaswilliams.codevello)
+contains the program for your platform, so there is nothing to install in a terminal.
 A change opens in the editor's diff view and waits for your approval there, a command is shown
 in full before it runs, and all changes of an answer open in one view and can be undone. Connections, MCP servers
 and the settings of the program are set up and tested in a settings tab. The chat a folder was

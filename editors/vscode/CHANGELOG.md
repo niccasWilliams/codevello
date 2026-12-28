@@ -4,6 +4,11 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## 0.2.1
+
+- The extension is published as a release. The versions before it were pre-releases only, so
+  **Install** failed with "it has no release version".
+
 ## 0.2.0 (preview)
 
 - The chat is redrawn for a narrow side bar. Reading and searching steps of an answer are

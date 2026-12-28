@@ -6,6 +6,13 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### Fixed
+
+- The VS Code extension is published as a release and no longer as a pre-release only, which the
+  plain install button refused. The program itself is unchanged.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
