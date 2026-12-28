@@ -1,0 +1,181 @@
+stages: [build, test]
+build:
+  stage: build
+  script:
+  - make
+  - make install
+=====
+# A header with inputs
+spec:
+  inputs:
+    stage:
+      default: test
+      description: "Where it runs"
+    tags:
+      type: array
+      default: ['a', "b"]
+---
+"$[[ inputs.stage ]]-job":
+  stage: $[[ inputs.stage ]]   # a note
+  tags: $[[ inputs.tags ]]
+=====
+.base: &base
+  image: ruby:3.3
+  variables: &vars
+    A: "1"
+    B: two words # note
+job:
+  <<: *base
+  variables:
+    <<: *vars
+    A: 'it''s'
+other:
+  <<: [*base, {image: x, tags: [a]}]
+  image: node
+=====
+job:
+  script:
+    - |
+      if [ "$A" = "b: c" ]; then
+        echo "# not a comment"
+      fi
+
+      echo done
+    - >
+      folded text
+      goes on
+
+      after a gap
+        further in
+      back
+    - >-
+      stripped
+      end
+    - |+
+      kept
+
+    - |2
+        two more
+      base
+    - echo "a - b"
+    - 'echo "key: value"'
+=====
+job:
+  script:
+    - echo one
+      two
+      three
+    - "quoted
+      over lines
+
+      and a gap"
+    - 'single
+      too'
+    - "tab\tnew\nline \u00fc \x41 \"q\" back\\slash"
+  after: plain text
+    that goes on
+
+    with a gap
+=====
+rules:
+  - if: $CI_COMMIT_BRANCH == "main" && $A =~ /^x#y$/
+    when: always
+  - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    changes:
+      - "**/*.rs"
+      - src/**/*
+  - when: never
+=====
+job:
+  needs:
+    - job: build
+      artifacts: true
+    - {job: lint, optional: true}
+    - [a, [b, c], {d: e, f: [g]}]
+  parallel:
+    matrix:
+      - PROVIDER: aws
+        STACK: [one, two]
+      - PROVIDER: [gcp, vultr]
+        STACK: [data, processing]
+=====
+include:
+  - project: 'group/one'
+    ref: v1.0
+    file:
+      - /a.yml
+      - '/b.yml'
+  - local: "x.yml"
+    inputs: {a: 1, "b": [x, y], c: null}
+  - https://example.com/x.yml
+=====
+needs: [
+  "a",
+  b,   # note
+  c d,
+]
+map: {
+  a: 1,
+  b: {c: d}
+}
+empty_list: []
+empty_map: {}
+nothing:
+tilde: ~
+url: http://example.com:80/a#b
+time: 12:30
+=====
+- a
+- - b
+  - c
+-
+  d: e
+  f:
+  - g
+- h: i
+
+  j: k
+=====
+---
+a: 1
+...
+---
+b: 2
+=====
+key with spaces: v
+"quoted key": v
+'single key' : v
+1: number
+a/b.c-d_e: v
+-dash: v
+=====
+a:
+    b:
+        c: 1
+
+    # a comment further left
+  # another
+    d: 2
+e: 3
+=====
+script: |
+  first
+
+    indented
+  last
+next: >
+
+  leading gap
+  text
+
+
+  two gaps
+tail: |-
+  no end
+=====
+job:
+  image: {name: ruby, entrypoint: [""]}
+  script: ["a, b", 'c', d e]
+  coverage: '/Total: \d+/'
+  text: "ends with colon:"
+  star: "*"

@@ -1,0 +1,7 @@
+//! Reads GitLab pipeline files across the repositories of a machine, and helps to write them.
+//!
+//! Works from files alone: nothing is fetched, no program of a repository runs, and no model
+//! is asked. `docs/gitlab.md` says what is read and what cannot be known this way.
+
+pub mod source;
+pub mod yaml;
