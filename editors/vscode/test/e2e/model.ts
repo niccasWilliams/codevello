@@ -178,7 +178,7 @@ function stream(response: ServerResponse): void {
 async function answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (request.method === 'GET' && request.url?.endsWith('/models') === true) {
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ object: 'list', data: [{ id: MODEL, object: 'model' }] }));
+    response.end(JSON.stringify({ object: 'list', data: [{ id: MODEL, object: 'model', max_model_len: 128_000 }] }));
     return;
   }
   if (request.method !== 'POST' || request.url?.endsWith('/chat/completions') !== true) {
