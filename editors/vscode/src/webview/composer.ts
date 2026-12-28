@@ -51,6 +51,14 @@ export class Composer {
       this.suggest();
       this.enableSubmit();
     });
+    // The box is as tall as its text, which wraps anew when the view gets wider or narrower.
+    let width = 0;
+    new ResizeObserver(() => {
+      if (this.input.clientWidth !== width) {
+        width = this.input.clientWidth;
+        this.grow();
+      }
+    }).observe(this.input);
     this.input.addEventListener('keydown', (event) => this.key(event));
     this.input.addEventListener('blur', () => setTimeout(() => this.closeSuggestions(), 150));
     queueMicrotask(() => this.grow());
