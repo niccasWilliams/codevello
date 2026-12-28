@@ -242,11 +242,20 @@ pub(crate) fn approval_call(
             });
             (title, content, input)
         }
-        ApprovalKind::ShellCommand { command, .. } => (
-            "Run a shell command".to_owned(),
-            json!({ "type": "content", "content": text(command) }),
-            json!({ "command": command }),
-        ),
+        ApprovalKind::ShellCommand {
+            command, directory, ..
+        } => {
+            let title = directory.as_ref().map_or_else(
+                || "Run a shell command".to_owned(),
+                |directory| format!("Run a shell command in {directory}"),
+            );
+            let mut input = json!({ "command": command });
+            if let Some(directory) = directory {
+                input["cwd"] = directory.as_str().into();
+            }
+            let content = json!({ "type": "content", "content": text(command) });
+            (title, content, input)
+        }
         ApprovalKind::McpWrite {
             server,
             tool,
@@ -479,10 +488,12 @@ mod tests {
         let command = ApprovalKind::ShellCommand {
             command: "npm test -- --watch=false".into(),
             beginning: Some("npm test".into()),
+            directory: None,
         };
         let push = ApprovalKind::ShellCommand {
             command: "git push".into(),
             beginning: None,
+            directory: None,
         };
         let write = ApprovalKind::FileWrite {
             diff: UnifiedDiff::between("a", "", "b\n"),

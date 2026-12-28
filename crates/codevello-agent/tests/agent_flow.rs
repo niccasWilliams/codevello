@@ -497,7 +497,7 @@ async fn the_auto_mode_edits_and_runs_at_once_and_still_asks_for_what_is_risky()
 
     assert!(matches!(
         seen.approvals.as_slice(),
-        [ApprovalKind::ShellCommand { command, beginning: None }, ApprovalKind::FileWrite { .. }]
+        [ApprovalKind::ShellCommand { command, beginning: None, .. }, ApprovalKind::FileWrite { .. }]
             if command == "git push --force"
     ));
     assert_eq!(seen.tool_errors, [false, false, true, true]);

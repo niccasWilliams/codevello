@@ -27,6 +27,8 @@ pub enum ApprovalKind {
         /// What [`ApprovalDecision::AllowAlike`] would cover, such as `npm test`. `None` where
         /// that answer is not to be offered.
         beginning: Option<String>,
+        /// Where it runs, if that is not the root of the workspace.
+        directory: Option<String>,
     },
     McpWrite {
         server: String,

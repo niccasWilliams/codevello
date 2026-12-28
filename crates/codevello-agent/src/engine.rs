@@ -661,10 +661,13 @@ impl AgentEngine {
                 write_outcome(&pending, approved).with_change(pending)
             }
             Staged::Shell { command, timeout } => {
+                let policy = self.policy.read().await;
                 let kind = ApprovalKind::ShellCommand {
                     command: command.clone(),
-                    beginning: self.policy.read().await.command_beginning(&command),
+                    beginning: policy.command_beginning(&command),
+                    directory: policy.command_directory(&command),
                 };
+                drop(policy);
                 if !self.approved(approval, name, kind, None, events).await {
                     let content = format!("The user rejected the command `{command}`.");
                     return ToolOutcome::failed(content, "Rejected");

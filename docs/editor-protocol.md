@@ -449,6 +449,9 @@ it before and is opened again.
   the same beginning, and never one that is risky or chained to others.
 - `allow-alike` is only there for a single everyday command, and `allow-session` not in
   `read-only`. An `optionId` that was not offered counts as a refusal.
+- Commands run at the root of the project. One that moves elsewhere before it does anything else,
+  such as `cd web && npm test`, is asked for as "Run a shell command in web", with
+  `"cwd": "web"` in `rawInput`: relative to the root, or the full path outside of it.
 - In `auto`, `codevello/reason` names what is risky: "The auto mode asks here: `git push` sends
   commits to another machine."
 

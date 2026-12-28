@@ -10,6 +10,8 @@ use std::str::Chars;
 pub(super) struct Part {
     pub words: Vec<Word>,
     pub redirects: Vec<Redirect>,
+    /// A `|` or `||` ends it: what follows does not go on from where this one leaves the shell.
+    pub detached: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -35,17 +37,27 @@ fn hides(what: &str) -> Refusal {
 }
 
 pub(super) fn split(command: &str, syntax: Syntax) -> Result<Vec<Part>, Refusal> {
+    let (parts, outcome) = read(command, syntax);
+    outcome.map(|()| parts)
+}
+
+/// The commands a line begins with, up to the first thing that cannot be taken apart.
+pub(super) fn readable(command: &str, syntax: Syntax) -> Vec<Part> {
+    read(command, syntax).0
+}
+
+fn read(command: &str, syntax: Syntax) -> (Vec<Part>, Result<(), Refusal>) {
     let odd = |c: char| {
         let control = c.is_control() && !matches!(c, '\n' | '\t' | '\r');
         control || (c.is_whitespace() && !c.is_ascii()) || is_invisible(c)
     };
     if command.chars().any(odd) {
-        return Err(hides("an invisible character"));
+        return (Vec::new(), Err(hides("an invisible character")));
     }
     // PowerShell reads typographic quotes and dashes as the plain ones.
     let typographic = |c: char| matches!(c, '\u{2013}'..='\u{2015}' | '\u{2018}'..='\u{201f}');
     if syntax == Syntax::PowerShell && command.chars().any(typographic) {
-        return Err(hides("a typographic quote or dash"));
+        return (Vec::new(), Err(hides("a typographic quote or dash")));
     }
     let mut splitter = Splitter {
         syntax,
@@ -55,8 +67,8 @@ pub(super) fn split(command: &str, syntax: Syntax) -> Result<Vec<Part>, Refusal>
         word: None,
         joined: false,
     };
-    splitter.run()?;
-    Ok(splitter.parts)
+    let outcome = splitter.run();
+    (splitter.parts, outcome)
 }
 
 /// Characters that take no room on screen or turn the reading direction around.
@@ -90,8 +102,8 @@ impl Splitter<'_> {
                     }
                 }
                 ';' => self.end_part(false)?,
-                '|' if self.syntax == Syntax::Posix && self.takes('|') => self.end_part(true)?,
-                '|' if !matches!(self.rest.peek(), Some('|' | '&')) => self.end_part(true)?,
+                '|' if self.syntax == Syntax::Posix && self.takes('|') => self.detach()?,
+                '|' if !matches!(self.rest.peek(), Some('|' | '&')) => self.detach()?,
                 '&' if self.syntax == Syntax::Posix && self.takes('&') => self.end_part(true)?,
                 '&' if self.syntax == Syntax::Posix => {
                     return Err("it goes on in the background with `&`".to_owned())
@@ -131,6 +143,11 @@ impl Splitter<'_> {
         self.parts.push(std::mem::take(&mut self.part));
         self.joined = joins;
         Ok(())
+    }
+
+    fn detach(&mut self) -> Result<(), Refusal> {
+        self.part.detached = true;
+        self.end_part(true)
     }
 
     /// Adds one character of a command line, or a whole quoted text, to the current word.

@@ -616,6 +616,7 @@ mod tests {
         let kind = ApprovalKind::ShellCommand {
             command,
             beginning: None,
+            directory: None,
         };
         let request = ApprovalRequest { kind, ..request };
         app.state.apply(AgentEvent::ApprovalRequested(request));

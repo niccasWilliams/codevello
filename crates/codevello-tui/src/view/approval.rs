@@ -127,15 +127,18 @@ fn body(kind: &ApprovalKind, width: usize, p: &Palette) -> Vec<Line<'static>> {
             rows.extend(diff::full(diff, width, p));
             rows
         }
-        ApprovalKind::ShellCommand { command, .. } => command
-            .lines()
-            .enumerate()
-            .flat_map(|(row, line)| {
+        ApprovalKind::ShellCommand {
+            command, directory, ..
+        } => {
+            let place = directory.iter();
+            let mut rows: Vec<_> = place.flat_map(|dir| target("In", dir, width, p)).collect();
+            rows.extend(command.lines().enumerate().flat_map(|(row, line)| {
                 let lead = if row == 0 { "$ " } else { "  " };
                 let line = printable(line).into_owned().fg(p.warning).bold();
                 hang(lead.fg(p.warning), "  ".into(), line.into(), width)
-            })
-            .collect(),
+            }));
+            rows
+        }
         ApprovalKind::McpWrite {
             server,
             tool,

@@ -945,6 +945,7 @@ mod tests {
         let kind = ApprovalKind::ShellCommand {
             command: "npm test -- --watch=false".into(),
             beginning: Some("npm test".into()),
+            directory: None,
         };
         let request = ApprovalRequest { kind, ..request };
         app.state.apply(AgentEvent::ApprovalRequested(request));

@@ -272,6 +272,14 @@ impl PolicyEngine {
         command::beginning(&actions).map(|words| words.join(" "))
     }
 
+    /// The directory a command moves to before it does anything else, as the user knows it:
+    /// relative to the workspace where it is inside. `None` for one that runs at its root.
+    pub fn command_directory(&self, command: &str) -> Option<String> {
+        let dir = command::directory(command, Syntax::NATIVE, &self.workspace_root)?;
+        let inside = self.display_path(&dir);
+        Some(inside.unwrap_or_else(|| dir.to_string_lossy().into_owned()))
+    }
+
     /// Resolves a relative or absolute path and guarantees the result lies inside the
     /// workspace, or inside the knowledge folder for an `@docs/…` path, even through `..`
     /// segments and symlinks.

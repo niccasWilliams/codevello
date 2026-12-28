@@ -287,3 +287,39 @@ fn a_line_is_known_by_its_actions() {
     assert_eq!(actions("CI=1 timeout 9 cargo test x"), [["cargo", "test"]]);
     assert_eq!(actions("ls > new.txt"), [[">", "ls"]]);
 }
+
+#[test]
+fn a_line_names_the_directory_it_moves_to_first() {
+    let (_dir, policy) = project();
+    let root = policy.workspace_root();
+    let outside = root.parent().unwrap().to_path_buf();
+    let quoted = format!("cd '{}' && ls", root.join("web").display());
+    // (command, where it runs)
+    let cases = [
+        ("npm test", None),
+        ("cd web && npm test", Some(root.join("web"))),
+        ("cd web; npm test", Some(root.join("web"))),
+        ("cd web\nnpm test", Some(root.join("web"))),
+        ("cd web && cd ../src && ls", Some(root.join("src"))),
+        // What follows cannot be read, but where it runs can.
+        ("cd web && echo $HOME", Some(root.join("web"))),
+        (quoted.as_str(), Some(root.join("web"))),
+        ("cd .. && rm -rf x", Some(outside)),
+        ("cd . && ls", None),
+        ("cd web && cd .. && ls", None),
+        ("ls && cd web && ls", None),
+        // These stay at the root, or nobody can say.
+        ("cd missing; ls", None),
+        ("cd web || ls", None),
+        ("cd w* && ls", None),
+        ("cd ~ && ls", None),
+        ("cd - && ls", None),
+        ("cd $DIR && ls", None),
+    ];
+    for (command, expected) in cases {
+        let found = directory(command, Syntax::Posix, root);
+        assert_eq!(found, expected, "{command}");
+    }
+    let found = directory("Set-Location web; npm test", Syntax::PowerShell, root);
+    assert_eq!(found, Some(root.join("web")));
+}

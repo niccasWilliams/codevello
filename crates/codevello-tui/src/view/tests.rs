@@ -321,6 +321,7 @@ async fn a_shell_approval_shows_the_whole_command_and_a_long_diff_scrolls() {
     app.state.apply(request(ApprovalKind::ShellCommand {
         command: command.trim().to_owned(),
         beginning: Some("cargo test".into()),
+        directory: None,
     }));
     let screen = small_screen(&app);
     assert_shows(
@@ -439,6 +440,7 @@ async fn control_characters_are_spelled_out_on_every_sheet() {
     app.state.apply(request(ApprovalKind::ShellCommand {
         command: format!("echo {HOSTILE}"),
         beginning: None,
+        directory: None,
     }));
     assert_defused(&roomy_screen(&app), 1);
 
@@ -1276,5 +1278,6 @@ fn request_for_shell() -> AgentEvent {
     request(ApprovalKind::ShellCommand {
         command: "cargo test --workspace -- --nocapture".to_owned(),
         beginning: Some("cargo test".to_owned()),
+        directory: None,
     })
 }

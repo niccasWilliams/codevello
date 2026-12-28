@@ -10,7 +10,8 @@ mod rules;
 mod words;
 
 use crate::policy::PolicyEngine;
-use words::split;
+use std::path::{Path, PathBuf};
+use words::{readable, split};
 
 /// Longer command lines are programs of their own.
 const MAX_COMMAND_CHARS: usize = 4_000;
@@ -55,6 +56,30 @@ pub(crate) fn assess(
     }
     let mut place = rules::Place::new(syntax, policy);
     parts.iter().map(|part| place.check(part)).collect()
+}
+
+/// The directory a line changes to before it does anything else, if there is such a one. Where
+/// it leads cannot always be told; then this says nothing rather than something wrong.
+pub(crate) fn directory(command: &str, syntax: Syntax, root: &Path) -> Option<PathBuf> {
+    let mut place = root.to_path_buf();
+    for part in readable(command, syntax) {
+        let [name, dir] = part.words.as_slice() else {
+            break;
+        };
+        let moves = MOVES.contains(&name.text.to_lowercase().as_str());
+        if !moves || part.detached || !part.redirects.is_empty() {
+            break;
+        }
+        if dir.glob || dir.text.starts_with(['-', '~']) {
+            return None;
+        }
+        // A `cd` that fails leaves the shell where it was.
+        place = dunce::canonicalize(place.join(&dir.text)).ok()?;
+        if !place.is_dir() {
+            return None;
+        }
+    }
+    (place != root).then_some(place)
 }
 
 /// What approving `command` by its beginning covers: every line made only of such actions.

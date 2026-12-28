@@ -52,6 +52,8 @@ Notable changes are listed here. The format follows
   and remove models the user entered.
 - [docs/editor-protocol.md](docs/editor-protocol.md) describes everything Codevello adds to the
   Agent Client Protocol.
+- The approval of a command that moves out of the root of the project first, such as
+  `cd web && npm test`, names the directory it runs in.
 
 ### Changed
 
