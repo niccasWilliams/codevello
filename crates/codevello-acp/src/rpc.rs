@@ -2,6 +2,7 @@
 //! directions, one object per message.
 
 use crate::wire::MAX_MESSAGE_BYTES;
+use codevello_core::SessionError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -68,6 +69,23 @@ impl RpcError {
         Self {
             data: Some(json!({ "sessionId": session })),
             ..Self::new(NOT_FOUND, "Resource not found: no such session")
+        }
+    }
+
+    /// Why the saved conversation `session` cannot be opened or removed. `reason` in the data
+    /// tells an editor the cases apart without reading the message.
+    pub(crate) fn saved_session(session: &str, error: &SessionError) -> Self {
+        let (code, reason) = match error {
+            SessionError::NotFound => return Self::unknown_session(session),
+            SessionError::InvalidId => return Self::invalid_params(error),
+            SessionError::OtherWorkspace(_) => (INVALID_PARAMS, "other_project"),
+            SessionError::InUse => (INVALID_REQUEST, "in_use"),
+            SessionError::Damaged { .. } => (INTERNAL_ERROR, "damaged"),
+            SessionError::Read { .. } | SessionError::Write { .. } => (INTERNAL_ERROR, "storage"),
+        };
+        Self {
+            data: Some(json!({ "sessionId": session, "reason": reason })),
+            ..Self::new(code, error.to_string())
         }
     }
 }

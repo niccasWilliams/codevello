@@ -8,6 +8,7 @@ use crate::events::{
 };
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
 use crate::prompt::{attached_file, build_system_prompt};
+use crate::saved::{well_formed, SavedHistory};
 use codevello_core::{
     BrandIdentity, ContextBundle, PolicyDecision, PolicyEngine, SecretRedactor, ToolAction,
     ToolRisk,
@@ -21,7 +22,6 @@ use codevello_tools::{
     read_file, run_shell_command, truncate_middle, AnswerOption, BuiltinTool, FileChange,
     PendingFileWrite, ShellResult, Staged, UnifiedDiff,
 };
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -132,6 +132,23 @@ impl AgentEngine {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.last_usage = TokenUsage::default();
+    }
+
+    /// The conversation so far, to be stored and given to [`Self::restore`] later.
+    pub fn saved_history(&self) -> SavedHistory {
+        let used = self.last_usage.total_tokens;
+        SavedHistory::of(&self.history, used, self.usage_covers)
+    }
+
+    /// Goes on with a stored conversation in place of the current one. What was approved in
+    /// it is not known here: the policy asks again.
+    pub fn restore(&mut self, saved: SavedHistory) {
+        self.history = well_formed(saved.messages);
+        self.last_usage = TokenUsage {
+            total_tokens: saved.used_tokens,
+            ..TokenUsage::default()
+        };
+        self.usage_covers = saved.counted_messages.min(self.history.len());
     }
 
     pub fn update_context(&mut self, context: ContextBundle) {
@@ -249,12 +266,14 @@ impl AgentEngine {
     /// Runs one user prompt to completion: model turns and tool rounds until the model answers
     /// without requesting a tool. Always ends with [`AgentEvent::TurnCompleted`].
     pub async fn run_turn(&mut self, user_prompt: String, connection: &Connection, events: Events) {
-        self.close_interrupted_tool_calls();
+        // An aborted turn can leave tool calls without results, which providers reject outright.
+        self.history = well_formed(std::mem::take(&mut self.history));
         let mut auto = AutoCompaction::default();
         // Before the prompt joins the history, so that it is never part of the summary.
         self.compact_automatically(&mut auto, None, connection, &events)
             .await;
         self.history.push(ChatMessage::user(user_prompt));
+        self.report_history(&events).await;
 
         if let Some(message) = self.run_rounds(&mut auto, connection, &events).await {
             let _ = events.send(AgentEvent::Error(message)).await;
@@ -307,10 +326,12 @@ impl AgentEngine {
             if tool_calls.is_empty() {
                 return None;
             }
+            self.report_history(events).await;
             for call in tool_calls {
                 let result = self.execute_tool_call(&call, cut_off, events).await;
                 self.history
                     .push(ChatMessage::tool_result(call.id, call.name, result));
+                self.report_history(events).await;
             }
         }
         Some(format!(
@@ -319,24 +340,11 @@ impl AgentEngine {
         ))
     }
 
-    /// An aborted turn can leave tool calls without results, which providers reject outright.
-    fn close_interrupted_tool_calls(&mut self) {
-        let Some(request) = self.history.iter().rposition(|m| !m.tool_calls.is_empty()) else {
-            return;
-        };
-        let answered: HashSet<&str> = self.history[request + 1..]
-            .iter()
-            .filter_map(|message| message.tool_call_id.as_deref())
-            .collect();
-        let missing: Vec<ChatMessage> = self.history[request]
-            .tool_calls
-            .iter()
-            .filter(|call| !answered.contains(call.id.as_str()))
-            .map(|call| {
-                ChatMessage::tool_result(&call.id, &call.name, "Interrupted before it finished.")
-            })
-            .collect();
-        self.history.extend(missing);
+    /// Tells the front end what the conversation has come to, so that a program that is killed
+    /// loses neither the prompt nor the outcome of a tool call that took effect.
+    async fn report_history(&self, events: &Events) {
+        let saved = self.saved_history();
+        let _ = events.send(AgentEvent::HistoryChanged(saved)).await;
     }
 
     async fn request_messages(&self) -> Vec<ChatMessage> {
@@ -690,40 +698,6 @@ mod tests {
                 SecretRedactor::new(),
             )
         }
-    }
-
-    fn assistant_calling(ids: &[&str]) -> ChatMessage {
-        ChatMessage {
-            tool_calls: ids
-                .iter()
-                .map(|id| ToolCall {
-                    id: (*id).to_string(),
-                    name: "read_file".into(),
-                    arguments: serde_json::json!({}),
-                    argument_error: None,
-                })
-                .collect(),
-            ..ChatMessage::assistant("")
-        }
-    }
-
-    #[test]
-    fn interrupted_tool_calls_receive_a_placeholder_result() {
-        let mut engine = engine(vec![
-            ChatMessage::user("go"),
-            assistant_calling(&["a", "b"]),
-            ChatMessage::tool_result("a", "read_file", "done"),
-        ]);
-
-        engine.close_interrupted_tool_calls();
-
-        let last = engine.history().last().unwrap();
-        assert_eq!(engine.history().len(), 4);
-        assert_eq!(last.tool_call_id.as_deref(), Some("b"));
-        assert_eq!(last.role, codevello_llm::MessageRole::Tool);
-
-        engine.close_interrupted_tool_calls();
-        assert_eq!(engine.history().len(), 4, "a complete round is left alone");
     }
 
     #[tokio::test]

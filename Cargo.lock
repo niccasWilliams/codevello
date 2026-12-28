@@ -491,6 +491,7 @@ dependencies = [
  "codevello-llm",
  "codevello-mcp",
  "codevello-tools",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

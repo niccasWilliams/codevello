@@ -9,6 +9,10 @@ use url::Url;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Assembled {
     pub text: String,
+    /// The part of it the user wrote, without the contents of files.
+    pub written: String,
+    /// The addresses of what the editor attached.
+    pub attached: Vec<String>,
     /// One sentence per attachment that was left out, for the user.
     pub refused: Vec<String>,
 }
@@ -23,13 +27,17 @@ pub(crate) async fn assemble(
 ) -> Assembled {
     let mut written = Vec::new();
     let mut supplied = Vec::new();
+    let mut attached = Vec::new();
     let mut refused = Vec::new();
     for block in blocks {
         match block {
             ContentBlock::Text { text } => written.push(text),
             ContentBlock::ResourceLink { uri } => written.push(link(root, &uri)),
             ContentBlock::Resource { resource } => match attach(engine, &resource).await {
-                Ok(block) => supplied.push(block),
+                Ok(block) => {
+                    supplied.push(block);
+                    attached.push(resource.uri);
+                }
                 Err(reason) => refused.push(format!("{}: {reason}", shown(&resource.uri))),
             },
             ContentBlock::Unsupported => {
@@ -37,12 +45,18 @@ pub(crate) async fn assemble(
             }
         }
     }
-    let (mut text, _) = engine.resolve_mentions(&written.join("\n\n")).await;
+    let written = written.join("\n\n");
+    let (mut text, _) = engine.resolve_mentions(&written).await;
     for block in supplied {
         text.push_str("\n\n");
         text.push_str(&block);
     }
-    Assembled { text, refused }
+    Assembled {
+        text,
+        written,
+        attached,
+        refused,
+    }
 }
 
 /// A linked file as the user would have written it: `@path` inside the workspace, where a
@@ -88,7 +102,7 @@ fn line_range(fragment: &str) -> Option<(usize, usize)> {
 }
 
 /// An address for a message to the user: its file name where it has one.
-fn shown(uri: &str) -> String {
+pub(crate) fn shown(uri: &str) -> String {
     let name =
         file_path(uri).and_then(|(path, _)| Some(path.file_name()?.to_string_lossy().into_owned()));
     name.unwrap_or_else(|| uri.chars().take(80).collect())

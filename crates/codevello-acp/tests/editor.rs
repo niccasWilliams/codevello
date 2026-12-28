@@ -10,9 +10,13 @@ use async_trait::async_trait;
 use codevello_acp::{serve, Host, MAX_MESSAGE_BYTES};
 use codevello_agent::Connection;
 use codevello_auth::{MemorySecretStore, SecretStore};
-use codevello_core::{BrandIdentity, ConfigPaths, SecretRedactor};
+use codevello_core::{
+    BrandIdentity, ConfigPaths, SavedMessage, SecretRedactor, SessionRecord, SessionStore,
+};
+use codevello_llm::MessageRole::{Assistant, Tool, User};
 use codevello_llm::{
-    ChatRequest, ChatResponse, LlmError, LlmProvider, ModelInfo, StreamEvent, TokenUsage, ToolCall,
+    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, StreamEvent,
+    TokenUsage, ToolCall,
 };
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -123,7 +127,7 @@ fn deny() -> Value {
 
 /// The editor's side of the pipe, in a workspace containing `guide.md` and `.env`.
 struct Editor {
-    dir: TempDir,
+    dir: Arc<TempDir>,
     to_agent: Option<DuplexStream>,
     from_agent: Lines<BufReader<DuplexStream>>,
     served: JoinHandle<std::io::Result<()>>,
@@ -173,7 +177,11 @@ impl Editor {
         fs::create_dir_all(&work).unwrap();
         fs::write(work.join("guide.md"), "timeout = 30\n").unwrap();
         fs::write(work.join(".env"), "TOKEN=hidden\n").unwrap();
+        Self::start_in(Arc::new(dir), replies)
+    }
 
+    /// Another agent for the same user and workspace, as a second window starts one.
+    fn start_in(dir: Arc<TempDir>, replies: impl IntoIterator<Item = Reply>) -> Self {
         let provider = Arc::new(Scripted {
             replies: Mutex::new(replies.into_iter().collect()),
             ..Scripted::default()
@@ -208,13 +216,22 @@ impl Editor {
 
     /// An agent that knows an editor with every capability.
     async fn greeted(replies: impl IntoIterator<Item = Reply>) -> Self {
-        let mut editor = Self::start(replies);
+        Self::start(replies).with_every_capability().await
+    }
+
+    /// [`Self::start_in`], greeted.
+    async fn beside(dir: &Arc<TempDir>, replies: impl IntoIterator<Item = Reply>) -> Self {
+        let editor = Self::start_in(dir.clone(), replies);
+        editor.with_every_capability().await
+    }
+
+    async fn with_every_capability(mut self) -> Self {
         let capabilities = json!({
             "session": { "notices": {}, "compaction": {} },
             "elicitation": { "form": {} },
         });
-        editor.greet(capabilities).await;
-        editor
+        self.greet(capabilities).await;
+        self
     }
 
     async fn greet(&mut self, capabilities: Value) -> Value {
@@ -303,6 +320,28 @@ impl Editor {
         let params = json!({ "cwd": self.work(), "mcpServers": [] });
         let opened = self.call("session/new", params).await;
         opened.result()["sessionId"].as_str().unwrap().to_owned()
+    }
+
+    /// `session/load` or `session/resume` in the workspace.
+    async fn reopen(&mut self, method: &str, session: &str) -> Finished {
+        let params = json!({ "sessionId": session, "cwd": self.work(), "mcpServers": [] });
+        self.call(method, params).await
+    }
+
+    /// The file `session` is saved in.
+    fn saved(&self, session: &str) -> PathBuf {
+        let sessions = self.dir.path().join("config/sessions");
+        sessions.join(format!("{session}.json"))
+    }
+
+    /// The titles `session/list` answers with, for the workspace.
+    async fn titles(&mut self) -> Vec<String> {
+        let params = json!({ "cwd": self.work() });
+        let listed = self.call("session/list", params).await;
+        let sessions = listed.result()["sessions"].as_array().unwrap().iter();
+        sessions
+            .map(|session| session["title"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     async fn prompt(&mut self, session: &str, text: &str) -> i64 {
@@ -699,7 +738,9 @@ async fn broken_messages_are_answered_and_the_connection_survives() {
 
     // (method, params, code)
     let requests = [
-        ("session/list", json!({}), -32601),
+        ("session/fork", json!({}), -32601),
+        ("session/list", json!({ "cwd": "relative" }), -32602),
+        ("session/list", json!({ "cursor": "2" }), -32602),
         ("_codevello/no/such", json!({}), -32601),
         ("_other/method", json!({}), -32601),
         ("session/new", json!({}), -32602),
@@ -998,4 +1039,430 @@ async fn a_closed_session_is_gone_and_its_turn_is_stopped() {
     assert_eq!(by_id(close)["result"], json!({}));
     let gone = editor.turn(&session, "again").await;
     assert_eq!(gone.error_code(), -32002);
+}
+
+/// Each update's kind with the text or title it carries.
+fn told(updates: &[Value]) -> Vec<(&str, &str)> {
+    let told = updates.iter().filter_map(|update| {
+        let text = update["content"]["text"].as_str();
+        let text = text.or(update["title"].as_str())?;
+        Some((update["sessionUpdate"].as_str().unwrap(), text))
+    });
+    told.collect()
+}
+
+/// The roles of the model's `index`th request behind the system prompt.
+fn roles(editor: &Editor, index: usize) -> Vec<MessageRole> {
+    let requests = editor.provider.requests.lock().unwrap();
+    let messages = requests[index].messages.iter().skip(1);
+    messages.map(|message| message.role).collect()
+}
+
+#[tokio::test]
+async fn a_conversation_is_listed_replayed_and_continued_after_a_restart() {
+    let mut editor = Editor::greeted([edit_guide(), Reply::Say(say("Raised it."))]).await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let turn = editor
+        .turn(&session, "Raise the timeout\nin the guide")
+        .await;
+    let title = "Raise the timeout";
+    assert_eq!(turn.updates("session_info_update")[0]["title"], title);
+    let dir = editor.dir.clone();
+    editor.hang_up().await.unwrap();
+
+    let mut editor = Editor::beside(&dir, []).await;
+    let listed = editor
+        .call("session/list", json!({ "cwd": editor.work() }))
+        .await;
+    let [entry] = listed.result()["sessions"].as_array().unwrap().as_slice() else {
+        panic!("expected one session: {:?}", listed.outcome);
+    };
+    assert_eq!(entry["sessionId"], session.as_str());
+    assert_eq!(entry["title"], title);
+    assert_eq!(entry["cwd"], editor.work().to_string_lossy().as_ref());
+    let loaded = editor.reopen("session/load", &session).await;
+
+    assert_eq!(
+        told(&loaded.updates),
+        [
+            ("user_message_chunk", "Raise the timeout\nin the guide"),
+            ("tool_call", "Edit guide.md"),
+            ("agent_message_chunk", "Raised it."),
+            ("session_info_update", title),
+        ]
+    );
+    let call = loaded.updates("tool_call")[0];
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["kind"], "edit");
+    assert_eq!(call["rawOutput"]["summary"], "guide.md (+1 -1)");
+    let change = json!({ "path": "guide.md", "additions": 1, "deletions": 1 });
+    assert_eq!(call["_meta"]["codevello/change"], change);
+    let file = editor.work().join("guide.md");
+    assert_eq!(
+        call["locations"][0]["path"],
+        file.to_string_lossy().as_ref()
+    );
+    assert_eq!(loaded.updates("usage_update")[0]["used"], 42);
+    assert!(loaded.asked.is_empty(), "{:?}", loaded.asked);
+    assert_eq!(loaded.result()["modes"]["currentModeId"], "ask");
+    assert_eq!(loaded.result()["configOptions"][0]["id"], "mode");
+
+    let next = editor.turn(&session, "and now?").await;
+
+    assert_eq!(next.text("agent_message_chunk"), "done");
+    assert_eq!(next.updates("session_info_update").len(), 0, "one title");
+    let expected = [User, Assistant, Tool, Assistant, User];
+    assert_eq!(roles(&editor, 0), expected);
+    assert_eq!(editor.told(0), "and now?");
+}
+
+#[tokio::test]
+async fn resuming_continues_without_telling_the_conversation_again() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    editor.turn(&session, "remember 7").await;
+    let dir = editor.dir.clone();
+    editor.hang_up().await.unwrap();
+
+    let mut editor = Editor::beside(&dir, []).await;
+    let resumed = editor.reopen("session/resume", &session).await;
+    editor.turn(&session, "which number?").await;
+
+    let kinds: Vec<&Value> = resumed
+        .updates
+        .iter()
+        .map(|update| &update["sessionUpdate"])
+        .collect();
+    assert_eq!(kinds, ["session_info_update", "usage_update"]);
+    let requests = editor.provider.requests.lock().unwrap();
+    assert_eq!(requests[0].messages[1].content, "remember 7");
+}
+
+/// An approval is part of the process that got it, not of the conversation.
+#[tokio::test]
+async fn an_approval_for_the_session_ends_with_the_program_and_auto_edit_with_it() {
+    fn allow_session() -> Value {
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow-session" } })
+    }
+    let run = || call("run_shell", json!({ "command": "echo hi" }));
+    let done = || Reply::Say(say("ran"));
+    let mut editor = Editor::greeted([run(), done(), run(), done()]).await;
+    editor.answer = Some(allow_session);
+    let session = editor.session().await;
+    let set = json!({ "sessionId": session, "modeId": "auto-edit" });
+    editor.call("session/set_mode", set).await;
+    assert_eq!(editor.turn(&session, "run it").await.asked.len(), 1);
+    assert_eq!(editor.turn(&session, "again").await.asked.len(), 0);
+    let dir = editor.dir.clone();
+    editor.hang_up().await.unwrap();
+
+    let mut editor = Editor::beside(&dir, [run()]).await;
+    let loaded = editor.reopen("session/load", &session).await;
+    let turn = editor.turn(&session, "once more").await;
+
+    assert_eq!(loaded.result()["modes"]["currentModeId"], "ask");
+    assert_eq!(turn.asked.len(), 1, "the command has to be asked for again");
+    assert_eq!(turn.updates("tool_call_update")[0]["status"], "failed");
+}
+
+#[tokio::test]
+async fn a_conversation_made_read_only_is_read_only_when_it_is_opened_again() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    editor.turn(&session, "hi").await;
+    let set = json!({ "sessionId": session, "modeId": "read-only" });
+    editor.call("session/set_mode", set).await;
+    let dir = editor.dir.clone();
+    editor.hang_up().await.unwrap();
+
+    let mut editor = Editor::beside(&dir, []).await;
+    let loaded = editor.reopen("session/load", &session).await;
+
+    assert_eq!(loaded.result()["modes"]["currentModeId"], "read-only");
+}
+
+/// The window goes while the user still looks at the diff.
+#[tokio::test]
+async fn a_call_that_was_open_when_the_program_ended_is_cancelled_and_answered_for_the_model() {
+    let mut editor = Editor::greeted([edit_guide()]).await;
+    let session = editor.session().await;
+    editor.prompt(&session, "raise the timeout").await;
+    while editor.read().await["method"] != "session/request_permission" {}
+    let dir = editor.dir.clone();
+    // What is on disk now is all that a program killed at this point leaves behind.
+    let killed = fs::read(editor.saved(&session)).unwrap();
+    let path = editor.saved(&session);
+    editor.hang_up().await.unwrap();
+    let ended = fs::read(&path).unwrap();
+
+    for left_behind in [killed, ended] {
+        fs::write(&path, left_behind).unwrap();
+        let mut editor = Editor::beside(&dir, []).await;
+        let loaded = editor.reopen("session/load", &session).await;
+        assert!(loaded.asked.is_empty(), "{:?}", loaded.asked);
+        let call = loaded.updates("tool_call")[0];
+        assert_eq!(call["status"], "failed");
+        assert_eq!(call["_meta"]["codevello/cancelled"], true);
+
+        let next = editor.turn(&session, "never mind").await;
+
+        assert_eq!(next.result()["stopReason"], "end_turn");
+        assert_eq!(roles(&editor, 0), [User, Assistant, Tool, User]);
+        assert_eq!(editor.guide(), "timeout = 30\n");
+        editor.hang_up().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_opens_only_in_its_own_project_and_only_by_a_plain_id() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    editor.turn(&session, "hi").await;
+    let close = json!({ "sessionId": session });
+    editor.call("session/close", close).await;
+    let other = editor.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(editor.saved(&session), other.join("stolen.json")).unwrap();
+
+    let elsewhere = json!({ "cwd": other, "mcpServers": [], "sessionId": session });
+    let refused = editor.call("session/load", elsewhere.clone()).await;
+    assert_eq!(refused.error_code(), -32602);
+    let error = refused.outcome.as_ref().unwrap_err();
+    assert_eq!(error["data"]["reason"], "other_project");
+    assert!(refused.updates.is_empty(), "{:?}", refused.updates);
+    let listed = editor.call("session/list", json!({ "cwd": other })).await;
+    assert_eq!(listed.result()["sessions"], json!([]));
+
+    for (id, code) in [
+        ("../../other/stolen", -32602),
+        ("", -32602),
+        ("sess_none", -32002),
+    ] {
+        let refused = editor.reopen("session/load", id).await;
+        assert_eq!(refused.error_code(), code, "{id}");
+    }
+    // Open here, it is still not to be had from another project.
+    editor.reopen("session/load", &session).await.result();
+    let refused = editor.call("session/load", elsewhere).await;
+    assert_eq!(refused.error_code(), -32602);
+    let turn = editor.turn(&session, "still there?").await;
+    assert_eq!(turn.result()["stopReason"], "end_turn");
+}
+
+#[tokio::test]
+async fn a_damaged_conversation_is_reported_and_can_be_deleted() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    editor.turn(&session, "hi").await;
+    let close = json!({ "sessionId": session });
+    editor.call("session/close", close).await;
+    let path = editor.saved(&session);
+    let whole = fs::read_to_string(&path).unwrap();
+    let odd_history = whole.replace("\"messages\": [", "\"messages\": [7, ");
+
+    for broken in [&whole[..whole.len() / 2], "", &odd_history] {
+        fs::write(&path, broken).unwrap();
+        let refused = editor.reopen("session/load", &session).await;
+        let error = refused.outcome.unwrap_err();
+        assert_eq!(error["data"]["reason"], "damaged");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("is damaged"), "{message}");
+    }
+    let delete = json!({ "sessionId": session });
+    let deleted = editor.call("session/delete", delete).await;
+    assert_eq!(deleted.result(), &json!({}));
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn two_windows_keep_their_conversations_apart() {
+    let mut here = Editor::greeted([]).await;
+    let mut there = Editor::beside(&here.dir, []).await;
+    let (mine, yours) = (here.session().await, there.session().await);
+    here.turn(&mine, "from here").await;
+    there.turn(&yours, "from there").await;
+    assert_eq!(here.titles().await, ["from there", "from here"]);
+
+    let elsewhere = json!({ "sessionId": mine, "cwd": here.dir.path(), "mcpServers": [] });
+    let refused = there.call("session/load", elsewhere).await;
+    let error = refused.outcome.unwrap_err();
+    assert_eq!(error["data"]["reason"], "other_project");
+    // Asked together, because each waits a while before it gives up.
+    let load = json!({ "sessionId": mine, "cwd": here.work(), "mcpServers": [] });
+    there.request("session/load", load.clone()).await;
+    let delete = json!({ "sessionId": mine });
+    there.request("session/delete", delete).await;
+    for _ in 0..2 {
+        let refused = there.read().await;
+        assert_eq!(refused["error"]["data"]["reason"], "in_use", "{refused}");
+    }
+
+    // A window that reloads asks while the old program is still ending.
+    let waiting = there.request("session/load", load).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    here.hang_up().await.unwrap();
+    let loaded = there.finish(waiting).await;
+    assert_eq!(loaded.text("user_message_chunk"), "from here");
+    let next = there.turn(&mine, "go on").await;
+    assert_eq!(next.result()["stopReason"], "end_turn");
+}
+
+#[tokio::test]
+async fn a_view_that_comes_back_opens_the_session_it_still_has() {
+    let mut editor = Editor::greeted([Reply::Say(say("one")), Reply::Hang]).await;
+    let session = editor.session().await;
+    let unsaved = editor.reopen("session/load", &session).await;
+    assert_eq!(unsaved.error_code(), -32002, "nothing was said yet");
+    editor.turn(&session, "hi").await;
+
+    let loaded = editor.reopen("session/load", &session).await;
+    assert_eq!(loaded.text("agent_message_chunk"), "one");
+
+    let stalled = editor.prompt(&session, "again").await;
+    let busy = editor.reopen("session/load", &session).await;
+    assert_eq!(busy.error_code(), -32600, "it is still answering");
+    editor
+        .notify("session/cancel", json!({ "sessionId": session }))
+        .await;
+    let cancelled = editor.finish(stalled).await;
+    assert_eq!(cancelled.result()["stopReason"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_deleted_conversation_does_not_come_back_with_its_ending_turn() {
+    let mut editor = Editor::greeted([Reply::Say(say("one")), Reply::Hang]).await;
+    let session = editor.session().await;
+    editor.turn(&session, "hi").await;
+    let path = editor.saved(&session);
+    assert!(path.exists());
+
+    let stalled = editor.prompt(&session, "again").await;
+    let delete = json!({ "sessionId": session });
+    let deleting = editor.request("session/delete", delete.clone()).await;
+    // The two answers may come in either order.
+    let mut answered = Vec::new();
+    while answered.len() < 2 {
+        let message = editor.read().await;
+        if message.get("method").is_none() {
+            assert!(message.get("error").is_none(), "{message}");
+            answered.push(message["id"].as_i64().unwrap());
+        }
+    }
+    answered.sort_unstable();
+    assert_eq!(answered, [stalled, deleting]);
+
+    let again = editor.call("session/delete", delete).await;
+    assert_eq!(again.result(), &json!({}));
+    assert_eq!(editor.titles().await, [] as [&str; 0]);
+    assert_eq!(
+        editor.reopen("session/load", &session).await.error_code(),
+        -32002
+    );
+    editor.hang_up().await.unwrap();
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_saved_conversation_holds_no_secret_and_no_attached_file() {
+    let mut editor = Editor::greeted([]).await;
+    // Assembled here so that no secret scanner takes the sample for a real key.
+    let key = ["ghp_", "abcdefghijkl", "mnopqrstuvwx"].concat();
+    let session = editor.session().await;
+    let guide = url::Url::from_file_path(editor.work().join("guide.md"))
+        .unwrap()
+        .to_string();
+    let prompt = json!([
+        { "type": "text", "text": format!("use {key}") },
+        { "type": "resource", "resource": { "uri": guide, "text": "unsaved text" } },
+    ]);
+    let params = json!({ "sessionId": session, "prompt": prompt });
+    let turn = editor.call("session/prompt", params).await;
+    let info = turn.updates("session_info_update")[0];
+    assert_eq!(info["title"], "use [REDACTED]");
+
+    let saved = fs::read_to_string(editor.saved(&session)).unwrap();
+    assert!(!saved.contains(&key), "{saved}");
+    let loaded = editor.reopen("session/load", &session).await;
+
+    let said = loaded.updates("user_message_chunk");
+    assert_eq!(said.len(), 2);
+    assert_eq!(said[0]["content"]["text"], "use [REDACTED]");
+    assert_eq!(said[1]["content"]["type"], "resource_link");
+    assert_eq!(said[1]["content"]["uri"], guide);
+    assert_eq!(said[1]["content"]["name"], "guide.md");
+    assert_eq!(said[0]["messageId"], said[1]["messageId"]);
+}
+
+#[tokio::test]
+async fn a_long_list_comes_in_pages() {
+    let mut editor = Editor::greeted([]).await;
+    let store = SessionStore::new(
+        editor.dir.path().join("config/sessions"),
+        SecretRedactor::new(),
+    );
+    for n in 0..60 {
+        let workspace = editor.work().display().to_string();
+        let mut record = SessionRecord::new(workspace, "demo".into(), "model".into());
+        let message = SavedMessage::new("user", format!("chat {n}"));
+        record.messages.push(message);
+        store.save(&record).unwrap();
+    }
+
+    let first = editor.call("session/list", json!({})).await;
+    let cursor = first.result()["nextCursor"].as_str().unwrap();
+    let second = editor
+        .call("session/list", json!({ "cursor": cursor }))
+        .await;
+
+    assert!(second.result().get("nextCursor").is_none());
+    let titles: Vec<&Value> = [&first, &second]
+        .into_iter()
+        .flat_map(|page| page.result()["sessions"].as_array().unwrap())
+        .map(|session| &session["title"])
+        .collect();
+    let expected: Vec<String> = (0..60).rev().map(|n| format!("chat {n}")).collect();
+    assert_eq!(titles, expected.iter().collect::<Vec<_>>());
+}
+
+/// The terminal saves what was said and no history of its own.
+#[tokio::test]
+async fn a_conversation_from_the_terminal_continues_from_its_texts() {
+    let mut editor = Editor::greeted([]).await;
+    let store = SessionStore::new(
+        editor.dir.path().join("config/sessions"),
+        SecretRedactor::new(),
+    );
+    let workspace = editor.work().display().to_string();
+    let mut record = SessionRecord::new(workspace, "gone".into(), "model".into());
+    for (role, text) in [("user", "hello"), ("assistant", "hi")] {
+        record.messages.push(SavedMessage::new(role, text));
+    }
+    store.save(&record).unwrap();
+
+    let loaded = editor.reopen("session/load", &record.id).await;
+    editor.turn(&record.id, "go on").await;
+
+    assert_eq!(loaded.text("agent_message_chunk"), "hi");
+    let notice = &loaded.updates("notice")[0]["description"];
+    assert!(notice.as_str().unwrap().contains("`gone`"), "{notice}");
+    assert_eq!(roles(&editor, 0), [User, Assistant, User]);
+}
+
+#[tokio::test]
+async fn a_conversation_that_cannot_be_saved_goes_on_and_says_so_once() {
+    let mut editor = Editor::greeted([]).await;
+    let config = editor.dir.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("sessions"), "in the way").unwrap();
+    let session = editor.session().await;
+
+    let first = editor.turn(&session, "hi").await;
+    let second = editor.turn(&session, "again").await;
+
+    assert_eq!(first.text("agent_message_chunk"), "done");
+    let notices = first.updates("notice");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["title"], "Conversation not saved");
+    assert_eq!(second.updates("notice").len(), 0);
 }

@@ -70,6 +70,30 @@ pub(crate) fn model_choices(config: &AppConfig) -> Vec<ModelChoice> {
     choices
 }
 
+/// Makes `choice` the connection and model that answer.
+pub(crate) fn choose(config: &mut AppConfig, choice: &ModelChoice) {
+    config.active_profile.clone_from(&choice.profile);
+    if let Some(profile) = config.profiles.get_mut(&choice.profile) {
+        profile.model.clone_from(&choice.model);
+    }
+}
+
+/// Goes back to the connection a saved conversation used, and to its model while the
+/// connection still offers it. Another connection may send the conversation somewhere else,
+/// so whether the old one still exists is returned.
+pub(crate) fn choose_again(config: &mut AppConfig, profile: &str, model: &str) -> bool {
+    let mut offered = model_choices(config).into_iter();
+    if let Some(choice) = offered.find(|c| c.profile == profile && c.model == model) {
+        choose(config, &choice);
+        return true;
+    }
+    let exists = config.profiles.contains_key(profile);
+    if exists {
+        profile.clone_into(&mut config.active_profile);
+    }
+    exists
+}
+
 /// The complete list of options with their current values, as every answer about them
 /// carries it.
 pub(crate) fn config_options(config: &AppConfig, mode: PermissionMode) -> Value {

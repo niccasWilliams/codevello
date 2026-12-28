@@ -7,11 +7,12 @@ use crate::protocol::{
 };
 use crate::rpc::Outbox;
 use crate::session::Session;
+use crate::transcript::{self, ROLE_COMPACTION, ROLE_THOUGHT};
 use crate::META_PREFIX;
 use codevello_agent::{
     AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Question,
 };
-use codevello_core::BrandIdentity;
+use codevello_core::{BrandIdentity, SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -25,10 +26,48 @@ pub(crate) struct Channel {
     pub brand: BrandIdentity,
 }
 
+impl Channel {
+    pub(crate) async fn update(&self, session: &Session, kind: &str, fields: Value) {
+        let params = update(&session.id, kind, fields);
+        self.out.notify("session/update", params).await;
+    }
+
+    /// Something the user should know that is not part of the answer. An editor without
+    /// notices gets it as a paragraph of the answer instead.
+    pub(crate) async fn notice(
+        &self,
+        session: &Session,
+        severity: &str,
+        title: &str,
+        description: &str,
+    ) {
+        if self.features.notices {
+            let fields = json!({
+                "severity": severity,
+                "title": title,
+                "description": description,
+            });
+            return self.update(session, "notice", fields).await;
+        }
+        let paragraph = format!("\n\n> **{title}.** {description}\n\n");
+        let fields = json!({ "content": text(&paragraph) });
+        self.update(session, "agent_message_chunk", fields).await;
+    }
+
+    /// Saves the conversation as it is now. A failure must not end the turn, but the user
+    /// has to know that the conversation will not outlive the window.
+    pub(crate) async fn save(&self, session: &Session) {
+        if let Some(problem) = session.transcript.save().await {
+            self.notice(session, "warning", "Conversation not saved", &problem)
+                .await;
+        }
+    }
+}
+
 /// Runs `blocks` as one turn of `session` and returns why it failed, if it did. Dropped
 /// half-way, as a cancelled turn is, it leaves nothing running.
 pub(crate) async fn run(
-    channel: Channel,
+    channel: &Channel,
     session: &Session,
     blocks: Vec<ContentBlock>,
     connection: Connection,
@@ -46,6 +85,7 @@ pub(crate) async fn run(
     for refused in &prompt.refused {
         reporter.notice("warning", "Not attached", refused).await;
     }
+    reporter.prompted(prompt.written, prompt.attached).await;
     let (events, mut incoming) = mpsc::channel(AGENT_EVENT_BUFFER);
     let turn = engine.run_turn(prompt.text, &connection, events);
     let report = async {
@@ -64,8 +104,21 @@ fn call_id_for_editor() -> String {
     format!("call_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// Ends the turn in the conversation, whether it finished, failed or was cancelled, and saves
+/// it with everything the engine has to go on with.
+pub(crate) async fn close(channel: &Channel, session: &Session) {
+    let history = session.engine.lock().await.saved_history();
+    let mode = session.mode().await;
+    session.transcript.note(|record| {
+        transcript::cancel_open_calls(record);
+        record.history = serde_json::to_value(history).ok();
+        record.mode = Some(mode);
+    });
+    channel.save(session).await;
+}
+
 struct Reporter<'a> {
-    channel: Channel,
+    channel: &'a Channel,
     session: &'a Session,
     context_window: usize,
     /// Calls that have started and not finished: the model's id, and the id the editor knows.
@@ -77,14 +130,41 @@ struct Reporter<'a> {
 
 impl Reporter<'_> {
     async fn update(&self, kind: &str, fields: Value) {
-        let params = update(&self.session.id, kind, fields);
-        self.channel.out.notify("session/update", params).await;
+        self.channel.update(self.session, kind, fields).await;
+    }
+
+    /// Adds the prompt to the conversation. The first one gives it its title.
+    async fn prompted(&self, written: String, attachments: Vec<String>) {
+        let transcript = &self.session.transcript;
+        let untitled = transcript.title().is_none();
+        let config = self.session.config();
+        let mode = self.session.mode().await;
+        transcript.note(|record| {
+            let (profile, connection) = config.active_model_profile();
+            profile.clone_into(&mut record.profile);
+            record.model.clone_from(&connection.model);
+            record.mode = Some(mode);
+            record.messages.push(SavedMessage {
+                attachments,
+                ..SavedMessage::new(ROLE_USER, written)
+            });
+        });
+        if let Some(title) = transcript.title().filter(|_| untitled) {
+            let fields = json!({ "title": title });
+            self.update("session_info_update", fields).await;
+        }
     }
 
     async fn report(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TextDelta(delta) => self.chunk("agent_message_chunk", &delta).await,
-            AgentEvent::ThinkingDelta(delta) => self.chunk("agent_thought_chunk", &delta).await,
+            AgentEvent::TextDelta(delta) => {
+                self.said(ROLE_ASSISTANT, &delta);
+                self.chunk("agent_message_chunk", &delta).await;
+            }
+            AgentEvent::ThinkingDelta(delta) => {
+                self.said(ROLE_THOUGHT, &delta);
+                self.chunk("agent_thought_chunk", &delta).await;
+            }
             AgentEvent::ToolStarted {
                 call_id,
                 tool_name,
@@ -96,8 +176,18 @@ impl Reporter<'_> {
                 is_error,
                 duration_ms,
                 change,
+                diff,
                 ..
             } => {
+                let duration_ms = u64::try_from(duration_ms).ok();
+                let changed = diff.map(|diff| SavedChange {
+                    path: diff.path,
+                    additions: diff.additions,
+                    deletions: diff.deletions,
+                });
+                self.session.transcript.note(|record| {
+                    transcript::tool_finished(record, is_error, &summary, duration_ms, changed);
+                });
                 let content = match &change {
                     Some(change) => diff_content(change, &summary),
                     None => json!({ "type": "content", "content": text(&summary) }),
@@ -111,7 +201,7 @@ impl Reporter<'_> {
                     "status": if is_error { "failed" } else { "completed" },
                     "content": [content],
                     "rawOutput": { "summary": summary },
-                    "_meta": { format!("{META_PREFIX}durationMs"): u64::try_from(duration_ms).ok() },
+                    "_meta": { format!("{META_PREFIX}durationMs"): duration_ms },
                 });
                 self.update("tool_call_update", fields).await;
                 self.call = None;
@@ -144,8 +234,20 @@ impl Reporter<'_> {
             AgentEvent::Error(message) => {
                 self.error.get_or_insert(message);
             }
+            AgentEvent::HistoryChanged(history) => {
+                let history = serde_json::to_value(history).ok();
+                self.session
+                    .transcript
+                    .note(|record| record.history = history);
+                self.channel.save(self.session).await;
+            }
             AgentEvent::TurnCompleted => {}
         }
+    }
+
+    fn said(&self, role: &str, delta: &str) {
+        let transcript = &self.session.transcript;
+        transcript.note(|record| transcript::add_text(record, role, delta));
     }
 
     async fn chunk(&self, kind: &str, delta: &str) {
@@ -161,9 +263,14 @@ impl Reporter<'_> {
             "kind": tool_kind(tool_name),
             "status": "in_progress",
         });
+        self.session
+            .transcript
+            .note(|record| transcript::tool_started(record, tool_name, summary));
         self.update("tool_call", fields).await;
         self.open.insert(call_id, known.clone());
         self.call = Some(known);
+        // Should the program be killed during the call, the user still finds it.
+        self.channel.save(self.session).await;
     }
 
     /// Puts the approval to the editor's user and hands the decision to the engine. While
@@ -220,6 +327,10 @@ impl Reporter<'_> {
             "The context window was almost full: {} → {} messages, {how}.",
             done.before, done.after
         );
+        self.session.transcript.note(|record| {
+            let entry = SavedMessage::new(ROLE_COMPACTION, body.as_str());
+            record.messages.push(entry);
+        });
         if !self.channel.features.compaction {
             return self.notice("info", "History compacted", &body).await;
         }
@@ -232,18 +343,9 @@ impl Reporter<'_> {
         self.update("compaction_update", fields).await;
     }
 
-    /// Something the user should know that is not part of the answer. An editor without
-    /// notices gets it as a paragraph of the answer instead.
     async fn notice(&self, severity: &str, title: &str, description: &str) {
-        if self.channel.features.notices {
-            let fields = json!({
-                "severity": severity,
-                "title": title,
-                "description": description,
-            });
-            return self.update("notice", fields).await;
-        }
-        let paragraph = format!("\n\n> **{title}.** {description}\n\n");
-        self.chunk("agent_message_chunk", &paragraph).await;
+        self.channel
+            .notice(self.session, severity, title, description)
+            .await;
     }
 }

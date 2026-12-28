@@ -6,6 +6,10 @@
 //! asks the editor's user for every approval the policy requires. The editor draws; nothing it
 //! sends can loosen the policy.
 //!
+//! Conversations are saved while they run. An editor lists them with `session/list`, opens one
+//! again with `session/load`, which replays it, or `session/resume`, which does not, and
+//! removes one with `session/delete`.
+//!
 //! The protocol is version 1 as published at <https://agentclientprotocol.com> (schema
 //! 1.39). What it has no word for, such as setting up a model connection, is offered as
 //! methods under [`EXTENSION_PREFIX`] and advertised at `initialize`, so an editor that does
@@ -19,6 +23,7 @@ mod protocol;
 mod rpc;
 mod server;
 mod session;
+mod transcript;
 mod turn;
 mod wire;
 

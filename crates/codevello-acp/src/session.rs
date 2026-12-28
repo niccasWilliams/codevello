@@ -1,12 +1,15 @@
 //! One conversation: its workspace, its policy, its engine and the turn that may be running.
 
+use crate::options::choose_again;
 use crate::protocol::NewSession;
 use crate::rpc::{Id, RpcError};
 use crate::server::Host;
-use codevello_agent::{AgentEngine, Connection};
+use crate::transcript::{self, Transcript};
+use codevello_agent::{AgentEngine, Connection, SavedHistory};
 use codevello_core::{
     knowledge, AppConfig, AuthType, ContextBundle, McpServerConfig, McpTransportConfig,
-    ModelProfile, PermissionMode, PolicyEngine,
+    ModelProfile, PermissionMode, PolicyEngine, SessionClaim, SessionError, SessionRecord,
+    SessionStore,
 };
 use codevello_llm::LlmError;
 use codevello_mcp::{AuditLogger, McpManager, StdioDirs};
@@ -24,6 +27,7 @@ pub(crate) struct Session {
     pub root: PathBuf,
     pub engine: Arc<tokio::sync::Mutex<AgentEngine>>,
     pub policy: Arc<RwLock<PolicyEngine>>,
+    pub transcript: Arc<Transcript>,
     settings: Mutex<Settings>,
     turn: Mutex<Option<RunningTurn>>,
 }
@@ -40,16 +44,83 @@ struct RunningTurn {
     stop: Arc<Notify>,
 }
 
+/// A saved conversation this process may go on with.
+pub(crate) struct Saved {
+    pub record: SessionRecord,
+    pub claim: SessionClaim,
+    history: SavedHistory,
+}
+
+impl Saved {
+    /// Reserves and reads the conversation `id` of the project at `root`.
+    pub(crate) fn open(store: &SessionStore, id: &str, root: &Path) -> Result<Self, SessionError> {
+        // What cannot be opened at all is refused without waiting for whoever holds it, and
+        // without leaving a lock file for an id that was made up.
+        store.load(id, root)?;
+        let claim = store.claim(id)?;
+        // Read again: until the claim was granted, its last holder may have written.
+        let record = store.load(id, root)?;
+        let history = transcript::history(&record).map_err(|error| store.damaged(id, &error))?;
+        Ok(Self {
+            record,
+            claim,
+            history,
+        })
+    }
+}
+
 impl Session {
-    /// Opens a session in the directory the editor names. The directory decides what the
+    /// Opens a new session in the directory the editor names. The directory decides what the
     /// file tools can reach, so one that cannot be resolved is refused instead of replaced.
     pub(crate) async fn open(host: &Host, request: NewSession) -> Result<Self, RpcError> {
         let root = workspace_root(&request.cwd)?;
         let config = load_config(host, &root)?;
+        let (profile, connection) = config.active_model_profile();
+        let record = SessionRecord {
+            id: format!("sess_{}", uuid::Uuid::new_v4().simple()),
+            ..SessionRecord::new(
+                root.display().to_string(),
+                profile.to_owned(),
+                connection.model.clone(),
+            )
+        };
+        let session = Self::assemble(host, root, config, &request.mcp_servers, record, None);
+        Ok(session.await)
+    }
+
+    /// Goes on with a saved conversation, under the policy a new session in `root` would
+    /// have: nothing that was approved in it is approved now. Also returns whether the
+    /// connection it used still exists.
+    pub(crate) async fn reopen(
+        host: &Host,
+        root: PathBuf,
+        mcp_servers: &[Value],
+        saved: Saved,
+    ) -> Result<(Self, bool), RpcError> {
+        let mut config = load_config(host, &root)?;
+        let Saved {
+            record,
+            claim,
+            history,
+        } = saved;
+        let connected = choose_again(&mut config, &record.profile, &record.model);
+        let session = Self::assemble(host, root, config, mcp_servers, record, Some(claim)).await;
+        session.engine.lock().await.restore(history);
+        Ok((session, connected))
+    }
+
+    async fn assemble(
+        host: &Host,
+        root: PathBuf,
+        config: AppConfig,
+        mcp_servers: &[Value],
+        record: SessionRecord,
+        claim: Option<SessionClaim>,
+    ) -> Self {
         let security = &config.security;
         let mut policy = PolicyEngine::new(
             root.clone(),
-            security.default_mode,
+            transcript::mode(&record, security.default_mode),
             security.allow_shell_commands,
             security.require_diff_confirmation,
         );
@@ -58,7 +129,7 @@ impl Session {
             &root,
         ));
         let policy = Arc::new(RwLock::new(policy));
-        let mcp = connect_mcp(host, &config, &request.mcp_servers, &root).await;
+        let mcp = connect_mcp(host, &config, mcp_servers, &root).await;
         let name = root.file_name().map_or_else(
             || "workspace".into(),
             |name| name.to_string_lossy().into_owned(),
@@ -71,17 +142,18 @@ impl Session {
             Arc::new(RwLock::new(mcp)),
             host.redactor.clone(),
         );
-        Ok(Self {
-            id: format!("sess_{}", uuid::Uuid::new_v4().simple()),
+        Self {
+            id: record.id.clone(),
             root,
             engine: Arc::new(tokio::sync::Mutex::new(engine)),
             policy,
+            transcript: Transcript::new(host.sessions(), record, claim),
             settings: Mutex::new(Settings {
                 config,
                 opened: None,
             }),
             turn: Mutex::new(None),
-        })
+        }
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
@@ -144,6 +216,10 @@ impl Session {
         Some(stop)
     }
 
+    pub(crate) fn is_busy(&self) -> bool {
+        self.turn().is_some()
+    }
+
     pub(crate) fn end_turn(&self) {
         *self.turn() = None;
     }
@@ -165,6 +241,10 @@ impl Session {
 }
 
 impl Host {
+    pub(crate) fn sessions(&self) -> SessionStore {
+        SessionStore::new(self.paths.sessions_dir.clone(), self.redactor.clone())
+    }
+
     /// The stored API key of `profile`, if it uses one. Read off the runtime's threads: a
     /// credential store may wait for the user to unlock it.
     pub(crate) async fn stored_key(&self, name: &str, profile: &ModelProfile) -> Option<String> {
@@ -179,7 +259,7 @@ impl Host {
 
 /// The directory a session works in. Fails rather than falling back: the agent must never
 /// work in a directory other than the one the editor named.
-fn workspace_root(cwd: &str) -> Result<PathBuf, RpcError> {
+pub(crate) fn workspace_root(cwd: &str) -> Result<PathBuf, RpcError> {
     let named = Path::new(cwd);
     if !named.is_absolute() {
         return Err(RpcError::invalid_params("`cwd` must be an absolute path"));

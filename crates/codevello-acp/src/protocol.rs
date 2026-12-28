@@ -63,6 +63,23 @@ pub(crate) struct SessionRef {
     pub session_id: String,
 }
 
+/// `session/load` and `session/resume`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedSession {
+    pub session_id: String,
+    #[serde(flatten)]
+    pub setup: NewSession,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ListSessions {
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Prompt {

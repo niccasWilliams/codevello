@@ -1,5 +1,6 @@
 //! Everything the agent loop reports to, or asks of, its front end.
 
+use crate::saved::SavedHistory;
 use codevello_core::PermissionMode;
 use codevello_llm::{StreamEvent, TokenUsage};
 use codevello_tools::{AnswerOption, FileChange, UnifiedDiff};
@@ -109,6 +110,9 @@ pub enum AgentEvent {
         detail: String,
     },
     UsageUpdated(TokenUsage),
+    /// The history after a step of the turn, for a front end that stores conversations. The
+    /// answer that ends a turn is not reported: by then the engine can be asked itself.
+    HistoryChanged(SavedHistory),
     TurnCompleted,
     Error(String),
 }

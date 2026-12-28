@@ -342,6 +342,8 @@ impl AppState {
                 self.unqueue();
                 self.notify(NoticeLevel::Error, "Request failed", error);
             }
+            // The terminal keeps what was said, not what the model was sent.
+            AgentEvent::HistoryChanged(_) => {}
             AgentEvent::TurnCompleted => {
                 self.record_reply();
                 self.finish_turn();

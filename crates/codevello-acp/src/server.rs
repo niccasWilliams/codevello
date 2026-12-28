@@ -2,13 +2,14 @@
 
 use crate::connections::{self, Submitted};
 use crate::files;
-use crate::options::{config_options, mode_named, mode_state, model_choices, MODE, MODEL};
+use crate::options::{choose, config_options, mode_named, mode_state, model_choices, MODE, MODEL};
 use crate::protocol::{
-    params, update, CancelRequest, ClientFeatures, ContentBlock, NewSession, Prompt, SessionRef,
-    SetConfigOption, SetMode,
+    params, update, CancelRequest, ClientFeatures, ContentBlock, ListSessions, NewSession, Prompt,
+    SavedSession, SessionRef, SetConfigOption, SetMode,
 };
 use crate::rpc::{self, Id, Incoming, Outbox, RpcError};
-use crate::session::{load_config, Session};
+use crate::session::{load_config, workspace_root, Saved, Session};
+use crate::transcript;
 use crate::turn::{self, Channel};
 use crate::wire::{write_lines, Frame, FrameReader, MAX_MESSAGE_BYTES};
 use crate::{EXTENSION_PREFIX, META_PREFIX, PROTOCOL_VERSION};
@@ -16,6 +17,7 @@ use codevello_agent::Connection;
 use codevello_auth::SecretStore;
 use codevello_core::{
     knowledge, AppConfig, BrandIdentity, ConfigPaths, ModelProfile, PermissionMode, SecretRedactor,
+    SessionError, SessionSummary, UtcTime,
 };
 use codevello_llm::LlmError;
 use futures_util::FutureExt;
@@ -25,14 +27,24 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 /// How long running work gets to stop once the editor has gone.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// How long to wait for a conversation another process still holds. A window that reloads
+/// starts a new program while the old one ends, which rarely takes more than a moment; a
+/// second window that has it open should not keep the user waiting for the refusal.
+const CLAIM_PATIENCE: Duration = Duration::from_secs(3);
+const CLAIM_RETRY: Duration = Duration::from_millis(100);
+
+/// Entries in one answer to `session/list`.
+const SESSION_PAGE: usize = 50;
 
 /// Opens the model connection of a profile with its key.
 pub type Connect = Arc<
@@ -42,6 +54,7 @@ pub type Connect = Arc<
 >;
 
 /// What the process that serves an editor brings along.
+#[derive(Clone)]
 pub struct Host {
     pub brand: BrandIdentity,
     pub paths: ConfigPaths,
@@ -155,6 +168,10 @@ impl Server {
         match method {
             "initialize" => self.out.respond(&id, Ok(self.initialize(&params))).await,
             "session/new" => self.later(id, async move { server.new_session(params).await }),
+            "session/load" => self.later(id, async move { server.reopen(params, true).await }),
+            "session/resume" => self.later(id, async move { server.reopen(params, false).await }),
+            "session/list" => self.later(id, async move { server.list_sessions(params).await }),
+            "session/delete" => self.later(id, async move { server.delete_session(params).await }),
             "session/prompt" => self.prompt(id, params).await,
             "session/set_mode" => self.out.respond(&id, self.set_mode(params).await).await,
             "session/set_config_option" => {
@@ -227,10 +244,10 @@ impl Server {
             // The only version this side speaks; an editor that needs another one hangs up.
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
-                "loadSession": false,
+                "loadSession": true,
                 "promptCapabilities": { "image": false, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": true, "sse": false },
-                "sessionCapabilities": { "close": {} },
+                "sessionCapabilities": { "close": {}, "delete": {}, "list": {}, "resume": {} },
                 "_meta": {
                     format!("{META_PREFIX}extensions"): {
                         "connections": 1,
@@ -250,14 +267,158 @@ impl Server {
 
     async fn new_session(&self, request: Value) -> Result<Value, RpcError> {
         let session = Session::open(&self.host, params::<NewSession>(request)?).await?;
-        let (config, mode) = (session.config(), session.mode().await);
-        let opened = json!({
-            "sessionId": session.id,
-            "modes": mode_state(mode),
-            "configOptions": config_options(&config, mode),
-        });
+        let mut opened = session_state(&session).await;
+        opened["sessionId"] = session.id.as_str().into();
         locked(&self.sessions).insert(session.id.clone(), Arc::new(session));
         Ok(opened)
+    }
+
+    /// `session/load`, which tells the editor the whole conversation before it answers, and
+    /// `session/resume`, for an editor that still has it.
+    async fn reopen(&self, request: Value, replay: bool) -> Result<Value, RpcError> {
+        let SavedSession { session_id, setup } = params(request)?;
+        let refused = |error| RpcError::saved_session(&session_id, &error);
+        let root = workspace_root(&setup.cwd)?;
+        self.step_aside(&session_id, &root)?;
+        let (id, at) = (session_id.clone(), root.clone());
+        let saved = self.patiently(move |host| Saved::open(&host.sessions(), &id, &at));
+        let saved = saved.await.map_err(refused)?;
+        let record = saved.record.clone();
+        let reopened = Session::reopen(&self.host, root, &setup.mcp_servers, saved).await?;
+        let (session, connected) = reopened;
+
+        let channel = self.channel();
+        if replay {
+            let updates = transcript::replay(&record, &session.root, channel.features);
+            for (kind, fields) in updates {
+                channel.update(&session, kind, fields).await;
+            }
+        }
+        let info = json!({
+            "title": session.transcript.title(),
+            "updatedAt": record.updated_at.to_string(),
+        });
+        channel.update(&session, "session_info_update", info).await;
+        let config = session.config();
+        let (active, profile) = config.active_model_profile();
+        let used = session.engine.lock().await.last_usage().total_tokens;
+        if used > 0 {
+            let usage = json!({ "used": used, "size": profile.context_window });
+            channel.update(&session, "usage_update", usage).await;
+        }
+        if !connected && channel.features.notices {
+            let body = format!(
+                "This conversation used the connection `{}`, which no longer exists. The next \
+                 message sends it to `{active}`.",
+                record.profile
+            );
+            channel
+                .notice(&session, "warning", "Another connection", &body)
+                .await;
+        }
+        let state = session_state(&session).await;
+        locked(&self.sessions).insert(session.id.clone(), Arc::new(session));
+        Ok(state)
+    }
+
+    /// Makes way for a session of this connection that is opened again, as a view does that
+    /// was closed and comes back. One that is working is left alone.
+    fn step_aside(&self, id: &str, root: &Path) -> Result<(), RpcError> {
+        let known = self.host.sessions().contains(id);
+        if !known.map_err(|error| RpcError::saved_session(id, &error))? {
+            return Err(RpcError::unknown_session(id));
+        }
+        let mut sessions = locked(&self.sessions);
+        let Some(open) = sessions.get(id) else {
+            return Ok(());
+        };
+        if open.root != root {
+            let project = open.root.display().to_string();
+            let error = SessionError::OtherWorkspace(project);
+            return Err(RpcError::saved_session(id, &error));
+        }
+        if open.is_busy() {
+            let why = "this session is still answering a prompt";
+            return Err(RpcError::invalid_request(why));
+        }
+        sessions.remove(id);
+        Ok(())
+    }
+
+    /// Does `work` on the saved sessions, again for a while where another process holds the
+    /// one it is about.
+    async fn patiently<T, F>(&self, work: F) -> Result<T, SessionError>
+    where
+        T: Send + 'static,
+        F: Fn(&Host) -> Result<T, SessionError> + Send + Sync + 'static,
+    {
+        let work = Arc::new(work);
+        let started = Instant::now();
+        loop {
+            let (work, host) = (work.clone(), self.host.clone());
+            match tokio::task::spawn_blocking(move || work(&host)).await {
+                Ok(Err(SessionError::InUse)) if started.elapsed() < CLAIM_PATIENCE => {
+                    tokio::time::sleep(CLAIM_RETRY).await;
+                }
+                Ok(outcome) => return outcome,
+                Err(error) => std::panic::resume_unwind(error.into_panic()),
+            }
+        }
+    }
+
+    async fn list_sessions(&self, request: Value) -> Result<Value, RpcError> {
+        let request = match request {
+            Value::Null => ListSessions::default(),
+            request => params(request)?,
+        };
+        let root = request.cwd.as_deref().map(|cwd| {
+            let named = Path::new(cwd);
+            if !named.is_absolute() {
+                return Err(RpcError::invalid_params("`cwd` must be an absolute path"));
+            }
+            // A project that is gone still has its conversations under the name it had.
+            Ok(dunce::canonicalize(named).unwrap_or_else(|_| named.to_owned()))
+        });
+        let root = root.transpose()?;
+        let after = request.cursor.as_deref().map(Cursor::parse).transpose()?;
+        let store = self.host.sessions();
+        let listed = tokio::task::spawn_blocking(move || store.list(root.as_deref())).await;
+        let listed = listed.map_err(|_| RpcError::failed("The saved sessions cannot be read."))?;
+
+        let mut rest = listed
+            .into_iter()
+            .filter(|session| after.as_ref().is_none_or(|after| after.precedes(session)));
+        let page: Vec<SessionSummary> = rest.by_ref().take(SESSION_PAGE).collect();
+        let last = page.last().filter(|_| rest.next().is_some());
+        let mut answer = json!({ "sessions": page.iter().map(session_info).collect::<Vec<_>>() });
+        if let Some(last) = last {
+            answer["nextCursor"] = Cursor::after(last).to_string().into();
+        }
+        Ok(answer)
+    }
+
+    /// Removes a conversation for good; one that is open here is stopped and closed first.
+    async fn delete_session(&self, request: Value) -> Result<Value, RpcError> {
+        let SessionRef { session_id: id } = params(request)?;
+        let open = locked(&self.sessions).remove(&id);
+        let deleted = if let Some(session) = open {
+            session.cancel();
+            self.patiently(move |_| session.transcript.delete()).await
+        } else {
+            let id = id.clone();
+            self.patiently(move |host| host.sessions().delete(&id))
+                .await
+        };
+        deleted.map_err(|error| RpcError::saved_session(&id, &error))?;
+        Ok(json!({}))
+    }
+
+    fn channel(&self) -> Channel {
+        Channel {
+            out: self.out.clone(),
+            features: self.features(),
+            brand: self.host.brand.clone(),
+        }
     }
 
     /// Stops the session's turn and forgets the session. One that is not there was closed
@@ -283,7 +444,9 @@ impl Server {
         };
         let server = self.clone();
         self.later(id, async move {
-            let outcome = server.turn(&session, blocks, &stop).await;
+            let channel = server.channel();
+            let outcome = server.turn(&channel, &session, blocks, &stop).await;
+            turn::close(&channel, &session).await;
             session.end_turn();
             outcome
         });
@@ -293,15 +456,11 @@ impl Server {
     /// ends the commands it started and withdraws its open questions, and then says so.
     async fn turn(
         &self,
+        channel: &Channel,
         session: &Session,
         blocks: Vec<ContentBlock>,
         stop: &Notify,
     ) -> Result<Value, RpcError> {
-        let channel = Channel {
-            out: self.out.clone(),
-            features: self.features(),
-            brand: self.host.brand.clone(),
-        };
         let turn = async {
             let connection = session.connection(&self.host).await;
             let connection = connection.map_err(|error| self.redacted(&error))?;
@@ -329,9 +488,20 @@ impl Server {
     async fn set_mode(&self, request: Value) -> Result<Value, RpcError> {
         let request: SetMode = params(request)?;
         let session = self.session(&request.session_id)?;
-        apply_mode(&session, &request.mode_id).await?;
+        self.apply_mode(&session, &request.mode_id).await?;
         self.options_changed(&session).await;
         Ok(json!({}))
+    }
+
+    /// Sets the mode and saves it with the conversation, so that one switched to read-only is
+    /// still read-only when it is opened again.
+    async fn apply_mode(&self, session: &Session, id: &str) -> Result<PermissionMode, RpcError> {
+        let unknown = || RpcError::invalid_params(format!("unknown mode `{id}`"));
+        let mode = mode_named(id).ok_or_else(unknown)?;
+        session.policy.write().await.set_mode(mode);
+        session.transcript.note(|record| record.mode = Some(mode));
+        self.channel().save(session).await;
+        Ok(mode)
     }
 
     async fn set_option(&self, request: Value) -> Result<Value, RpcError> {
@@ -340,7 +510,7 @@ impl Server {
         let value = request.value.as_str().unwrap_or_default();
         match request.config_id.as_str() {
             MODE => {
-                let mode = apply_mode(&session, value).await?;
+                let mode = self.apply_mode(&session, value).await?;
                 let fields = json!({ "currentModeId": mode.label() });
                 let changed = update(&session.id, "current_mode_update", fields);
                 self.out.notify("session/update", changed).await;
@@ -364,10 +534,7 @@ impl Server {
         let choice = choices.into_iter().find(|choice| choice.value == value);
         let choice = choice.ok_or_else(unknown)?;
         let config = session.configure(|config| {
-            config.active_profile.clone_from(&choice.profile);
-            if let Some(profile) = config.profiles.get_mut(&choice.profile) {
-                profile.model.clone_from(&choice.model);
-            }
+            choose(config, &choice);
         });
         if let Err(error) = config.save_user_config(&self.host.paths) {
             tracing::warn!(%error, "the chosen model could not be saved");
@@ -474,9 +641,55 @@ impl Server {
     }
 }
 
-async fn apply_mode(session: &Session, id: &str) -> Result<PermissionMode, RpcError> {
-    let unknown = || RpcError::invalid_params(format!("unknown mode `{id}`"));
-    let mode = mode_named(id).ok_or_else(unknown)?;
-    session.policy.write().await.set_mode(mode);
-    Ok(mode)
+/// What the editor is told of a session it opened.
+async fn session_state(session: &Session) -> Value {
+    let mode = session.mode().await;
+    json!({
+        "modes": mode_state(mode),
+        "configOptions": config_options(&session.config(), mode),
+    })
+}
+
+fn session_info(session: &SessionSummary) -> Value {
+    json!({
+        "sessionId": session.id,
+        "cwd": session.workspace,
+        "title": session.title,
+        "updatedAt": session.updated_at.to_string(),
+    })
+}
+
+/// Where a page of the session list ended. Naming the last entry, not a position, neither
+/// repeats nor skips one when a session is saved in between.
+struct Cursor {
+    updated_at: UtcTime,
+    id: String,
+}
+
+impl Cursor {
+    fn after(session: &SessionSummary) -> Self {
+        Self {
+            updated_at: session.updated_at,
+            id: session.id.clone(),
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, RpcError> {
+        let parts = text.split_once('/').and_then(|(time, id)| {
+            let updated_at = serde_json::from_value(time.into()).ok()?;
+            let id = id.to_owned();
+            Some(Self { updated_at, id })
+        });
+        parts.ok_or_else(|| RpcError::invalid_params("unknown `cursor`"))
+    }
+
+    fn precedes(&self, session: &SessionSummary) -> bool {
+        (session.updated_at, &session.id) < (self.updated_at, &self.id)
+    }
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.updated_at, self.id)
+    }
 }
