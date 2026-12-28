@@ -166,7 +166,7 @@ impl View {
 
 /// Tells a pipeline file from the many other files in YAML: by its name and folder, or by what
 /// only a pipeline has.
-pub(crate) fn looks_like_pipeline(path: &str, source: &Source) -> bool {
+pub fn looks_like_pipeline(path: &str, source: &Source) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     if name.ends_with(".gitlab-ci.yml") || name.ends_with(".gitlab-ci.yaml") {
         return true;

@@ -82,6 +82,30 @@ impl Git {
         self.dir != self.common
     }
 
+    /// The files and folders to look at to notice that a branch, tag or remote changed: Git
+    /// replaces the file of a ref, which changes the folder it is in.
+    pub fn state_files(&self) -> Vec<PathBuf> {
+        let mut paths = vec![
+            self.dir.join("HEAD"),
+            self.common.join("config"),
+            self.common.join("packed-refs"),
+        ];
+        let mut folders = vec![
+            self.common.join("refs/tags"),
+            self.common.join("refs/remotes"),
+        ];
+        while let Some(folder) = folders.pop() {
+            let entries = fs::read_dir(&folder).into_iter().flatten().flatten();
+            let inner = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+            folders.extend(inner.map(|entry| entry.path()));
+            paths.push(folder);
+            if paths.len() >= MAX_LOOSE_REFS {
+                break;
+            }
+        }
+        paths
+    }
+
     /// The remotes of the repository, `origin` first.
     pub fn remotes(&self) -> Vec<Remote> {
         let config = read_text(&self.common.join("config"), MAX_CONFIG_BYTES).unwrap_or_default();
