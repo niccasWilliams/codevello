@@ -132,6 +132,12 @@
       {
         "command": "codevello.addFile",
         "title": "Codevello: Add File to Chat"
+      },
+      {
+        "command": "codevello.openInTerminal",
+        "title": "Open in Terminal",
+        "category": "Codevello",
+        "icon": "$(terminal)"
       }
     ],
     "menus": {
@@ -155,6 +161,11 @@
           "command": "codevello.showLog",
           "when": "view == codevello.chat",
           "group": "agent@2"
+        },
+        {
+          "command": "codevello.openInTerminal",
+          "when": "view == codevello.chat",
+          "group": "agent@0"
         },
         {
           "command": "codevello.addAllProblems",
@@ -216,6 +227,11 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Offer **Fix with Codevello** and **Explain with Codevello** for problems, at the light bulb and in the Problems view. Either one fills the prompt; nothing is sent until you send it."
+        },
+        "codevello.terminal.addToPath": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Make `codevello` a command in the integrated terminal, using the program that comes with the extension. A `codevello` you installed yourself is found first and keeps running."
         }
       }
     }

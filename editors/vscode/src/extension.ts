@@ -2,11 +2,13 @@
 // files or runs a command; that is the program's work, under its own rules.
 
 import * as vscode from 'vscode';
+import { program } from './agent/program';
 import { ChatController } from './chat/controller';
 import { DiffDocuments, DIFF_SCHEME } from './chat/diffs';
 import { EXPLAIN_COMMAND, FIX_COMMAND, ProblemActions } from './chat/problems';
 import { ChatView, VIEW_ID } from './chat/view';
 import { type Problem, type Request, request } from './shared/problems';
+import { offerInTerminals, openInTerminal } from './terminal';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
@@ -46,6 +48,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   const start = (): void => void controller.start();
   /** A change that asks for another program or folder. Before the first chat it starts nothing. */
   const restart = (): void => {
+    offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
     if (controller.wasStarted) {
       start();
     }
@@ -81,6 +84,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('codevello.executablePath')) {
         restart();
+      } else if (change.affectsConfiguration('codevello.terminal.addToPath')) {
+        offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
       }
     }),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, new ProblemActions(), {
@@ -99,6 +104,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       const active = vscode.window.activeTextEditor?.document.uri;
       return view.compose({ mentions: controller.mentionable(files.length === 0 && active !== undefined ? [active] : files) });
     }),
+    vscode.commands.registerCommand('codevello.openInTerminal', () => {
+      const refused = openInTerminal(program(context.extensionPath), controller.project);
+      if (refused !== undefined) {
+        void vscode.window.showWarningMessage(refused);
+      }
+    }),
     vscode.commands.registerCommand('codevello.newChat', () => controller.newChat()),
     vscode.commands.registerCommand('codevello.stop', () => controller.stop()),
     vscode.commands.registerCommand('codevello.restart', start),
@@ -109,6 +120,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       await controller.openSetup();
     }),
   );
+  offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
   return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view } : undefined;
 }
 
