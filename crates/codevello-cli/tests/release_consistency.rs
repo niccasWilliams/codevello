@@ -188,7 +188,8 @@ fn npm_packages_match_the_release_targets() {
         let (os, _) = target.npm.split_once('-').expect("<os>-<cpu>");
         assert_contains(launcher, &format!("'{os}-{processor}': '{}'", target.npm));
     }
-    assert_contains("README.md", &format!("npm install -g {name}"));
+    // Not on the registry yet: a command for a free name would install whatever takes it.
+    assert!(!read("README.md").contains(&format!("npm install -g {name}")));
 }
 
 #[test]

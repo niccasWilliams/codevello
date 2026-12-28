@@ -17,12 +17,6 @@ diffs and runs commands, asking before anything takes effect.
 
 ## Install
 
-**npm** (works through a company npm mirror):
-
-```sh
-npm install -g codevello
-```
-
 **Windows** (PowerShell, no administrator rights):
 
 ```powershell
@@ -38,9 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/niccasWilliams/codevello/main/insta
 **From source:** `cargo install --locked --git https://github.com/niccasWilliams/codevello codevello-cli`
 
 The Linux builds need glibc 2.28 or newer, which RHEL 8, Debian 10 and Ubuntu 20.04 have. Every
-release lists the SHA-256 of its archives in `SHA256SUMS`, which both installers check. The npm
-packages are published with provenance, and `gh attestation verify <archive> --repo
-niccasWilliams/codevello` shows which workflow and commit an archive was built from.
+release lists the SHA-256 of its archives in `SHA256SUMS`, which both installers check.
+`gh attestation verify <archive> --repo niccasWilliams/codevello` shows which workflow and commit an archive was built from.
 
 ## Get started
 
