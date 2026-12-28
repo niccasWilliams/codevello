@@ -13,6 +13,9 @@ export class ChatView implements vscode.WebviewViewProvider {
   /** What the page has to get once it runs: a page that is hidden or loading hears nothing. */
   private waiting: ToView[] = [];
   private readonly watch: vscode.Disposable;
+  /** Shown in the status bar while the chat waits for the user, wherever the view is. */
+  private readonly status = vscode.window.createStatusBarItem('codevello.waiting', vscode.StatusBarAlignment.Left);
+  private marked = 0;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -20,18 +23,46 @@ export class ChatView implements vscode.WebviewViewProvider {
     private readonly log: (line: string) => void,
   ) {
     this.watch = controller.onDidChange(() => this.mark());
+    this.status.name = 'Codevello: waiting for you';
+    this.status.command = 'codevello.focus';
+    this.status.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
   }
 
   dispose(): void {
     this.watch.dispose();
+    this.status.dispose();
   }
 
-  /** A number at the icon in the activity bar while an approval or a question waits. */
+  /**
+   * An answer that waits for an approval or a question goes no further, so that is shown
+   * outside the view too: a number at the icon in the activity bar, an entry in the status
+   * bar, and a notification if the view is not in sight when the wait begins.
+   */
   private mark(): void {
     const count = this.controller.waiting;
+    const said = count === 1 ? 'Codevello waits for your answer' : `Codevello waits for ${count} answers`;
     if (this.view !== undefined && (this.view.badge?.value ?? 0) !== count) {
-      this.view.badge =
-        count === 0 ? undefined : { value: count, tooltip: count === 1 ? 'Codevello waits for your answer' : `Codevello waits for ${count} answers` };
+      this.view.badge = count === 0 ? undefined : { value: count, tooltip: said };
+    }
+    if (count === this.marked) {
+      return;
+    }
+    const more = count > this.marked;
+    this.marked = count;
+    if (count === 0) {
+      this.status.hide();
+      return;
+    }
+    this.status.text = `$(bell-dot) ${said}`;
+    this.status.tooltip = 'Show the chat';
+    this.status.show();
+    if (more && this.view?.visible !== true) {
+      const about = this.controller.waitingFor;
+      void vscode.window.showInformationMessage(about === '' ? `${said}.` : `${said}: ${about}`, 'Show').then((chosen) => {
+        if (chosen !== undefined) {
+          void this.focus();
+        }
+      });
     }
   }
 
