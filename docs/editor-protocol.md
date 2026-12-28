@@ -347,7 +347,9 @@ it, `thought_level` (its category has the same name):
                 { "value": "high", "name": "High", "description": "For difficult problems" }] }] }
 ```
 
-The option comes and goes with the model, and its levels can change after a turn, when the endpoint
+The built-in demo is in the list only while it is in use or nothing else is set up.
+
+The option `thought_level` comes and goes with the model, and its levels can change after a turn, when the endpoint
 has said what the model takes. So always draw what the last message lists.
 
 ```json

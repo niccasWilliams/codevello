@@ -5,7 +5,7 @@ use crate::discovery::model_list;
 use crate::rpc::RpcError;
 use crate::META_PREFIX;
 use codevello_core::{
-    AppConfig, Effort, ModelCatalog, ModelProfile, PermissionMode, AUTO_MODE_WARNING,
+    AppConfig, Effort, ModelCatalog, ModelProfile, PermissionMode, AUTO_MODE_WARNING, DEMO_PROFILE,
 };
 use codevello_llm::ModelFacts;
 use serde_json::{json, Value};
@@ -234,13 +234,18 @@ pub(crate) fn model_details(facts: &ModelFacts) -> Value {
 }
 
 /// The models grouped by connection, each group named by the connection and where its
-/// data goes.
+/// data goes. The demo is left out next to a real connection, unless it is in use.
 fn model_groups<F>(config: &AppConfig, catalog: &ModelCatalog, facts: &F) -> Vec<Value>
 where
     F: Fn(&str, &ModelProfile, &str) -> ModelFacts,
 {
     let choices = model_choices(config);
-    let groups = config.profiles.iter().map(|(name, profile)| {
+    let in_use = config.active_model_profile().0;
+    let is_real = |choice: &ModelChoice| choice.profile != DEMO_PROFILE;
+    let hides_demo = in_use != DEMO_PROFILE && choices.iter().any(is_real);
+    let shown = config.profiles.iter();
+    let shown = shown.filter(|(name, _)| !hides_demo || *name != DEMO_PROFILE);
+    let groups = shown.map(|(name, profile)| {
         let of_profile = choices.iter().filter(|choice| &choice.profile == name);
         let options: Vec<Value> = of_profile
             .map(|choice| {
@@ -349,7 +354,27 @@ mod tests {
             .map(|option| option["value"].as_str().unwrap())
             .collect();
         assert_eq!(values, ["team::gpt-4.1", "team::o3"]);
-        assert!(groups.iter().any(|group| group["group"] == "demo"));
+    }
+
+    #[test]
+    fn the_demo_is_offered_only_in_use_or_where_there_is_nothing_else() {
+        let groups = |config: &AppConfig| {
+            let modes = modes(PermissionMode::AskOnWrite);
+            let options = config_options(config, modes, &ModelCatalog::default(), by_name);
+            let groups = options[1]["options"].as_array().unwrap().iter();
+            let names = groups.map(|group| group["group"].as_str().unwrap().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        let mut config = config();
+        let demo = DEMO_PROFILE.to_owned();
+        assert!(!groups(&config).contains(&demo));
+
+        config.active_profile.clone_from(&demo);
+        assert!(groups(&config).contains(&demo));
+
+        config.profiles.retain(|name, _| *name == demo);
+        config.active_profile = "gone".into();
+        assert_eq!(groups(&config), [demo]);
     }
 
     #[test]

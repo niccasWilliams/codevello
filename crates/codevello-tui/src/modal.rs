@@ -5,7 +5,7 @@ use crate::input::{is_ctrl, Chord};
 use crate::settings::Settings;
 use crate::state::{NoticeLevel, Scroll};
 use codevello_agent::{ApprovalDecision, ApprovalKind, ApprovalRequest, Question};
-use codevello_core::{AppConfig, PermissionMode};
+use codevello_core::{AppConfig, PermissionMode, DEMO_PROFILE};
 use crossterm::event::{KeyCode, KeyEvent};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -255,8 +255,13 @@ impl ModelPicker {
     /// Every configured model, plus those in `live` that the active connection reports.
     pub fn new(config: &AppConfig, live: &[String]) -> Self {
         let mut options = Vec::new();
+        let in_use = config.active_model_profile().0;
         for (name, profile) in &config.profiles {
-            let is_active_profile = *name == config.active_model_profile().0;
+            let is_active_profile = *name == in_use;
+            // Next to a real connection the demo is only in the way.
+            if name == DEMO_PROFILE && !is_active_profile {
+                continue;
+            }
             let mut models = profile.available_models.clone();
             if !models.contains(&profile.model) {
                 models.insert(0, profile.model.clone());
