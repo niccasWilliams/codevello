@@ -37,6 +37,7 @@ import { visible } from '../shared/untrusted';
 import { insertInTerminal } from '../terminal';
 import type { DiffDocuments } from './diffs';
 import * as editorContext from './editorContext';
+import { readOpenFile, unsaved } from './openFiles';
 import { problems } from './problems';
 import { Transcript } from './transcript';
 
@@ -56,6 +57,8 @@ interface Asked {
   readonly form?: QuestionForm;
   /** The ids on offer; an answer naming any other is ignored. */
   readonly choices?: ReadonlyMap<string, 'once' | 'session' | 'deny'>;
+  /** The file that has to be saved, where that is what the program waits for. */
+  readonly unsaved?: string;
 }
 
 export interface Host {
@@ -360,7 +363,7 @@ export class ChatController {
     const offered = requestId === undefined ? undefined : this.asked.get(requestId)?.choices;
     const choice = [...(offered ?? [])].find(([, offeredRole]) => offeredRole === role)?.[0];
     if (requestId !== undefined && choice !== undefined) {
-      this.approve(requestId, choice);
+      void this.approve(requestId, choice);
     }
   }
 
@@ -501,6 +504,8 @@ export class ChatController {
       clientCapabilities: {
         session: { notices: {}, compaction: {} },
         elicitation: { form: {} },
+        // Reading shows the program what is not saved yet. It writes to the disk by itself.
+        fs: { readTextFile: true, writeTextFile: false },
         // The settings show the MCP servers, so the program reports when one changes.
         _meta: { 'codevello/extensions': { mcp: 1 } },
       },
@@ -855,6 +860,13 @@ export class ChatController {
     // once asked is over, and nothing in it can be answered.
     const session = text(record(params)['sessionId']);
     const forThisSession = session !== undefined && session === this.sessionId;
+    if (method === 'fs/read_text_file' && forThisSession) {
+      const file = text(record(params)['path']);
+      const root = this.folder?.uri.fsPath;
+      if (file !== undefined && root !== undefined) {
+        return readOpenFile(file, root);
+      }
+    }
     if (method === 'session/request_permission' && forThisSession) {
       const requestId = `a${this.nextAsk++}`;
       const changes = this.transcript.approvalRequested(requestId, params);
@@ -865,8 +877,11 @@ export class ChatController {
         shown?.kind === 'tool' ? shown.approval?.choices.map((choice) => [choice.id, choice.role]) : [],
       );
       return new Promise((resolve) => {
-        this.asked.set(requestId, { kind: 'approval', resolve, choices });
+        const open = shown?.kind === 'tool' ? shown.approval?.unsaved : undefined;
+        this.asked.set(requestId, { kind: 'approval', resolve, choices, ...(open === undefined ? {} : { unsaved: this.inProject(open) }) });
         this.apply(changes);
+        // It may have been saved while the question was on its way.
+        void this.documentsChanged();
       });
     }
     if (method === 'elicitation/create' && forThisSession) {
@@ -881,6 +896,21 @@ export class ChatController {
       });
     }
     return Promise.reject(new RpcError(ErrorCode.MethodNotFound, `Method not found: ${method}`));
+  }
+
+  /** A path of the program, which names a file of the project relative to it. */
+  private inProject(file: string): string {
+    return path.resolve(this.folder?.uri.fsPath ?? '', file);
+  }
+
+  /** Goes on with a change that waited for its file, once the user saved or reverted that. */
+  async documentsChanged(): Promise<void> {
+    for (const [requestId, asked] of [...this.asked]) {
+      const once = [...(asked.choices ?? [])].find(([, chosen]) => chosen === 'once')?.[0];
+      if (asked.unsaved !== undefined && once !== undefined && (await unsaved(asked.unsaved)) === undefined) {
+        this.resolveApproval(requestId, once);
+      }
+    }
   }
 
   /** What the program tells of a saved chat before it answers that it is open. */
@@ -1187,7 +1217,20 @@ export class ChatController {
     }
   }
 
-  private approve(requestId: string, choice: string): void {
+  private async approve(requestId: string, choice: string): Promise<void> {
+    const asked = this.asked.get(requestId);
+    if (asked?.unsaved !== undefined && asked.choices?.get(choice) === 'once') {
+      const document = await unsaved(asked.unsaved);
+      if (document !== undefined && !(await document.save())) {
+        // The question stays: it is answered once the file is saved or reverted.
+        this.host.warn(`${this.shown(document.uri.fsPath)} could not be saved.`);
+        return;
+      }
+    }
+    this.resolveApproval(requestId, choice);
+  }
+
+  private resolveApproval(requestId: string, choice: string): void {
     const asked = this.asked.get(requestId);
     const chosen = asked?.choices?.get(choice);
     if (asked?.kind !== 'approval' || chosen === undefined) {

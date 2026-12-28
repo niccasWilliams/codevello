@@ -141,6 +141,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.window.onDidChangeActiveTextEditor(editorChanged),
     vscode.window.onDidChangeTextEditorSelection(editorChanged),
     vscode.languages.onDidChangeDiagnostics(editorChanged),
+    // Fires for a file that is saved or reverted too: the text or the mark for unsaved changes.
+    vscode.workspace.onDidChangeTextDocument(() => void controller.documentsChanged()),
+    vscode.workspace.onDidSaveTextDocument(() => void controller.documentsChanged()),
+    vscode.workspace.onDidCloseTextDocument(() => void controller.documentsChanged()),
     vscode.workspace.onDidGrantWorkspaceTrust(restart),
     vscode.workspace.onDidChangeWorkspaceFolders(restart),
     vscode.workspace.onDidChangeConfiguration((change) => {

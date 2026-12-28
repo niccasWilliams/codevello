@@ -35,6 +35,8 @@ export interface Approval {
   /** Why the policy asks. */
   readonly reason: string;
   readonly choices: readonly ApprovalChoice[];
+  /** The file whose unsaved changes have to be saved first. It is not the change that is allowed. */
+  readonly unsaved?: string;
   readonly outcome?: ApprovalOutcome;
 }
 

@@ -80,8 +80,11 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   cannot define a connection, change a security setting or name a knowledge folder outside the
   repository.
 - **The editor extension.** The VS Code extension starts this same program and draws what it
-  reports. It runs no command, writes no project file and opens no connection of its own, so
-  every rule above holds there unchanged. A key typed into its setup goes to the program once,
+  reports. It runs no command and opens no connection of its own, so every rule above holds there
+  unchanged. It writes to a project file in one case: it has the editor save the user's own
+  unsaved changes when the user presses the button that says so. The program can ask it for the
+  text of a file as it stands in the editor, and does so only after its own rules allowed the
+  file to be read; the extension answers for files of the project and for unsaved ones. A key typed into its setup goes to the program once,
   over the pipe between the two, and from there into the credential store; the extension keeps
   no copy, in no setting and in no log. Of a saved conversation it has the editor remember
   only which one a folder was last in; what was said stays with the program, and nothing in a

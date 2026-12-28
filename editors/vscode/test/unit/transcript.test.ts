@@ -374,3 +374,28 @@ test('a piece of a prompt without an id, or of a kind this view does not show, s
     [['one', []], ['two', []], ['', ['a']]],
   );
 });
+
+test('a file that is not saved is asked about as such, once, with the way on named by what it does', () => {
+  const why = '`guide.md` has changes that are not saved. Save or discard them, so that the agent does not pass over them.';
+  const log = transcript();
+  log.approvalRequested('r1', {
+    sessionId: 's',
+    toolCall: {
+      toolCallId: 'call-1',
+      title: 'Change guide.md, which is not saved',
+      kind: 'edit',
+      content: [{ type: 'content', content: { type: 'text', text: why } }],
+      _meta: { 'codevello/reason': why, 'codevello/unsaved': { path: 'guide.md' } },
+    },
+    options: [
+      { optionId: 'continue', name: 'It is saved or discarded', kind: 'allow_once' },
+      { optionId: 'deny', name: 'Leave the file alone', kind: 'reject_once' },
+    ],
+  });
+  const { approval } = tool(log.snapshot());
+  assert.equal(approval?.unsaved, 'guide.md');
+  assert.equal(approval.kind, 'edit');
+  assert.equal(approval.body, '');
+  assert.equal(approval.reason, why);
+  assert.deepEqual(approval.choices.map((choice) => choice.label), ['Save and Continue', 'Leave the file alone']);
+});

@@ -405,17 +405,20 @@ export class Transcript {
     if (content.diff !== undefined) {
       this.diffs.set(tool.id, content.diff);
     }
+    const unsaved = text(record(meta(call, 'unsaved'))['path']);
     const approval: Approval = {
       requestId,
-      kind: approvalKind(call, content.diff !== undefined),
+      kind: unsaved === undefined ? approvalKind(call, content.diff !== undefined) : 'edit',
       title: text(call['title']) ?? 'Approve this action?',
-      body: content.diff === undefined ? content.texts.join('\n') : '',
+      // Of a file that is not saved, the reason says the same.
+      body: content.diff === undefined && unsaved === undefined ? content.texts.join('\n') : '',
       reason: text(meta(call, 'reason')) ?? '',
       choices: permissionOptions(request['options']).map((option) => ({
         id: option.id,
-        label: option.name,
+        label: unsaved !== undefined && option.kind === 'allow_once' ? 'Save and Continue' : option.name,
         role: role(option.kind),
       })),
+      ...(unsaved === undefined ? {} : { unsaved }),
     };
     const patch: ItemPatch = {
       status: 'waiting',

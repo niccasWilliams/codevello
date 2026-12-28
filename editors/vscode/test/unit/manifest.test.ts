@@ -51,10 +51,13 @@ test('only one module starts a process, and none opens a connection or reports u
   assert.deepEqual(calling.map((source) => source.path), []);
 });
 
-test('nothing writes project files: the only file calls make the storage folder and the program executable', () => {
+test('nothing writes project files, except that the user has the editor save what is unsaved there', () => {
   const writing = /\b(writeFile|appendFile|createWriteStream|rmSync|unlink|copyFile|applyEdit|WorkspaceEdit)\b|\brename(Sync)?\(|\.save(As)?\(/;
   const writers = SOURCES.filter((source) => writing.test(source.text));
-  assert.deepEqual(writers.map((source) => source.path), []);
+  assert.deepEqual(writers.map((source) => source.path), ['src/chat/controller.ts']);
+  const calls = writers[0]?.text.match(new RegExp(writing, 'g')) ?? [];
+  assert.deepEqual(calls, ['.save('], 'one place, for the file a change waits for');
+  assert.match(writers[0]?.text ?? '', /private async approve\([^}]*\{[^]*?document\.save\(\)[^]*?private resolveApproval/, 'and only as an answer of the user');
 });
 
 test('code of an answer reaches an editor in one place, as typing would, and is never saved from here', () => {
