@@ -185,7 +185,7 @@ fn webp(bytes: &[u8]) -> Option<(Vec<u8>, Size)> {
         let padding: &[u8] = if length % 2 == 1 { &[0] } else { &[] };
         input.0 = input.0.get(padding.len()..).unwrap_or_default();
         // The canvas of the extended header counts, not the pictures on it.
-        size = size.or(webp_size(kind, body)?);
+        size = size.or_else(|| webp_size(kind, body));
         if !matches!(
             kind,
             b"VP8 " | b"VP8L" | b"VP8X" | b"ALPH" | b"ANIM" | b"ANMF" | b"ICCP"
@@ -206,23 +206,18 @@ fn webp(bytes: &[u8]) -> Option<(Vec<u8>, Size)> {
     Some((file, size?))
 }
 
-/// The size a chunk states, if it is one that does. `None` for one that is too short to.
-fn webp_size(kind: &[u8], body: &[u8]) -> Option<Option<Size>> {
-    Some(match kind {
-        b"VP8X" => {
-            let side = |start: usize| Some(number_le(body.get(start..start + 3)?) + 1);
-            Some((side(4)?, side(7)?))
-        }
+/// The size a chunk states, if it is one that does.
+fn webp_size(kind: &[u8], body: &[u8]) -> Option<Size> {
+    let field = |start: usize, length: usize| Some(number_le(body.get(start..start + length)?));
+    match kind {
+        b"VP8X" => Some((field(4, 3)? + 1, field(7, 3)? + 1)),
         b"VP8L" => {
-            let bits = number_le(body.get(1..5)?);
+            let bits = field(1, 4)?;
             Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
         }
-        b"VP8 " => {
-            let side = |start: usize| Some(number_le(body.get(start..start + 2)?) & 0x3fff);
-            Some((side(6)?, side(8)?))
-        }
+        b"VP8 " => Some((field(6, 2)? & 0x3fff, field(8, 2)? & 0x3fff)),
         _ => None,
-    })
+    }
 }
 
 /// Keeps the first picture. Not every provider takes an animated GIF, and none looks at more.

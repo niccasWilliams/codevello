@@ -614,6 +614,7 @@ name = "codevello-llm"
 version = "0.2.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "codevello-core",
  "reqwest",
  "serde",

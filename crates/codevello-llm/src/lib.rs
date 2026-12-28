@@ -5,6 +5,7 @@ mod anthropic;
 mod check;
 mod demo;
 mod http;
+mod images;
 mod memory;
 mod models;
 mod openai;
@@ -20,6 +21,7 @@ pub use anthropic::AnthropicProvider;
 pub use check::{check, CheckReport, ToolCheck};
 pub use demo::DemoProvider;
 pub use http::idle_timeout;
+pub use images::image_tokens;
 pub use memory::ModelMemory;
 pub use openai::OpenAiCompatibleProvider;
 pub use types::{
@@ -85,6 +87,7 @@ pub fn known_facts(provider: ProviderKind, model: &str) -> ModelFacts {
     // translate them or not.
     let translated = family.claude && provider != ProviderKind::Anthropic;
     ModelFacts {
+        images: images::sees_images(model),
         efforts: facts.efforts.filter(|_| !translated),
         ..facts
     }

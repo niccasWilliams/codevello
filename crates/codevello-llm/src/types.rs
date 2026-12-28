@@ -1,7 +1,7 @@
 //! Provider-neutral chat types shared by every backend.
 
 use async_trait::async_trait;
-use codevello_core::{Effort, WireApi};
+use codevello_core::{Effort, Image, WireApi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -37,6 +37,12 @@ pub enum LlmError {
         /// The limit in tokens, where the endpoint named it.
         limit: Option<usize>,
     },
+    /// The model does not see images. Remembered, so that later requests go without them.
+    #[error("the model does not take images: {message}. Try again to go on without them")]
+    ImagesUnsupported { message: String },
+    /// The endpoint takes images, but not one of these.
+    #[error("the endpoint refused an image: {message}")]
+    ImageRefused { message: String },
     #[error("unexpected response from the model API: {0}")]
     Parse(String),
     /// The provider accepted the request but then stopped it: an error event in the
@@ -101,6 +107,10 @@ pub struct ChatMessage {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Replay>,
+    /// Shown to the model in front of the text. Only the user's messages have any, and one
+    /// without its bytes is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
 }
 
 impl ChatMessage {
@@ -113,6 +123,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_name: None,
             replay: None,
+            images: Vec::new(),
         }
     }
 
@@ -210,6 +221,8 @@ pub struct ModelFacts {
     /// The request format the endpoint answered; `None` before the first answer and for
     /// providers that have only one.
     pub api: Option<WireApi>,
+    /// Whether it sees images; `None` while that is not known.
+    pub images: Option<bool>,
 }
 
 /// Incremental output, sent while a response is still being generated.
@@ -244,6 +257,8 @@ pub struct ModelInfo {
     pub efforts: Vec<Effort>,
     /// Whether it can call tools, where the endpoint says.
     pub tools: Option<bool>,
+    /// Whether it sees images, where the endpoint or its name says.
+    pub images: Option<bool>,
 }
 
 #[async_trait]

@@ -98,7 +98,7 @@ fn holds(image: &Image, needle: &[u8]) -> bool {
 
 #[test]
 fn every_format_is_recognised_and_measured() {
-    let lossless = (39u32 | 29 << 14).to_le_bytes();
+    let lossless = (39u32 + (29 << 14)).to_le_bytes();
     let files = [
         (ImageFormat::Png, png(40, 30, b"")),
         (ImageFormat::Jpeg, jpeg(b"")),

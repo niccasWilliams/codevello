@@ -1,8 +1,11 @@
-//! Asks an endpoint how long a conversation its model accepts. The API has no field for it,
+//! Asks an endpoint how long a conversation its model accepts, and on the way whether it sees
+//! images. The API has no field for it,
 //! so every kind of server has its own place.
 
 use super::OpenAiCompatibleProvider;
 use crate::http::tokens_at;
+use crate::images::stated;
+use crate::types::LlmProvider as _;
 use codevello_core::{is_loopback, ProviderKind};
 use reqwest::header::HeaderMap;
 use reqwest::Url;
@@ -47,6 +50,7 @@ impl OpenAiCompatibleProvider {
         let answer = self.http.aside(url, headers, None).await?;
         let mut models = answer["data"].as_array()?.iter();
         let card = models.find(|card| card["model_name"] == model)?;
+        self.learn_images(model, stated(card));
         tokens_at(card, &["/model_info/max_input_tokens"])
     }
 
@@ -57,6 +61,7 @@ impl OpenAiCompatibleProvider {
         let answer = answer.await?;
         let mut models = answer["data"].as_array()?.iter();
         let card = models.find(|card| card["id"] == model)?;
+        self.learn_images(model, card["type"].as_str().map(|kind| kind == "vlm"));
         // A model is usually loaded with less than it could take.
         tokens_at(card, &["/loaded_context_length", "/max_context_length"])
     }
@@ -76,16 +81,34 @@ impl OpenAiCompatibleProvider {
                 .find(is_it)
                 .and_then(|m| tokens_at(m, &["/context_length"]))
             {
+                if self.facts(model).images.is_none() {
+                    self.ollama_definition(model, headers).await;
+                }
                 return Some(window);
             }
         }
+        let shown = self.ollama_definition(model, headers).await?;
+        let mut parameters = shown["parameters"].as_str()?.lines();
+        let window = parameters.find_map(|line| line.trim().strip_prefix("num_ctx"))?;
+        window.trim().parse().ok()
+    }
+
+    async fn ollama_definition(&self, model: &str, headers: &HeaderMap) -> Option<Value> {
         let question = json!({ "model": model });
         let shown = self
             .http
             .aside(self.beside("/api/show")?, headers, Some(&question));
         let shown = shown.await?;
-        let mut parameters = shown["parameters"].as_str()?.lines();
-        let window = parameters.find_map(|line| line.trim().strip_prefix("num_ctx"))?;
-        window.trim().parse().ok()
+        let abilities = shown["capabilities"].as_array();
+        self.learn_images(
+            model,
+            abilities.map(|all| all.iter().any(|one| one == "vision")),
+        );
+        Some(shown)
+    }
+
+    fn learn_images(&self, model: &str, stated: Option<bool>) {
+        self.recall
+            .learn(model, |known| known.images = stated.or(known.images));
     }
 }

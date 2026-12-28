@@ -5,6 +5,7 @@
 //! as it was, which keeps the model from starting its thoughts over after every tool result.
 
 use super::shape::{Shape, Stream};
+use crate::images::data_url;
 use crate::prefix::Prefix;
 use crate::turn::{count, text, Turn};
 use crate::types::{
@@ -67,7 +68,7 @@ fn input(req: &ChatRequest, prefix: &mut Prefix) -> Vec<Value> {
     for message in &req.messages {
         let items = match message.role {
             MessageRole::System => continue,
-            MessageRole::User => vec![json!({ "role": "user", "content": message.content })],
+            MessageRole::User => vec![json!({ "role": "user", "content": content(message) })],
             MessageRole::Assistant => answer(message, &req.model, prefix.value()),
             MessageRole::Tool => vec![json!({
                 "type": "function_call_output",
@@ -81,6 +82,20 @@ fn input(req: &ChatRequest, prefix: &mut Prefix) -> Vec<Value> {
         input.extend(items);
     }
     input
+}
+
+fn content(message: &ChatMessage) -> Value {
+    let images = message.images.iter().filter_map(data_url);
+    let mut parts: Vec<Value> = images
+        .map(|url| json!({ "type": "input_image", "image_url": url }))
+        .collect();
+    if parts.is_empty() {
+        return json!(message.content);
+    }
+    if !message.content.is_empty() {
+        parts.push(json!({ "type": "input_text", "text": message.content }));
+    }
+    parts.into()
 }
 
 /// An earlier answer: with its recorded reasoning if `model` wrote it after this very
