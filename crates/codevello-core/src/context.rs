@@ -26,6 +26,8 @@ pub enum ContextSourceKind {
     KnowledgeIndex,
     ProjectRules,
     PersonalNotes,
+    /// Where the jobs of the repository run and how changes travel in it.
+    Repository,
 }
 
 impl ContextSourceKind {
@@ -40,6 +42,7 @@ impl ContextSourceKind {
             Self::KnowledgeIndex => "Knowledge folder (@docs)",
             Self::ProjectRules => "Project rules (AGENTS.md)",
             Self::PersonalNotes => "Personal notes (local)",
+            Self::Repository => "Repository",
         }
     }
 }
@@ -53,7 +56,7 @@ pub struct ContextSource {
 }
 
 impl ContextSource {
-    fn new(kind: ContextSourceKind, path: Option<PathBuf>, content: &str) -> Self {
+    pub fn new(kind: ContextSourceKind, path: Option<PathBuf>, content: &str) -> Self {
         let content = capped(content.trim(), MAX_SOURCE_BYTES);
         Self {
             kind,

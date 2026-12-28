@@ -19,7 +19,8 @@ mod transport;
 pub use audit::{AuditEntry, AuditLogger};
 pub use exposure::exposed_prefix;
 pub use manager::{
-    Attempt, Connector, McpManager, McpProblem, McpServerHealth, McpServerStatus, NamespacedMcpTool,
+    Attempt, AuditedCall, Connector, McpManager, McpProblem, McpServerHealth, McpServerStatus,
+    NamespacedMcpTool,
 };
 pub use program::{find_program, Program};
 pub use protocol::{McpCallResult, McpToolInfo};

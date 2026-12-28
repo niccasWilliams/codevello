@@ -6,16 +6,17 @@ use crate::events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
     Question, UnsavedFile,
 };
+use crate::host_tools::{HostTool, HostTools};
 use crate::loops::{self, Attempts, Effect};
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
 use crate::open_files::{self, OpenFiles};
-use crate::prompt::{attached_file, build_system_prompt, prompt_parts};
+use crate::prompt::{attached_file, build_system_prompt, prompt_parts, server_text};
 use crate::saved::{well_formed, SavedHistory};
 use crate::thrift;
 use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
-    BrandIdentity, ContextBundle, PolicyDecision, PolicyEngine, SecretRedactor, ToolAction,
-    ToolRisk,
+    BrandIdentity, ContextBundle, ContextSource, ContextSourceKind, PolicyDecision, PolicyEngine,
+    SecretRedactor, ToolAction, ToolRisk,
 };
 use codevello_llm::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, MessageRole, StreamEvent, TokenUsage,
@@ -80,6 +81,9 @@ pub struct AgentEngine {
     /// The command that is running, or was when the turn was interrupted.
     running: Mutex<Option<RunningCommand>>,
     open_files: Option<Arc<dyn OpenFiles>>,
+    host_tools: Option<Arc<dyn HostTools>>,
+    /// The tools of the front end the running turn offers.
+    offered: Mutex<Vec<HostTool>>,
 }
 
 struct RunningCommand {
@@ -168,6 +172,8 @@ impl AgentEngine {
             usage_covers: 0,
             running: Mutex::new(None),
             open_files: None,
+            host_tools: None,
+            offered: Mutex::default(),
         }
     }
 
@@ -175,6 +181,11 @@ impl AgentEngine {
     /// and changes no file with unsaved changes.
     pub fn set_open_files(&mut self, open: Arc<dyn OpenFiles>) {
         self.open_files = Some(open);
+    }
+
+    /// Lets the model use tools the front end brings along, under the policy like any other.
+    pub fn set_host_tools(&mut self, tools: Arc<dyn HostTools>) {
+        self.host_tools = Some(tools);
     }
 
     pub fn history(&self) -> &[ChatMessage] {
@@ -212,6 +223,14 @@ impl AgentEngine {
 
     pub fn update_context(&mut self, context: ContextBundle) {
         self.context = context;
+    }
+
+    /// Puts `source` in the place of the one of its kind, or removes that one. What stays the same
+    /// is not touched, so a provider still finds the prompt in its cache.
+    pub fn set_context_source(&mut self, kind: ContextSourceKind, content: Option<&str>) {
+        let sources = &mut self.context.sources;
+        sources.retain(|source| source.kind != kind);
+        sources.extend(content.map(|content| ContextSource::new(kind, None, content)));
     }
 
     /// Inlines the files the user referenced as `@path` and reports what was attached.
@@ -596,9 +615,34 @@ impl AgentEngine {
     }
 
     async fn tool_definitions(&self, context_window: usize) -> Vec<ToolDefinition> {
+        let own = self.offered_host_tools().await;
+        let own = own.into_iter().map(|tool| tool.definition);
         let mcp = self.mcp.read().await;
         let remote = mcp_tools::definitions(&mcp.tools(), context_window);
-        builtin_definitions().chain(remote).collect()
+        builtin_definitions().chain(own).chain(remote).collect()
+    }
+
+    /// The tools of the front end that make sense now and that the policy would let run.
+    async fn offered_host_tools(&self) -> Vec<HostTool> {
+        let Some(host) = &self.host_tools else {
+            return Vec::new();
+        };
+        let mut tools = host.offered().await;
+        let policy = self.policy.read().await;
+        tools.retain(|tool| {
+            let decision = policy.evaluate(&tool.action(String::new()));
+            !matches!(decision, PolicyDecision::Deny { .. })
+        });
+        drop(policy);
+        let mut offered = self.offered.lock().unwrap_or_else(PoisonError::into_inner);
+        offered.clone_from(&tools);
+        tools
+    }
+
+    fn host_tool(&self, name: &str) -> Option<HostTool> {
+        let offered = self.offered.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut offered = offered.iter();
+        offered.find(|tool| tool.definition.name == name).cloned()
     }
 
     /// Everything the next request carries besides what the user is about to write, and what
@@ -611,11 +655,13 @@ impl AgentEngine {
             0 => self.last_usage.clone(),
             freed => reduced(&self.last_usage, freed),
         };
+        let own = self.offered_host_tools().await;
+        let own = own.into_iter().map(|tool| tool.definition);
         let mode = self.policy.read().await.mode();
         let mcp = self.mcp.read().await;
         let (name, servers) = (&self.workspace_name, mcp.statuses());
         let mut parts = prompt_parts(&self.brand, name, mode, &self.context, servers);
-        let builtin: Vec<ToolDefinition> = builtin_definitions().collect();
+        let builtin: Vec<ToolDefinition> = builtin_definitions().chain(own).collect();
         let kind = ContextPartKind::BuiltinTools;
         parts.push(tools_part(kind, "Built-in tools", &builtin));
         parts.extend(mcp_tools::parts(&mcp.tools(), context_window));
@@ -637,9 +683,14 @@ impl AgentEngine {
         let call = mcp_tools::unwrapped(call);
         let call = call.as_ref();
         let is_search = call.name == SEARCH_TOOL;
-        let builtin = (!is_search && !call.name.starts_with(MCP_PREFIX))
+        let own = self.host_tools.as_ref().zip(self.host_tool(&call.name));
+        let builtin = (own.is_none() && !is_search && !call.name.starts_with(MCP_PREFIX))
             .then(|| BuiltinTool::parse(&call.name, &call.arguments));
+        let of_host = own
+            .as_ref()
+            .map(|(host, tool)| host.summary(&tool.definition.name, &call.arguments));
         let summary = match &builtin {
+            None if of_host.is_some() => of_host.unwrap_or_default(),
             None if is_search => format!("MCP tools · {}", mcp_tools::query(call)),
             Some(Ok(tool)) => tool.summary(),
             Some(Err(_)) => call.name.clone(),
@@ -649,7 +700,7 @@ impl AgentEngine {
             .send(AgentEvent::ToolStarted {
                 call_id: call.id.clone(),
                 tool_name: call.name.clone(),
-                summary,
+                summary: summary.clone(),
             })
             .await;
 
@@ -661,8 +712,11 @@ impl AgentEngine {
             ),
             (Some(Ok(tool)), None) => self.run_builtin(tool, call, events).await,
             (Some(Err(error)), None) => ToolOutcome::failed(error.to_string(), "Invalid tool call"),
-            (None, None) if is_search => self.search_mcp_tools(call).await,
-            (None, None) => self.run_mcp(call, events).await,
+            (None, None) => match own {
+                Some(own) => self.run_host(own, call, summary, events).await,
+                None if is_search => self.search_mcp_tools(call).await,
+                None => self.run_mcp(call, events).await,
+            },
         };
 
         let effect = outcome.effect();
@@ -808,6 +862,58 @@ impl AgentEngine {
         };
         self.set_running(None);
         shell_outcome(result, timeout)
+    }
+
+    /// Runs a tool of the front end. One that reads from a server is written to the audit log,
+    /// also if it is cancelled, and its answer is marked as the words of others.
+    async fn run_host(
+        &self,
+        (host, tool): (&Arc<dyn HostTools>, HostTool),
+        call: &ToolCall,
+        summary: String,
+        events: &Events,
+    ) -> ToolOutcome {
+        match self.decide(&tool.action(summary)).await {
+            Ok(None) => {}
+            // Such a tool only reads; there is no question it could wait for.
+            Ok(Some(reason)) | Err(reason) => return ToolOutcome::blocked(&reason),
+        }
+        let parameters = &tool.definition.parameters;
+        let arguments = match codevello_tools::tidied(parameters, &call.arguments) {
+            Ok(arguments) => arguments,
+            Err(why) => {
+                let usage = codevello_tools::usage(parameters);
+                let text = format!("{why}. `{}` takes: {usage}.", call.name);
+                return ToolOutcome::failed(text, "Invalid arguments");
+            }
+        };
+        let audited = match &tool.server {
+            Some(server) => Some(self.mcp.read().await.audited(server, &call.name)),
+            None => None,
+        };
+        let answer = host.call(&call.name, &arguments).await;
+        if let Some(audited) = audited {
+            audited.end(answer.is_err());
+        }
+        let marked = |text: String| match &tool.server {
+            Some(server) => server_text(server, &self.redactor.redact(&text)),
+            None => text,
+        };
+        match answer {
+            Ok(answer) => {
+                let proposal = answer.proposal;
+                let outcome = ToolOutcome::ok(marked(answer.content), answer.summary);
+                let Some(proposal) = proposal else {
+                    return outcome;
+                };
+                let call_id = call.id.clone();
+                let _ = events
+                    .send(AgentEvent::Proposed { call_id, proposal })
+                    .await;
+                outcome
+            }
+            Err(why) => ToolOutcome::failed(marked(why), "Not answered"),
+        }
     }
 
     /// Needs no approval: it only reads what the servers said when they were connected.

@@ -10,6 +10,7 @@ mod process;
 mod shell;
 mod tool;
 
+pub use arguments::{tidied, usage};
 pub use diff::{DiffLine, DiffLineKind, UnifiedDiff};
 pub use error::ToolError;
 pub use files::{

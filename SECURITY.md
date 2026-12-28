@@ -73,9 +73,23 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   the audit log, a cancelled one included. An OAuth token is used only for the server, client and
   issuer it was requested for; a server cannot describe itself as another one to obtain a token
   for that one, and an answer in the name of another issuer ends the sign-in.
-- **Configuration layers.** An organisation file can pin four switches to their safe value:
-  shell commands off, auto mode off, diff confirmation on (which also turns the auto mode off) and
-  MCP audit log on. A project file can choose a theme
+- **GitLab in a chat.** The agent has one tool that reads the GitLab project of the repository a
+  chat is in: pipelines, the logs of jobs, branches, tags and merge requests. It is there only on
+  a server the user signed in to by name, and is allowed like a tool of an MCP server that only
+  reads: without a question, with every call in the audit log, a cancelled one included. The
+  request goes to that server with the user's token and to no other; the token itself is never in
+  an answer. What the server says is marked as the words of others, cannot close its own block and
+  is stripped of known secrets, but like a file the agent reads it goes to the model in use.
+  `allow_gitlab_reads = false` takes the tool away. No tool of the agent changes anything in Git,
+  in GitLab or in the rules of the workbench. It can hand the user a proposal for such a rule; the
+  program checks it, and it takes effect only when the user looks at the change and confirms it.
+- **Other repositories in a chat.** To say who uses a repository, the program looks at others on
+  this machine, in the folders the user named or around it. The agent learns their names, the
+  versions they take and the file and line these stand in, not what else is in their files, and
+  its file tools still end at the project.
+- **Configuration layers.** An organisation file can pin five switches to their safe value:
+  shell commands off, auto mode off, diff confirmation on (which also turns the auto mode off),
+  MCP audit log on and reading GitLab off. A project file can choose a theme
   and switch between connections you already configured, except to one labelled `external`. It
   cannot define a connection, change a security setting or name a knowledge folder outside the
   repository.

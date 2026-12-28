@@ -149,6 +149,12 @@ pub enum AgentEvent {
     /// The context window is nearly full and no summary could be written. The history is
     /// unchanged and the turn goes on.
     CompactionFailed(String),
+    /// The model proposes something the user can put into effect with the front end's own means.
+    /// Only from an engine that was given [`crate::HostTools`].
+    Proposed {
+        call_id: String,
+        proposal: serde_json::Value,
+    },
     McpAuthRequired {
         server: String,
         detail: String,

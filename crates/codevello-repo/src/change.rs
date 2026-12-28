@@ -259,7 +259,7 @@ fn version_of(raw: &Raw) -> Option<Version> {
     } else {
         written
     };
-    Version::parse(bare)
+    Version::of_tag(bare).map(|(_, version)| version)
 }
 
 fn warnings(snapshot: &Snapshot, raw: &Raw, to: &str) -> Vec<String> {
@@ -296,7 +296,10 @@ fn warnings(snapshot: &Snapshot, raw: &Raw, to: &str) -> Vec<String> {
             raw.name
         )),
     }
-    if let (Some(from), Some(to)) = (version_of(raw), Version::parse(to)) {
+    if let (Some(from), Some(to)) = (
+        version_of(raw),
+        Version::of_tag(to).map(|(_, version)| version),
+    ) {
         if from.is_major_jump(&to) {
             warnings.push(format!(
                 "From `{}` to `{}` is a major step. Read what changed there before you go on.",

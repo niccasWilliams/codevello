@@ -84,6 +84,18 @@ fn path_on(address: &Address, known: &Known, remote: &Remote) -> Option<String> 
     Some(path.to_owned())
 }
 
+/// The name of the server the first fitting remote means, without a look at the token.
+pub(super) fn known(server: &Server, remotes: &[Remote]) -> Option<String> {
+    let record = read(&server.host.paths.user_dir);
+    let mut pairs = remotes
+        .iter()
+        .flat_map(|remote| record.servers.iter().map(move |known| (remote, known)));
+    pairs.find_map(|(remote, known)| {
+        let address = Address::parse(&known.url).ok()?;
+        path_on(&address, known, remote).map(|_| address.name())
+    })
+}
+
 /// The server and project the first fitting remote means, of those the user is signed in to.
 pub(super) async fn matching(
     server: &Arc<Server>,

@@ -38,7 +38,8 @@ export interface Overview {
 }
 
 // repo/environment, and the actions `repo.saveEnvironment` with { folder, rules } and
-// `repo.shareProfile` with { rules? }; without `rules` it shares what holds here. An empty list says
+// `repo.shareProfile` with { rules?, strategy? }; without `rules` it shares what holds here, without
+// `strategy` the one the user chose, and `strategy: null` leaves it out. An empty list says
 // nothing, like a missing one.
 /** Rules for everything below a folder. A nearer folder and the repository itself win, value by value. */
 export interface EnvironmentRules {
@@ -193,6 +194,71 @@ export interface Strategy {
   /** One sentence for colleagues and the agent. */
   readonly summary: string;
 }
+// git/strategy/plan { answers?, choice?, done?, roots? }, and the action `git.savePlan` with the same
+// fields or { forget: true }. What is left out comes from the saved plan. Made from facts, without a
+// model: local ones, and those of GitLab if the user is signed in.
+export interface StrategyPlan {
+  /** What holds today. */
+  readonly now: readonly { readonly id: string; readonly text: string; readonly evidence?: readonly string[]; readonly certainty: Certainty }[];
+  /** At most three. The plan stands without an answer, on what is `suggested`. */
+  readonly questions: readonly PlanQuestion[];
+  /** Two or three. `asIs` changes nothing and has `strategy: null`. */
+  readonly options: readonly PlanOption[];
+  /** The option the steps are for. */
+  readonly choice: string;
+  /** In the order they should be done. */
+  readonly steps: readonly PlanStep[];
+  /** What the program cannot see, in words. */
+  readonly unseen: readonly string[];
+  /** Ids of steps the user said are done. */
+  readonly done: readonly string[];
+  readonly savedAt?: string;
+  /** What is different from the saved plan, in words. */
+  readonly since: readonly string[];
+}
+export interface PlanAnswers {
+  readonly role?: 'shared' | 'application';
+  readonly tryOut?: 'none' | 'one' | 'two';
+  readonly review?: 'own' | 'others' | 'none';
+  readonly oldVersions?: 'yes' | 'no';
+}
+export interface PlanQuestion {
+  readonly id: keyof PlanAnswers;
+  readonly text: string;
+  readonly why: string;
+  readonly options: readonly { readonly value: string; readonly label: string; readonly means: string }[];
+  readonly answer?: string;
+  readonly suggested: string;
+}
+export interface PlanOption {
+  readonly id: 'asIs' | 'versions' | 'releaseBranches' | 'trunk' | 'stages';
+  readonly name: string;
+  readonly strategy: Strategy | null;
+  readonly why: string;
+  readonly costs: readonly { readonly who: string; readonly what: string }[];
+  readonly suggested: boolean;
+}
+export interface PlanStep {
+  readonly id: string;
+  readonly text: string;
+  readonly detail?: string;
+  /** `others`: it takes rights the user does not have. */
+  readonly state: 'done' | 'todo' | 'others';
+  /** `stated` if only the user says that it is done, `guessed` if it cannot be seen. */
+  readonly certainty: Certainty;
+  readonly who?: string;
+  readonly affects: string;
+  readonly undo: string;
+  readonly action?: ActionRequest & { readonly label: string };
+  /** The folder to send as `cwd` with `action`, if it is another repository. */
+  readonly in?: string;
+  /** The page of GitLab where it is set by hand. The program sets nothing up there. */
+  readonly url?: string;
+  /** Ids of steps that come first. */
+  readonly after?: readonly string[];
+  /** Nothing shows whether it is done, so the user may say so with `done`. */
+  readonly ask: boolean;
+}
 // git/branches
 export interface Branch {
   readonly name: string;
@@ -282,7 +348,7 @@ export interface MergeRequest {
 export const ACTIONS = [
   'repo.saveEnvironment', 'repo.shareProfile', 'repo.changeVersion',
   'git.fetch', 'git.newBranch', 'git.switchBranch', 'git.updateBranch', 'git.push', 'git.openMergeRequest',
-  'git.takeRemote', 'git.deleteBranch', 'git.newTag', 'git.saveStrategy', 'git.abort',
+  'git.takeRemote', 'git.deleteBranch', 'git.newTag', 'git.saveStrategy', 'git.savePlan', 'git.abort',
   'gitlab.retryJob', 'gitlab.runManualJob', 'gitlab.cancelPipeline', 'gitlab.createMergeRequest', 'gitlab.replaceVersion',
 ] as const;
 export type ActionKind = (typeof ACTIONS)[number];
@@ -303,6 +369,22 @@ export interface Preview {
   readonly undo: string | null;
   readonly button: string;
   readonly confirm: string | null;
+  /** A gentler way to the same end, to preview instead. */
+  readonly alternative?: ActionRequest & { readonly label: string };
+}
+/**
+ * What the model thinks should hold here. It comes with a `tool_call_update` of its tool `propose`,
+ * in `_meta["codevello/proposal"]`, already checked by the program. Nothing holds yet: a click on
+ * `action.label` sends `action` to `actions/preview`, like any other action. A conversation that is
+ * opened again has none.
+ */
+export interface Proposal {
+  readonly kind: 'environment' | 'strategy';
+  readonly title: string;
+  /** The words of the model. */
+  readonly why: string;
+  /** `repo.saveEnvironment` or `git.saveStrategy`. */
+  readonly action: ActionRequest & { readonly label: string };
 }
 /** What an action answers: words for the user, and what to look at next. */
 export interface Outcome {

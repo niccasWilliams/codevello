@@ -102,6 +102,10 @@ pub(crate) struct Server {
     pub prepared: workbench::Actions,
     /// The GitLab servers the user is signed in to.
     pub gitlab: workbench::Gitlab,
+    /// Requests about the repository that are being answered, with what ends them.
+    looking: Mutex<HashMap<Id, Arc<Notify>>>,
+    /// Where the user has the program look for repositories, by project.
+    pub roots: workbench::Roots,
 }
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -128,6 +132,8 @@ where
         work: Mutex::default(),
         prepared: workbench::Actions::default(),
         gitlab: workbench::Gitlab::default(),
+        looking: Mutex::default(),
+        roots: workbench::Roots::default(),
     });
     let mut frames = FrameReader::new(input);
     let read = loop {
@@ -209,6 +215,11 @@ impl Server {
             method if method.starts_with(EXTENSION_PREFIX) => {
                 let method = method.to_owned();
                 let at = id.clone();
+                if workbench::only_looks(&method) {
+                    return self.cancellable(id, async move {
+                        server.extension(at, &method, params).await
+                    });
+                }
                 self.later(
                     id,
                     async move { server.extension(at, &method, params).await },
@@ -232,6 +243,9 @@ impl Server {
             "$/cancel_request" => {
                 if let Ok(cancelled) = params::<CancelRequest>(sent) {
                     let request = &cancelled.request_id;
+                    if let Some(stop) = locked(&self.looking).get(request) {
+                        return stop.notify_one();
+                    }
                     let _ = self
                         .sessions()
                         .iter()
@@ -252,6 +266,26 @@ impl Server {
         self.in_background(async move {
             let outcome = work.await;
             out.respond(&id, outcome).await;
+        });
+    }
+
+    /// [`Self::later`] for work the editor may call off, which is dropped where it stands. So it
+    /// must not change anything.
+    fn cancellable<F>(self: &Arc<Self>, id: Id, work: F)
+    where
+        F: Future<Output = Result<Value, RpcError>> + Send + 'static,
+    {
+        let stop = Arc::new(Notify::new());
+        locked(&self.looking).insert(id.clone(), stop.clone());
+        let server = self.clone();
+        self.later(id.clone(), async move {
+            let outcome = tokio::select! {
+                biased;
+                () = stop.notified() => Err(RpcError::cancelled()),
+                outcome = work => outcome,
+            };
+            locked(&server.looking).remove(&id);
+            outcome
         });
     }
 
@@ -350,9 +384,10 @@ impl Server {
         })
     }
 
-    async fn new_session(&self, request: Value) -> Result<(String, Value), RpcError> {
+    async fn new_session(self: &Arc<Self>, request: Value) -> Result<(String, Value), RpcError> {
         let request = params::<NewSession>(request)?;
         let session = Session::open(&self.host, self.channel(), request).await?;
+        workbench::attach(self, &session).await;
         let mut opened = session_state(&session).await;
         let id = session.id.clone();
         opened["sessionId"] = id.as_str().into();
@@ -362,7 +397,11 @@ impl Server {
 
     /// `session/load`, which tells the editor the whole conversation before it answers, and
     /// `session/resume`, for an editor that still has it.
-    async fn reopen(&self, request: Value, replay: bool) -> Result<(String, Value), RpcError> {
+    async fn reopen(
+        self: &Arc<Self>,
+        request: Value,
+        replay: bool,
+    ) -> Result<(String, Value), RpcError> {
         let SavedSession { session_id, setup } = params(request)?;
         let refused = |error| RpcError::saved_session(&session_id, &error);
         let root = workspace_root(&setup.cwd)?;
@@ -374,6 +413,7 @@ impl Server {
         let (channel, servers) = (self.channel(), &setup.mcp_servers);
         let reopened = Session::reopen(&self.host, channel.clone(), root, servers, saved);
         let (session, connected) = reopened.await?;
+        workbench::attach(self, &session).await;
 
         if replay {
             let updates = {

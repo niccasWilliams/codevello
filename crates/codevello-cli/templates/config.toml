@@ -37,6 +37,9 @@
 # audit_mcp_calls = true
 # Editors ask the connection in use for its models, at most every six hours.
 # discover_models = true
+# In an editor the agent may read the pipelines, logs and protection of a repository's GitLab
+# project once you signed in there. false keeps that to yourself.
+# allow_gitlab_reads = true
 
 # A company AI gateway: base URL and model here, the key in the credential store.
 # `data_boundary` is what the UI shows about where your code travels: local, internal

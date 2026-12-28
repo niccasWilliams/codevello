@@ -55,6 +55,9 @@ pub(crate) struct Preview {
     pub button: String,
     /// The name to type before a change of [`Care::Danger`].
     pub confirm: Option<String>,
+    /// A gentler way to the same end: what to ask `actions/preview` instead, with a `label`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<Value>,
 }
 
 type Work = Box<dyn FnOnce() -> BoxFuture<'static, Result<Value, RpcError>> + Send>;
@@ -180,6 +183,7 @@ mod tests {
                 undo: None,
                 button: "Move tag".into(),
                 confirm: (care == Care::Danger).then(|| "1.4.0".into()),
+                alternative: None,
             },
             run: Box::new(|| Box::pin(async { Ok(json!({ "done": true })) })),
         }

@@ -479,6 +479,9 @@ pub struct SecurityConfig {
     pub audit_mcp_calls: bool,
     /// Lets editors ask the connection in use for its models without being told to.
     pub discover_models: bool,
+    /// Whether the model may read the GitLab project of a repository, on a server the user
+    /// signed in to and with their token.
+    pub allow_gitlab_reads: bool,
 }
 
 impl Default for SecurityConfig {
@@ -490,6 +493,7 @@ impl Default for SecurityConfig {
             require_diff_confirmation: true,
             audit_mcp_calls: true,
             discover_models: true,
+            allow_gitlab_reads: true,
         }
     }
 }
@@ -509,6 +513,7 @@ impl SecurityConfig {
         self.allow_auto_mode &=
             !pinned("allow_auto_mode", false) && !pinned("require_diff_confirmation", true);
         self.discover_models &= !pinned("discover_models", false);
+        self.allow_gitlab_reads &= !pinned("allow_gitlab_reads", false);
     }
 }
 
@@ -524,6 +529,7 @@ pub struct SecurityFloor {
     pub mcp_audit_on: bool,
     pub auto_mode_off: bool,
     pub model_discovery_off: bool,
+    pub gitlab_reads_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -801,6 +807,7 @@ impl AppConfig {
             mcp_audit_on: loosest.audit_mcp_calls,
             auto_mode_off: !loosest.allow_auto_mode,
             model_discovery_off: !loosest.discover_models,
+            gitlab_reads_off: !loosest.allow_gitlab_reads,
         })
     }
 
@@ -1087,6 +1094,8 @@ mod tests {
             ("audit_mcp_calls", false, false, false),
             ("allow_auto_mode", false, true, false),
             ("allow_auto_mode", true, false, false),
+            ("allow_gitlab_reads", false, true, false),
+            ("allow_gitlab_reads", true, false, false),
         ];
         for (key, org, user, expected) in cases {
             let cfg = Layers::new()
@@ -1123,6 +1132,7 @@ mod tests {
                 mcp_audit_on: true,
                 auto_mode_off: false,
                 model_discovery_off: true,
+                gitlab_reads_off: false,
             }
         );
     }

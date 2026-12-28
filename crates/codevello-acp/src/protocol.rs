@@ -205,7 +205,7 @@ pub(crate) fn output_content(output: &str) -> Value {
 /// The protocol's category of a tool, which an editor picks an icon by.
 pub(crate) fn tool_kind(tool_name: &str) -> &'static str {
     match tool_name {
-        "read_file" => "read",
+        "read_file" | "repository" | "gitlab" => "read",
         "list_files" | "grep_search" | "mcp_search_tools" => "search",
         "edit_file" | "write_file" => "edit",
         "run_shell" => "execute",

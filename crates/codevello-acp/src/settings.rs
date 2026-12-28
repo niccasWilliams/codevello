@@ -33,9 +33,10 @@ enum Key {
     RequireDiffConfirmation,
     AuditMcpCalls,
     DiscoverModels,
+    AllowGitlabReads,
 }
 
-const KEYS: [Key; 9] = [
+const KEYS: [Key; 10] = [
     Key::Language,
     Key::ResponseStyle,
     Key::KnowledgeFolder,
@@ -45,6 +46,7 @@ const KEYS: [Key; 9] = [
     Key::RequireDiffConfirmation,
     Key::AuditMcpCalls,
     Key::DiscoverModels,
+    Key::AllowGitlabReads,
 ];
 
 #[derive(Deserialize)]
@@ -82,6 +84,7 @@ impl Key {
             Self::RequireDiffConfirmation => "requireDiffConfirmation",
             Self::AuditMcpCalls => "auditMcpCalls",
             Self::DiscoverModels => "discoverModels",
+            Self::AllowGitlabReads => "allowGitlabReads",
         }
     }
 
@@ -97,6 +100,7 @@ impl Key {
             Self::RequireDiffConfirmation => ["security", "require_diff_confirmation"],
             Self::AuditMcpCalls => ["security", "audit_mcp_calls"],
             Self::DiscoverModels => ["security", "discover_models"],
+            Self::AllowGitlabReads => ["security", "allow_gitlab_reads"],
         }
     }
 
@@ -107,6 +111,7 @@ impl Key {
             Self::RequireDiffConfirmation => floor.diff_confirmation_on,
             Self::AuditMcpCalls => floor.mcp_audit_on,
             Self::DiscoverModels => floor.model_discovery_off,
+            Self::AllowGitlabReads => floor.gitlab_reads_off,
             _ => false,
         }
     }
@@ -123,6 +128,7 @@ impl Key {
             Self::RequireDiffConfirmation => json!(security.require_diff_confirmation),
             Self::AuditMcpCalls => json!(security.audit_mcp_calls),
             Self::DiscoverModels => json!(security.discover_models),
+            Self::AllowGitlabReads => json!(security.allow_gitlab_reads),
         }
     }
 
@@ -146,6 +152,9 @@ impl Key {
             }
             Self::AuditMcpCalls => security.audit_mcp_calls = from.security.audit_mcp_calls,
             Self::DiscoverModels => security.discover_models = from.security.discover_models,
+            Self::AllowGitlabReads => {
+                security.allow_gitlab_reads = from.security.allow_gitlab_reads;
+            }
         }
     }
 
@@ -211,6 +220,7 @@ impl Key {
             Self::RequireDiffConfirmation => security.require_diff_confirmation = switch()?,
             Self::AuditMcpCalls => security.audit_mcp_calls = switch()?,
             Self::DiscoverModels => security.discover_models = switch()?,
+            Self::AllowGitlabReads => security.allow_gitlab_reads = switch()?,
         }
         Ok(())
     }
@@ -458,6 +468,10 @@ impl Server {
                 }
                 Key::AuditMcpCalls => session.mcp.set_audit(security.audit_mcp_calls).await,
                 Key::DiscoverModels => self.look_for_models(&session),
+                Key::AllowGitlabReads => {
+                    let mut policy = session.policy.write().await;
+                    policy.set_allow_server_reads(security.allow_gitlab_reads);
+                }
             }
         }
     }

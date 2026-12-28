@@ -15,6 +15,7 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const NOT_FOUND: i32 = -32002;
+const CANCELLED: i32 = -32800;
 
 /// Messages waiting to be written before a sender has to wait for the editor to read.
 const OUTBOX_BUFFER: usize = 256;
@@ -71,6 +72,14 @@ impl RpcError {
         Self {
             data: Some(json!({ "reason": reason })),
             ..Self::new(INVALID_PARAMS, message)
+        }
+    }
+
+    /// The answer to a request the editor called off with `$/cancel_request`.
+    pub(crate) fn cancelled() -> Self {
+        Self {
+            data: Some(json!({ "reason": "cancelled" })),
+            ..Self::new(CANCELLED, "Cancelled.")
         }
     }
 

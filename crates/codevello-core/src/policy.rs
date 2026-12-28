@@ -103,6 +103,8 @@ pub enum ToolRisk {
     Shell,
     McpRead,
     McpWrite,
+    /// Reads from a server the user signed in to, with their token.
+    ServerRead,
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +148,7 @@ impl PolicyDecision {
 /// Only trusted configuration and interactive approvals change this engine;
 /// nothing a model, a file or an MCP server says can.
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
 pub struct PolicyEngine {
     workspace_root: PathBuf,
     docs_root: Option<PathBuf>,
@@ -153,6 +156,7 @@ pub struct PolicyEngine {
     allow_shell_commands: bool,
     require_diff_confirmation: bool,
     allow_auto_mode: bool,
+    allow_server_reads: bool,
     session_approved_tools: HashSet<String>,
     /// Command lines approved word for word.
     approved_commands: HashSet<String>,
@@ -176,6 +180,7 @@ impl PolicyEngine {
             allow_shell_commands,
             require_diff_confirmation,
             allow_auto_mode: false,
+            allow_server_reads: true,
             session_approved_tools: HashSet::new(),
             approved_commands: HashSet::new(),
             approved_beginnings: Vec::new(),
@@ -229,6 +234,11 @@ impl PolicyEngine {
 
     pub fn set_allow_shell_commands(&mut self, allow: bool) {
         self.allow_shell_commands = allow;
+    }
+
+    /// Whether the model may read from the servers the user signed in to.
+    pub fn set_allow_server_reads(&mut self, allow: bool) {
+        self.allow_server_reads = allow;
     }
 
     pub fn set_require_diff_confirmation(&mut self, require: bool) {
@@ -380,7 +390,10 @@ impl PolicyEngine {
 
         let approved = self.session_approved_tools.contains(&action.tool_name);
         match (action.risk, self.mode) {
-            (ToolRisk::Read | ToolRisk::McpRead, _) => PolicyDecision::Allow,
+            (ToolRisk::ServerRead, _) if !self.allow_server_reads => PolicyDecision::deny(
+                "Reading from GitLab is turned off for the agent by the security configuration.",
+            ),
+            (ToolRisk::Read | ToolRisk::McpRead | ToolRisk::ServerRead, _) => PolicyDecision::Allow,
 
             (ToolRisk::Write, PermissionMode::ReadOnly) => PolicyDecision::deny(
                 "The session is read-only; switch the permission mode to allow changes.",

@@ -1,14 +1,15 @@
 //! What the repository is: its environment, map and versions.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::unknown;
+use super::{say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
-use crate::server::Server;
+use crate::server::{Host, Server};
+use codevello_git::{guide, Strategy};
 use codevello_repo::{
-    change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
-    share_profile, versions, Error, Index, Look, NewVersion, Plan, PrivateRules, Scope, Snapshot,
-    To,
+    change_version, consumers, environment, map, overview, pipeline, private_rules, rules_from,
+    save_rules, share_profile, versions, Certainty, Consumer, Environment, Error, Index, Layer,
+    Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot, Takes, To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -49,6 +50,36 @@ struct NewRules {
 struct Shared {
     /// What holds in the repository, unless the user chose something else.
     rules: Option<Value>,
+    /// How changes travel. Absent: what the user chose, if anything. `null`: not part of it.
+    #[serde(default, deserialize_with = "present")]
+    strategy: Option<Value>,
+}
+
+/// Tells `null` from a field that is not there.
+fn present<'a, D: serde::Deserializer<'a>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
+}
+
+/// The strategy to share. One that was sent is checked like one that is saved.
+async fn shared_strategy(
+    host: &Host,
+    root: &Path,
+    request: &Value,
+) -> Result<Option<Value>, RpcError> {
+    match params::<Shared>(request.clone())?.strategy {
+        Some(Value::Null) => Ok(None),
+        Some(sent) => {
+            let strategy: Strategy = params(sent)?;
+            let checked = strategy.check();
+            checked.map_err(|why| RpcError::refused("invalid_value", why))?;
+            Ok(Some(json!(strategy)))
+        }
+        None => {
+            let written = super::git::written(host, root).await;
+            let own = written.filter(|(_, origin)| *origin == codevello_git::Origin::Private);
+            Ok(own.map(|(strategy, _)| json!(strategy)))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,6 +143,7 @@ pub(super) async fn handle(
         return Err(unknown("repo", action));
     }
     let asked: Asked = params(request)?;
+    server.roots.note(root, &asked.roots);
     let (action, cwd) = (action.to_owned(), root.to_owned());
     let config = server.host.paths.user_dir.clone();
     blocking(move || {
@@ -139,6 +171,123 @@ pub(super) async fn handle(
     .await
 }
 
+/// Who takes something from a repository, and whether it is made for that.
+pub(super) struct Around {
+    pub shared: Option<bool>,
+    pub looks_shared: bool,
+    pub consumers: Vec<Taker>,
+}
+
+/// A consumer whose branch may still be called "the default one".
+pub(super) struct Taker(pub guide::Consumer, bool);
+
+impl Taker {
+    pub fn name_default(&mut self, main: &str) {
+        if self.1 {
+            self.0.takes = guide::Takes::Branch(main.to_owned());
+        }
+    }
+}
+
+pub(super) async fn around(
+    host: &Host,
+    root: &Path,
+    roots: Vec<PathBuf>,
+) -> Result<Around, RpcError> {
+    let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
+    blocking(move || {
+        let snapshot = look(&cwd, roots, &private_rules(&config));
+        let consumers: Vec<Taker> = consumers(&snapshot).into_iter().map(taker).collect();
+        let (kind, certainty) = snapshot.own().kind();
+        let is_made_for_others = match kind {
+            RepositoryKind::Library | RepositoryKind::Component => Some(true),
+            RepositoryKind::Application | RepositoryKind::Infrastructure => Some(false),
+            RepositoryKind::Unknown => None,
+        };
+        let shared = if consumers.is_empty() {
+            is_made_for_others.filter(|_| certainty != Certainty::Guessed)
+        } else {
+            Some(true)
+        };
+        Ok(Around {
+            shared,
+            looks_shared: shared.or(is_made_for_others).unwrap_or(false),
+            consumers,
+        })
+    })
+    .await
+}
+
+fn taker(one: Consumer) -> Taker {
+    let Consumer { user, takes } = one;
+    let is_default = takes == Takes::DefaultBranch;
+    let takes = match takes {
+        Takes::Branch(name) => guide::Takes::Branch(name),
+        Takes::DefaultBranch => guide::Takes::Branch(String::new()),
+        Takes::Releases => guide::Takes::Releases,
+        Takes::Fixed => guide::Takes::Fixed,
+        Takes::Unknown => guide::Takes::Unknown,
+    };
+    let consumer = guide::Consumer {
+        project: user.project,
+        folder: user.folder,
+        what: format!("{} {}", user.usage.kind.word(), user.usage.name),
+        takes,
+        usage: user.usage.id,
+    };
+    Taker(consumer, is_default)
+}
+
+/// The rules for the jobs of the repository at `root`.
+pub(super) async fn rules(host: &Host, root: &Path) -> Option<Environment> {
+    let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
+    let rules = blocking(move || Ok(environment(&private_rules(&config), &INDEX.own(&cwd))));
+    rules.await.ok()
+}
+
+/// The folder of the repository and what the user said about it alone.
+pub(super) async fn own_rules(host: &Host, root: &Path) -> Result<(String, Value), RpcError> {
+    let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
+    blocking(move || {
+        let facts = INDEX.own(&cwd);
+        let folder = facts.root.to_string_lossy().into_owned();
+        let layers = environment(&private_rules(&config), &facts).layers;
+        let own = |layer: &Layer| layer.origin == Origin::Private && layer.folder == folder;
+        let rules = layers.into_iter().find(own).map(|layer| layer.rules);
+        Ok((folder, answer(rules.unwrap_or_default())?))
+    })
+    .await
+}
+
+/// One of the views, for the model.
+pub(super) async fn tell(
+    server: &Arc<Server>,
+    root: &Path,
+    view: &str,
+    name: Option<&str>,
+) -> Result<String, RpcError> {
+    let (roots, config) = (server.roots.of(root), server.host.paths.user_dir.clone());
+    let (view, cwd, name) = (view.to_owned(), root.to_owned(), name.map(str::to_owned));
+    blocking(move || {
+        let private = private_rules(&config);
+        let snapshot = look(&cwd, roots, &private);
+        let here = environment(&private, snapshot.own());
+        let (root, name) = (&snapshot.own().root.clone(), name.as_deref());
+        Ok(match view.as_str() {
+            "overview" => say::overview(&overview(&INDEX, &snapshot, here), root),
+            "pipeline" => say::pipeline(&pipeline(&INDEX, &snapshot, &here), root, name),
+            "map" => say::map(
+                &map(&snapshot, &private, Scope::Repository, None),
+                root,
+                name,
+            ),
+            "versions" => say::versions(&versions(&snapshot), root, name),
+            _ => return Err(RpcError::invalid_params("there is no such `view`")),
+        })
+    })
+    .await
+}
+
 /// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.
 pub(super) async fn prepare(
     server: &Arc<Server>,
@@ -146,6 +295,10 @@ pub(super) async fn prepare(
     kind: &str,
     request: Value,
 ) -> Result<Prepared, RpcError> {
+    let strategy = match kind {
+        "shareProfile" => shared_strategy(&server.host, root, &request).await?,
+        _ => None,
+    };
     let (kind, cwd) = (kind.to_owned(), root.to_owned());
     let config = server.host.paths.user_dir.clone();
     let plan = blocking(move || {
@@ -157,13 +310,13 @@ pub(super) async fn prepare(
                 save_rules(&config, &folder, rules).map_err(refused)
             }
             "shareProfile" => {
-                let Shared { rules } = params(request)?;
+                let Shared { rules, .. } = params(request)?;
                 let facts = INDEX.own(&cwd);
                 let rules = match rules.filter(|rules| !rules.is_null()) {
                     Some(rules) => rules_from(&rules).map_err(refused)?,
                     None => environment(&private_rules(&config), &facts).rules,
                 };
-                share_profile(&facts.root, &rules).map_err(refused)
+                share_profile(&facts.root, &rules, strategy).map_err(refused)
             }
             "changeVersion" => {
                 let Asked { roots, .. } = params(request.clone())?;
@@ -202,6 +355,7 @@ fn prepared(plan: Plan) -> Prepared {
             undo: plan.undo,
             button: plan.button,
             confirm: None,
+            alternative: None,
         },
         run: Box::new(|| {
             Box::pin(blocking(move || {

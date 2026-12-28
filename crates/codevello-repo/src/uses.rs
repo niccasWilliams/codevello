@@ -15,7 +15,7 @@ const MAX_USERS: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum UseKind {
+pub enum UseKind {
     Component,
     Include,
     Package,
@@ -25,7 +25,7 @@ pub(crate) enum UseKind {
 }
 
 impl UseKind {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Self::Component => "component",
             Self::Include => "include",
@@ -132,7 +132,7 @@ pub enum State {
 #[derive(Debug, Clone, Serialize)]
 pub struct VersionUse {
     pub id: String,
-    pub(crate) kind: UseKind,
+    pub kind: UseKind,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub written: Option<String>,
@@ -200,7 +200,7 @@ fn partial(text: &str) -> Option<Vec<u64>> {
 
 /// Compares `written` with what the tags of its repository offer.
 fn compare(written: &str, versions: &[Version]) -> Judged {
-    let used = Version::parse(written);
+    let used = Version::of_tag(written).map(|(_, version)| version);
     let offered = offered(versions, used.as_ref());
     let newest = offered.first();
     let state = match (&used, newest) {
@@ -231,8 +231,14 @@ fn tags(versions: &[&Version]) -> Vec<String> {
 }
 
 /// A tag, branch or commit of another repository; `target` is its checkout on this machine.
-fn judge_reference(written: Option<&str>, target: Option<&Facts>, is_component: bool) -> Judged {
-    let versions = target.map(|target| target.versions.as_slice());
+/// `component` is the name of the one that is used, if it is one.
+fn judge_reference(
+    written: Option<&str>,
+    target: Option<&Facts>,
+    component: Option<&str>,
+) -> Judged {
+    let is_component = component.is_some();
+    let versions = target.map(|target| target.versions_of(component, written));
     let versions = versions.unwrap_or_default();
     let compared = compare(written.unwrap_or(""), versions);
     let judged = |pin, state| Judged {
@@ -276,7 +282,7 @@ fn judge_reference(written: Option<&str>, target: Option<&Facts>, is_component: 
         }
         (None, Some(_)) => judged(Pin::Range, State::Unknown),
         (missing, None) => {
-            let pin = if Version::parse(written).is_some() {
+            let pin = if Version::of_tag(written).is_some() {
                 Pin::Tag
             } else {
                 Pin::Branch
@@ -292,8 +298,8 @@ fn judge_reference(written: Option<&str>, target: Option<&Facts>, is_component: 
     }
 }
 
-fn judge_package(written: Option<&str>, target: Option<&Facts>) -> Judged {
-    let versions = target.map(|target| target.versions.as_slice());
+fn judge_package(name: &str, written: Option<&str>, target: Option<&Facts>) -> Judged {
+    let versions = target.map(|target| target.versions_of(Some(name), None));
     let versions = versions.unwrap_or_default();
     let spec = written.unwrap_or("");
     let exact = spec.trim_start_matches('=').trim();
@@ -354,9 +360,11 @@ pub(crate) fn judge(snapshot: &Snapshot, from: &Facts, raw: &Raw) -> Judged {
     let written = raw.written.as_deref();
     match &raw.target {
         Target::Image { address } => judge_image(written, snapshot.image_tags(address)),
-        Target::Package { .. } => judge_package(written, snapshot.target(from, raw)),
-        Target::Component { .. } => judge_reference(written, snapshot.target(from, raw), true),
-        Target::Project { .. } => judge_reference(written, snapshot.target(from, raw), false),
+        Target::Package { .. } => judge_package(&raw.name, written, snapshot.target(from, raw)),
+        Target::Component { name, .. } => {
+            judge_reference(written, snapshot.target(from, raw), Some(name))
+        }
+        Target::Project { .. } => judge_reference(written, snapshot.target(from, raw), None),
     }
 }
 
@@ -437,6 +445,57 @@ pub(crate) fn users(snapshot: &Snapshot) -> Vec<User> {
         }
     }
     users
+}
+
+/// What somebody gets from what they use, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Takes {
+    /// Every commit on this branch, at once.
+    Branch(String),
+    /// The same of the default branch, whichever that is.
+    DefaultBranch,
+    /// New versions by themselves.
+    Releases,
+    /// The same until somebody changes it.
+    Fixed,
+    /// A variable decides, or it leads nowhere as far as is known here.
+    Unknown,
+}
+
+impl Takes {
+    fn of(usage: &VersionUse) -> Self {
+        let written = usage.written.as_deref();
+        if usage.state == State::Missing || written.is_some_and(|text| text.contains('$')) {
+            return Self::Unknown;
+        }
+        match (usage.pin, written) {
+            (Pin::Tag | Pin::Commit, _) => Self::Fixed,
+            (Pin::Latest | Pin::Range, _) => Self::Releases,
+            // A package comes from a registry, which holds versions and no branches.
+            (Pin::None, _) if usage.kind == UseKind::Package => Self::Releases,
+            (Pin::Branch, Some(branch)) if usage.state == State::Moving => {
+                Self::Branch(branch.to_owned())
+            }
+            (Pin::None, None) => Self::DefaultBranch,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Consumer {
+    pub user: User,
+    pub takes: Takes,
+}
+
+/// The repositories on this machine that use this one, with what reaches them by itself.
+pub fn consumers(snapshot: &Snapshot) -> Vec<Consumer> {
+    let users = users(snapshot).into_iter();
+    let one = |user: User| Consumer {
+        takes: Takes::of(&user.usage),
+        user,
+    };
+    users.map(one).collect()
 }
 
 pub fn versions(snapshot: &Snapshot) -> Versions {

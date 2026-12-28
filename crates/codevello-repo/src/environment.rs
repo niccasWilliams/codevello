@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 /// The rules a repository brings along.
 pub const SHARED_FILE: &str = ".codevello/repository.json";
 const ENVIRONMENT: &str = "environment";
+const STRATEGY: &str = "strategy";
 const MAX_SHARED_BYTES: u64 = 256 * 1024;
 const MAX_LIST: usize = 100;
 const MAX_NAME: usize = 80;
@@ -664,9 +665,18 @@ fn write_rules(entry: &mut Map<String, Value>, rules: &Rules) {
     }
 }
 
-/// Prepares the file that shares `rules` with everybody who works on the repository at `root`.
+fn sharing_warnings(rules: &Rules) -> Vec<String> {
+    let public =
+        "Everybody who can read the repository can read this, once you commit and push it.";
+    let notes = "It contains your notes. Read them once more.";
+    let notes = rules.notes.as_ref().map(|_| notes.to_owned());
+    std::iter::once(public.to_owned()).chain(notes).collect()
+}
+
+/// Prepares the file that shares `rules` with everybody who works on the repository at `root`, and
+/// with `strategy` how changes travel there. Without one, what the file says about that stays.
 /// The user sees all of it before it is written; committing it stays with them.
-pub fn share_profile(root: &Path, rules: &Rules) -> Result<Plan, Error> {
+pub fn share_profile(root: &Path, rules: &Rules, strategy: Option<Value>) -> Result<Plan, Error> {
     let folder = root.join(".codevello");
     let path = crate::model::join(root, SHARED_FILE);
     let is_there = |path: &Path| fs::symlink_metadata(path).is_ok();
@@ -698,20 +708,22 @@ pub fn share_profile(root: &Path, rules: &Rules) -> Result<Plan, Error> {
         }
         None => {}
     }
-    if rules.is_empty() {
+    if rules.is_empty() && strategy.is_none() {
         blocked = Some("There are no rules to share yet. Save some for this repository or a folder above it first.".to_owned());
     }
-    write_rules(&mut document, rules);
+    if !rules.is_empty() {
+        write_rules(&mut document, rules);
+    }
+    let title = match strategy {
+        Some(_) => "Share how this repository works with your team",
+        None => "Share the rules with your team",
+    };
+    if let Some(strategy) = strategy {
+        document.insert(STRATEGY.to_owned(), strategy);
+    }
     let text = store::text_of(document);
     if before.as_deref() == Some(&text) {
         blocked.get_or_insert_with(|| format!("{SHARED_FILE} says exactly this already."));
-    }
-    let mut warnings = vec![
-        "Everybody who can read the repository can read this, once you commit and push it."
-            .to_owned(),
-    ];
-    if rules.notes.is_some() {
-        warnings.push("It contains your notes. Read them once more.".to_owned());
     }
     let is_new = before.is_none();
     let verb = if is_new { "Create" } else { "Replace" };
@@ -722,7 +734,7 @@ pub fn share_profile(root: &Path, rules: &Rules) -> Result<Plan, Error> {
     };
     let root = root.to_owned();
     Ok(Plan {
-        title: "Share the rules with your team".to_owned(),
+        title: title.to_owned(),
         steps: vec![
             Step {
                 text: format!("{verb} {SHARED_FILE} with exactly this content."),
@@ -733,7 +745,7 @@ pub fn share_profile(root: &Path, rules: &Rules) -> Result<Plan, Error> {
                 detail: None,
             },
         ],
-        warnings,
+        warnings: sharing_warnings(rules),
         blocked,
         undo: Some(undo),
         button: "Write file".to_owned(),

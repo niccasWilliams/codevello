@@ -367,7 +367,9 @@ impl AppState {
             }
             // The terminal keeps what was said, not what the model was sent.
             // The terminal has no files open, so it is never asked about unsaved changes.
-            AgentEvent::HistoryChanged(_) | AgentEvent::UnsavedChanges(_) => {}
+            AgentEvent::HistoryChanged(_)
+            | AgentEvent::UnsavedChanges(_)
+            | AgentEvent::Proposed { .. } => {}
             AgentEvent::TurnCompleted => {
                 self.record_reply();
                 self.finish_turn();

@@ -1,11 +1,12 @@
 //! Its branches: `codevello_git` finds out and acts, this passes it on.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::{actions, unknown};
+use super::{actions, guide, say, unknown};
 use crate::rpc::RpcError;
-use crate::server::Server;
+use crate::server::{Host, Server};
 use codevello_core::SecretRedactor;
-use codevello_git::{Desk, GitError, Store};
+use codevello_git::guide::GitFacts;
+use codevello_git::{Desk, GitError, Origin, Store, Strategy};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -14,8 +15,11 @@ pub(super) async fn handle(
     server: &Arc<Server>,
     root: &Path,
     action: &str,
-    _request: Value,
+    request: Value,
 ) -> Result<Value, RpcError> {
+    if action == "strategy/plan" {
+        return guide::answer(server, root, request).await;
+    }
     if !["status", "branches", "strategy"].contains(&action) {
         return Err(unknown("git", action));
     }
@@ -28,6 +32,36 @@ pub(super) async fn handle(
     answer.map_err(|error| refused(&server.host.redactor, &error))
 }
 
+/// What Git says for a plan, and the name the repository has in the user's files.
+pub(super) async fn facts(server: &Server, root: &Path) -> Result<(String, GitFacts), RpcError> {
+    let desk = open(server, root).await?;
+    let facts = desk.facts().await;
+    let facts = facts.map_err(|error| refused(&server.host.redactor, &error))?;
+    Ok((desk.key(), facts))
+}
+
+/// The strategy somebody wrote down.
+pub(super) async fn written(host: &Host, root: &Path) -> Option<(Strategy, Origin)> {
+    codevello_git::written(root, &Store::new(&host.paths.user_dir)).await
+}
+
+/// The strategy that holds, guessed if nobody wrote one down.
+pub(super) async fn strategy(server: &Server, root: &Path) -> Result<Strategy, RpcError> {
+    let answer = open(server, root).await?.strategy().await;
+    let answer = answer.map_err(|error| refused(&server.host.redactor, &error))?;
+    Ok(answer.strategy)
+}
+
+/// Where the branch stands, for the model.
+pub(super) async fn tell(server: &Arc<Server>, root: &Path) -> Result<String, RpcError> {
+    let desk = open(server, root).await?;
+    let (status, strategy) = tokio::join!(desk.status(), desk.strategy());
+    let redactor = &server.host.redactor;
+    let status = status.map_err(|error| refused(redactor, &error))?;
+    let strategy = strategy.map_err(|error| refused(redactor, &error))?;
+    Ok(say::branch(&status, &strategy))
+}
+
 /// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.
 pub(super) async fn prepare(
     server: &Arc<Server>,
@@ -35,6 +69,9 @@ pub(super) async fn prepare(
     kind: &str,
     request: Value,
 ) -> Result<Prepared, RpcError> {
+    if kind == "savePlan" {
+        return guide::prepare_save(server, root, request).await;
+    }
     let redactor = server.host.redactor.clone();
     let plan = open(server, root).await?.prepare(kind, request).await;
     let plan = plan.map_err(|error| refused(&redactor, &error))?;
@@ -86,5 +123,6 @@ fn shown(preview: codevello_git::Preview) -> Preview {
         undo: preview.undo,
         button: preview.button,
         confirm: preview.confirm,
+        alternative: None,
     }
 }

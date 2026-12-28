@@ -78,6 +78,18 @@ pub(crate) fn series(tags: &[Tag]) -> Option<(String, Vec<(Version, &Tag)>)> {
     Some((prefix.to_owned(), versions))
 }
 
+/// The part the versions behind `prefix` belong to: `sdk` for `sdk/`, `sdk-v` and `sdk@`. Empty
+/// for those of the whole repository.
+pub(crate) fn part_of(prefix: &str) -> &str {
+    let bare = prefix.strip_suffix('v').unwrap_or(prefix);
+    match bare.strip_suffix(['/', '-', '@', '_']) {
+        Some(part) => part,
+        // `v1.0.0` itself, or a name such as `dev1.0.0` that says nothing.
+        None if bare.is_empty() => "",
+        None => prefix,
+    }
+}
+
 pub(crate) async fn tags(repo: &Repo) -> Result<Vec<Tag>, GitError> {
     let format = "--format=%(refname:strip=2)%00%(objectname)%00%(*objectname)";
     let text = repo.ask(&["for-each-ref", format, "refs/tags"]).await?;
@@ -155,6 +167,19 @@ pub(crate) async fn next(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_is_told_from_the_way_it_is_written() {
+        for (prefix, part) in [
+            ("", ""),
+            ("v", ""),
+            ("sdk/", "sdk"),
+            ("sdk-v", "sdk"),
+            ("a/b@", "a/b"),
+        ] {
+            assert_eq!(part_of(prefix), part, "{prefix}");
+        }
+    }
 
     #[test]
     fn versions_are_read_and_ordered() {

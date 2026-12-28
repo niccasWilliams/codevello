@@ -1,9 +1,13 @@
 //! Filesystem helpers shared by everything that writes into the user's configuration directory.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
+
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// Writes through a sibling temp file and renames it into place, so a crash
 /// never leaves a truncated file behind. The file is readable by its owner only.
@@ -33,6 +37,36 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Holds other processes off until the answer is dropped; the system lets go of it too when the
+/// program ends in any other way. `path` is a file for the lock alone, because a file that is
+/// replaced with every save cannot hold one. [`io::ErrorKind::TimedOut`] if somebody else has it
+/// for longer than `patience`.
+pub fn lock(path: &Path, patience: Duration) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if started.elapsed() < patience => {
+                thread::sleep(LOCK_RETRY);
+            }
+            Err(TryLockError::WouldBlock) => {
+                let why = "another program has been changing it for too long";
+                return Err(io::Error::new(io::ErrorKind::TimedOut, why));
+            }
+            // Some network file systems have no locks. Saving there is still atomic.
+            Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
+                return Ok(file);
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -78,5 +112,16 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn a_lock_is_held_until_it_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        let held = lock(&path, Duration::ZERO).unwrap();
+        let refused = lock(&path, Duration::ZERO).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+        drop(held);
+        lock(&path, Duration::ZERO).unwrap();
     }
 }

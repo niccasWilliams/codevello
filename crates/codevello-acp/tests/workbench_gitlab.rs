@@ -420,6 +420,14 @@ async fn replacing_a_version_that_stops_halfway_can_be_finished() {
         .unwrap()
         .contains("publish v1.4.1"));
     assert!(preview["warnings"].to_string().contains("2026-02-03"));
+    // The gentler way is one click away.
+    let gentle = &preview["alternative"];
+    assert_eq!(gentle["kind"], "git.newTag");
+    assert_eq!(
+        (&gentle["name"], &gentle["on"]),
+        (&json!("v1.4.1"), &json!(NEW))
+    );
+    assert!(gentle["label"].is_string());
 
     let stopped = editor.run(&id, Some("v1.4.0")).await.unwrap_err();
     assert_eq!(stopped["data"]["reason"], "incomplete", "{stopped}");
@@ -433,6 +441,7 @@ async fn replacing_a_version_that_stops_halfway_can_be_finished() {
     let (id, preview) = editor.preview(stopped["data"]["resume"].clone()).await;
     assert_eq!(preview["blocked"], Value::Null, "{preview}");
     assert!(preview["title"].as_str().unwrap().starts_with("Finish"));
+    assert!(preview.get("alternative").is_none(), "half of it is done");
     let done = editor.run(&id, Some("v1.4.0")).await.unwrap();
     assert_eq!(done["url"], "p", "{done}");
     assert_eq!(*tag.lock().unwrap(), Some(NEW));
@@ -441,4 +450,30 @@ async fn replacing_a_version_that_stops_halfway_can_be_finished() {
     assert_eq!(count("DELETE /projects/7/repository/tags/v1.4.0"), 1);
     assert_eq!(count("POST /projects/7/repository/tags"), 2);
     assert!(!editor.said.contains(&token()));
+}
+
+#[tokio::test]
+async fn a_look_that_takes_too_long_can_be_called_off() {
+    let fake = Fake::start(|request| {
+        if request.what() == "GET /projects/7/pipelines" {
+            // Longer than any test waits.
+            std::thread::sleep(PATIENCE * 4);
+        }
+        base(request, "read_api")
+    });
+    let mut editor = Editor::on(&format!("{}/platform/app.git", fake.url())).await;
+    editor.sign_in(&fake).await;
+    let params = json!({ "cwd": editor.dir.path().join("work") });
+    for message in [
+        json!({ "jsonrpc": "2.0", "id": 900, "method": "_codevello/gitlab/pipelines", "params": params }),
+        json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": 900 } }),
+    ] {
+        let line = format!("{message}\n");
+        editor.to_agent.write_all(line.as_bytes()).await.unwrap();
+    }
+    let line = tokio::time::timeout(PATIENCE, editor.from_agent.next_line()).await;
+    let answer: Value = serde_json::from_str(&line.unwrap().unwrap().unwrap()).unwrap();
+    assert_eq!(answer["id"], 900);
+    assert_eq!(answer["error"]["code"], -32800, "{answer}");
+    assert_eq!(answer["error"]["data"]["reason"], "cancelled");
 }
