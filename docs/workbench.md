@@ -34,6 +34,8 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
 | Rules of a folder or repository, for this user | `workbench.json` in the user's configuration directory |
 | The same, shared by the team | `.codevello/repository.json` in the repository, written only by `repo.shareProfile` |
 | Token of a GitLab server | The credential store of the system, by host, sent to that host only |
+| Addresses of the GitLab servers one is signed in to | `gitlab.json` in the user's configuration directory |
+| Replacements of a version that were begun, with the notes of deleted releases | `gitlab-replacements.json` in the same place |
 
 Nearer wins, value by value: outer folder, inner folder, shared file, the user's own rules for the
 repository.
