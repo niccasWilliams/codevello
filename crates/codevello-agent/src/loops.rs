@@ -1,0 +1,175 @@
+//! Notices a model that repeats what has just failed, long before the limit on rounds does.
+
+use codevello_llm::ToolCall;
+use codevello_tools::AnswerOption;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+/// The same call with the same outcome: the second time the model is told, the third time the
+/// user is asked.
+const REPEATS_TO_ASK: usize = 3;
+/// Rounds in a row in which nothing worked, even if each one tried something else.
+const FAILED_ROUNDS_TO_ASK: usize = 6;
+const STOP: &str = "Stop here";
+const GO_ON: &str = "Try another way";
+
+const HINT: &str = "[You made this very call before and nothing has changed since. Do not repeat \
+    it: use what you know, or try something else.]";
+
+/// How a tool call went, as far as it matters for a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Effect {
+    Failed,
+    /// It only read something. Reading the same again brings nothing new.
+    Read,
+    /// It worked and may have changed something, so earlier attempts may work now.
+    Progress,
+}
+
+/// What one turn has tried so far.
+#[derive(Debug, Default)]
+pub(crate) struct Attempts {
+    seen: HashMap<u64, usize>,
+    failed_rounds: usize,
+    round_worked: bool,
+    /// The call that was made once too often, if there is one.
+    stuck_on: Option<String>,
+}
+
+impl Attempts {
+    /// Notes a call and its answer. Returns what to tell the model along with the answer.
+    pub fn note(&mut self, call: &ToolCall, answer: &str, effect: Effect) -> Option<&'static str> {
+        self.round_worked |= effect != Effect::Failed;
+        if effect == Effect::Progress {
+            self.seen.clear();
+            return None;
+        }
+        let mut hasher = DefaultHasher::new();
+        (&call.name, call.arguments.to_string(), answer).hash(&mut hasher);
+        let count = self.seen.entry(hasher.finish()).or_default();
+        *count += 1;
+        if *count >= REPEATS_TO_ASK {
+            self.stuck_on = Some(call.name.clone());
+        }
+        (*count > 1).then_some(HINT)
+    }
+
+    /// Ends a round. Returns the question for the user when the turn goes round in circles.
+    pub fn round_ended(&mut self) -> Option<String> {
+        if std::mem::take(&mut self.round_worked) {
+            self.failed_rounds = 0;
+        } else {
+            self.failed_rounds += 1;
+        }
+        let problem = if let Some(tool) = &self.stuck_on {
+            format!("The model has called `{tool}` {REPEATS_TO_ASK} times with the same outcome.")
+        } else if self.failed_rounds >= FAILED_ROUNDS_TO_ASK {
+            format!("Nothing the model tried in the last {FAILED_ROUNDS_TO_ASK} steps worked.")
+        } else {
+            return None;
+        };
+        *self = Self::default();
+        Some(format!(
+            "{problem} How should it go on? You can also tell it in your own words."
+        ))
+    }
+
+    /// Forgets what was read: the results are no longer in the history.
+    pub fn forget(&mut self) {
+        self.seen.clear();
+    }
+}
+
+pub(crate) fn ways_on() -> Vec<AnswerOption> {
+    let option = |label: &str, description: &str| AnswerOption {
+        label: label.into(),
+        description: Some(description.into()),
+    };
+    vec![
+        option(GO_ON, "The model is told to leave this approach"),
+        option(STOP, "Ends the turn; what was changed so far stays"),
+    ]
+}
+
+/// What the model is told of the user's answer. `None` ends the turn, as no answer does.
+pub(crate) fn go_on(answer: Option<&str>) -> Option<String> {
+    let answer = answer.map(str::trim).filter(|answer| !answer.is_empty())?;
+    match answer {
+        STOP => None,
+        GO_ON => Some(
+            "[You are going round in circles. The user asks you to leave this approach and try \
+             another way, or to say what you need.]"
+                .to_owned(),
+        ),
+        words => Some(format!(
+            "[You were going round in circles, so the user was asked how to go on and answered: \
+             {words}]"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use Effect::{Failed, Progress, Read};
+
+    fn call(path: &str) -> ToolCall {
+        ToolCall {
+            id: "id".into(),
+            name: "edit_file".into(),
+            arguments: json!({ "path": path }),
+            argument_error: None,
+        }
+    }
+
+    #[test]
+    fn the_same_outcome_is_pointed_out_once_and_then_asked_about() {
+        for effect in [Failed, Read] {
+            let mut attempts = Attempts::default();
+            let mut rounds = Vec::new();
+            for _ in 0..4 {
+                let hint = attempts.note(&call("a"), "same", effect).is_some();
+                rounds.push((hint, attempts.round_ended().is_some()));
+            }
+            // After the question everything counts from the start.
+            let expected = [(false, false), (true, false), (true, true), (false, false)];
+            assert_eq!(rounds, expected, "{effect:?}");
+        }
+    }
+
+    #[test]
+    fn other_arguments_other_answers_and_progress_are_no_loop() {
+        let mut attempts = Attempts::default();
+        for step in 0..12 {
+            let (path, answer) = (format!("{}", step % 6), format!("{}", step / 6));
+            assert_eq!(attempts.note(&call(&path), &answer, Read), None);
+            assert_eq!(attempts.round_ended(), None);
+        }
+        for _ in 0..12 {
+            assert_eq!(attempts.note(&call("a"), "tests fail", Failed), None);
+            assert_eq!(attempts.note(&call("b"), "wrote", Progress), None);
+            assert_eq!(attempts.round_ended(), None);
+        }
+    }
+
+    #[test]
+    fn rounds_that_all_fail_are_asked_about_however_different() {
+        let mut attempts = Attempts::default();
+        for step in 1..=FAILED_ROUNDS_TO_ASK {
+            attempts.note(&call(&step.to_string()), "no", Failed);
+            let asks = attempts.round_ended().is_some();
+            assert_eq!(asks, step == FAILED_ROUNDS_TO_ASK);
+        }
+    }
+
+    #[test]
+    fn stopping_or_not_answering_ends_the_turn() {
+        for answer in [None, Some(""), Some(" "), Some(STOP)] {
+            assert_eq!(go_on(answer), None, "{answer:?}");
+        }
+        assert!(go_on(Some(GO_ON)).is_some_and(|told| told.contains("another way")));
+        assert!(go_on(Some("use sed")).is_some_and(|told| told.contains("use sed")));
+    }
+}

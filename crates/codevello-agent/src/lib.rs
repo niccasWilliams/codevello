@@ -4,9 +4,11 @@ mod compaction;
 mod connection;
 mod engine;
 mod events;
+mod loops;
 mod mcp_tools;
 mod prompt;
 mod saved;
+mod thrift;
 mod usage;
 
 pub use connection::{facts_by_name, Connection};

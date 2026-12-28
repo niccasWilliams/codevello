@@ -6,9 +6,11 @@ use crate::events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
     Question,
 };
+use crate::loops::{self, Attempts, Effect};
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
 use crate::prompt::{attached_file, build_system_prompt, prompt_parts};
 use crate::saved::{well_formed, SavedHistory};
+use crate::thrift;
 use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
     BrandIdentity, ContextBundle, PolicyDecision, PolicyEngine, SecretRedactor, ToolAction,
@@ -35,8 +37,13 @@ const MAX_TOOL_ROUNDS: usize = 40;
 /// Lines of an `@file` mention that are inlined into the prompt.
 const MENTION_MAX_LINES: usize = 250;
 /// Longest text a tool result or an attached file adds to the history, where every later
-/// request pays for it again. The longest page `read_file` returns fits at 150 characters a line.
-const MAX_RESULT_CHARS: usize = 100_000;
+/// request pays for it again. The longest page `read_file` returns fits.
+const MAX_RESULT_CHARS: usize = 60_000;
+/// Shorter answers are repeated rather than pointed to.
+const MIN_KNOWN_CHARS: usize = 500;
+const KNOWN: &str =
+    "[The rest is exactly what your earlier call with the same arguments returned; \
+    that result is still above.]";
 const MAX_ANSWER_SUMMARY_CHARS: usize = 60;
 /// A shorter limit for MCP results: servers tend to return whole records, and unlike a file
 /// they can usually be asked for less.
@@ -84,6 +91,8 @@ struct ToolOutcome {
     output: Option<String>,
     diff: Option<UnifiedDiff>,
     change: Option<FileChange>,
+    /// It worked and may have changed something, in the workspace or elsewhere.
+    is_progress: bool,
 }
 
 impl ToolOutcome {
@@ -95,6 +104,24 @@ impl ToolOutcome {
             output: None,
             diff: None,
             change: None,
+            is_progress: false,
+        }
+    }
+
+    fn progress(self) -> Self {
+        Self {
+            is_progress: !self.is_error,
+            ..self
+        }
+    }
+
+    fn effect(&self) -> Effect {
+        match self {
+            Self { is_error: true, .. } => Effect::Failed,
+            Self {
+                is_progress: true, ..
+            } => Effect::Progress,
+            _ => Effect::Read,
         }
     }
 
@@ -284,6 +311,14 @@ impl AgentEngine {
         let _ = events.send(event).await;
     }
 
+    /// Makes room by shortening old tool results, which costs no request. Returns whether it did.
+    fn shorten_old_results(&mut self, connection: &Connection) -> bool {
+        let freed = thrift::shorten_old_results(&mut self.history, connection.planned_window());
+        let used = &mut self.last_usage.total_tokens;
+        *used = used.saturating_sub(freed);
+        freed > 0
+    }
+
     /// Runs one user prompt to completion: model turns and tool rounds until the model answers
     /// without requesting a tool. Always ends with [`AgentEvent::TurnCompleted`].
     pub async fn run_turn(&mut self, user_prompt: String, connection: &Connection, events: Events) {
@@ -293,6 +328,7 @@ impl AgentEngine {
         self.history = well_formed(std::mem::take(&mut self.history));
         connection.look_up().await;
         let mut auto = AutoCompaction::default();
+        self.shorten_old_results(connection);
         // Before the prompt joins the history, so that it is never part of the summary.
         self.compact_automatically(&mut auto, None, connection, &events)
             .await;
@@ -315,15 +351,23 @@ impl AgentEngine {
         McpManager::refresh_tool_lists(&self.mcp).await;
         let tools = self.tool_definitions(connection.planned_window()).await;
         let mut truncation_reported = false;
+        let mut attempts = Attempts::default();
         let mut made_room = false;
         for _ in 0..MAX_TOOL_ROUNDS {
+            if self.shorten_old_results(connection) {
+                attempts.forget();
+            }
             // Only calls and results follow the prompt, so it is the last user message.
             let prompt = self
                 .history
                 .iter()
                 .rposition(|message| message.role == MessageRole::User);
+            let messages = self.history.len();
             self.compact_automatically(auto, prompt, connection, events)
                 .await;
+            if self.history.len() < messages {
+                attempts.forget();
+            }
             let request = connection.request(self.request_messages().await, tools.clone());
             let max_tokens = request.max_tokens;
             let size = characters(&request) / CHARS_PER_TOKEN;
@@ -365,16 +409,44 @@ impl AgentEngine {
             }
             self.report_history(events).await;
             for call in tool_calls {
-                let result = self.execute_tool_call(&call, cut_off, events).await;
+                let (result, effect) = self.execute_tool_call(&call, cut_off, events).await;
+                let hint = attempts.note(&call, &result, effect);
+                let result = self.without_repetition(&call, result, hint);
                 self.history
                     .push(ChatMessage::tool_result(call.id, call.name, result));
                 self.report_history(events).await;
+            }
+            if let Some(question) = attempts.round_ended() {
+                let answer = ask_user(question, loops::ways_on(), events).await;
+                let told = loops::go_on(answer.as_deref())?;
+                // Nothing but results may follow the calls, so it goes along with the last one.
+                if let Some(last) = self.history.last_mut() {
+                    last.content = format!("{}\n\n{told}", last.content);
+                }
             }
         }
         Some(format!(
             "Stopped after {MAX_TOOL_ROUNDS} tool rounds without a final answer. \
              Send a message to continue."
         ))
+    }
+
+    /// The answer to a call as it joins the history: not the same long text a second time, and
+    /// with the `hint` if the model is repeating itself.
+    fn without_repetition(&self, call: &ToolCall, result: String, hint: Option<&str>) -> String {
+        let known = result.len() >= MIN_KNOWN_CHARS
+            && thrift::already_answered(&self.history, call, &result);
+        let result = if known {
+            // The first line has the lines of the file or the exit code.
+            let first = result.lines().next().unwrap_or_default();
+            format!("{}\n{KNOWN}", truncate_middle(first, MIN_KNOWN_CHARS))
+        } else {
+            result
+        };
+        match hint {
+            Some(hint) => format!("{result}\n\n{hint}"),
+            None => result,
+        }
     }
 
     /// Shortens a request the endpoint refused as too long, and says whether trying again is
@@ -464,10 +536,16 @@ impl AgentEngine {
         parts
     }
 
-    /// Runs one tool call and returns the text that goes back to the model. A call
+    /// Runs one tool call and returns the text that goes back to the model and what the call
+    /// brought. A call
     /// from a response that was `cut_off` at the output limit is answered without running:
     /// its arguments may be incomplete, and the calls before it were planned together with it.
-    async fn execute_tool_call(&self, call: &ToolCall, cut_off: bool, events: &Events) -> String {
+    async fn execute_tool_call(
+        &self,
+        call: &ToolCall,
+        cut_off: bool,
+        events: &Events,
+    ) -> (String, Effect) {
         let started = Instant::now();
         let call = mcp_tools::unwrapped(call);
         let call = call.as_ref();
@@ -500,6 +578,7 @@ impl AgentEngine {
             (None, None) => self.run_mcp(call, events).await,
         };
 
+        let effect = outcome.effect();
         let _ = events
             .send(AgentEvent::ToolFinished {
                 call_id: call.id.clone(),
@@ -512,7 +591,7 @@ impl AgentEngine {
                 change: outcome.change,
             })
             .await;
-        self.releasable(&outcome.content)
+        (self.releasable(&outcome.content), effect)
     }
 
     /// `text` as the model may see it. Redacted first, so that the cut can never leave half a
@@ -571,7 +650,7 @@ impl AgentEngine {
                 }
                 self.run_command(call, &command, timeout, events).await
             }
-            Staged::Ask { question, options } => self.ask(question, options, events).await,
+            Staged::Ask { question, options } => ask(question, options, events).await,
         }
     }
 
@@ -597,30 +676,6 @@ impl AgentEngine {
         };
         self.set_running(None);
         shell_outcome(result, timeout)
-    }
-
-    /// Puts the model's question to the user and waits for the answer.
-    async fn ask(
-        &self,
-        question: String,
-        options: Vec<AnswerOption>,
-        events: &Events,
-    ) -> ToolOutcome {
-        let (responder, answer) = oneshot::channel();
-        let asked = Question {
-            question,
-            options,
-            responder,
-        };
-        let _ = events.send(AgentEvent::QuestionAsked(asked)).await;
-        // A dropped responder means the UI went away; treat it like a declined question.
-        match answer.await {
-            Ok(Some(answer)) => {
-                let summary = answer.chars().take(MAX_ANSWER_SUMMARY_CHARS).collect();
-                ToolOutcome::ok(format!("The user answered: {answer}"), summary)
-            }
-            Ok(None) | Err(_) => ToolOutcome::failed(DECLINED.to_string(), "Declined"),
-        }
     }
 
     /// Needs no approval: it only reads what the servers said when they were connected.
@@ -651,10 +706,8 @@ impl AgentEngine {
         let (tool, running) = {
             let mcp = self.mcp.read().await;
             let Some(tool) = mcp.get_tool(&call.name).cloned() else {
-                return ToolOutcome::failed(
-                    format!("MCP tool `{}` is not available.", call.name),
-                    "Not available",
-                );
+                let told = mcp_tools::unknown(&mcp.tools(), &call.name);
+                return ToolOutcome::failed(told, "Not available");
             };
             (tool, mcp.call_tool(&call.name, call.arguments.clone()))
         };
@@ -698,6 +751,7 @@ impl AgentEngine {
         match running.await {
             Ok(result) => ToolOutcome {
                 is_error: result.is_error,
+                is_progress: !result.is_error && !tool.read_only,
                 ..ToolOutcome::ok(self.mcp_text(&result.text_output()), label)
             },
             Err(McpError::AuthRequired { server, detail }) => {
@@ -757,6 +811,29 @@ fn builtin_definitions() -> impl Iterator<Item = ToolDefinition> {
         description: spec.description.to_string(),
         parameters: spec.parameters,
     })
+}
+
+/// Puts the model's question to the user and waits for the answer.
+async fn ask(question: String, options: Vec<AnswerOption>, events: &Events) -> ToolOutcome {
+    match ask_user(question, options, events).await {
+        Some(answer) => {
+            let summary = answer.chars().take(MAX_ANSWER_SUMMARY_CHARS).collect();
+            ToolOutcome::ok(format!("The user answered: {answer}"), summary).progress()
+        }
+        None => ToolOutcome::failed(DECLINED.to_string(), "Declined"),
+    }
+}
+
+async fn ask_user(question: String, options: Vec<AnswerOption>, events: &Events) -> Option<String> {
+    let (responder, answer) = oneshot::channel();
+    let asked = Question {
+        question,
+        options,
+        responder,
+    };
+    let _ = events.send(AgentEvent::QuestionAsked(asked)).await;
+    // A dropped responder means the UI went away; treat it like a declined question.
+    answer.await.ok().flatten()
 }
 
 /// Streams one model response, forwarding deltas to the UI while the provider is still writing.
@@ -825,6 +902,7 @@ fn write_outcome(pending: &PendingFileWrite, approved: bool) -> ToolOutcome {
                 format!("Wrote `{path}` ({stats})."),
                 format!("{path} ({stats})"),
             )
+            .progress()
         }
         Err(error) => ToolOutcome::failed(error.to_string(), "Write failed"),
     }
@@ -879,6 +957,7 @@ fn shell_outcome(result: ShellResult, timeout: Duration) -> ToolOutcome {
     }
     ToolOutcome {
         is_error: !result.succeeded(),
+        is_progress: result.succeeded(),
         output: Some(result.output).filter(|output| !output.is_empty()),
         ..ToolOutcome::ok(content, status)
     }

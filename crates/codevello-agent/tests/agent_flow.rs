@@ -302,10 +302,7 @@ async fn reading_needs_no_approval_and_returns_numbered_lines() {
 
     assert!(seen.approvals.is_empty());
     assert_eq!(seen.tool_errors, [false]);
-    assert_eq!(
-        seen.answer,
-        "guide.md (lines 1-1 of 1)\n    1 | timeout = 30\n"
-    );
+    assert_eq!(seen.answer, "guide.md (lines 1-1 of 1)\n1\ttimeout = 30\n");
 }
 
 #[tokio::test]
@@ -362,21 +359,92 @@ async fn a_call_with_unusable_arguments_is_answered_instead_of_run() {
 }
 
 #[tokio::test]
-async fn a_huge_result_is_cut_and_the_longest_ordinary_page_is_not() {
-    let page = format!("{}\n", "x".repeat(120)).repeat(600);
+async fn a_page_of_a_file_is_bounded_and_says_where_it_goes_on() {
+    let line = |length: usize| format!("{}\n", "x".repeat(length));
     // (file content, whether the model sees all of it)
-    for (content, whole) in [(page, true), ("y".repeat(1_000_000), false)] {
-        let read = call("read_file", json!({ "path": "big.txt", "max_lines": 600 }));
+    let cases = [
+        (line(70).repeat(600), true),
+        (line(120).repeat(600), false),
+        (line(1_000_000), false),
+    ];
+    for (content, whole) in cases {
+        let read = call("read_file", json!({ "path": "big.txt" }));
         let mut session = Session::new(PermissionMode::ReadOnly, [Reply::Say(read)]);
         fs::write(session.dir.path().join("big.txt"), &content).unwrap();
 
         let seen = session.turn("go").await;
 
         assert_eq!(seen.tool_errors, [false]);
-        let cut = seen.answer.contains("characters omitted");
-        assert_eq!(cut, !whole);
-        assert!(seen.answer.len() < 101_000, "{}", seen.answer.len());
+        assert_eq!(
+            seen.answer.matches('x').count() >= 600 * 70,
+            whole || content.len() < 100_000
+        );
+        let told = seen.answer.contains("start_line") || seen.answer.contains("characters");
+        assert_eq!(told, !whole, "{:?}", seen.answer.lines().last());
+        assert!(seen.answer.len() < 50_000, "{}", seen.answer.len());
     }
+}
+
+/// Calls of the same tool with the same arguments, one a round, under ids of their own.
+fn repeated(times: usize, tool: &str, arguments: &Value) -> Vec<Reply> {
+    let calls = (0..times).map(|round| {
+        let mut response = call(tool, arguments.clone());
+        response.tool_calls[0].id = format!("call-{round}");
+        Reply::Say(response)
+    });
+    calls.collect()
+}
+
+#[tokio::test]
+async fn a_failure_that_repeats_is_pointed_out_and_then_put_to_the_user() {
+    let edit = json!({ "path": "guide.md", "old_text": "missing", "new_text": "x" });
+    let replies = || repeated(9, "edit_file", &edit);
+
+    let mut session = Session::new(PermissionMode::AutoEdit, replies());
+    session.answer = Some("Stop here");
+    let seen = session.turn("go").await;
+    assert_eq!(session.requests().len(), 3, "not another round");
+    let [(question, options)] = seen.questions.as_slice() else {
+        panic!("expected one question");
+    };
+    assert!(question.contains("`edit_file` 3 times"), "{question}");
+    assert_eq!(options, &["Try another way", "Stop here"]);
+    let history = session.history();
+    let hinted = history
+        .iter()
+        .filter(|(_, text)| text.contains("this very call"));
+    assert_eq!(hinted.count(), 2);
+
+    // The user's own words reach the model with the last result.
+    let mut session = Session::new(PermissionMode::AutoEdit, repeated(3, "edit_file", &edit));
+    session.answer = Some("the value is called timeout");
+    let seen = session.turn("go").await;
+    assert_eq!(seen.questions.len(), 1);
+    assert_eq!(session.requests().len(), 4);
+    let requests = session.requests();
+    let last = requests[3].messages.last().unwrap();
+    assert_eq!(last.role, MessageRole::Tool);
+    assert!(last
+        .content
+        .contains("answered: the value is called timeout"));
+}
+
+#[tokio::test]
+async fn the_same_long_text_is_sent_once() {
+    let read = json!({ "path": "long.txt" });
+    let mut session = Session::new(PermissionMode::ReadOnly, repeated(2, "read_file", &read));
+    let content = "one line of many\n".repeat(100);
+    fs::write(session.dir.path().join("long.txt"), content).unwrap();
+    session.turn("go").await;
+
+    let history = session.history();
+    let results = history
+        .iter()
+        .filter(|(role, _)| *role == MessageRole::Tool);
+    let results: Vec<&str> = results.map(|(_, text)| *text).collect();
+    assert!(results[0].contains("one line of many"));
+    assert!(results[1].starts_with("long.txt (lines 1-100 of 100)\n[The rest is exactly"));
+    assert!(!results[1].contains("one line of many"));
 }
 
 #[cfg(unix)]
@@ -725,11 +793,14 @@ async fn compaction_falls_back_to_previews_when_the_summary_request_fails() {
 
 #[tokio::test]
 async fn compaction_never_separates_a_tool_result_from_its_call() {
-    let read = || Reply::Say(call("read_file", json!({ "path": "guide.md" })));
+    let read = |last: usize| {
+        let arguments = json!({ "path": "guide.md", "max_lines": last });
+        Reply::Say(call("read_file", arguments))
+    };
     let replies = [
-        read(),
-        read(),
-        read(),
+        read(1),
+        read(2),
+        read(3),
         Reply::Say(text("done")),
         Reply::Fail,
     ];
@@ -807,9 +878,9 @@ fn using(total_tokens: usize, response: ChatResponse) -> Reply {
     Reply::Say(ChatResponse { usage, ..response })
 }
 
-/// A call that reads `big.txt`, under an id of its own.
+/// A call that reads the big file named `id`, under that id.
 fn read_big(id: &str) -> ChatResponse {
-    let mut response = call("read_file", json!({ "path": "big.txt" }));
+    let mut response = call("read_file", json!({ "path": id }));
     response.tool_calls[0].id = id.into();
     response
 }
@@ -833,7 +904,9 @@ fn assert_calls_and_results_pair(request: &ChatRequest) {
 #[tokio::test]
 async fn tool_results_that_fill_the_window_are_summarised_between_two_rounds() {
     let mut session = three_exchanges([]).await;
-    fs::write(session.dir.path().join("big.txt"), "x".repeat(900)).unwrap();
+    for file in ["a", "b", "c"] {
+        fs::write(session.dir.path().join(file), "x".repeat(900)).unwrap();
+    }
     let replies = [
         Reply::Say(read_big("a")),
         Reply::Say(read_big("b")),

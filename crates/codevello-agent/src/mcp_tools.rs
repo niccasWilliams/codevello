@@ -138,6 +138,8 @@ pub(crate) fn unwrapped(call: &ToolCall) -> Cow<'_, ToolCall> {
     let name = call.arguments["name"].as_str().unwrap_or_default();
     let arguments = match &call.arguments["arguments"] {
         Value::Null => json!({}),
+        // Some models write the inner object as text.
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| text.as_str().into()),
         arguments => arguments.clone(),
     };
     // Only tools of servers: the name must not lead back here or to a built-in tool.
@@ -173,7 +175,8 @@ pub(crate) fn search(tools: &[&NamespacedMcpTool], call: &ToolCall) -> (String, 
     let query = query(call).to_lowercase();
     let words: Vec<&str> = query
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
+        // A single letter is in almost every name.
+        .filter(|word| word.chars().count() > 1)
         .collect();
     let candidates = tools
         .iter()
@@ -203,6 +206,34 @@ pub(crate) fn search(tools: &[&NamespacedMcpTool], call: &ToolCall) -> (String, 
         )
     });
     (matches.collect::<Vec<_>>().join("\n\n"), ranked.len())
+}
+
+/// What the model is told of a tool that no server offers, with those it may have meant.
+pub(crate) fn unknown(tools: &[&NamespacedMcpTool], name: &str) -> String {
+    let wanted = name.rsplit("__").next().unwrap_or(name).to_lowercase();
+    let words: Vec<&str> = wanted.split('_').filter(|word| word.len() > 1).collect();
+    let mut close: Vec<(usize, &str)> = tools
+        .iter()
+        .map(|tool| {
+            let known = tool.namespaced_name.to_lowercase();
+            let hits = words.iter().filter(|word| known.contains(**word)).count();
+            (hits, tool.namespaced_name.as_str())
+        })
+        .filter(|(hits, _)| *hits > 0)
+        .collect();
+    close.sort_by_key(|(hits, _)| std::cmp::Reverse(*hits));
+    let close: Vec<String> = close
+        .iter()
+        .take(3)
+        .map(|(_, name)| format!("`{name}`"))
+        .collect();
+    if close.is_empty() {
+        return format!("There is no MCP tool `{name}`.");
+    }
+    format!(
+        "There is no MCP tool `{name}`; did you mean {}?",
+        close.join(" or ")
+    )
 }
 
 /// How well a tool fits. Its name says more than its description does.
@@ -317,6 +348,11 @@ mod tests {
                 false,
             ),
             (
+                json!({ "name": "mcp__a__b", "arguments": "{\"x\":1}" }),
+                "mcp__a__b",
+                true,
+            ),
+            (
                 json!({ "name": "run_shell_command", "arguments": {} }),
                 CALL_TOOL,
                 false,
@@ -336,5 +372,23 @@ mod tests {
         }
         let direct = call("read_file", json!({ "name": "mcp__a__b" }));
         assert_eq!(unwrapped(&direct).name, "read_file");
+    }
+
+    #[test]
+    fn a_tool_that_does_not_exist_is_answered_with_the_closest_ones() {
+        let tools = [
+            tool("tracker", "create_issue", ""),
+            tool("tracker", "list_people", ""),
+        ];
+        let tools: Vec<_> = tools.iter().collect();
+        assert_eq!(
+            unknown(&tools, "mcp__jira__create_issue"),
+            "There is no MCP tool `mcp__jira__create_issue`; did you mean \
+             `mcp__tracker__create_issue`?"
+        );
+        assert_eq!(
+            unknown(&tools, "mcp__x__y"),
+            "There is no MCP tool `mcp__x__y`."
+        );
     }
 }
