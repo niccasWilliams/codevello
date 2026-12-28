@@ -103,6 +103,49 @@
         "category": "Codevello"
       },
       {
+        "command": "codevello.openWorkbench",
+        "title": "Open Workbench",
+        "category": "Codevello",
+        "icon": "$(repo)"
+      },
+      {
+        "command": "codevello.newBranch",
+        "title": "New Branch",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.openMergeRequest",
+        "title": "Open Merge Request",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.newTag",
+        "title": "New Version Tag",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.gitlabSignIn",
+        "title": "Sign In to GitLab",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.changeVersion",
+        "title": "Change Version",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.showOverview",
+        "title": "Show Repository Overview",
+        "category": "Codevello",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "codevello.hideOverview",
+        "title": "Hide Repository Overview",
+        "category": "Codevello",
+        "icon": "$(git-branch)"
+      },
+      {
         "command": "codevello.restart",
         "title": "Restart Agent",
         "category": "Codevello"
@@ -182,9 +225,39 @@
           "group": "navigation@2"
         },
         {
+          "command": "codevello.showOverview",
+          "when": "view == codevello.chat && !codevello.overviewShown",
+          "group": "navigation@3"
+        },
+        {
+          "command": "codevello.hideOverview",
+          "when": "view == codevello.chat && codevello.overviewShown",
+          "group": "navigation@3"
+        },
+        {
+          "command": "codevello.openWorkbench",
+          "when": "view == codevello.chat",
+          "group": "navigation@4"
+        },
+        {
           "command": "codevello.openSettings",
           "when": "view == codevello.chat",
-          "group": "navigation@3"
+          "group": "navigation@5"
+        },
+        {
+          "command": "codevello.newBranch",
+          "when": "view == codevello.chat",
+          "group": "repository@1"
+        },
+        {
+          "command": "codevello.openMergeRequest",
+          "when": "view == codevello.chat",
+          "group": "repository@2"
+        },
+        {
+          "command": "codevello.newTag",
+          "when": "view == codevello.chat",
+          "group": "repository@3"
         },
         {
           "command": "codevello.restart",
@@ -231,6 +304,18 @@
         {
           "command": "codevello.denyChange",
           "when": "resourceScheme == codevello-review"
+        },
+        {
+          "command": "codevello.changeVersion",
+          "when": "false"
+        },
+        {
+          "command": "codevello.showOverview",
+          "when": "!codevello.overviewShown"
+        },
+        {
+          "command": "codevello.hideOverview",
+          "when": "codevello.overviewShown"
         }
       ],
       "editor/context": [
@@ -305,6 +390,11 @@
           ],
           "default": "fileAndSelection",
           "markdownDescription": "What of the editor goes with a prompt by default. File and selection stay above the prompt either way, where one press switches each on or off."
+        },
+        "codevello.versionHints": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Say beside a line of a pipeline file when the version it takes is behind, does not exist or changes by itself, with the way to change it. Read from the files on this machine."
         },
         "codevello.gitlab.enabled": {
           "type": "boolean",

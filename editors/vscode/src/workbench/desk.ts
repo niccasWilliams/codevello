@@ -1,0 +1,297 @@
+// What stands between the workbench page and the program. The page asks; this decides what
+// is passed on. A change is made only from what the program itself said about it, a place is
+// opened only if the program named it, and a token goes only to a server the program named.
+// Nothing here knows the editor, so a test and a page outside the editor can use it as it is.
+
+import { isRecord, list } from '../shared/read';
+import { visible } from '../shared/untrusted';
+import type { Preview } from '../shared/workbench';
+import { failureOf, type Failure, type FromWorkbench, MAX_LOG_CHARS, type TokenScope, type ToWorkbench, type WorkbenchCommand } from '../shared/workbenchMessages';
+import { gitlabStatus, outcome, prepared } from '../shared/workbenchRead';
+
+/** The program, as far as the workbench needs it: one of its own methods, called by name. */
+export interface Program {
+  call(method: string, params: Record<string, unknown>): Promise<unknown>;
+}
+
+/** What only the editor can do for the page. */
+export interface Ports {
+  post(message: ToWorkbench): void;
+  /** The folder of the project, or `undefined` while there is none. */
+  cwd(): string | undefined;
+  open(path: string, line: number | undefined): void;
+  openUrl(url: string): void;
+  /** Puts text into the prompt of the chat, for the user to send or not. */
+  compose(request: string): void;
+  confirm(message: string, detail: string, action: string): Promise<boolean>;
+  command(name: WorkbenchCommand): void;
+  log(line: string): void;
+  /** Something was changed, so whoever else shows the repository looks again. */
+  changed(): void;
+  /** Other folders to look for repositories in. Only ever from the user's own settings. */
+  roots(): readonly string[];
+  /**
+   * Before the program writes files of the repository: whether what is open and unsaved in
+   * the editor is safe. Says no when the user would rather not go on.
+   */
+  saved(paths: readonly string[]): Promise<boolean>;
+}
+
+/** What looks for other repositories, and so is told where else the user keeps them. */
+const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'repo/pipeline', 'repo/versions']);
+/** Changes that write files of the working copy. */
+const WRITES_FILES: ReadonlySet<string> = new Set(['repo.changeVersion']);
+
+/** Previews kept at once, as many as the program keeps. */
+const MAX_WAITING = 16;
+/** Places and addresses remembered; the oldest make way. */
+const MAX_NAMED = 50_000;
+const MAX_DEPTH = 12;
+
+/** Adds to a set that forgets its oldest entries once it is full. */
+function remember(set: Set<string>, value: string): void {
+  set.delete(value);
+  set.add(value);
+  if (set.size > MAX_NAMED) {
+    const oldest = set.values().next();
+    if (oldest.done !== true) {
+      set.delete(oldest.value);
+    }
+  }
+}
+
+function webAddress(address: string): URL | undefined {
+  try {
+    const url = new URL(address);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The page of a server where a token is made, asking for `scope` and nothing more. */
+export function tokenPage(address: string | undefined, host: string | undefined, scope: TokenScope): string | undefined {
+  const url = address === undefined ? undefined : webAddress(address);
+  // The page must be on the server the token is for: nobody else is to be shown one.
+  if (url === undefined || host === undefined || url.host.toLowerCase() !== host.toLowerCase()) {
+    return undefined;
+  }
+  if (url.searchParams.has('scopes')) {
+    url.searchParams.set('scopes', scope);
+  }
+  return url.toString();
+}
+
+/** What is asked of the chat about a log. The words are fixed; the log is shown as it is. */
+export function logQuestion(about: string, log: string): string {
+  const fence = log.includes('```') ? '~~~~' : '```';
+  const cut = log.length > MAX_LOG_CHARS ? log.slice(log.length - MAX_LOG_CHARS) : log;
+  return `${visible(about).trim()} Explain what went wrong and what to change.\n\n${fence}\n${visible(cut).trimEnd()}\n${fence}\n`;
+}
+
+export class Desk {
+  private readonly waiting = new Map<string, { readonly preview: Preview; readonly kind: string }>();
+  private readonly places = new Set<string>();
+  private readonly addresses = new Set<string>();
+  private readonly hosts = new Set<string>();
+  private tokenAddress: { page: string | undefined; host: string | undefined } = { page: undefined, host: undefined };
+
+  constructor(
+    private readonly program: Program,
+    private readonly ports: Ports,
+  ) {}
+
+  /** Calls the program for the project folder. Without a folder there is nothing to ask about. */
+  private call(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const cwd = this.ports.cwd();
+    if (cwd === undefined) {
+      return Promise.reject(Object.assign(new Error('No folder is open.'), { closed: true }));
+    }
+    const roots = this.ports.roots();
+    const kind = params['kind'];
+    const wide = WITH_ROOTS.has(method) || (method === 'actions/preview' && typeof kind === 'string' && WRITES_FILES.has(kind));
+    // `roots` never comes from the page: it says where on this machine to look.
+    const own = Object.fromEntries(Object.entries(params).filter(([name]) => name !== 'roots'));
+    return this.program.call(method, { ...own, ...(wide && roots.length > 0 ? { roots } : {}), cwd });
+  }
+
+  private failure(error: unknown): Failure {
+    const named = error instanceof Error ? error.name : '';
+    const fields = isRecord(error) ? error : {};
+    return failureOf({
+      message: error instanceof Error ? error.message : String(error),
+      code: fields['code'],
+      data: fields['data'],
+      closed: named === 'ConnectionClosed' || fields['closed'] === true,
+    });
+  }
+
+  /** Notes every place and address in an answer: only those can be opened later. */
+  private note(value: unknown, depth = 0): void {
+    if (depth > MAX_DEPTH) {
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const entry of list(value)) {
+        this.note(entry, depth + 1);
+      }
+      return;
+    }
+    if (!isRecord(value)) {
+      return;
+    }
+    for (const [key, field] of Object.entries(value)) {
+      if (typeof field === 'string') {
+        if (key === 'path' || key === 'folder') {
+          remember(this.places, field);
+        } else if (key === 'url') {
+          remember(this.addresses, field);
+        }
+      } else {
+        this.note(field, depth + 1);
+      }
+    }
+  }
+
+  private answer(id: number, work: Promise<unknown>): Promise<void> {
+    return work.then(
+      (result) => this.ports.post({ type: 'answer', id, result }),
+      (error: unknown) => this.ports.post({ type: 'answer', id, failure: this.failure(error) }),
+    );
+  }
+
+  async receive(message: FromWorkbench): Promise<void> {
+    switch (message.type) {
+      case 'ready':
+      case 'part':
+        // The shell around this keeps where the page is; the program has nothing to do with it.
+        return;
+      case 'read':
+        return this.answer(
+          message.id,
+          this.call(message.method, message.params).then((result) => {
+            this.note(result);
+            if (message.method === 'gitlab/status') {
+              const status = gitlabStatus(result);
+              this.tokenAddress = { page: status.tokenPage, host: status.host };
+              if (status.host !== undefined) {
+                this.hosts.add(status.host);
+              }
+            }
+            return result;
+          }),
+        );
+      case 'preview':
+        return this.answer(message.id, this.preview(message.request));
+      case 'run':
+        return this.answer(message.id, this.run(message.preview, message.typed));
+      case 'signIn':
+        return this.answer(message.id, this.signIn(message.host, message.token));
+      case 'signOut':
+        return this.answer(message.id, this.signOut(message.host));
+      case 'tokenPage': {
+        const page = tokenPage(this.tokenAddress.page, this.tokenAddress.host, message.scope);
+        if (page === undefined) {
+          this.ports.log('the server named no page to make a token at, so none was opened');
+          return;
+        }
+        return this.ports.openUrl(page);
+      }
+      case 'open':
+        if (!this.places.has(message.path)) {
+          this.ports.log('the page asked to open a place the program did not name; it was not opened');
+          return;
+        }
+        return this.ports.open(message.path, message.line);
+      case 'openUrl':
+        if (!this.addresses.has(message.url) || webAddress(message.url) === undefined) {
+          this.ports.log('the page asked to open an address the program did not name; it was not opened');
+          return;
+        }
+        return this.ports.openUrl(message.url);
+      case 'askChat':
+        return this.ports.compose(logQuestion(message.about, message.log));
+      case 'command':
+        return this.ports.command(message.name);
+    }
+  }
+
+  /** Asks the program what a change would do, and keeps its answer: that is what may be run. */
+  private async preview(request: Record<string, unknown>): Promise<unknown> {
+    const answer = prepared(await this.call('actions/preview', request));
+    if (answer === undefined) {
+      throw new Error('The program did not say what this change would do, so it is not offered.');
+    }
+    this.waiting.delete(answer.id);
+    this.waiting.set(answer.id, { preview: answer.preview, kind: typeof request['kind'] === 'string' ? request['kind'] : '' });
+    if (this.waiting.size > MAX_WAITING) {
+      const oldest = this.waiting.keys().next();
+      if (oldest.done !== true) {
+        this.waiting.delete(oldest.value);
+      }
+    }
+    return answer;
+  }
+
+  /**
+   * Has the program make a change it described. What it would do is read from the answer
+   * kept here, never from the page: a change that is blocked is not asked for, and one that
+   * replaces something goes on only with the name typed exactly.
+   */
+  private async run(id: string, typed: string | undefined): Promise<unknown> {
+    const kept = this.waiting.get(id);
+    const preview = kept?.preview;
+    if (kept === undefined || preview === undefined) {
+      throw Object.assign(new Error('This preview is no longer valid. Look at the change again.'), { data: { reason: 'expired' } });
+    }
+    if (preview.blocked !== null) {
+      throw Object.assign(new Error(preview.blocked), { data: { reason: 'blocked' } });
+    }
+    const careful = preview.care === 'danger';
+    if (careful && (preview.confirm === null || preview.confirm === '' || typed !== preview.confirm)) {
+      throw Object.assign(new Error('Type the name exactly as shown to go on.'), { data: { reason: 'unconfirmed' } });
+    }
+    if (WRITES_FILES.has(kept.kind) && !(await this.ports.saved([...this.places]))) {
+      // Nothing is lost and nothing is used up: the change is still there to be made.
+      throw Object.assign(new Error('Nothing was changed.'), { data: { reason: 'unconfirmed' } });
+    }
+    // Once, whatever comes of it: a second press never does anything twice.
+    this.waiting.delete(id);
+    try {
+      const done = outcome(await this.call('actions/run', { id, ...(careful ? { confirm: typed } : {}) }));
+      this.note(done);
+      return done;
+    } finally {
+      // Also when it failed: a change of several steps may have made some of them.
+      this.ports.changed();
+    }
+  }
+
+  /** Hands a token to the program, for a server the program itself named. It never comes back. */
+  private async signIn(host: string, token: string): Promise<unknown> {
+    if (!this.hosts.has(host)) {
+      throw new Error('This is not the server of this repository, so the token was not sent.');
+    }
+    const result = await this.call('gitlab/signIn', { host, token: token.trim() });
+    this.ports.changed();
+    return gitlabStatus(result);
+  }
+
+  private async signOut(host: string): Promise<unknown> {
+    if (!this.hosts.has(host)) {
+      throw new Error('This is not the server of this repository.');
+    }
+    const sure = await this.ports.confirm(`Sign out of ${visible(host)}?`, 'The token is removed from the credential store of this system. It is not revoked on the server: do that there if it should no longer work at all.', 'Sign Out');
+    if (!sure) {
+      return { declined: true };
+    }
+    const result = await this.call('gitlab/signOut', { host });
+    this.ports.changed();
+    return isRecord(result) ? gitlabStatus(result) : gitlabStatus({ host, signedIn: false });
+  }
+
+  /** For a test: how many changes are kept that could still be run. */
+  get kept(): number {
+    return this.waiting.size;
+  }
+}
