@@ -593,23 +593,32 @@ async fn with_running_command() -> (Editor, String, i64, String) {
     editor.answer = Some(allow_once);
     let session = editor.session().await;
     let turn = editor.prompt(&session, "wait").await;
-    let pid = loop {
+    let asked = loop {
         let message = editor.read().await;
         if message.get("id").is_some() {
-            assert_eq!(
-                message["params"]["toolCall"]["content"][0]["content"]["text"],
-                "echo $$ > pid; sleep 600"
-            );
-            let answer = allow_once();
-            let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": answer });
-            editor.send(answer).await;
+            break message;
         }
-        let written = fs::read_to_string(editor.work().join("pid")).unwrap_or_default();
-        if written.ends_with('\n') {
-            break written.trim().to_owned();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    assert_eq!(
+        asked["params"]["toolCall"]["content"][0]["content"]["text"],
+        "echo $$ > pid; sleep 600"
+    );
+    editor
+        .send(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": allow_once() }))
+        .await;
+    // Only the file tells that the command runs: the agent has nothing to say until it ends.
+    let file = editor.work().join("pid");
+    let started = async {
+        loop {
+            let written = fs::read_to_string(&file).unwrap_or_default();
+            if written.ends_with('\n') {
+                break written.trim().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let pid = tokio::time::timeout(PATIENCE, started).await;
+    let pid = pid.expect("the command did not start");
     assert!(alive(&pid));
     (editor, session, turn, pid)
 }
