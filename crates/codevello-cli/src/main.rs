@@ -48,5 +48,6 @@ async fn run() -> anyhow::Result<()> {
         Command::Mcp(action) => commands::mcp::run(action, &ctx).await,
         Command::Doctor => commands::doctor::run(&ctx).await,
         Command::Acp => commands::acp::run(ctx, dir_given).await,
+        Command::Gitlab(action) => commands::gitlab::run(&action, dir_given),
     }
 }

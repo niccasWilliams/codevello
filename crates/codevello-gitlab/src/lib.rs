@@ -14,6 +14,7 @@ pub mod merge;
 pub mod pipeline;
 pub mod predefined;
 pub mod repos;
+pub mod server;
 pub mod settings;
 pub mod source;
 pub mod text;

@@ -94,6 +94,9 @@ pub enum Command {
     Doctor,
     /// Serve an editor over standard input and output (Agent Client Protocol)
     Acp,
+    /// Help with GitLab pipeline files; needs no model and no network
+    #[command(subcommand)]
+    Gitlab(GitlabCommand),
 }
 
 #[derive(Debug, PartialEq, Eq, Args)]
@@ -154,6 +157,12 @@ pub enum McpCommand {
     Secret { server: String, name: String },
     /// Remove the stored OAuth token of a server
     Logout { server: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum GitlabCommand {
+    /// Serve an editor over standard input and output (Language Server Protocol)
+    Lsp,
 }
 
 #[cfg(test)]
@@ -254,6 +263,7 @@ mod tests {
             ),
             ("doctor --dir /repo", Command::Doctor),
             ("acp", Command::Acp),
+            ("gitlab lsp", Command::Gitlab(GitlabCommand::Lsp)),
         ];
         for (args, expected) in cases {
             let cli = parse(&format!("codevello {args}")).unwrap();
