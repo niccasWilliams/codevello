@@ -2,6 +2,8 @@
 #
 #   irm https://raw.githubusercontent.com/niccasWilliams/codevello/main/install.ps1 | iex
 #
+# Run it again to update. To remove codevello, delete the target directory.
+#
 # CODEVELLO_VERSION      release to install, e.g. 0.3.1 (default: latest)
 # CODEVELLO_INSTALL_DIR  target directory (default: %LOCALAPPDATA%\Programs\codevello)
 
@@ -21,6 +23,15 @@
     $base = if ($version -eq 'latest') { "https://github.com/$repo/releases/latest/download" }
             else { "https://github.com/$repo/releases/download/v$($version.TrimStart('v'))" }
 
+    function Get-ReleaseFile($name) {
+        try { Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile (Join-Path $tmp $name) }
+        catch {
+            throw ("Cannot download $base/${name}: $($_.Exception.Message) " +
+                "Error 404: there is no such release, see https://github.com/$repo/releases. " +
+                'Anything else: check the connection and the proxy settings of Windows.')
+        }
+    }
+
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "codevello-$([Guid]::NewGuid())"
     New-Item -ItemType Directory -Path $tmp | Out-Null
     $protocols = [Net.ServicePointManager]::SecurityProtocol
@@ -30,8 +41,8 @@
         [Net.ServicePointManager]::SecurityProtocol = $protocols -bor [Net.SecurityProtocolType]::Tls12
 
         Write-Host "Downloading $archive ($version)"
-        Invoke-WebRequest -UseBasicParsing "$base/$archive" -OutFile (Join-Path $tmp $archive)
-        Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
+        Get-ReleaseFile $archive
+        Get-ReleaseFile 'SHA256SUMS'
 
         $entry = Get-Content (Join-Path $tmp 'SHA256SUMS') | Where-Object { $_ -match "\s$([regex]::Escape($archive))$" }
         if (-not $entry) { throw "$archive is not listed in SHA256SUMS" }
@@ -41,16 +52,21 @@
 
         Expand-Archive (Join-Path $tmp $archive) -DestinationPath $tmp -Force
         New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-        Copy-Item (Join-Path $tmp 'codevello.exe') (Join-Path $installDir 'codevello.exe') -Force
+        $program = Join-Path $installDir 'codevello.exe'
+        # Empty for a first installation and for a file that does not start.
+        $before = try { & $program --version } catch { $null }
+        # Windows does not let a running program be replaced.
+        try { Copy-Item (Join-Path $tmp 'codevello.exe') $program -Force }
+        catch { throw "Cannot write ${program}: $($_.Exception.Message) Close codevello if it is running, then try again." }
     }
     finally {
         [Net.ServicePointManager]::SecurityProtocol = $protocols
         Remove-Item -Recurse -Force $tmp
     }
 
-    $installed = & (Join-Path $installDir 'codevello.exe') --version
-    if ($LASTEXITCODE -ne 0) { throw "$installDir\codevello.exe does not run on this system" }
-    Write-Host "Installed $installed to $installDir"
+    $installed = & $program --version
+    if ($LASTEXITCODE -ne 0) { throw "$program does not run on this system" }
+    Write-Host "Installed $installed to $installDir$(if ($before) { " (before: $before)" })"
 
     # Read and written through the registry: the .NET call returns entries such as
     # %USERPROFILE%\bin already expanded and would store them back as fixed paths.
@@ -64,7 +80,8 @@
         # that the environment changed, which a plain registry write does not.
         [Environment]::SetEnvironmentVariable('CODEVELLO_PATH_NOTICE', $null, 'User')
         $env:Path = "$env:Path;$installDir"
-        Write-Host "Added $installDir to your user PATH. Open a new terminal to run 'codevello' from anywhere."
+        Write-Host "Added $installDir to your user PATH. This terminal knows it already; others have to be opened again."
     }
     $environment.Close()
+    Write-Host "Next: 'codevello setup' connects your model."
 }

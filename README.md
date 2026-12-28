@@ -29,6 +29,16 @@ irm https://raw.githubusercontent.com/niccasWilliams/codevello/main/install.ps1 
 curl -fsSL https://raw.githubusercontent.com/niccasWilliams/codevello/main/install.sh | sh
 ```
 
+The Windows installer adds `codevello` to your `PATH`; the other one prints the command for your
+shell when it is missing there. `CODEVELLO_VERSION` picks a release and `CODEVELLO_INSTALL_DIR`
+another directory.
+
+**Update:** run the same command again; settings and keys stay.
+
+**Remove:** `codevello auth delete <profile>` removes a stored key and `codevello config path` shows where
+the settings are. Then delete the program: `rm ~/.local/bin/codevello`, or on Windows
+`Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\codevello"`.
+
 **From source:** `cargo install --locked --git https://github.com/niccasWilliams/codevello codevello-cli`
 
 The Linux builds need glibc 2.28 or newer, which RHEL 8, Debian 10 and Ubuntu 20.04 have. Every

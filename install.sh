@@ -3,6 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/niccasWilliams/codevello/main/install.sh | sh
 #
+# Run it again to update. To remove codevello, delete the file it names at the end.
+#
 # CODEVELLO_VERSION      release to install, e.g. 0.3.1 (default: latest)
 # CODEVELLO_INSTALL_DIR  target directory (default: ~/.local/bin)
 #
@@ -19,7 +21,33 @@ fail() {
 
 # Never leaves https, even when a server answers with a redirect to http.
 fetch() {
-  curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" || fail "cannot download $1"
+  curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" ||
+    fail "cannot download $1
+  Error 404: there is no such release, see https://github.com/$repo/releases
+  Anything else: check the connection; behind a proxy, set https_proxy."
+}
+
+# How to put $1 on the PATH in the shell the user logs in with, now and for later.
+path_hint() {
+  # Written with $HOME where it applies, the way it would be typed.
+  # shellcheck disable=SC2016 # for the user's shell to expand
+  case "$1" in
+    "$HOME"/*) dir='$HOME'"${1#"$HOME"}" ;;
+    *) dir=$1 ;;
+  esac
+  line="export PATH=\"$dir:\$PATH\""
+  case "$(basename "${SHELL:-sh}")-$(uname -s)" in
+    fish-*)
+      echo "  fish_add_path \"$dir\""
+      return ;;
+    zsh-*) profile=.zshrc ;;
+    # Terminal on macOS starts login shells, which do not read .bashrc.
+    bash-Darwin) profile=.bash_profile ;;
+    bash-*) profile=.bashrc ;;
+    *) profile=.profile ;;
+  esac
+  echo "  echo '$line' >> ~/$profile"
+  echo "  $line"
 }
 
 # Everything runs from this function, which is called on the last line: a download that
@@ -60,16 +88,25 @@ main() {
   [ "$expected" = "$actual" ] || fail "checksum mismatch for $archive"
 
   tar -xzf "$tmp/$archive" -C "$tmp"
-  mkdir -p "$install_dir"
-  install -m 755 "$tmp/codevello" "$install_dir/codevello"
+  before=$("$install_dir/codevello" --version 2>/dev/null) || before=
+  { mkdir -p "$install_dir" && install -m 755 "$tmp/codevello" "$install_dir/codevello"; } ||
+    fail "cannot write to $install_dir; choose another directory with CODEVELLO_INSTALL_DIR"
 
   installed=$("$install_dir/codevello" --version) ||
     fail "$install_dir/codevello does not run on this system (the Linux builds need glibc 2.28 or newer); build from source with cargo"
-  echo "Installed $installed to $install_dir/codevello"
+  echo "Installed $installed to $install_dir/codevello${before:+ (before: $before)}"
+
   case ":$PATH:" in
-    *":$install_dir:"*) ;;
-    *) echo "Add $install_dir to your PATH to run 'codevello' from anywhere." ;;
+    *":$install_dir:"*)
+      found=$(command -v codevello) || found=
+      if [ "$found" != "$install_dir/codevello" ]; then
+        echo "'codevello' still starts $found, which comes first in your PATH. Remove it to use this one."
+      fi ;;
+    *)
+      echo "$install_dir is not in your PATH yet. To run 'codevello' from anywhere, enter:"
+      path_hint "$install_dir" ;;
   esac
+  echo "Next: 'codevello setup' connects your model."
 }
 
 main "$@"

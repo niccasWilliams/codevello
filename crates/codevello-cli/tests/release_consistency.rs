@@ -297,7 +297,8 @@ fn installers_download_what_the_publish_workflow_uploads() {
         panic!("install.ps1 offers one Windows build, the release targets name another number");
     };
     assert!(powershell.contains(&format!("$archive = '{BINARY}-{}.zip'", windows.rust)));
-    assert!(powershell.contains("\"$base/SHA256SUMS\""));
+    assert!(powershell.contains("Get-ReleaseFile $archive"));
+    assert!(powershell.contains("Get-ReleaseFile 'SHA256SUMS'"));
     assert!(powershell.contains(&format!("'{BINARY}.exe'")));
 
     for (installer, version) in [(&shell, "v${version#v}"), (&powershell, "v$($version.")] {
