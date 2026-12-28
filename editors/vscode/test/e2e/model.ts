@@ -4,22 +4,43 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-export const MODEL = 'scripted';
+/** A name as a team would give its model, since it is what the pictures of a run show. */
+export const MODEL = 'coder-32b';
+/** What the endpoint lists: enough for the list of models to be one that is searched. */
+export const MODELS = [MODEL, 'coder-7b', 'chat-large', 'chat-small', 'reason-xl', 'vision-m', 'draft-s', 'embed-v2', 'guard-1'] as const;
 export const GUIDE = 'guide.md';
 export const BEFORE = 'timeout = 30';
 export const AFTER = 'timeout = 60';
 
-/** What a prompt has to contain for the model to act; anything else gets a plain answer. */
+/**
+ * What is asked in a run. Each reads as somebody would write it, since the pictures of a
+ * run show it; the model knows them by the words in `KNOWN`, and anything else gets the
+ * plain answer.
+ */
 export const PROMPTS = {
   edit: 'Raise the timeout in the guide to 60 seconds.',
-  hang: 'Think about this and never finish (hang).',
-  plain: 'Say hello.',
-  stream: 'Count for me, one word at a time (stream).',
-  slow: 'Take a moment before you answer (slow).',
-  restore: 'Put the guide back to what it said (restore).',
-  repeat: 'Say back what I sent you (repeat).',
-  count: 'How many messages have I sent you in this chat (count)?',
-  command: 'Print three lines, slowly (command).',
+  hang: 'Go through the whole project and list what is never used.',
+  plain: 'What does the guide say about waiting?',
+  stream: 'Explain step by step how a request is retried.',
+  slow: 'Which tests cover the guide?',
+  restore: 'Put the timeout in the guide back to 30 seconds.',
+  repeat: 'Repeat word for word what I sent you.',
+  count: 'How many messages have I sent you in this chat?',
+  command: 'Run the three steps of the release check.',
+  status: 'What has changed since the last commit?',
+} as const;
+
+/** The words a prompt is known by. A prompt may be longer than these, as a pasted text is. */
+const KNOWN = {
+  hang: 'never used',
+  stream: 'step by step',
+  slow: 'Which tests cover',
+  restore: 'back to 30 seconds',
+  repeat: 'word for word',
+  count: 'How many messages',
+  command: 'release check',
+  status: 'since the last commit',
+  edit: 'timeout',
 } as const;
 
 /**
@@ -27,6 +48,10 @@ export const PROMPTS = {
  * latter `echo` and `sleep` are other names for `Write-Output` and `Start-Sleep`.
  */
 export const COMMAND = 'echo one; sleep 2; echo two; sleep 2; echo three';
+/** A single everyday command, for which the program offers to allow others that begin like it. */
+export const STATUS = 'git status --short';
+/** The folder of the project, which is what the view calls it. */
+export const FOLDER = 'checkout-service';
 
 /** The first paragraph of a streamed answer, which is complete while the rest still grows. */
 export const STREAM_OPENING = 'A first paragraph that is complete.';
@@ -35,9 +60,12 @@ const STREAM_EVERY_MS = 20;
 const STREAM_PIECES = 500;
 
 export const ANSWERS = {
-  plain: 'Hello. I am the **scripted** model:\n\n```toml\ntimeout = 30\n```',
-  edited: 'The guide now says 60 seconds.',
-  slow: 'That took a moment.',
+  plain: 'The guide sets one value, the **timeout** of a request in seconds:\n\n```toml\ntimeout = 30\n```',
+  edited: 'Done. The guide has the new timeout.',
+  rejected: 'Understood. I left the guide as it is.',
+  ran: 'All three steps of the release check ran.',
+  status: 'Nothing I can tell: this folder is not under version control yet.',
+  slow: 'None so far: no test in this project reads `guide.md`.',
   /** To `PROMPTS.count`, which a chat that was opened again answers from all that was said in it. */
   count: (messages: number): string => `You have sent me ${messages} messages.`,
 } as const;
@@ -79,7 +107,7 @@ export const SAMPLE = {
     'package.json': '{\n  "name": "shop",\n  "private": true,\n  "scripts": { "test": "node --test" }\n}\n',
   },
   connection: 'team',
-  model: 'coder-32b',
+  model: MODEL,
   prompt: 'Orders should ship free from 50 euros, not 100.',
   found: 'The limit is the constant `FREE_SHIPPING_FROM` in `src/shipping.ts`. I will lower it to 50.',
   before: 'FREE_SHIPPING_FROM = 100',
@@ -139,27 +167,32 @@ function reply(messages: readonly Message[]): string[] | undefined {
     return sample(since.filter((message) => message.role === 'tool').length);
   }
   if (last?.role === 'tool') {
-    return text(ANSWERS.edited);
+    // The program says in the result of a tool that the user rejected it.
+    const rejected = JSON.stringify(last.content ?? '').includes('The user rejected');
+    return text(asked.includes(KNOWN.status) ? ANSWERS.status : asked.includes(KNOWN.command) ? ANSWERS.ran : rejected ? ANSWERS.rejected : ANSWERS.edited);
   }
-  if (asked.includes('(count)')) {
+  if (asked.includes(KNOWN.status)) {
+    return call('run_shell', { command: STATUS });
+  }
+  if (asked.includes(KNOWN.count)) {
     return text(ANSWERS.count(messages.filter((message) => message.role === 'user').length));
   }
-  if (asked.includes('(command)')) {
+  if (asked.includes(KNOWN.command)) {
     return call('run_shell', { command: COMMAND });
   }
-  if (asked.includes('(restore)')) {
+  if (asked.includes(KNOWN.restore)) {
     return call('edit_file', { path: GUIDE, old_text: AFTER, new_text: BEFORE });
   }
-  if (asked.includes('(slow)')) {
+  if (asked.includes(KNOWN.slow)) {
     return text(ANSWERS.slow);
   }
-  if (asked.includes('(repeat)')) {
+  if (asked.includes(KNOWN.repeat)) {
     return text(typeof prompt?.content === 'string' ? prompt.content : asked);
   }
-  if (asked.includes('(hang)')) {
+  if (asked.includes(KNOWN.hang)) {
     return undefined;
   }
-  if (asked.includes('timeout')) {
+  if (asked.includes(KNOWN.edit)) {
     return call('edit_file', { path: GUIDE, old_text: BEFORE, new_text: AFTER });
   }
   return text(ANSWERS.plain);
@@ -206,10 +239,10 @@ async function answer(request: IncomingMessage, response: ServerResponse, models
   const chunks = reply(sent.messages ?? []);
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const newest = JSON.stringify(sent.messages?.at(-1)?.content ?? '');
-  if (newest.includes('(stream)')) {
+  if (newest.includes(KNOWN.stream)) {
     return stream(response);
   }
-  if (newest.includes('(slow)')) {
+  if (newest.includes(KNOWN.slow)) {
     await new Promise((later) => setTimeout(later, SLOW_MS));
   }
   if (chunks === undefined) {
@@ -229,7 +262,7 @@ export interface Model {
 }
 
 /** `models` are the ones the endpoint lists, each with the length of its context window. */
-export function startModel(models: readonly string[] = [MODEL]): Promise<Model> {
+export function startModel(models: readonly string[] = MODELS): Promise<Model> {
   const server: Server = createServer((request, response) => {
     answer(request, response, models).catch(() => response.destroy());
   });

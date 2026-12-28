@@ -58,8 +58,25 @@ async function connect(port: number, what: string, wanted: (target: Target) => b
 
 const theWindow = (port: number): ReturnType<typeof connect> =>
   connect(port, 'the editor window', (target) => target.type === 'page' && target.url.includes('workbench'));
-const theView = (port: number): ReturnType<typeof connect> =>
-  connect(port, 'the chat view', (target) => target.type === 'iframe' && target.url.startsWith('vscode-webview://'));
+
+/** The pages of the extension: the chat in the side bar, and the settings in a tab. */
+type Place = 'chat' | 'settings';
+/** What only the page of each has, to tell them apart when both are open. */
+const MARK: Readonly<Record<Place, string>> = { chat: '.scroller', settings: '.settings' };
+
+async function theView(port: number, place: Place = 'chat'): Promise<Awaited<ReturnType<typeof connect>>> {
+  const listed = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as Target[];
+  const pages = listed.filter((target) => target.type === 'iframe' && target.url.startsWith('vscode-webview://'));
+  for (const candidate of pages) {
+    const session = await connect(port, 'a page of the extension', (target) => target.webSocketDebuggerUrl === candidate.webSocketDebuggerUrl);
+    const found = await evaluate(session, `document.getElementById('active-frame')?.contentDocument?.querySelector(${JSON.stringify(MARK[place])}) != null`).catch(() => false);
+    if (found === true) {
+      return session;
+    }
+    session.close();
+  }
+  throw new Error(`the ${place} page is not open`);
+}
 
 /** A size to take a picture at, in the editor's own units, and how many pixels each one gets. */
 interface Size {
@@ -147,9 +164,9 @@ async function look(port: number, expression: string): Promise<unknown> {
   }
 }
 
-/** What `expression` yields in the chat view, with `doc` and `win` naming its page. */
-async function read(port: number, expression: string): Promise<unknown> {
-  const view = await theView(port);
+/** What `expression` yields in a page of the extension, with `doc` and `win` naming it. */
+async function read(port: number, expression: string, place: Place = 'chat'): Promise<unknown> {
+  const view = await theView(port, place);
   try {
     return await evaluate(view, inView(expression));
   } finally {
@@ -162,15 +179,16 @@ interface Point {
   readonly y: number;
 }
 
-/** Where the middle of an element of the chat view is, in the editor window. */
-async function locate(port: number, selector: string): Promise<{ window: Session; at: Point }> {
-  const view = await theView(port);
+/** Where the middle of an element of a page of the extension is, in the editor window. */
+async function locate(port: number, selector: string, place: Place): Promise<{ window: Session; at: Point }> {
+  const view = await theView(port, place);
   let inside: Point | null;
   try {
     inside = (await evaluate(
       view,
       inView(`(() => { const el = doc.querySelector(${JSON.stringify(selector)}); if (el === null) { return null; }
         el.scrollIntoView({ block: 'nearest' }); const box = el.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) { return null; }
         return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`),
     )) as Point | null;
   } finally {
@@ -195,9 +213,9 @@ async function locate(port: number, selector: string): Promise<{ window: Session
 /** How long the pointer stays down, as a hand does: an element replaced meanwhile gets no click. */
 const HOLD_MS = 80;
 
-/** Presses the pointer on an element of the chat view, the way a hand does. */
-async function click(port: number, selector: string): Promise<void> {
-  const { window, at } = await locate(port, selector);
+/** Presses the pointer on an element of a page of the extension, the way a hand does. */
+async function click(port: number, selector: string, place: Place = 'chat'): Promise<void> {
+  const { window, at } = await locate(port, selector, place);
   try {
     const pointer = { ...at, button: 'left', clickCount: 1 };
     await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
@@ -213,6 +231,10 @@ const KEYS: Readonly<Record<string, { code: string; windowsVirtualKeyCode: numbe
   Escape: { code: 'Escape', windowsVirtualKeyCode: 27 },
   Enter: { code: 'Enter', windowsVirtualKeyCode: 13 },
   Tab: { code: 'Tab', windowsVirtualKeyCode: 9 },
+  ArrowDown: { code: 'ArrowDown', windowsVirtualKeyCode: 40 },
+  ArrowUp: { code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  End: { code: 'End', windowsVirtualKeyCode: 35 },
+  ...Object.fromEntries(Array.from({ length: 9 }, (_, index) => [String(index + 1), { code: `Digit${index + 1}`, windowsVirtualKeyCode: 49 + index }])),
 };
 
 /** Types text where the focus is, the way a keyboard does. */
@@ -233,7 +255,9 @@ async function press(port: number, key: string): Promise<void> {
   }
   const window = await theWindow(port);
   try {
-    await window.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, ...known });
+    // A key that writes something says so, as a keyboard does: a button takes Enter only then.
+    const text = key === 'Enter' ? '\r' : /^\d$/.test(key) ? key : undefined;
+    await window.send('Input.dispatchKeyEvent', text === undefined ? { type: 'rawKeyDown', key, ...known } : { type: 'keyDown', key, text, ...known });
     await window.send('Input.dispatchKeyEvent', { type: 'keyUp', key, ...known });
   } finally {
     window.close();
@@ -259,6 +283,10 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return null;
       case 'click':
         return click(port, asked).then(() => null);
+      case 'clickSettings':
+        return click(port, asked, 'settings').then(() => null);
+      case 'readSettings':
+        return read(port, asked, 'settings');
       case 'press':
         return press(port, asked).then(() => null);
       case 'write':
@@ -273,7 +301,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|press|write|read|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|clickSettings|press|write|read|readSettings|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }

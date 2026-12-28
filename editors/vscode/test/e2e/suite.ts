@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
-import { AFTER, ANSWERS, BEFORE, COMMAND, GUIDE, MODEL, PROMPTS, SAMPLE, STREAM_OPENING } from './model';
+import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, PROMPTS, SAMPLE, STATUS, STREAM_OPENING } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -21,6 +21,8 @@ const SHOTS = process.env['CODEVELLO_E2E_SHOTS'];
 const ASKED = process.env['CODEVELLO_E2E_ASKED'] ?? '';
 /** The program is the one inside the extension, not one named by a setting. */
 const PACKED = process.env['CODEVELLO_E2E_PACKED'] === 'yes';
+/** The Node.js that runs the launcher, for a small program of the run's own. */
+const NODE = process.env['CODEVELLO_E2E_NODE'] ?? 'node';
 const WAIT_MS = 60_000;
 
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -50,7 +52,7 @@ let asks = 0;
  * Asks the launcher to do something to the editor's window that only a hand or an eye can:
  * press the pointer or a key in the chat view, or read what the view shows.
  */
-async function page<T = null>(kind: 'picture' | 'click' | 'press' | 'write' | 'read' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
+async function page<T = null>(kind: 'picture' | 'click' | 'clickSettings' | 'press' | 'write' | 'read' | 'readSettings' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
   const done = join(ASKED, `${name}.done`);
   // In the next editor of a scenario the count starts again, and an answer of before is not this one.
   rmSync(done, { force: true });
@@ -66,6 +68,8 @@ const inView = <T>(expression: string): Promise<T> => page<T>('read', expression
 /** What an expression yields in the editor's window around the view. */
 const inWindow = <T>(expression: string): Promise<T> => page<T>('look', expression);
 const press = (selector: string): Promise<null> => page('click', selector);
+/** The same in the settings, which are a page of their own in a tab. */
+const inSettings = <T>(expression: string): Promise<T> => page<T>('readSettings', expression);
 const prompt = (): Promise<string> => inView<string>("doc.querySelector('textarea').value");
 
 /** Writes into the prompt the way typing does. */
@@ -146,7 +150,7 @@ async function aSessionStartsWithTheConfiguredModel(api: TestApi): Promise<void>
   await shot('light-empty');
   const frame = api.controller.frame();
   assert.match(frame.agent, /^Codevello \d+\.\d+\.\d+$/);
-  assert.equal(frame.folder, 'project');
+  assert.equal(frame.folder, FOLDER);
   assert.ok(frame.model?.current.endsWith(MODEL), `model in use: ${frame.model?.current ?? 'none'}`);
   assert.equal(frame.demo, false);
   assert.deepEqual(frame.mode?.groups.flatMap((group) => group.options.map((option) => option.value)), [
@@ -330,6 +334,198 @@ async function allowingOnceWritesTheFile(api: TestApi): Promise<void> {
   await shot('dark-done');
 }
 
+/** The lists above the prompt, as they read: each entry with what stands beside its name. */
+const menuRows = (): Promise<string[] | null> =>
+  inView<string[] | null>(
+    "(() => { const menu = doc.querySelector('.menu'); return menu === null ? null : [...menu.querySelectorAll('[role=\"option\"]')].map((row) => [row.querySelector('.menu-name')?.textContent ?? '', row.querySelector('.menu-meta')?.textContent ?? '', row.getAttribute('aria-selected')].join(' | ')); })()",
+  );
+
+/**
+ * The changes of an answer stand below it as one line, and open together in one view of
+ * the editor, file below file. A single one opens alone. Nothing there takes a change back.
+ */
+async function theChangesOfAnAnswerOpenInOneView(api: TestApi): Promise<void> {
+  const changes = api.controller.items().findLast((item) => item.kind === 'changes');
+  assert.deepEqual(changes?.kind === 'changes' ? changes.files.map((file) => [file.label, file.additions, file.deletions, file.canOpen]) : [], [[GUIDE, 1, 1, true]]);
+  const shown = await until('the line below the answer', async () => {
+    const line = await inView<{ sum: string; stats: string; buttons: string[] } | null>(
+      "(() => { const line = [...doc.querySelectorAll('.item.changes')].at(-1); return line === undefined ? null : { sum: line.querySelector('.changes-sum strong').textContent, stats: line.querySelector('.stats').getAttribute('aria-label'), buttons: [...line.querySelectorAll('button')].map((entry) => entry.textContent) }; })()",
+    );
+    return line ?? undefined;
+  });
+  assert.equal(shown.sum, '1 file changed');
+  assert.equal(shown.stats, '1 line added, 1 removed');
+  assert.deepEqual(shown.buttons.filter((name) => /revert|undo|discard/i.test(name)), [], 'the chat takes nothing back');
+
+  await press('.item.changes:last-of-type [data-focus="view"]');
+  const all = await until('all changes in one view', () => {
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    return tab?.label.startsWith('Changes of this answer') === true ? tab : undefined;
+  });
+  assert.equal(all.label, 'Changes of this answer (1 file)', 'the editor counts the files itself');
+  assert.equal(guide(), `# Guide\n\n${AFTER}\n`, 'looking at the changes changes nothing');
+  await shot('dark-view-changes');
+  // The editor fills such a view in after it opened it; closed before that, it complains.
+  await pause(600);
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+
+  await press('.item.changes:last-of-type button.changed');
+  const one = await until('the diff of the one file', () => {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    return input instanceof vscode.TabInputTextDiff ? input : undefined;
+  });
+  // A change that was made is only looked at: its diff is not the kind that can be answered.
+  assert.notEqual(one.modified.scheme, 'codevello-review');
+  // Closed only once the editor shows it: closed while it still opens, the editor complains.
+  const after = await until('its new side in the editor', () => vscode.window.visibleTextEditors.find((editor) => editor.document.uri.toString() === one.modified.toString()));
+  assert.equal(after.document.getText().includes(AFTER), true);
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+}
+
+/**
+ * The mode that runs changes and commands without asking is never one press away: by
+ * pointer, by keyboard and asked for from outside the view, the warning of the program is
+ * shown first and has to be agreed to. Afterwards the view says for as long as it holds
+ * that it is on, and one press ends it without a question.
+ */
+async function theModeAutoAsksBeforeItIsSwitchedOn(api: TestApi): Promise<void> {
+  standInForQuestions();
+  const mode = (): string | undefined => api.controller.frame().mode?.current;
+  const auto = api.controller.frame().mode?.groups.flatMap((group) => group.options).find((option) => option.value === 'auto');
+  assert.ok(auto?.warning !== undefined && auto.warning !== '', 'the program warns about this mode');
+  assert.equal(mode(), 'ask');
+  const asksFirst = async (how: string, what: () => PromiseLike<unknown>): Promise<Question> => {
+    const asked = await asking(undefined, async () => {
+      await what();
+      await until(`the question, asked ${how}`, () => questions.length > 0);
+    });
+    await pause(300);
+    assert.equal(mode(), 'ask', `declined ${how}, the mode stays`);
+    assert.equal(asked.detail, auto.warning, 'the warning is the program\'s, word for word');
+    return asked;
+  };
+
+  // By pointer: the list names every mode with what it means, and the last one is auto.
+  await press('[data-picker="mode"]');
+  const rows = await until('the list of modes', async () => (await menuRows()) ?? undefined);
+  assert.equal(rows.length, 4);
+  assert.equal(rows.filter((row) => row.endsWith('| true')).length, 1, 'the mode in use is marked');
+  await shot('dark-modes');
+  const question = await asksFirst('by pointer', () => press('.menu [role="option"]:last-of-type'));
+  assert.match(question.message, /^Turn on the mode ".+" for this chat\?$/);
+  assert.equal(question.buttons.length, 1);
+  await until('the list to close', async () => (await menuRows()) === null);
+
+  // By keyboard: the list opens under the focus, End goes to the last entry, Enter takes it.
+  await inView("doc.querySelector('[data-picker=\"mode\"]').focus()");
+  await page('press', 'Enter');
+  await until('the list of modes', async () => (await menuRows()) ?? undefined);
+  await asksFirst('by keyboard', async () => {
+    await page('press', 'End');
+    await page('press', 'Enter');
+  });
+  await page('press', 'Escape');
+  await until('the list to close', async () => (await menuRows()) === null);
+
+  // Asked for without the list, as a command or another part of the editor would.
+  await asksFirst('from outside the view', () => api.controller.receive({ type: 'setMode', value: 'auto' }));
+  await asksFirst('through the controller', () => api.controller.choose('mode', 'auto'));
+
+  // Agreed to, it is on, and the view says so above the prompt for as long as it is.
+  const agree = question.buttons[0];
+  await asking(agree, async () => {
+    await press('[data-picker="mode"]');
+    await until('the list of modes', async () => (await menuRows()) ?? undefined);
+    await press('.menu [role="option"]:last-of-type');
+    await until('the mode to change', () => mode() === 'auto');
+  });
+  const strip = await until('the note above the prompt', async () => (await inView<string | null>("doc.querySelector('[data-strip=\"mode\"] strong')?.textContent ?? null")) ?? undefined);
+  assert.match(strip, / mode is on$/);
+  await shot('dark-auto-on');
+
+  // Leaving it needs no question.
+  questions.length = 0;
+  await press('[data-strip="mode"] button');
+  await until('the mode to go back', () => mode() === 'ask');
+  assert.deepEqual(questions, []);
+  assert.equal(await inView<boolean>("doc.querySelector('[data-strip=\"mode\"]') === null"), true);
+}
+
+/** The model is chosen from a list that can be searched and names what each one holds. */
+async function theModelIsChosenFromAListThatCanBeSearched(api: TestApi): Promise<void> {
+  await press('[data-picker="model"]');
+  const rows = await until('the list of models', async () => (await menuRows()) ?? undefined);
+  // Every model the endpoint lists, each with the size of its context window, the one in use marked.
+  // The one in use comes first, the others by name.
+  const others = MODELS.filter((model) => model !== MODEL).sort();
+  assert.deepEqual(rows.filter((row) => !row.startsWith('codevello-demo')), [`${MODEL} | 128k | true`, ...others.map((model) => `${model} | 128k | false`)]);
+  await shot('dark-models');
+  // A list this long is searched by typing; the cursor is in its field already.
+  await page('write', 'chat');
+  await until('the search to narrow the list', async () => JSON.stringify(await menuRows()) === JSON.stringify(['chat-large | 128k | false', 'chat-small | 128k | false']));
+  await page('write', '-no-such');
+  await until('the search to find nothing', async () => (await inView<string>("doc.querySelector('.menu').textContent")).includes('Nothing matches.'));
+  await page('press', 'Escape');
+  await until('the list to close', async () => (await menuRows()) === null);
+  assert.ok(api.controller.frame().model?.current.endsWith(MODEL), 'looking chooses nothing');
+}
+
+/**
+ * The mark beside the prompt says how full the context is. Pressed, it shows what takes
+ * the room, as the program counts it, and the way to make room.
+ */
+async function theContextIndicatorShowsWhatTakesTheRoom(api: TestApi): Promise<void> {
+  const usage = api.controller.frame().usage;
+  assert.ok(usage !== undefined && usage.used > 0);
+  await press('button.usage');
+  const shown = await until('what takes the room', async () => {
+    const found = await inView<{ amount: string; parts: string[]; actions: string[] } | null>(
+      "(() => { const box = doc.querySelector('.context'); if (box === null || box.querySelector('.context-parts') === null) { return null; } return { amount: box.querySelector('.context-amount').textContent, parts: [...box.querySelectorAll('.context-label')].map((entry) => entry.textContent), actions: [...box.querySelectorAll('button')].map((entry) => entry.textContent) }; })()",
+    );
+    return found ?? undefined;
+  });
+  assert.match(shown.amount, /of 128k tokens/, 'the window is the one the endpoint names');
+  assert.ok(shown.parts.length >= 3, shown.parts.join(', '));
+  assert.deepEqual(shown.actions, ['Compact conversation']);
+  await shot('dark-context');
+  await page('press', 'Escape');
+  await until('it to close', () => inView<boolean>("doc.querySelector('.context') === null"));
+  assert.equal(await inView<boolean>("doc.activeElement === doc.querySelector('button.usage')"), true, 'the focus is back where it was');
+}
+
+/**
+ * Two answers hold for more than one step: this exact command, and commands that begin
+ * like it. Each asks twice, and for itself. A press on the one after a press on the other
+ * allows nothing.
+ */
+async function eachLastingAnswerAsksTwiceForItself(api: TestApi): Promise<void> {
+  const at = tools(api).length;
+  await asked(api, PROMPTS.status);
+  const call = await waitingEdit(api, at);
+  assert.equal(call.approval?.body.trim(), STATUS);
+  const lasting = call.approval?.choices.filter((choice) => choice.role === 'session').map((choice) => choice.id) ?? [];
+  assert.deepEqual(lasting, ['allow-session', 'allow-alike']);
+  const armed = (): Promise<string[]> => inView<string[]>("[...doc.querySelectorAll('.item.approval .choices.later button.armed')].map((entry) => entry.dataset.choice)");
+  const waits = (): boolean => tools(api)[at]?.approval?.outcome === undefined && tools(api)[at]?.status === 'waiting';
+  // The buttons act only once they were in sight for a moment.
+  await until('the buttons to act', () => inView<boolean>("doc.querySelector('.item.approval [data-choice=\"allow-session\"]')?.disabled === false"));
+  await shot('dark-approval-command');
+
+  await press('.item.approval [data-choice="allow-session"]');
+  await until('the first to ask again', async () => JSON.stringify(await armed()) === JSON.stringify(['allow-session']));
+  await press('.item.approval [data-choice="allow-alike"]');
+  await until('the second to ask again, too', async () => (await armed()).includes('allow-alike'));
+  await pause(400);
+  assert.equal(waits(), true, 'one press on each allowed nothing');
+  assert.equal(api.controller.frame().running, true);
+
+  // The second press on the same one is the answer.
+  await press('.item.approval [data-choice="allow-alike"]');
+  await until('the answer', () => tools(api)[at]?.approval?.outcome === 'allowed-session');
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.status);
+}
+
 async function stoppingEndsATurnAndTheChatGoesOn(api: TestApi): Promise<void> {
   await asked(api, PROMPTS.hang);
   await until('the turn to run', () => api.controller.frame().running);
@@ -461,7 +657,7 @@ async function stopAndASelectionWorkWhileAnAnswerIsWritten(api: TestApi): Promis
       // Once in the paragraph that is done, once in the one that is being written.
       for (const which of ['p', 'p:last-of-type']) {
         const [chosen, kept, same] = await inView<[string, string, boolean]>(
-          `(async () => { const paragraph = [...doc.querySelectorAll('.item.prose')].at(-1).querySelector('${which}');
+          `(async () => { const paragraph = [...doc.querySelectorAll('.item.answer .prose')].at(-1).querySelector('${which}');
             const range = doc.createRange(); range.setStart(paragraph.firstChild, 2); range.setEnd(paragraph.firstChild, 20);
             const selection = win.getSelection(); selection.removeAllRanges(); selection.addRange(range);
             const chosen = selection.toString(); const length = paragraph.textContent.length;
@@ -695,14 +891,19 @@ async function turn(api: TestApi): Promise<void> {
     anAnswerThatWasNotOfferedIsIgnored,
     aMessageSentMeanwhileIsNotAnAnswer,
     allowingOnceWritesTheFile,
+    theChangesOfAnAnswerOpenInOneView,
+    theContextIndicatorShowsWhatTakesTheRoom,
     aWaitingChangeIsSeenEverywhereAndAnsweredAtItsDiff,
     stoppingEndsATurnAndTheChatGoesOn,
+    theModeAutoAsksBeforeItIsSwitchedOn,
+    theModelIsChosenFromAListThatCanBeSearched,
     theOpenFileIsOfferedAsContext,
     theContextThatGoesAlongIsASetting,
     aProblemIsHandedOverAtTheLightBulbAndNothingIsSent,
     problemsGoWithThePromptAsWhatAToolSaid,
     stopAndASelectionWorkWhileAnAnswerIsWritten,
     theOutputOfARealCommandIsShownWhileItRuns,
+    eachLastingAnswerAsksTwiceForItself,
     theOutputOfARunningCommandGrowsInPlace,
     theNextMessageIsSentWhenTheAnswerIsDoneButNotAfterAStop,
     theProgramRunsInATerminalOfTheProject,
@@ -769,7 +970,8 @@ function counted(api: TestApi): number {
   return Number(found[1]);
 }
 
-const LONG = Array.from({ length: 60 }, (_, index) => `Line ${index + 1} of a long message (repeat).`).join('\n');
+/** A long message as one is pasted: a log, with the request to say it back. */
+const LONG = ['Repeat this log word for word.', ...Array.from({ length: 60 }, (_, index) => `09:${String(index).padStart(2, '0')}:12 WARN request ${4100 + index} took ${900 + index * 7} ms`)].join('\n');
 
 /** How the view shows the chat: what could be pressed in it, and whether its end is in sight. */
 interface Shown {
@@ -777,6 +979,8 @@ interface Shown {
   readonly openDiff: number;
   readonly approvals: number;
   readonly stats: string[];
+  /** How many answers offer to open their changes in one view. */
+  readonly viewChanges: number;
   readonly overflows: boolean;
   readonly atEnd: boolean;
 }
@@ -784,10 +988,11 @@ interface Shown {
 const shownChat = (): Promise<Shown> =>
   inView<Shown>(
     `(() => { const scroller = doc.querySelector('.scroller');
-      return { items: doc.querySelectorAll('.transcript > .item').length,
-        openDiff: [...doc.querySelectorAll('button')].filter((entry) => /diff/i.test(entry.textContent)).length,
-        approvals: doc.querySelectorAll('.approval, .choices button, .question .options button').length,
-        stats: [...doc.querySelectorAll('.stats')].map((entry) => entry.textContent),
+      return { items: Number(doc.querySelector('.transcript').dataset.items ?? -1),
+        openDiff: [...doc.querySelectorAll('.transcript button')].filter((entry) => /review diff/i.test(entry.textContent)).length,
+        approvals: doc.querySelectorAll('.item.approval, .choices button, .question .options button').length,
+        stats: [...doc.querySelectorAll('.stats')].map((entry) => entry.getAttribute('aria-label')),
+        viewChanges: doc.querySelectorAll('.item.changes [data-focus="view"]').length,
         overflows: scroller.scrollHeight > scroller.clientHeight + 100,
         atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 }; })()`,
   );
@@ -795,6 +1000,9 @@ const shownChat = (): Promise<Shown> =>
 /** What the title bar above the view says. */
 const titled = (): Promise<string> => inWindow<string>("document.querySelector('.part.sidebar .composite.title .title-label')?.textContent ?? ''");
 const UNTITLED = 'Codevello: Chat';
+/** The name of the chat, which stands above it in the view once it has one. */
+const chatTitle = (): Promise<string> =>
+  inView<string>("(() => { const title = doc.querySelector('.chat-title'); return title === null || title.hidden ? '' : title.textContent; })()");
 /** The buttons in that title bar, by what they are called. */
 const titleButtons = (): Promise<string[]> =>
   inWindow<string[]>("[...document.querySelectorAll('.part.sidebar .composite.title .actions-container .action-label')].map((entry) => entry.getAttribute('aria-label') ?? '')");
@@ -808,6 +1016,7 @@ interface Question {
 }
 
 const questions: Question[] = [];
+let standsIn = false;
 /** The button the next question is answered with. None is what Cancel and Escape do. */
 let answer: string | undefined;
 
@@ -817,6 +1026,10 @@ let answer: string | undefined;
  * says goes to the editor.
  */
 function standInForQuestions(): void {
+  if (standsIn) {
+    return;
+  }
+  standsIn = true;
   const says = vscode.window.showWarningMessage.bind(vscode.window) as (...given: unknown[]) => Thenable<unknown>;
   const standIn = (message: string, ...rest: unknown[]): Thenable<unknown> => {
     const [options, ...buttons] = rest;
@@ -917,7 +1130,8 @@ async function aChatIsSavedWithItsTitle(api: TestApi): Promise<Before> {
   await asked(api, PROMPTS.plain);
   await idle(api);
   await until('the title of the chat', () => api.controller.chatTitle === PROMPTS.plain);
-  await until('the title above the view', async () => (await titled()) === `Codevello: ${PROMPTS.plain}`);
+  await until('the title above the chat', async () => (await chatTitle()) === PROMPTS.plain);
+  assert.equal(await titled(), UNTITLED, 'the bar above the view keeps its own name');
   const chat = api.controller.chat;
   assert.ok(chat);
   assert.deepEqual(savedChats(), [chat]);
@@ -972,7 +1186,7 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
   assert.deepEqual(told(api), before.told);
   assert.deepEqual(notices(api), [], 'it came back without a word about it');
   assert.equal(api.controller.chatTitle, PROMPTS.plain);
-  await until('the title above the view', async () => (await titled()) === `Codevello: ${PROMPTS.plain}`);
+  await until('the title above the chat', async () => (await chatTitle()) === PROMPTS.plain);
 
   const change = tools(api)[0];
   // The texts of a change are not kept: its size is shown, and there is no diff to open.
@@ -985,8 +1199,10 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
     const now = await shownChat();
     return now.items === api.controller.items().length ? now : undefined;
   });
-  assert.deepEqual(shown.stats, ['+1 \u22121']);
+  // The row of the change, and the line below its answer with its one file.
+  assert.deepEqual(shown.stats, Array.from({ length: 3 }, () => '1 line added, 1 removed'));
   assert.equal(shown.openDiff, 0, 'no button leads to a diff that is not there');
+  assert.equal(shown.viewChanges, 0, 'nor to all changes of the answer');
   assert.equal(shown.approvals, 0, 'nothing of it can be allowed or answered');
   assert.equal(shown.overflows, true);
   assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
@@ -1064,14 +1280,14 @@ async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Pro
   await until('a new chat', () => api.controller.chat !== first && api.controller.frame().blocked === undefined);
   assert.deepEqual(api.controller.items(), []);
   assert.equal(api.controller.chatTitle, undefined);
-  await until('the title to go', async () => (await titled()) === UNTITLED);
+  await until('the title to go', async () => (await chatTitle()) === '');
   const recent = await until('the earlier chat on offer', () => {
     const found = api.controller.frame().recent;
     return found.length > 0 ? found : undefined;
   });
   assert.deepEqual(recent.map((entry) => [entry.id, entry.title, entry.current]), [[first, PROMPTS.plain, false]]);
   const offered = await until('it in the view', async () => {
-    const rows = await inView<string[]>("[...doc.querySelectorAll('.recent .starter')].map((row) => [...row.querySelectorAll('span')].map((part) => part.textContent).join(' | '))");
+    const rows = await inView<string[]>("[...doc.querySelectorAll('.recent .starter')].map((row) => [row.querySelector('.earlier-title').textContent, row.querySelector('.earlier-when').textContent].join(' | '))");
     return rows.length > 0 ? rows : undefined;
   });
   assert.deepEqual(offered, [`${PROMPTS.plain} | just now`]);
@@ -1094,7 +1310,7 @@ async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Pro
   });
   assert.deepEqual(rows, [`${PROMPTS.slow} | current chat \u00b7 just now`, `${PROMPTS.plain} | just now`]);
   await shot('chats-list');
-  await page('write', 'hello');
+  await page('write', 'waiting');
   await until('the search to narrow the list', async () => JSON.stringify(await listRows()) === JSON.stringify([`${PROMPTS.plain} | just now`]));
   await page('press', 'Enter');
   await until('the first chat to open', () => api.controller.chat === first && api.controller.frame().blocked === undefined);
@@ -1332,6 +1548,292 @@ async function older(api: TestApi): Promise<void> {
   console.log('  ok  older');
 }
 
+// ----- the settings -----
+
+const settingsText = (): Promise<string> => inSettings<string>("doc.querySelector('.stage').innerText");
+const saidInSettings = (what: string, text: string): Promise<true> => until(what, async () => (await settingsText()).includes(text));
+
+/**
+ * Presses the pointer on the button of the settings that is called `name`, by its text or
+ * by what a screen reader calls it. `beside` narrows it to the entry with that heading.
+ */
+async function pressNamed(name: string, beside?: string): Promise<void> {
+  await until(`the button ${name}`, () =>
+    inSettings<boolean>(
+      `(() => { for (const old of doc.querySelectorAll('[data-e2e]')) { old.removeAttribute('data-e2e'); }
+        const called = (entry) => [entry.getAttribute('aria-label'), entry.textContent.trim()].includes(${JSON.stringify(name)});
+        const within = ${JSON.stringify(beside ?? null)};
+        const places = within === null ? [doc] : [...doc.querySelectorAll('.entry, .setting')].filter((entry) => entry.querySelector('strong')?.textContent === within);
+        const found = places.flatMap((place) => [...place.querySelectorAll('button')]).find((entry) => called(entry) && !entry.disabled);
+        found?.setAttribute('data-e2e', 'this'); return found !== undefined; })()`,
+    ),
+  );
+  await page('clickSettings', '[data-e2e="this"]');
+}
+
+/** Writes into a field of the settings the way typing does. */
+const fillIn = (selector: string, text: string): Promise<boolean> =>
+  inSettings<boolean>(
+    `(() => { const field = doc.querySelector(${JSON.stringify(selector)}); if (field === null) { return false; } field.focus(); field.value = ${JSON.stringify(text)};
+      field.dispatchEvent(new win.Event('input', { bubbles: true })); return true; })()`,
+  );
+
+const settingsTabs = (): vscode.Tab[] => vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.label === 'Codevello Settings');
+
+async function theGearOpensTheSettingsInATab(api: TestApi): Promise<void> {
+  const buttons = await until('the buttons above the view', async () => {
+    const found = await titleButtons();
+    return leadsTo(found, 'Open Settings') ? found : undefined;
+  });
+  assert.equal(leadsTo(buttons, 'Set Up'), false, 'one way to the connections, not two');
+  assert.equal(api.settings.isOpen, false);
+  await vscode.commands.executeCommand('codevello.openSettings');
+  await until('the page of the settings', () => page('readSettings', 'true').then(() => true, () => false));
+  const tabs = await until('their parts', async () => {
+    const found = await inSettings<string[]>("[...doc.querySelectorAll('[role=\"tab\"]')].map((tab) => tab.textContent)");
+    return found.length > 0 ? found : undefined;
+  });
+  assert.deepEqual(tabs, ['Connections', 'MCP Servers', 'Behavior', 'Project context', 'About']);
+  assert.equal(await inSettings<string>("doc.querySelector('.settings-head .muted').textContent"), FOLDER, 'the project they are for');
+  // The connection of this run, marked as the one in use.
+  await saidInSettings('the connection in use', SAMPLE.connection);
+  assert.deepEqual(await inSettings<string[]>("[...doc.querySelectorAll('.entry.in-use strong')].map((entry) => entry.textContent)"), [SAMPLE.connection]);
+  // Asked for again, it is the same tab.
+  await vscode.commands.executeCommand('codevello.openSettings');
+  await pause(300);
+  assert.equal(settingsTabs().length, 1);
+  await shot('settings-connections');
+}
+
+/**
+ * A connection is entered on the page, tested there with what the endpoint really says,
+ * and used at once in the chat that is open. No key is asked for or written anywhere.
+ */
+async function aConnectionIsTestedAndSavedInTheSettings(api: TestApi): Promise<void> {
+  await pressNamed('Add Connection');
+  await saidInSettings('the form', 'New connection');
+  await pressNamed('Company endpoint');
+  assert.equal(await fillIn('#connection-name', 'staging'), true);
+  assert.equal(await fillIn('#connection-baseUrl', MODEL_URL), true);
+
+  // Saving asks for what is missing, at the place it is missing.
+  await pressNamed('Save');
+  await saidInSettings('what is missing', 'Choose a model, or type the name of one.');
+  assert.doesNotMatch(readFileSync(CONFIG, 'utf8'), /staging/);
+
+  const tested = (): Promise<[string, string][]> =>
+    until('what the endpoint said', async () => {
+      const found = await inSettings<[string, string][]>("[...doc.querySelectorAll('.test .status-line')].map((line) => [line.className.split(' ')[1], line.textContent])");
+      return found.length > 0 && found.every(([kind]) => kind !== 'busy') ? found : undefined;
+    });
+  // Before a model is chosen, the test is how its list is loaded: a step, not a failure.
+  await pressNamed('Test Connection');
+  assert.deepEqual((await tested())[0], ['ok', `The endpoint answers and lists ${MODELS.length} models.`]);
+  assert.equal(await inSettings<boolean>("doc.activeElement === doc.querySelector('#connection-model')"), true, 'the cursor is where the next step is');
+  assert.doesNotMatch(readFileSync(CONFIG, 'utf8'), /staging/, 'a test saves nothing');
+
+  // The models are the ones the endpoint lists, with the size of their window.
+  await page('clickSettings', '#connection-model');
+  const offered = await until('the models of the endpoint', async () => {
+    const found = await inSettings<string[]>("[...doc.querySelectorAll('.menu [role=\"option\"]')].map((row) => [row.querySelector('.menu-name').textContent, row.querySelector('.menu-meta')?.textContent ?? ''].join(' | '))");
+    return found.length > 0 ? found : undefined;
+  });
+  assert.deepEqual(offered, [...MODELS].sort().map((model) => `${model} | 128k`));
+  await inSettings(`[...doc.querySelectorAll('.menu [role="option"]')].find((row) => row.querySelector('.menu-name').textContent === ${JSON.stringify(MODEL)}).setAttribute('data-e2e', 'model')`);
+  await page('clickSettings', '[data-e2e="model"]');
+  await until('the model in the field', async () => (await inSettings<string>("doc.querySelector('#connection-model').textContent")).includes(MODEL));
+  // With a model, the test asks it for an answer and says what it found, check by check.
+  await pressNamed('Test Connection');
+  const checks = await tested();
+  assert.deepEqual(checks[0], ['ok', `${MODEL} answers.`]);
+  assert.equal(checks.some(([kind]) => kind === 'err'), false, JSON.stringify(checks));
+  await shot('settings-connection');
+
+  await pressNamed('Save');
+  await until('the new connection in use', () => api.controller.frame().model?.current.startsWith('staging'));
+  await saidInSettings('that it is saved', 'staging is saved and in use, in every open chat.');
+  const stored = readFileSync(CONFIG, 'utf8');
+  assert.match(stored, /\[profiles\.staging\]/);
+  assert.doesNotMatch(stored, /api_key\s*=/, 'a configuration file never holds a key');
+  assert.deepEqual(await inSettings<string[]>("[...doc.querySelectorAll('.entry.in-use strong')].map((entry) => entry.textContent)"), ['staging']);
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.plain);
+}
+
+interface Setting {
+  readonly key: string;
+  readonly value: unknown;
+  readonly source: string;
+}
+
+/** A setting is saved the moment it is changed, says so, and can be put back. */
+async function aSettingIsSavedAtOnceAndSaysSo(api: TestApi): Promise<void> {
+  const KEY = 'requireDiffConfirmation';
+  const read = async (): Promise<Setting> => {
+    const answer = (await api.controller.call('settings/get', {})) as { settings: Setting[] };
+    const found = answer.settings.find((setting) => setting.key === KEY);
+    assert.ok(found);
+    return found;
+  };
+  const before = await read();
+  assert.equal(before.source, 'default');
+  await page('clickSettings', '#tab-behavior');
+  await saidInSettings('the settings', 'Confirm the first change');
+  await shot('settings-behavior');
+  await page('clickSettings', `#setting-${KEY}`);
+  await until('it to be saved', async () => (await read()).source === 'user');
+  assert.equal((await read()).value, before.value !== true);
+  await saidInSettings('that it is saved', 'Saved.');
+  assert.equal(await inSettings<string>(`doc.querySelector('#setting-${KEY}').getAttribute('aria-checked')`), String(before.value !== true));
+
+  await pressNamed('Reset Confirm the first change to the default');
+  await until('it to be the default again', async () => (await read()).source === 'default');
+  assert.equal((await read()).value, before.value);
+}
+
+/** A small MCP server that speaks over its standard input and output, and has two tools. */
+const HANDBOOK = `import { createInterface } from 'node:readline';
+const tools = [
+  { name: 'search_handbook', description: 'Searches the team handbook', inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] }, annotations: { readOnlyHint: true } },
+  { name: 'read_page', description: 'Reads one page of the handbook', inputSchema: { type: 'object', properties: { page: { type: 'string' } }, required: ['page'] }, annotations: { readOnlyHint: true } },
+];
+createInterface({ input: process.stdin }).on('line', (line) => {
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  if (message.id === undefined) { return; }
+  const say = (body) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...body }) + '\\n');
+  if (message.method === 'initialize') {
+    say({ result: { protocolVersion: message.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'handbook', version: '1.0.0' } } });
+  } else if (message.method === 'tools/list') {
+    say({ result: { tools } });
+  } else if (message.method === 'ping') {
+    say({ result: {} });
+  } else {
+    say({ error: { code: -32601, message: 'Method not found' } });
+  }
+});
+`;
+
+/**
+ * A server is taken over from pasted JSON. Before the program it names is started, the
+ * editor shows the command, its arguments and the file behind it, and without a yes
+ * nothing is saved or started. Then it connects, can be switched off, and is deleted
+ * after a question.
+ */
+async function aLocalMcpServerStartsOnlyAfterItsProgramWasShown(api: TestApi): Promise<void> {
+  const script = join(PROJECT, '..', 'handbook-server.mjs');
+  writeFileSync(script, HANDBOOK);
+  const servers = async (): Promise<Record<string, unknown>[]> => ((await api.controller.call('mcp/list', {})) as { servers: Record<string, unknown>[] }).servers;
+  assert.deepEqual(await servers(), []);
+  await page('clickSettings', '#tab-mcp');
+  await saidInSettings('that there is none yet', 'No MCP server yet.');
+  await shot('settings-mcp-empty');
+
+  await pressNamed('Paste JSON');
+  await saidInSettings('the place to paste', 'Configuration');
+  // By its full path: the program looks for a bare name in fewer places than a terminal does.
+  const pasted = JSON.stringify({ mcpServers: { handbook: { command: NODE, args: [script] } } }, null, 2);
+  assert.equal(await fillIn('.stage textarea', pasted), true);
+  await pressNamed('Preview');
+  await saidInSettings('what was found', 'Found 1 server');
+  assert.deepEqual(await servers(), [], 'a preview saves nothing');
+
+  // Declined: nothing is saved, nothing is started.
+  const question = await asking(undefined, async () => {
+    await pressNamed('Import');
+    await until('the question', () => questions.length > 0);
+  });
+  assert.equal(question.message, 'Let the MCP server "handbook" start this program?');
+  assert.ok(question.detail.includes(`Command:  ${NODE} ${script}`), question.detail);
+  assert.match(question.detail, /^Program file: {2}\/.*node/m, 'the file behind the command, found on this machine');
+  assert.deepEqual(question.buttons, ['Allow This Program']);
+  await pause(500);
+  assert.deepEqual(await servers(), []);
+  await shot('settings-mcp-import');
+
+  // Agreed to: it is saved, started, and its tools are counted.
+  await asking('Allow This Program', async () => {
+    await pressNamed('Import');
+    await until('the server', async () => (await servers()).length === 1);
+  });
+  await saidInSettings('the server with its tools', '2 tools');
+  const [saved] = await servers();
+  assert.deepEqual([saved?.['name'], saved?.['transport'], saved?.['enabled']], ['handbook', 'stdio', true]);
+  assert.doesNotMatch(readFileSync(CONFIG, 'utf8'), /confirmed/);
+  await shot('settings-mcp');
+
+  // Switched off it stays saved and is not connected.
+  await pressNamed('handbook is switched on', 'handbook');
+  await until('it to be off', async () => (await servers())[0]?.['enabled'] === false);
+  await saidInSettings('that it is off', 'Switched off');
+
+  // Deleting asks first.
+  await page('clickSettings', '[data-focus="more-handbook"]');
+  const sure = await asking(undefined, async () => {
+    await pressNamed('Delete', 'handbook');
+    await until('the question', () => questions.length > 0);
+  });
+  assert.equal(sure.message, 'Delete the MCP server "handbook"?');
+  await pause(300);
+  assert.equal((await servers()).length, 1);
+  await asking('Delete', async () => {
+    await pressNamed('Delete', 'handbook');
+    await until('it to be gone', async () => (await servers()).length === 0);
+  });
+  await saidInSettings('that there is none again', 'No MCP server yet.');
+}
+
+/** The files Codevello reads are one press away, and one that is not there yet is made first. */
+async function theFilesBehindTheProjectContextOpenInTheEditor(): Promise<void> {
+  await page('clickSettings', '#tab-context');
+  await saidInSettings('the files', 'Project rules (AGENTS.md)');
+  await shot('settings-context');
+  // The rules of the project are begun in the editor and are on disk once they are saved.
+  const rules = join(PROJECT, 'AGENTS.md');
+  assert.equal(existsSync(rules), false);
+  await pressNamed('Create and open: Project rules (AGENTS.md)');
+  const begun = await until('the rules in the editor', () => {
+    const document = vscode.window.activeTextEditor?.document;
+    return document?.uri.fsPath === vscode.Uri.file(rules).fsPath ? document : undefined;
+  });
+  assert.equal(begun.uri.scheme, 'untitled');
+  assert.equal(existsSync(rules), false, 'nothing is written before it is saved');
+  await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+  // The instructions are made by the program, with its own text to start from.
+  const instructions = join(dirname(CONFIG), 'instructions.md');
+  assert.equal(existsSync(instructions), false);
+  await pressNamed('Create and open: Your instructions');
+  await until('the instructions in the editor', () => vscode.window.activeTextEditor?.document.uri.fsPath === vscode.Uri.file(instructions).fsPath);
+  assert.ok(readFileSync(instructions, 'utf8').length > 100, 'they begin with the built-in text');
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  await pressNamed('Open: Configuration file');
+  await until('the configuration file in the editor', () => vscode.window.activeTextEditor?.document.uri.fsPath === vscode.Uri.file(CONFIG).fsPath);
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+}
+
+async function settings(api: TestApi): Promise<void> {
+  standInForQuestions();
+  await theme('Default Dark Modern');
+  await openView(api);
+  await ready(api);
+  const steps = [
+    theGearOpensTheSettingsInATab,
+    aConnectionIsTestedAndSavedInTheSettings,
+    aSettingIsSavedAtOnceAndSaysSo,
+    aLocalMcpServerStartsOnlyAfterItsProgramWasShown,
+    theFilesBehindTheProjectContextOpenInTheEditor,
+  ];
+  for (const step of steps) {
+    await step(api);
+    console.log(`  ok  ${step.name}`);
+  }
+  await theme('Default Light Modern');
+  await page('clickSettings', '#tab-connections');
+  await saidInSettings('the connections', 'staging');
+  await shot('settings-light');
+}
+
 /** A window that is not trusted shows why, and the program is not started. */
 async function untrusted(api: TestApi): Promise<void> {
   assert.equal(vscode.workspace.isTrusted, false);
@@ -1387,8 +1889,9 @@ async function readme(api: TestApi): Promise<void> {
   console.log('  ok  readme');
 }
 
+
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, chats, untrusted, noFolder, readme, older };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, settings, chats, untrusted, noFolder, readme, older };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

@@ -10,13 +10,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { BEFORE, GUIDE, MODEL, SAMPLE, startModel } from './model';
+import { BEFORE, FOLDER, GUIDE, MODEL, MODELS, SAMPLE, startModel } from './model';
 import { serve } from './shots';
 
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
 /** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
-const SCENARIOS = ['turn', 'chats', 'untrusted', 'noFolder'] as const;
+const SCENARIOS = ['turn', 'settings', 'chats', 'untrusted', 'noFolder'] as const;
 /** How many editors one scenario may start, one after the other, on the same folder. */
 const MAX_STARTS = 2;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
@@ -109,7 +109,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
   const at = (...parts: string[]): string => join(root, ...parts);
   // The picture for the README shows a project one could have, under a name one could give it.
   const readme = name === 'readme';
-  const project = readme ? SAMPLE.folder : 'project';
+  const project = readme ? SAMPLE.folder : FOLDER;
   for (const dir of ['user/User', 'extensions', 'config', project]) {
     mkdirSync(at(dir), { recursive: true });
   }
@@ -122,7 +122,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
   } else {
     writeFileSync(at(project, GUIDE), `# Guide\n\n${BEFORE}\n`);
   }
-  const connection = readme ? SAMPLE.connection : 'scripted';
+  const connection = SAMPLE.connection;
   writeFileSync(
     at('config/config.toml'),
     [
@@ -131,7 +131,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
       `[profiles.${connection}]`,
       'provider = "openai_compatible"',
       `base_url = "${baseUrl}"`,
-      `model = "${readme ? SAMPLE.model : MODEL}"`,
+      `model = "${MODEL}"`,
       'auth_type = "none"',
       '',
     ].join('\n'),
@@ -173,6 +173,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
           CODEVELLO_E2E_PROJECT: at(project),
           CODEVELLO_E2E_MODEL_URL: baseUrl,
           CODEVELLO_E2E_ASKED: at('asked'),
+          CODEVELLO_E2E_NODE: process.execPath,
           CODEVELLO_E2E_PACKED: executable === undefined ? 'yes' : 'no',
           ...(shots === undefined ? {} : { CODEVELLO_E2E_SHOTS: resolve(shots) }),
         },
@@ -199,7 +200,7 @@ async function main(): Promise<void> {
     ...(CACHE === undefined ? {} : { cachePath: resolve(CACHE) }),
   });
   // The picture shows a model that names its context window, as most endpoints do.
-  const model = await startModel(chosen.includes('readme') ? [MODEL, SAMPLE.model] : [MODEL]);
+  const model = await startModel(MODELS);
   try {
     for (const name of chosen.length === 0 ? SCENARIOS : chosen) {
       console.log(`\n=== scenario: ${name} ===`);
