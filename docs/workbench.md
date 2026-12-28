@@ -37,3 +37,23 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
 
 Nearer wins, value by value: outer folder, inner folder, shared file, the user's own rules for the
 repository.
+
+Both files are JSON with a `version`, now 1. Fields a program does not know stay as they are, a file
+of a newer version is read and never written, and a damaged private file is kept beside the new one.
+
+```json
+{ "version": 1, "folders": { "/home/me/work": { "environment": {
+  "internet": "no", "registries": ["registry.example.com"], "reachable": ["packages.example.com"] } } } }
+```
+
+The shared file has `environment` at the top and no `folders`. It is measured against all rules of
+the user, the nearest included: a value that allows more is left out and named in the overview. So
+is a file that is a link. Under "no internet", a registry of the internet such as `docker.io` and a
+`reachable` host count only if the user's own rules name them.
+
+## Where repositories are looked for
+
+In the outermost folder with rules, and in the folder the checkouts of the repository's groups lie
+in: for `work/platform/ci-modules`, a checkout of `platform/ci-modules`, that is `work`. A home
+directory is never searched as a whole. An editor can name other folders in `roots`. What was read is
+kept while the program runs, and read again when the time stamp of a file or folder changes.

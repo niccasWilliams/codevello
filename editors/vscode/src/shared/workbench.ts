@@ -37,7 +37,9 @@ export interface Overview {
   readonly findings: readonly Finding[];
 }
 
-// repo/environment, and the action `repo.saveEnvironment`.
+// repo/environment, and the actions `repo.saveEnvironment` with { folder, rules } and
+// `repo.shareProfile` with { rules? }; without `rules` it shares what holds here. An empty list says
+// nothing, like a missing one.
 /** Rules for everything below a folder. A nearer folder and the repository itself win, value by value. */
 export interface EnvironmentRules {
   readonly name?: string;
@@ -62,7 +64,9 @@ export interface Environment {
 /** `private` lies in the user's own settings, `shared` in a file of the repository. */
 export type Origin = 'private' | 'shared' | 'guessed';
 
-// repo/map
+// repo/map { scope?, folder? }. Without `folder`, the folder map shows all repositories that are
+// found. This one, `repo/overview`, `repo/pipeline`, `repo/versions` and `repo.changeVersion` also
+// take `roots`: folders to look for repositories in, only ever from the settings of the user.
 export interface RepoMap {
   readonly scope: 'repository' | 'folder';
   readonly nodes: readonly MapNode[];
@@ -118,7 +122,8 @@ export interface WrittenJob {
   readonly environment?: string;
 }
 
-// repo/versions, and the action `repo.changeVersion` with { use, to }.
+// repo/versions, and the action `repo.changeVersion` with { use, to }, or for an image to take
+// another one altogether { use, image }.
 export interface Versions {
   readonly uses: readonly VersionUse[];
   /** Repositories on this machine that use this one. */
