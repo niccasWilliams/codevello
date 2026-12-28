@@ -79,10 +79,10 @@ The VS Code extension is packed once per platform from the same binaries
 (`scripts/build-vscode-packages.mjs`) and kept as an artifact of the workflow run. Two further
 jobs publish these packages, and neither holds back the release or npm:
 
-| Job | Runs when the repository variable is `true` | GitHub environment | Signs in with |
+| Job | Runs | GitHub environment | Signs in with |
 | --- | --- | --- | --- |
-| `vscode-marketplace` | `PUBLISH_VSCODE_MARKETPLACE` | `vscode-marketplace` | the workflow's identity (trusted publishing); no token is stored |
-| `open-vsx` | `PUBLISH_OPEN_VSX` | `open-vsx` | the secret `OVSX_PAT` for the first version, the workflow's identity afterwards |
+| `vscode-marketplace` | with every release | `vscode-marketplace` | the workflow's identity (trusted publishing); no token is stored |
+| `open-vsx` | when the repository variable `PUBLISH_OPEN_VSX` is `true` | `open-vsx` | the secret `OVSX_PAT` for the first version, the workflow's identity afterwards |
 
 The publisher is named in `editors/vscode/package.json` and nowhere else. While `preview` is
 `true` there, the packages go to the Marketplace's pre-release channel. A tag with a suffix

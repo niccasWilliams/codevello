@@ -424,13 +424,14 @@ fn every_extension_package_carries_the_program_and_the_licences() {
 }
 
 #[test]
-fn the_extension_is_published_apart_from_the_release_and_only_when_switched_on() {
+fn the_extension_is_published_apart_from_the_release_and_npm() {
     let package = publish_job("vscode-package");
     assert!(package.contains("node scripts/build-vscode-packages.mjs dist vscode-dist"));
     assert!(package.contains("runs-on: ubuntu-"), "packed on Linux");
 
     let marketplace = publish_job("vscode-marketplace");
-    assert!(marketplace.contains("vars.PUBLISH_VSCODE_MARKETPLACE == 'true'"));
+    // The tag alone decides: no setting outside the repository has to be made first.
+    assert!(!marketplace.contains("vars."));
     assert!(marketplace.contains("!contains(github.ref_name, '-')"));
     assert!(marketplace.contains("environment: vscode-marketplace"));
     assert!(marketplace.contains("id-token: write"));

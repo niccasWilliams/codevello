@@ -1,7 +1,8 @@
 name: Publish
 
 # A tag vX.Y.Z builds every platform, creates the GitHub release and publishes the npm packages.
-# The VS Code extension is packed from the same binaries and published where that is switched on.
+# The VS Code extension is packed from the same binaries and published to the Marketplace; Open VSX
+# follows where that is switched on.
 # Started by hand on a branch it is a rehearsal: everything is built and kept as artifacts of
 # the run, and nothing is released or published.
 on:
@@ -211,9 +212,9 @@ jobs:
 
   vscode-marketplace:
     needs: [release, vscode-package]
-    # Off until the repository variable is set to `true`. A tag with a suffix never goes there:
-    # the Marketplace takes versions of the form X.Y.Z only.
-    if: vars.PUBLISH_VSCODE_MARKETPLACE == 'true' && !contains(github.ref_name, '-')
+    # Runs for every release; a rehearsal skips it together with `release`. A tag with a suffix
+    # never goes there: the Marketplace takes versions of the form X.Y.Z only.
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Lets the repository settings restrict who and which tags may publish.
