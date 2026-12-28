@@ -1348,12 +1348,51 @@ async fn a_test_says_what_works_what_does_not_and_what_to_do() {
         let tested = editor.call("_codevello/connections/test", params).await;
         let report = tested.result();
         assert_eq!(report["ok"], usable, "{report}");
+        assert_eq!(report["status"], if usable { "ok" } else { "failed" });
         assert_eq!(statuses(report), expected);
         let suggestion = report["suggestion"].as_str().unwrap_or_default();
         assert!(suggestion.contains(advice), "{report}");
         assert_eq!(suggestion.is_empty(), advice.is_empty(), "{report}");
         assert_eq!(report["models"], json!(["small", "large"]));
         assert_eq!(report["modelDetails"][0]["id"], "small");
+    }
+}
+
+#[tokio::test]
+async fn a_test_without_a_model_says_what_there_is_to_choose_from() {
+    // (what the endpoint lists, status, ok, models, status of the list)
+    let models: &[&str] = &["small", "large"];
+    let cases = [
+        (
+            Listing::Models(&["small", "large"]),
+            "chooseModel",
+            Value::Null,
+            models,
+            "listed",
+        ),
+        (
+            Listing::None,
+            "chooseModel",
+            Value::Null,
+            &[],
+            "unsupported",
+        ),
+        (Listing::Refuse, "failed", json!(false), &[], "failed"),
+    ];
+    for (listing, status, ok, models, list) in cases {
+        let mut editor = Editor::greeted([]).await;
+        *editor.provider.listing.lock().unwrap() = listing;
+        let mut connection = team();
+        connection["model"] = "".into();
+        let params = json!({ "connection": connection });
+        let tested = editor.call("_codevello/connections/test", params).await;
+        let report = tested.result();
+        assert_eq!((&report["status"], &report["ok"]), (&json!(status), &ok));
+        assert_eq!(report["error"].is_null(), status != "failed", "{report}");
+        assert_eq!(report["models"], json!(models));
+        assert_eq!(report["checks"], json!([]));
+        assert_eq!(report["modelList"]["status"], list);
+        assert!(editor.provider.requests.lock().unwrap().is_empty());
     }
 }
 

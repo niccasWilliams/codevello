@@ -265,7 +265,9 @@ pub(crate) async fn test(
         }
     };
     let provider = connection.provider.as_ref();
-    let served = served_models(provider).await.unwrap_or_default();
+    let asked = served_models(provider).await;
+    let unlisted = asked.as_ref().err().map(|why| host.redactor.redact(why));
+    let served = asked.unwrap_or_default();
     let tested = served.as_ref().map(|models| Tested {
         base_url: profile.base_url.clone(),
         models: models.iter().map(|model| model.id.clone()).collect(),
@@ -276,8 +278,12 @@ pub(crate) async fn test(
         ..ModelInfo::default()
     };
     let listed = served.unwrap_or_else(|| profile.available_models.iter().map(entered).collect());
-    let outcome = if profile.model.is_empty() {
-        Err("Choose a model to test the connection with.".to_owned())
+    let mut report = if profile.model.is_empty() {
+        // The list is then all that was asked for: it is there, or it is what failed.
+        match &unlisted {
+            Some(why) => report::of(&profile, &listed, Err(why.clone()), &host.redactor),
+            None => report::without_model(&profile, &listed),
+        }
     } else {
         let silence = idle_timeout(&profile);
         let local = silence > LOCAL_CHECK_TIMEOUT;
@@ -288,15 +294,15 @@ pub(crate) async fn test(
         });
         let checked = check(provider, &profile.model, profile.reasoning_effort);
         let checked = tokio::time::timeout(patience, checked).await;
-        checked.map_err(|_| format!("no answer after {} s", patience.as_secs()))
+        let checked = checked.map_err(|_| format!("no answer after {} s", patience.as_secs()));
+        report::of(&profile, &listed, checked, &host.redactor)
     };
-    let mut report = report::of(&profile, &listed, outcome, &host.redactor);
-    report["modelList"] = tested_list(&profile, has_list);
+    report["modelList"] = tested_list(&profile, has_list, unlisted);
     Ok((report, tested))
 }
 
 /// What a form says beside its field for the model, as `modelList` of a saved connection does.
-fn tested_list(profile: &ModelProfile, has_list: bool) -> Value {
+fn tested_list(profile: &ModelProfile, has_list: bool, unlisted: Option<String>) -> Value {
     let list = model_list("", profile, &ModelCatalog::default());
     let (source, status, message) = match list["status"].as_str() {
         Some("deployments") => (
@@ -305,7 +311,13 @@ fn tested_list(profile: &ModelProfile, has_list: bool) -> Value {
             list["message"].clone(),
         ),
         _ if has_list => ("server", "listed".into(), Value::Null),
-        _ => ("configured", "unsupported".into(), NO_LIST.into()),
+        _ => match unlisted {
+            Some(why) => {
+                let message = format!("The list of models could not be loaded: {why}");
+                ("configured", "failed".into(), message.into())
+            }
+            None => ("configured", "unsupported".into(), NO_LIST.into()),
+        },
     };
     json!({ "source": source, "status": status, "message": message })
 }

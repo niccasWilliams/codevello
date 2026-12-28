@@ -12,6 +12,22 @@ const TOOLS_REFUSED: &str = "The endpoint refuses requests that offer tools.";
 const TOOLS_ADVICE: &str = "Choose a model that supports tool calls, or switch them on at the \
     server (vLLM: `--enable-auto-tool-choice` with a tool parser).";
 
+/// What there is to say before a model was asked: what the endpoint lists. Neither good nor
+/// bad news, so `ok` says neither.
+pub(super) fn without_model(profile: &ModelProfile, listed: &[ModelInfo]) -> Value {
+    let models: Vec<&str> = listed.iter().map(|model| model.id.as_str()).collect();
+    json!({
+        "status": "chooseModel",
+        "ok": null,
+        "error": null,
+        "models": models,
+        "modelDetails": listed.iter().map(details).collect::<Vec<_>>(),
+        "warning": exposure_warning(profile),
+        "suggestion": null,
+        "checks": [],
+    })
+}
+
 /// `outcome` is why no test was possible, or what it found.
 pub(super) fn of(
     profile: &ModelProfile,
@@ -20,16 +36,9 @@ pub(super) fn of(
     redactor: &SecretRedactor,
 ) -> Value {
     let redact = |error: &LlmError| redactor.redact(&error.to_string());
-    let models: Vec<&str> = listed.iter().map(|model| model.id.as_str()).collect();
-    let mut report = json!({
-        "ok": false,
-        "error": null,
-        "models": models,
-        "modelDetails": listed.iter().map(details).collect::<Vec<_>>(),
-        "warning": exposure_warning(profile),
-        "suggestion": null,
-        "checks": [],
-    });
+    let mut report = without_model(profile, listed);
+    report["status"] = "failed".into();
+    report["ok"] = false.into();
     let found = match outcome {
         Ok(found) => found,
         Err(why) => {
@@ -39,6 +48,7 @@ pub(super) fn of(
     };
     let answered = found.answer.is_ok();
     let failed = found.answer.as_ref().err();
+    report["status"] = if answered { "ok" } else { "failed" }.into();
     report["ok"] = answered.into();
     report["error"] = failed.map(redact).into();
     report["suggestion"] = failed.and_then(advice).into();

@@ -338,7 +338,8 @@ export class Connections {
       result.clear();
       try {
         tested = record(await during(target, () => call('connections/test', { connection: draft, ...credentials() })));
-        listedOnly = draft['model'] === '';
+        // A program that does not say so called it a failure.
+        listedOnly = text(tested['status']) === undefined ? draft['model'] === '' && tested['ok'] !== true : tested['status'] === 'chooseModel';
         again.apiKey = false;
         again.headers.clear();
         draw();
@@ -572,7 +573,7 @@ export class Connections {
           status('info', found > 0 ? 'Choose one of them above and test again: then the model is asked for a short answer, too.' : 'Type the name of a model above and test again.'),
         ];
         checks.replaceChildren(
-          ...(listedOnly && tested['ok'] !== true ? listing : rows.length > 0 ? rows : [plain]),
+          ...(listedOnly ? listing : rows.length > 0 ? rows : [plain]),
           ...(warning !== undefined && warning !== '' ? [status('warn', warning)] : []),
           ...(suggestion !== undefined && suggestion !== '' ? [h('p', { class: 'suggestion' }, h('strong', {}, 'Next step: '), ...worded(suggestion))] : []),
         );

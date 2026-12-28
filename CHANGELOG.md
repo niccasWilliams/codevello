@@ -76,6 +76,8 @@ Notable changes are listed here. The format follows
 - The directory of saved conversations can be opened by its owner only.
 - A command that starts something in the background, such as `server &`, returns when the shell
   ends instead of at the timeout. What it left running keeps running, and the model is told.
+- The test of a connection without a model answers an editor with the models to choose from, as a
+  state of its own (`chooseModel`) and no longer as a failure.
 - The built-in demo is no longer listed among the models once there is a real connection, unless it
   is in use.
 

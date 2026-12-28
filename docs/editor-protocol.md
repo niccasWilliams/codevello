@@ -133,7 +133,7 @@ call. Saves nothing. Takes up to a minute, or five for a local model that has to
   "apiKey": "…" }
 ```
 ```json
-{ "ok": true, "error": null, "warning": null, "suggestion": null,
+{ "status": "ok", "ok": true, "error": null, "warning": null, "suggestion": null,
   "models": ["gpt-5"],
   "modelDetails": [{ "id": "gpt-5", "contextWindow": 400000, "efforts": null, "tools": null }],
   "model": { "contextWindow": 400000, "contextWindowSource": "server",
@@ -150,16 +150,28 @@ call. Saves nothing. Takes up to a minute, or five for a local model that has to
 - `apiKey` is a newly typed key. Without it the stored one is used, unless `"removeKey": true`.
 - `checks` come in this order; one that could not be made is missing. `status` is `ok`, `warning`
   (the model answers but does not call tools) or `failed`.
-- `ok` is about the answer alone. `suggestion` is the next step for whatever is wrong.
+- `status` is `ok`, `failed` or `chooseModel`. It is about the answer alone, and `ok` says the same:
+  `true`, `false` or, where no model was chosen, `null`. `suggestion` is the next step for whatever is wrong.
 - `modelList` says why there is no list of models and what to enter instead; its `message` belongs
   beside the field for the model. Without a list, `models` has the ones entered before.
 - `modelDetails` here is what the endpoint itself says about each model it lists. `api` and `model`
   are only there once they are known.
 
-`ok: false` is an answer, not an error:
+Without a `model` only the list is asked for. That it is there is a step on the way, no failure:
 
 ```json
-{ "ok": false, "error": "HTTP 401: invalid key", "warning": null,
+{ "status": "chooseModel", "ok": null, "error": null, "warning": null, "suggestion": null,
+  "models": ["gpt-5", "gpt-5-mini"], "modelDetails": [], "checks": [],
+  "modelList": { "source": "server", "status": "listed", "message": null } }
+```
+
+An endpoint without a list gives `chooseModel` with the models entered before, if any, and
+`modelList` says what to enter. If the question for the list fails, `status` is `failed`.
+
+`status: "failed"` is an answer, not an error:
+
+```json
+{ "status": "failed", "ok": false, "error": "HTTP 401: invalid key", "warning": null,
   "suggestion": "Check the API key and the way it is sent (`authType`).",
   "models": [], "modelDetails": [],
   "checks": [{ "id": "answer", "status": "failed", "message": "HTTP 401: invalid key" }] }
