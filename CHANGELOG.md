@@ -48,7 +48,8 @@ Notable changes are listed here. The format follows
   opens and then at most every six hours, over all windows together. New models are marked until
   they were seen, and the one in use never changes. `discover_models = false` under `[security]`
   switches it off, for everybody if the organisation sets it.
-- Where there is no list of models, as for Azure deployments, editors can say why and what to enter.
+- Where there is no list of models, as for Azure deployments, editors can say why and what to enter,
+  and remove models the user entered.
 - [docs/editor-protocol.md](docs/editor-protocol.md) describes everything Codevello adds to the
   Agent Client Protocol.
 

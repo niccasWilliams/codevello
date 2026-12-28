@@ -173,9 +173,8 @@ An error is a form that cannot be tried:
 
 ### `_codevello/connections/save`
 
-The request of `test`, and optionally `models` (names to remember; those the endpoint lists are
-left out, since they come and go with it) and `activate` (default `true`):
-whether the connection becomes the one in use, also in the open chats.
+The request of `test`, and optionally `activate` (default `true`): whether the connection becomes
+the one in use, also in the open chats.
 
 ```json
 { "sessionId": "sess_1", "activate": false,
@@ -184,11 +183,20 @@ whether the connection becomes the one in use, also in the open chats.
 ```
 
 A field left out stays as it is, except `authType`: without it, a connection that has no key is
-saved with `none`, and one that has a key with a way to send it. `null` goes back to the default, for `authHeaderName`,
-`contextWindow`, `maxTokens`, `temperature`, `wireApi`, `reasoningEffort`, `thinking`,
-`thinkingDisplay`, `idleTimeoutSecs` and `caCertPath`. The other fields are `provider`, `baseUrl`,
-`model`, `label`, `apiVersion`, `authType`, `dataBoundary` and `allowInsecureHttp`. `extraHeaders`
-is the complete set; `null` as a value keeps the one that is stored.
+saved with `none`, and one that has a key with a way to send it. `null` goes back to the default,
+for `authHeaderName`, `contextWindow`, `maxTokens`, `temperature`, `wireApi`, `reasoningEffort`,
+`thinking`, `thinkingDisplay`, `idleTimeoutSecs` and `caCertPath`. The other fields are `provider`,
+`baseUrl`, `model`, `label`, `apiVersion`, `authType`, `dataBoundary` and `allowInsecureHttp`.
+`extraHeaders` is the complete set; `null` as a value keeps the one that is stored.
+
+`models` in `connection` is the complete list of the models the user entered, up to 200: to remove
+one, send the list without it. `[]` removes all. The model in use stays in any case. Those the
+endpoint lists are left out, since they come and go with it. `models` beside `connection` only
+adds names to the list.
+
+```json
+{ "connection": { "name": "team", "models": ["our-model"] } }
+```
 
 | Field | Values |
 |---|---|

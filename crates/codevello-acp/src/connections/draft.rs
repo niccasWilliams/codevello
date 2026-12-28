@@ -12,6 +12,8 @@ use std::path::Path;
 use url::Url;
 
 const MAX_NAME_CHARS: usize = 64;
+const MAX_MODELS: usize = 200;
+const MAX_MODEL_BYTES: usize = 256;
 const CONTEXT_WINDOWS: RangeInclusive<usize> = 1_000..=100_000_000;
 const MAX_TOKENS: RangeInclusive<u32> = 16..=10_000_000;
 const IDLE_TIMEOUTS: RangeInclusive<u64> = 5..=86_400;
@@ -37,6 +39,8 @@ pub(crate) struct Draft {
     pub(super) provider: Option<ProviderKind>,
     pub(super) base_url: Option<String>,
     pub(super) model: Option<String>,
+    /// All models of the user's own there are to be, so that one can be removed.
+    pub(super) models: Option<Vec<String>>,
     pub(super) label: Option<String>,
     /// Azure `OpenAI` and gateways that ask for one.
     pub(super) api_version: Option<String>,
@@ -108,6 +112,7 @@ impl Draft {
         let label = trimmed(self.label.as_ref()).filter(|label| !shown(label));
         set(&mut profile.label, label);
         set(&mut profile.model, trimmed(self.model.as_ref()));
+        set(&mut profile.available_models, self.entered_models()?);
         if let Some(version) = trimmed(self.api_version.as_ref()) {
             profile.api_version = Some(version).filter(|version| !version.is_empty());
         }
@@ -115,6 +120,27 @@ impl Draft {
         self.set_limits(&mut profile)?;
         self.set_behaviour(&mut profile);
         Ok(profile)
+    }
+
+    fn entered_models(&self) -> Result<Option<Vec<String>>, RpcError> {
+        let Some(given) = &self.models else {
+            return Ok(None);
+        };
+        let mut models: Vec<String> = Vec::new();
+        for model in given.iter().map(|model| model.trim()) {
+            if model.len() > MAX_MODEL_BYTES || model.contains(char::is_control) {
+                return Err(invalid(
+                    "a model name is a single line of up to 256 characters",
+                ));
+            }
+            if !model.is_empty() && !models.iter().any(|known| known == model) {
+                models.push(model.to_owned());
+            }
+        }
+        if models.len() > MAX_MODELS {
+            return Err(invalid(format!("enter at most {MAX_MODELS} models")));
+        }
+        Ok(Some(models))
     }
 
     fn set_address(

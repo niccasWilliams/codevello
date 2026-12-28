@@ -256,3 +256,31 @@ async fn what_a_test_listed_is_not_written_down_as_the_users_own() {
     assert_eq!(ids, ["small", "mine", "typed", "large"]);
     assert!(!editor.config_text().contains("large"));
 }
+
+#[tokio::test]
+async fn models_the_user_entered_can_be_removed_but_not_the_one_in_use() {
+    let mut editor = Editor::greeted([]).await;
+    editor.write_config("config", TEAM);
+    let session = editor.session().await;
+    let save = |connection: Value| json!({ "sessionId": session, "connection": connection });
+    let entered = json!({ "name": "team", "models": ["mine", " typed ", "", "typed"] });
+    let saved = editor.own("connections/save", save(entered)).await;
+    let team = named(saved.result(), "team");
+    assert_eq!(team["models"], json!(["mine", "typed", "small"]));
+
+    let left = json!({ "name": "team", "models": ["typed"] });
+    let saved = editor.own("connections/save", save(left)).await;
+    let team = named(saved.result(), "team");
+    assert_eq!(team["models"], json!(["typed", "small"]), "one is in use");
+    let options = &saved.updates("config_option_update")[0]["configOptions"];
+    assert_eq!(offered(options), ["small", "typed"]);
+    assert!(!editor.config_text().contains("mine"));
+
+    let other = json!({ "name": "team", "maxTokens": 4096 });
+    let saved = editor.own("connections/save", save(other)).await;
+    let team = named(saved.result(), "team");
+    assert_eq!(team["models"], json!(["typed", "small"]), "left out, kept");
+    let broken = json!({ "name": "team", "models": ["a\nb"] });
+    let refused = editor.own("connections/save", save(broken)).await;
+    assert_eq!(refused.error_code(), -32602);
+}
