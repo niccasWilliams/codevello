@@ -17,6 +17,9 @@ env:
   CARGO_TERM_COLOR: always
 
 # Actions are pinned to a commit: a tag can be moved to other code after it was reviewed.
+#
+# macOS runs on `main` and when started by hand, not for a pull request: GitHub often has no
+# machine for it, see rerun.yml. A release asks for a run in which macOS passed too.
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -64,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "windows-latest"]' || '["ubuntu-24.04", "macos-26", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -84,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "windows-latest"]' || '["ubuntu-24.04", "macos-26", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:

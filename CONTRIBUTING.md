@@ -42,7 +42,10 @@ decided by the program, so a change to the rules belongs in the Rust crates. Its
 they come from are in `art/`.
 
 CI checks the formatting once and runs clippy and the tests on Linux, macOS and Windows. On the
-same three systems it checks the extension and runs it in VS Code. It also
+same three systems it checks the extension and runs it in VS Code. A pull request skips macOS,
+for which GitHub is often short of machines: there it runs on `main`, or on any branch when
+started by hand (Actions, CI, "Run workflow"). A job GitHub gives up without having found a
+machine is started again by `rerun.yml`; one that failed stays failed. CI also
 builds with the oldest supported toolchain (`rust-version` in `Cargo.toml`) and runs
 [cargo-deny](https://github.com/EmbarkStudios/cargo-deny): a dependency with a licence that
 `deny.toml` does not allow, or with a published advisory, stops it.
@@ -58,7 +61,8 @@ The version lives in `Cargo.toml` (`[workspace.package]`), `package.json` and
 `editors/vscode/package.json`. `cargo test` fails
 when versions, npm package names, release targets or install addresses drift apart
 (`crates/codevello-cli/tests/release_consistency.rs`); `node scripts/check-version.mjs vX.Y.Z`
-also compares them with the release tag. Pushing a tag `vX.Y.Z` on a commit of `main` runs the
+also compares them with the release tag. Pushing a tag `vX.Y.Z` on a commit of `main` that has
+passed CI, macOS included, runs the
 tests, builds all platforms, creates the GitHub release and publishes the npm packages. A tag
 with a suffix, such as `v1.2.0-rc.1`, becomes a pre-release on GitHub and the `next` tag on npm.
 Every archive and platform package carries the licences of all dependencies, collected by
