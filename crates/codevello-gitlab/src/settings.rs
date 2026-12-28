@@ -2,11 +2,12 @@
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The settings as an editor sends them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "each is a switch of its own")]
 pub struct Settings {
     /// Folders to look for checkouts in, besides the open workspace.
     pub roots: Vec<PathBuf>,
@@ -18,8 +19,12 @@ pub struct Settings {
     pub disabled_checks: BTreeSet<String>,
     /// Whether to suggest and explain keywords. Another extension may already do that.
     pub keywords: bool,
+    /// Another extension explains keywords, but only in files called `….gitlab-ci.yml`.
+    pub keywords_elsewhere: bool,
     /// Whether to suggest the variables GitLab sets itself.
     pub predefined_variables: bool,
+    /// Another extension suggests them in files called `….gitlab-ci.yml`.
+    pub predefined_elsewhere: bool,
 }
 
 impl Default for Settings {
@@ -30,7 +35,25 @@ impl Default for Settings {
             variables: BTreeMap::new(),
             disabled_checks: BTreeSet::new(),
             keywords: true,
+            keywords_elsewhere: false,
             predefined_variables: true,
+            predefined_elsewhere: false,
+        }
+    }
+}
+
+impl Settings {
+    /// The settings for one file, without what another extension does in it.
+    #[must_use]
+    pub fn for_file(&self, path: &Path) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let by_name = [".gitlab-ci.yml", ".gitlab-ci.yaml"];
+        let is_known = by_name.iter().any(|end| name.ends_with(end));
+        Self {
+            keywords: self.keywords && !(is_known && self.keywords_elsewhere),
+            predefined_variables: self.predefined_variables
+                && !(is_known && self.predefined_elsewhere),
+            ..self.clone()
         }
     }
 }
@@ -80,5 +103,20 @@ mod tests {
         assert_eq!(settings.variables["A"].description, "Where it goes");
         assert_eq!(settings.variables["B"].value.as_deref(), Some("group/ci"));
         assert!(settings.keywords);
+    }
+
+    #[test]
+    fn what_another_extension_does_is_left_to_it_where_it_does_it() {
+        let settings = Settings {
+            keywords_elsewhere: true,
+            ..Settings::default()
+        };
+        assert!(!settings.for_file(Path::new("a/.gitlab-ci.yml")).keywords);
+        assert!(settings.for_file(Path::new("a/python.yml")).keywords);
+        assert!(
+            settings
+                .for_file(Path::new("a/.gitlab-ci.yml"))
+                .predefined_variables
+        );
     }
 }

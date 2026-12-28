@@ -24,8 +24,9 @@ use url::Url;
 
 /// A message larger than this is no request about a pipeline file.
 const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
-/// How long nothing is typed before findings are looked for.
-const SETTLE: Duration = Duration::from_millis(250);
+/// How long nothing is typed before findings are looked for. A word that is only half written
+/// should not be called wrong.
+const SETTLE: Duration = Duration::from_millis(600);
 /// How old the list of repositories may get before opening or saving a file renews it.
 const REPOS_KEPT: Duration = Duration::from_secs(60);
 /// The address of a file that is only in Git; the number behind it is its [`FileId`].
@@ -108,6 +109,7 @@ struct Server<W> {
     output: W,
     events: Sender<Event>,
     workspace: Workspace,
+    settings: Settings,
     folders: Vec<PathBuf>,
     /// Open files by the address the editor uses for them.
     documents: HashMap<String, Document>,
@@ -131,6 +133,7 @@ impl<W: Write> Server<W> {
             output,
             events,
             workspace: Workspace::default(),
+            settings: Settings::default(),
             folders: Vec::new(),
             documents: HashMap::new(),
             marked: HashSet::new(),
@@ -260,7 +263,7 @@ impl<W: Write> Server<W> {
         let settings = settings.pointer("/codevello/gitlab").unwrap_or(settings);
         // A setting of the wrong form would otherwise switch everything off without a word.
         match serde_json::from_value::<Settings>(settings.clone()) {
-            Ok(settings) => self.workspace.settings = settings,
+            Ok(settings) => self.settings = settings,
             Err(_) if settings.is_null() => {}
             Err(error) => {
                 eprintln!("GitLab settings were not understood and are left as they were: {error}");
@@ -275,10 +278,10 @@ impl<W: Write> Server<W> {
         let roots: Vec<PathBuf> = self
             .folders
             .iter()
-            .chain(&self.workspace.settings.roots)
+            .chain(&self.settings.roots)
             .cloned()
             .collect();
-        let named = self.workspace.settings.projects.clone();
+        let named = self.settings.projects.clone();
         let events = self.events.clone();
         thread::spawn(move || {
             // The server is gone if nobody takes the result.
@@ -353,7 +356,7 @@ impl<W: Write> Server<W> {
     }
 
     fn findings(&mut self, path: &Path) -> Vec<Value> {
-        let Some(view) = self.workspace.view(path) else {
+        let Some(view) = self.view(path) else {
             return Vec::new();
         };
         let findings = check(&mut self.workspace, &view);
@@ -375,12 +378,16 @@ impl<W: Write> Server<W> {
         findings.collect()
     }
 
+    fn view(&mut self, path: &Path) -> Option<View> {
+        self.workspace.settings = self.settings.for_file(path);
+        self.workspace.view(path)
+    }
+
     /// The open file a request is about, and the place in it.
     fn place(&mut self, params: &Value) -> Option<(View, usize)> {
-        let document = self
-            .documents
-            .get(params["textDocument"]["uri"].as_str()?)?;
-        let view = self.workspace.view(&document.path.clone())?;
+        let uri = params["textDocument"]["uri"].as_str()?;
+        let path = self.documents.get(uri)?.path.clone();
+        let view = self.view(&path)?;
         let number = |name: &str| usize::try_from(params["position"][name].as_u64()?).ok();
         let position = Position {
             line: number("line")?,

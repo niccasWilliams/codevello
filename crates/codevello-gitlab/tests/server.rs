@@ -234,6 +234,25 @@ fn settings_and_folders_can_change_while_it_runs() {
     editor.stop();
 }
 
+#[test]
+fn keywords_are_left_to_another_extension_only_in_files_it_knows() {
+    let world = World::new();
+    let shop = world.path("shop/payments");
+    let options = json!({ "settings": { "keywordsElsewhere": true } });
+    let mut editor = Editor::start(&shop, options);
+    for (name, expected) in [(".gitlab-ci.yml", false), ("jobs.yml", true)] {
+        let uri = address(&shop.join(name));
+        editor.open(&uri, "build:\n  script: x\n  \n");
+        let answer = editor.at("completion", &uri, 2, 2);
+        assert_eq!(
+            !answer["items"].as_array().unwrap().is_empty(),
+            expected,
+            "{name}"
+        );
+    }
+    editor.stop();
+}
+
 /// Four hundred included files in fifty repositories, and a pipeline of a thousand jobs. The
 /// limits are far above what was measured, so that a busy machine does not fail the test.
 #[test]
