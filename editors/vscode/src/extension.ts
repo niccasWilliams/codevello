@@ -12,6 +12,7 @@ import { ChatView, VIEW_ID } from './chat/view';
 import { SettingsPanel } from './settings/panel';
 import { isSection } from './shared/settingsMessages';
 import { type Problem, type Request, request } from './shared/problems';
+import { GitlabHelp } from './gitlab/help';
 import { offerInTerminals, openInTerminal } from './terminal';
 
 /** What a test may use to drive the chat the way the view does. */
@@ -117,6 +118,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     view,
     settings,
     review,
+    new GitlabHelp(context.extensionPath, (line) => log.info(line)),
     controller.onDidChange(() => {
       // An answer given in the chat closes the diff that asked for it.
       if (controller.waiting !== waited) {

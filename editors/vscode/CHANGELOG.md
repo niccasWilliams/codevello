@@ -65,6 +65,12 @@ version. What changed in the program is in the
   with a prompt by default.
 - The output of a command is shown in its row while the command runs.
 - The empty chat offers a first request for the open file and the project.
+- Help with GitLab pipeline files, without a model and without the network: templates, inputs,
+  variables and images of all repositories on your machine are suggested, a job is shown as GitLab
+  puts it together with the place each value comes from, definitions open in the version that is
+  included, and what is certain to fail is marked. `codevello.gitlab.roots` names the folder with
+  your repositories, `codevello.gitlab.enabled` switches it off.
+- Commands under `script` in YAML files have the colours of a shell.
 - Fixed: **Stop** did not react and selected text was lost while an answer was written.
   `Esc` now stops an answer too.
 - Fixed: the row of a change lost its line counts once the change was written.
