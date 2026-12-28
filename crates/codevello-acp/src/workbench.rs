@@ -6,6 +6,7 @@
 mod actions;
 mod git;
 mod gitlab;
+mod proposal;
 mod repo;
 mod say;
 mod tools;

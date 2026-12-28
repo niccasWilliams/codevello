@@ -304,6 +304,20 @@ export interface Preview {
   readonly button: string;
   readonly confirm: string | null;
 }
+/**
+ * What the model thinks should hold here. It comes with a `tool_call_update` of its tool `propose`,
+ * in `_meta["codevello/proposal"]`, already checked by the program. Nothing holds yet: a click on
+ * `action.label` sends `action` to `actions/preview`, like any other action. A conversation that is
+ * opened again has none.
+ */
+export interface Proposal {
+  readonly kind: 'environment' | 'strategy';
+  readonly title: string;
+  /** The words of the model. */
+  readonly why: string;
+  /** `repo.saveEnvironment` or `git.saveStrategy`. */
+  readonly action: ActionRequest & { readonly label: string };
+}
 /** What an action answers: words for the user, and what to look at next. */
 export interface Outcome {
   readonly text: string;

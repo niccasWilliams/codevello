@@ -33,6 +33,13 @@ pub(super) async fn written(host: &Host, root: &Path) -> Option<(Strategy, Origi
     codevello_git::written(root, &Store::new(&host.paths.user_dir)).await
 }
 
+/// The strategy that holds, guessed if nobody wrote one down.
+pub(super) async fn strategy(server: &Server, root: &Path) -> Result<Strategy, RpcError> {
+    let answer = open(server, root).await?.strategy().await;
+    let answer = answer.map_err(|error| refused(&server.host.redactor, &error))?;
+    Ok(answer.strategy)
+}
+
 /// Where the branch stands, for the model.
 pub(super) async fn tell(server: &Arc<Server>, root: &Path) -> Result<String, RpcError> {
     let desk = open(server, root).await?;

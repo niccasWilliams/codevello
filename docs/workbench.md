@@ -58,8 +58,8 @@ is a file that is a link. Under "no internet", a registry of the internet such a
 
 ## What the model can read
 
-Two tools, each with a `view`, because every request carries their descriptions. Both change
-nothing. Their answers are text of at most one page; what is left out is counted.
+Two tools to read, each with a `view`, because every request carries their descriptions, and one
+to hand the user a [proposal](#proposals). None changes anything. Their answers are text of at most one page; what is left out is counted.
 
 | Tool | Offered | Views |
 |---|---|---|
@@ -75,6 +75,24 @@ have internet, where images may come from, and in one sentence how changes trave
 branches start. It is there only if the user or a file of the repository says so, never from a
 guess, and each line says who. It is read again before every message and stays the same to the
 letter while nothing changes, so that a provider keeps the prompt in its cache.
+
+## Proposals
+
+With `propose` the model can suggest an `environment` or a `strategy` for the repository, with a
+reason. The program checks it like a form of the editor, fills in what the proposal leaves open
+from what holds now, and looks at the action as a preview would; what cannot be done is an error
+for the model. Otherwise the editor gets it with an update of the tool call:
+
+```json
+{ "sessionUpdate": "tool_call_update", "toolCallId": "call_1", "_meta": { "codevello/proposal": {
+    "kind": "strategy", "title": "Remember how this repository works",
+    "why": "Most merges went from dev to main.",
+    "action": { "kind": "git.saveStrategy", "origin": "private", "strategy": {}, "label": "Save" } } } }
+```
+
+A click sends `action` to `actions/preview`, and from there on it is an action like any other: the
+user sees what would happen and confirms. The model can do neither, is told that nothing holds yet,
+and a conversation that is opened again offers no old proposal.
 
 ## Where repositories are looked for
 

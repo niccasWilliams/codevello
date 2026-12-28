@@ -1,7 +1,7 @@
-//! What the model may read of all this. Two tools with a view each instead of one tool per
-//! question: every request carries their descriptions.
+//! What the model may read of all this, and the one thing it may hand to the user. Two tools with
+//! a view each instead of one tool per question: every request carries their descriptions.
 
-use super::{git, gitlab, repo};
+use super::{git, gitlab, proposal, repo};
 use crate::rpc::RpcError;
 use crate::server::{locked, Server};
 use crate::session::Session;
@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 const REPOSITORY: &str = "repository";
 const GITLAB: &str = "gitlab";
+const PROPOSE: &str = "propose";
 
 /// The folders the editor last had repositories looked for in, by project. They come from the
 /// settings of the user, and the model has to see the same repositories as the user does.
@@ -51,13 +52,13 @@ pub(crate) async fn attach(server: &Arc<Server>, session: &Session) {
     engine.set_host_tools(Arc::new(tools));
 }
 
-fn definition(name: &str, description: &str, properties: &Value) -> ToolDefinition {
+fn definition(name: &str, description: &str, required: &str, properties: &Value) -> ToolDefinition {
     ToolDefinition {
         name: name.to_owned(),
         description: description.to_owned(),
         parameters: json!({
             "type": "object",
-            "required": ["view"],
+            "required": [required],
             "properties": properties,
         }),
     }
@@ -74,6 +75,7 @@ fn repository() -> HostTool {
         definition: definition(
             REPOSITORY,
             description,
+            "view",
             &json!({
                 "view": {
                     "type": "string",
@@ -99,6 +101,7 @@ fn gitlab_tool(server: String) -> HostTool {
         definition: definition(
             GITLAB,
             description,
+            "view",
             &json!({
                 "view": {
                     "type": "string",
@@ -114,6 +117,49 @@ fn gitlab_tool(server: String) -> HostTool {
             }),
         ),
         server: Some(server),
+    }
+}
+
+fn propose() -> HostTool {
+    let description = "Hands the user a proposal to save where jobs run (`environment`) or how \
+        changes travel (`strategy`); give one of them. It is shown with a button, and nothing \
+        holds until the user clicks it. Only propose what the user agreed to or what the files \
+        show.";
+    let list = json!({ "type": "array", "items": { "type": "string" } });
+    HostTool {
+        definition: definition(
+            PROPOSE,
+            description,
+            "why",
+            &json!({
+                "why": { "type": "string", "description": "One or two sentences for the user." },
+                "environment": {
+                    "type": "object",
+                    "properties": {
+                        "internet": { "enum": ["yes", "no", "proxy"] },
+                        "registries": list,
+                        "reachable": list,
+                        "notes": { "type": "string" },
+                    },
+                },
+                "strategy": {
+                    "type": "object",
+                    "required": ["kind", "name", "stages", "startFrom", "summary"],
+                    "properties": {
+                        "kind": { "enum": ["stages", "trunk", "releaseBranches", "custom"] },
+                        "name": { "type": "string" },
+                        "stages": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Long-lived branches in order.",
+                        },
+                        "startFrom": { "type": "string" },
+                        "summary": { "type": "string", "description": "One sentence." },
+                    },
+                },
+            }),
+        ),
+        server: None,
     }
 }
 
@@ -140,7 +186,7 @@ impl HostTools for Tools {
         let Ok(Some(on)) = looked.await else {
             return Vec::new();
         };
-        let mut tools = vec![repository()];
+        let mut tools = vec![repository(), propose()];
         tools.extend(on.map(gitlab_tool));
         tools
     }
@@ -154,6 +200,8 @@ impl HostTools for Tools {
                 None => "Read GitLab log".to_owned(),
             },
             GITLAB => format!("Read GitLab {view}"),
+            PROPOSE if arguments["strategy"].is_object() => "Propose a strategy".to_owned(),
+            PROPOSE => "Propose an environment".to_owned(),
             _ => format!("Look at repository {view}"),
         };
         let narrowed = [text("name"), text("ref")].concat();
@@ -167,6 +215,10 @@ impl HostTools for Tools {
 
     async fn call(&self, name: &str, arguments: &Value) -> Result<HostAnswer, String> {
         let server = self.server.upgrade().ok_or("The editor has gone.")?;
+        if name == PROPOSE {
+            let made = proposal::make(&server, &self.root, arguments).await;
+            return made.map_err(words);
+        }
         let view = arguments["view"].as_str().unwrap_or_default();
         let content = if name == GITLAB {
             gitlab::tell(&server, &self.root, view, arguments).await
@@ -204,7 +256,9 @@ mod tests {
             text.chars().count() / 4
         };
         let (local, remote) = (size(repository()), size(gitlab_tool(String::new())));
-        println!("repository {local}, gitlab {remote} tokens");
+        let hand = size(propose());
+        println!("repository {local}, gitlab {remote}, propose {hand} tokens");
+        assert!(hand <= 300, "{hand}");
         assert!(local <= 240, "{local}");
         assert!(remote <= 240, "{remote}");
     }

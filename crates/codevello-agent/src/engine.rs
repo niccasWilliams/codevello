@@ -906,7 +906,7 @@ impl AgentEngine {
                 let _ = events
                     .send(AgentEvent::Proposed { call_id, proposal })
                     .await;
-                outcome.progress()
+                outcome
             }
             Err(why) => ToolOutcome::failed(marked(why), "Not answered"),
         }

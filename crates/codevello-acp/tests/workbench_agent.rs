@@ -455,3 +455,86 @@ async fn the_prompt_says_what_somebody_wrote_down_and_nothing_else() {
         "the cache is lost"
     );
 }
+
+impl Chat {
+    fn proposal(&self) -> Option<Value> {
+        let mut updates = self.updates.iter();
+        updates.find_map(|one| one["_meta"].get("codevello/proposal").cloned())
+    }
+
+    async fn holds(&mut self) -> (Value, Value) {
+        let rules = self.ask("repo/environment", json!({})).await.unwrap();
+        let strategy = self.ask("git/strategy", json!({})).await.unwrap();
+        (rules["rules"].clone(), strategy)
+    }
+}
+
+#[tokio::test]
+async fn a_proposal_holds_only_after_the_user_clicked() {
+    let remote = "https://git.example.com/platform/app.git";
+    let mut chat = Chat::start(remote, &[(".gitlab-ci.yml", PIPELINE)], "").await;
+    let before = chat.holds().await;
+    let environment = json!({ "internet": "no", "registries": ["registry.example.com"] });
+    let asked = json!({ "why": "Both images\ncome from there.", "environment": environment });
+    let told = chat.call("propose", asked).await;
+    assert!(told.contains("Nothing is saved"), "{told}");
+    assert_eq!(chat.holds().await, before);
+    let proposal = chat.proposal().unwrap();
+    assert_eq!(proposal["kind"], "environment");
+    assert_eq!(proposal["why"], "Both images come from there.");
+    let action = proposal["action"].clone();
+    assert_eq!(action["label"], "Save rules");
+    let seen = chat.ask("actions/preview", action).await.unwrap();
+    let run = json!({ "id": seen["id"] });
+    chat.ask("actions/run", run).await.unwrap();
+    assert_eq!(chat.holds().await.0, environment);
+
+    // What the user said already stays, and what is left open is as it was.
+    let asked = json!({ "why": "x", "environment": { "notes": "Ask before a new image." } });
+    chat.call("propose", asked).await;
+    let rules = &chat.proposal().unwrap()["action"]["rules"];
+    assert_eq!(rules["internet"], "no", "{rules}");
+    let strategy = json!({
+        "kind": "trunk", "name": "Main only", "stages": ["main"], "startFrom": "main",
+        "summary": "Short branches go back to main.",
+    });
+    let asked = json!({ "why": "x", "strategy": strategy });
+    chat.call("propose", asked).await;
+    let action = chat.proposal().unwrap()["action"].clone();
+    assert_eq!(action["strategy"]["names"], before.1["strategy"]["names"]);
+    assert_eq!(chat.holds().await.1, before.1);
+    let seen = chat.ask("actions/preview", action).await.unwrap();
+    assert_eq!(seen["preview"]["blocked"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_proposal_that_makes_no_sense_never_reaches_the_user() {
+    let remote = "https://git.example.com/platform/app.git";
+    let mut chat = Chat::start(remote, &[(".gitlab-ci.yml", PIPELINE)], "").await;
+    let strategy = json!({
+        "kind": "trunk", "name": "x", "stages": ["--force"], "startFrom": "main", "summary": "x",
+    });
+    for (asked, why) in [
+        (json!({ "why": "x" }), "either"),
+        (
+            json!({ "why": "x", "environment": { "internet": "maybe" } }),
+            "is one of",
+        ),
+        (
+            json!({ "why": "x", "environment": { "registries": ["a b"] } }),
+            "no registry",
+        ),
+        (
+            json!({ "why": "x", "environment": { "folder": "/" } }),
+            "no field `folder`",
+        ),
+        (
+            json!({ "why": "x", "strategy": strategy }),
+            "not a name a branch can have",
+        ),
+    ] {
+        let told = chat.call("propose", asked).await;
+        assert!(told.contains(why), "{told}");
+        assert_eq!(chat.proposal(), None, "{told}");
+    }
+}

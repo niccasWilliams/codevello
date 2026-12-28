@@ -7,8 +7,8 @@ use crate::rpc::RpcError;
 use crate::server::{Host, Server};
 use codevello_repo::{
     change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
-    share_profile, versions, Environment, Error, Index, Look, NewVersion, Plan, PrivateRules,
-    Scope, Snapshot, To,
+    share_profile, versions, Environment, Error, Index, Layer, Look, NewVersion, Origin, Plan,
+    PrivateRules, Scope, Snapshot, To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -145,6 +145,20 @@ pub(super) async fn rules(host: &Host, root: &Path) -> Option<Environment> {
     let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
     let rules = blocking(move || Ok(environment(&private_rules(&config), &INDEX.own(&cwd))));
     rules.await.ok()
+}
+
+/// The folder of the repository and what the user said about it alone.
+pub(super) async fn own_rules(host: &Host, root: &Path) -> Result<(String, Value), RpcError> {
+    let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
+    blocking(move || {
+        let facts = INDEX.own(&cwd);
+        let folder = facts.root.to_string_lossy().into_owned();
+        let layers = environment(&private_rules(&config), &facts).layers;
+        let own = |layer: &Layer| layer.origin == Origin::Private && layer.folder == folder;
+        let rules = layers.into_iter().find(own).map(|layer| layer.rules);
+        Ok((folder, answer(rules.unwrap_or_default())?))
+    })
+    .await
 }
 
 /// One of the views, for the model.

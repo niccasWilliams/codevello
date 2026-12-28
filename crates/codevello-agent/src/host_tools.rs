@@ -36,7 +36,7 @@ pub struct HostAnswer {
     pub content: String,
     /// One line for the user.
     pub summary: String,
-    /// Something the user can put into effect, handed to the front end as it is.
+    /// Something only the user can put into effect, handed to the front end as it is.
     pub proposal: Option<Value>,
 }
 
