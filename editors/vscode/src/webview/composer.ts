@@ -3,6 +3,7 @@
 import type { ChoiceGroup } from '../agent/protocol';
 import { withMentions, withRequest } from '../shared/draft';
 import type { AutoContext, Frame, Select } from '../shared/model';
+import { usageShown } from '../shared/usage';
 import { draft, keepDraft, send } from './api';
 import { add, button, h, icon } from './dom';
 
@@ -221,9 +222,8 @@ export class Composer {
     }
     nodes.push(h('span', { class: 'spacer' }));
     if (frame.usage !== undefined) {
-      const percent = Math.min(100, Math.round((frame.usage.used / frame.usage.size) * 100));
-      const title = `${frame.usage.used.toLocaleString()} of ${frame.usage.size.toLocaleString()} tokens of the context window used`;
-      nodes.push(h('span', { class: percent >= 80 ? 'usage high' : 'usage', title, 'aria-label': title }, `${percent}%`));
+      const { text, title, high } = usageShown(frame.usage);
+      nodes.push(h('span', { class: high ? 'usage high' : 'usage', title, 'aria-label': title }, text));
     }
     if (frame.running) {
       this.submitButton = undefined;
