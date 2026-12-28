@@ -4,13 +4,13 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
-import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, PROMPTS, SAMPLE, STATUS, STREAM_OPENING } from './model';
+import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, SAMPLE, STATUS, STREAM_OPENING } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -347,7 +347,7 @@ const menuRows = (): Promise<string[] | null> =>
 
 /**
  * The changes of an answer stand below it as one line, and open together in one view of
- * the editor, file below file. A single one opens alone. Nothing there takes a change back.
+ * the editor, file below file. A single one opens alone. Looking changes nothing.
  */
 async function theChangesOfAnAnswerOpenInOneView(api: TestApi): Promise<void> {
   const changes = api.controller.items().findLast((item) => item.kind === 'changes');
@@ -360,7 +360,7 @@ async function theChangesOfAnAnswerOpenInOneView(api: TestApi): Promise<void> {
   });
   assert.equal(shown.sum, '1 file changed');
   assert.equal(shown.stats, '1 line added, 1 removed');
-  assert.deepEqual(shown.buttons.filter((name) => /revert|undo|discard/i.test(name)), [], 'the chat takes nothing back');
+  assert.deepEqual(shown.buttons.slice(0, 2), ['Undo', 'View Changes']);
 
   await press('.item.changes:last-of-type [data-focus="view"]');
   // The editor counts the files itself, behind the title it was given.
@@ -458,9 +458,9 @@ async function theModelIsChosenFromAListThatCanBeSearched(api: TestApi): Promise
   await press('[data-picker="model"]');
   const rows = await until('the list of models', async () => (await menuRows()) ?? undefined);
   // Every model the endpoint lists, each with the size of its context window, the one in use marked.
-  // The one in use comes first, the others by name.
+  // The one in use comes first, the others by name. The demo is not among them: a model is set up.
   const others = MODELS.filter((model) => model !== MODEL).sort();
-  assert.deepEqual(rows.filter((row) => !row.startsWith('codevello-demo')), [`${MODEL} | 128k | true`, ...others.map((model) => `${model} | 128k | false`)]);
+  assert.deepEqual(rows, [`${MODEL} | 128k | true`, ...others.map((model) => `${model} | 128k | false`)]);
   await shot('dark-models');
   // A list this long is searched by typing; the cursor is in its field already.
   await page('write', 'chat');
@@ -1209,24 +1209,25 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
   await until('the title above the chat', async () => (await chatTitle()) === PROMPTS.plain);
 
   const change = tools(api)[0];
-  // The texts of a change are not kept: its size is shown, and there is no diff to open.
-  assert.deepEqual(change?.diff, { label: GUIDE, canOpen: false, additions: 1, deletions: 1 });
-  assert.equal(change.approval, undefined);
-  await api.controller.receive({ type: 'openDiff', id: change.id });
-  await pause(300);
-  assert.equal(vscode.window.tabGroups.all.flatMap((group) => group.tabs).some((tab) => tab.input instanceof vscode.TabInputTextDiff), false);
+  assert.deepEqual([change?.diff?.label, change?.diff?.canOpen, change?.diff?.additions, change?.diff?.deletions], [GUIDE, true, 1, 1]);
+  assert.equal(change?.approval, undefined);
   const shown = await until('the chat in the view', async () => {
     const now = await shownChat();
     return now.items === api.controller.items().length ? now : undefined;
   });
   // The row of the change, and the line below its answer with its one file.
   assert.deepEqual(shown.stats, Array.from({ length: 3 }, () => '1 line added, 1 removed'));
-  assert.equal(shown.openDiff, 0, 'no button leads to a diff that is not there');
-  assert.equal(shown.viewChanges, 0, 'nor to all changes of the answer');
+  assert.equal(shown.viewChanges, 1, 'the program kept what the change replaced');
   assert.equal(shown.approvals, 0, 'nothing of it can be allowed or answered');
   assert.equal(shown.overflows, true);
   assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
   await shot('chats-reopened');
+  // The texts come from the program when they are asked for.
+  await press('.item.changes [data-focus="view"]');
+  await until('all changes in one view', () => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Changes of this answer (1 file)');
+  await until('the changed file in that view', () => vscode.window.visibleTextEditors.some((editor) => editor.document.uri.scheme === 'codevello-diff' && editor.document.getText().includes(AFTER)));
+  await shot('chats-reopened-changes');
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
   // So it is for a view that comes up when the chat is there already.
   await vscode.commands.executeCommand('workbench.view.explorer');
   await until('the view to go', () => !api.view.isLoaded);
@@ -1565,7 +1566,191 @@ async function older(api: TestApi): Promise<void> {
   await asked(api, PROMPTS.plain);
   await idle(api);
   assert.equal(lastText(api), ANSWERS.plain);
+
+  // A change is made and compared as before, and nothing offers what this program cannot do.
+  await asked(api, PROMPTS.review);
+  await allowNext(api, 0);
+  await until('the request to fail', () => api.controller.items().some((item) => item.kind === 'notice' && item.severity === 'error'));
+  await idle(api);
+  await until('the line below the answer', async () => (await changesButtons()).includes('View Changes'));
+  assert.equal((await changesButtons()).includes('Undo'), false);
+  assert.equal(await inView<number>("doc.querySelectorAll('[data-focus=\"retry\"]').length"), 0);
   console.log('  ok  older');
+}
+
+// ----- after the change -----
+
+/** Allows the change or command that waits as the `index`-th step of the chat. */
+async function allowNext(api: TestApi, index: number): Promise<Tool> {
+  const step = await until('an approval', () => tools(api).slice(index).find((tool) => tool.status === 'waiting' && tool.approval?.outcome === undefined && tool.approval?.unsaved === undefined));
+  assert.ok(step.approval);
+  await api.controller.receive({ type: 'approve', requestId: step.approval.requestId, choice: 'allow-once' });
+  return step;
+}
+
+/** The buttons of the last list of changed files, as they read. */
+const changesButtons = (): Promise<string[]> =>
+  inView<string[]>("[...([...doc.querySelectorAll('.item.changes')].at(-1)?.querySelectorAll('.changes-head button') ?? [])].map((entry) => entry.textContent)");
+
+/** A state in the narrow side bar people have, light and dark. */
+async function bothShots(name: string): Promise<void> {
+  for (const [short, long] of [['light', 'Default Light Modern'], ['dark', 'Default Dark Modern']] as const) {
+    await theme(long);
+    await shot(`${name}-${short}`, { width: 900, height: 760, scale: 1, withoutTitle: true, sideBar: 300 });
+  }
+}
+
+/** One press sends a request that failed again: not the message, and not the steps before it. */
+async function aFailedRequestIsRepeatedWithAPress(api: TestApi): Promise<void> {
+  await asked(api, PROMPTS.review);
+  await allowNext(api, 0);
+  const kinds = (): string[] => api.controller.items().map((item) => item.kind);
+  await until('the request to fail', () => kinds().includes('notice'));
+  await idle(api);
+  assert.deepEqual(kinds(), ['user', 'tool', 'changes', 'notice']);
+  await until('the button to try again', () => inView<boolean>("doc.querySelector('.item.notice.error [data-focus=\"retry\"]')?.textContent === 'Try again'"));
+  await bothShots('retry');
+
+  await press('.item.notice.error [data-focus="retry"]');
+  await until('the answer', () => lastText(api) !== '');
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.repeated(1, 1), 'the model has the message and the step once each');
+  assert.deepEqual(kinds(), ['user', 'tool', 'assistant', 'changes']);
+  assert.equal(guide(), `# Guide\n\n${AFTER}\n`);
+  await until('the error to leave the view', () => inView<boolean>("doc.querySelectorAll('.item.notice').length === 0 && doc.querySelectorAll('.item.changes').length === 1"));
+}
+
+const notes = (): string => join(PROJECT, ...NOTES.split('/'));
+
+/**
+ * What an answer changed is taken back after a question that says what happens to each
+ * file. One that somebody changed since is named and left alone, until it is back at what
+ * the agent wrote. What a command did is not promised.
+ */
+async function theChangesOfAnAnswerAreTakenBack(api: TestApi): Promise<void> {
+  writeFileSync(join(PROJECT, GUIDE), `# Guide\n\n${BEFORE}\n`);
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a new chat', () => api.controller.items().length === 0 && api.controller.frame().blocked === undefined);
+  await asked(api, PROMPTS.both);
+  await allowNext(api, 0);
+  await allowNext(api, 1);
+  const command = await until('the command', () => tools(api).slice(2).find((tool) => tool.approval?.kind === 'command' && tool.approval.outcome === undefined));
+  // Where it runs is said, as it is not the project itself.
+  assert.match(command.approval?.title ?? '', / in docs$/);
+  await until('the place in the view', async () => (await inView<string | null>("doc.querySelector('.approval-title')?.textContent ?? null"))?.endsWith(' in docs'));
+  await bothShots('command-directory');
+  await allowNext(api, 2);
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.both);
+  assert.equal(existsSync(notes()), true);
+  await until('the buttons below the answer', async () => JSON.stringify(await changesButtons()) === JSON.stringify(['Undo', 'View Changes']));
+  await bothShots('undo');
+
+  const mine = `# Guide\n\n${AFTER}\n\nMine.\n`;
+  writeFileSync(join(PROJECT, GUIDE), mine);
+  const undo = (button: string | undefined): Promise<Question> =>
+    asking(button, async () => {
+      await press('.item.changes [data-focus="undo"]');
+      await until('the question', () => questions.length > 0);
+    });
+  const question = await undo(undefined);
+  assert.equal(question.message, 'Undo the changes of this answer?');
+  assert.deepEqual(question.detail.split('\n\n'), [
+    `These files were created by the answer and are deleted:\n${NOTES}`,
+    `These files are not touched:\n${GUIDE}: It was changed since.`,
+    'The answer also ran commands or tools. What those did is not undone.',
+  ]);
+  await pause(300);
+  assert.equal(existsSync(notes()), true, 'asking takes nothing back');
+
+  await undo('Undo Changes');
+  await until('the new file to go', () => !existsSync(notes()));
+  assert.equal(guide(), mine, 'what somebody wrote since stays');
+  const marked = (): Promise<string[]> => inView<string[]>("[...doc.querySelectorAll('.item.changes .undone')].map((entry) => entry.closest('.changed').querySelector('.path').title)");
+  await until('the mark on its row', async () => JSON.stringify(await marked()) === JSON.stringify([NOTES]));
+  await bothShots('undone-in-part');
+
+  writeFileSync(join(PROJECT, GUIDE), `# Guide\n\n${AFTER}\n`);
+  const rest = await undo('Undo Changes');
+  assert.match(rest.detail, new RegExp(`^These files hold again what they held before:\\n${GUIDE}`));
+  await until('the guide to be as before', () => guide() === `# Guide\n\n${BEFORE}\n`);
+  await until('nothing left to undo', async () => (await marked()).length === 2 && !(await changesButtons()).includes('Undo'));
+
+  // The agent hears of it with the next message.
+  await asked(api, PROMPTS.taken);
+  await idle(api);
+  assert.ok(lastText(api).includes(GUIDE) && lastText(api).includes(NOTES), lastText(api));
+}
+
+/**
+ * The agent reads what the user has typed and not saved. It changes such a file only once
+ * that is saved or discarded, by the button of the question or in the editor itself.
+ */
+async function whatIsNotSavedIsReadAndNeverPassedOver(api: TestApi): Promise<void> {
+  const document = await vscode.workspace.openTextDocument(join(PROJECT, GUIDE));
+  const editor = await vscode.window.showTextDocument(document);
+  await until('the editor to have the file of the disk', () => document.getText() === guide());
+  const write = async (line: string): Promise<void> => {
+    assert.equal(await editor.edit((edit) => edit.insert(document.lineAt(document.lineCount - 1).range.end, `${line}\n`)), true);
+    await until('the unsaved change', () => document.isDirty);
+  };
+  await write('Typed and not saved.');
+  await asked(api, PROMPTS.read);
+  await idle(api);
+  assert.match(lastText(api), /Typed and not saved\./);
+  assert.doesNotMatch(guide(), /Typed/);
+
+  const waiting = (): Promise<Tool> => until('the question about the file', () => tools(api).find((tool) => tool.status === 'waiting' && tool.approval?.unsaved !== undefined && tool.approval.outcome === undefined));
+  await asked(api, PROMPTS.edit);
+  const held = await waiting();
+  assert.equal(held.approval?.title, `Change ${GUIDE}, which is not saved`);
+  await until('the way on in the view', () => inView<boolean>("[...doc.querySelectorAll('.item.approval .choices button:not(:disabled)')].some((entry) => entry.textContent.startsWith('Save and Continue'))"));
+  assert.doesNotMatch(guide(), /Typed/, 'nothing is saved or changed while it waits');
+  await bothShots('unsaved');
+  await press('.item.approval .choices button.primary');
+  await until('the change itself to ask', () => tools(api).some((tool) => tool.status === 'waiting' && tool.diff !== undefined));
+  assert.match(guide(), /Typed and not saved\./, 'the button saved it');
+  assert.ok(guide().includes(BEFORE), 'and changed nothing');
+  await allowNext(api, 0);
+  await idle(api);
+  assert.ok(guide().includes(AFTER) && guide().includes('Typed and not saved.'), guide());
+
+  // Discarded in the editor, the question is answered by that.
+  await until('the editor to follow the disk', () => document.getText() === guide() && !document.isDirty);
+  await vscode.window.showTextDocument(document);
+  await write('Typed and thrown away.');
+  await asked(api, PROMPTS.restore);
+  await waiting();
+  await vscode.window.showTextDocument(document);
+  await vscode.commands.executeCommand('workbench.action.files.revert');
+  await until('the change itself to ask', () => tools(api).some((tool) => tool.status === 'waiting' && tool.diff !== undefined));
+  await allowNext(api, 0);
+  await idle(api);
+  assert.ok(guide().includes(BEFORE) && !guide().includes('thrown away'), guide());
+
+  // Left alone, it stays as it is, on the disk and in the editor.
+  await until('the editor to follow the disk', () => document.getText() === guide() && !document.isDirty);
+  await vscode.window.showTextDocument(document);
+  await write('Typed and kept.');
+  const before = guide();
+  await asked(api, PROMPTS.edit);
+  const denied = await waiting();
+  assert.ok(denied.approval);
+  await api.controller.receive({ type: 'approve', requestId: denied.approval.requestId, choice: 'deny' });
+  await idle(api);
+  assert.equal(guide(), before);
+  assert.equal(document.isDirty, true);
+  await vscode.commands.executeCommand('workbench.action.files.revert');
+}
+
+async function changes(api: TestApi): Promise<void> {
+  standInForQuestions();
+  await openView(api);
+  await ready(api);
+  for (const step of [aFailedRequestIsRepeatedWithAPress, theChangesOfAnAnswerAreTakenBack, whatIsNotSavedIsReadAndNeverPassedOver]) {
+    await step(api);
+    console.log(`  ok  ${step.name}`);
+  }
 }
 
 // ----- the settings -----
@@ -1810,6 +1995,55 @@ async function aLocalMcpServerStartsOnlyAfterItsProgramWasShown(api: TestApi): P
   await saidInSettings('that there is none again', 'No MCP server yet.');
 }
 
+/**
+ * An editor started from the desktop may not know the search path of a shell. A program of
+ * a version manager is found by its bare name all the same, and the question shows which.
+ */
+async function aProgramOfAVersionManagerIsFoundByItsName(api: TestApi): Promise<void> {
+  const windows = process.platform === 'win32';
+  const managed = join(PROJECT, '..', 'managed');
+  const programs = windows ? managed : join(managed, 'versions', 'node', 'v99.1.0', 'bin');
+  const program = join(programs, windows ? 'node.exe' : 'node');
+  mkdirSync(programs, { recursive: true });
+  if (windows) {
+    copyFileSync(NODE, program);
+  } else {
+    symlinkSync(NODE, program);
+  }
+  const again = async (): Promise<void> => {
+    const running = api.controller.programId;
+    await vscode.commands.executeCommand('codevello.restart');
+    await until('another program', () => api.controller.programId !== running && api.controller.frame().blocked === undefined);
+  };
+  const [name, before] = [windows ? 'NVM_SYMLINK' : 'NVM_DIR', process.env['PATH']];
+  const managedBefore = process.env[name];
+  // Left empty, a variable names no place, as if it were not there.
+  const back = (variable: string, value: string | undefined): void => void (process.env[variable] = value ?? '');
+  process.env['PATH'] = PROJECT;
+  process.env[name] = managed;
+  try {
+    await again();
+    await page('clickSettings', '#tab-mcp');
+    await saidInSettings('that there is no server', 'No MCP server yet.');
+    await pressNamed('Paste JSON');
+    await saidInSettings('the place to paste', 'Configuration');
+    await fillIn('.stage textarea', JSON.stringify({ mcpServers: { handbook: { command: 'node', args: [join(PROJECT, '..', 'handbook-server.mjs')] } } }));
+    await pressNamed('Preview');
+    await saidInSettings('what was found', 'Found 1 server');
+    const question = await asking('Allow This Program', async () => {
+      await pressNamed('Import');
+      await until('the question', () => questions.length > 0);
+    });
+    assert.ok(question.detail.includes(program), question.detail);
+    await saidInSettings('the server with its tools', '2 tools');
+    await api.controller.call('mcp/delete', { name: 'handbook' });
+  } finally {
+    back('PATH', before);
+    back(name, managedBefore);
+    await again();
+  }
+}
+
 /** The files Codevello reads are one press away, and one that is not there yet is made first. */
 async function theFilesBehindTheProjectContextOpenInTheEditor(): Promise<void> {
   await page('clickSettings', '#tab-context');
@@ -1849,6 +2083,7 @@ async function settings(api: TestApi): Promise<void> {
     aSettingIsSavedAtOnceAndSaysSo,
     aLocalMcpServerStartsOnlyAfterItsProgramWasShown,
     theFilesBehindTheProjectContextOpenInTheEditor,
+    aProgramOfAVersionManagerIsFoundByItsName,
   ];
   for (const step of steps) {
     await step(api);
@@ -1921,7 +2156,7 @@ async function readme(api: TestApi): Promise<void> {
 
 
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, settings, chats, untrusted, noFolder, readme, older };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, untrusted, noFolder, readme, older };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

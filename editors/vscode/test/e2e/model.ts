@@ -28,6 +28,10 @@ export const PROMPTS = {
   count: 'How many messages have I sent you in this chat?',
   command: 'Run the three steps of the release check.',
   status: 'What has changed since the last commit?',
+  review: 'Raise the timeout to 60 seconds, as agreed in the review.',
+  both: 'Raise the timeout, note the reason in the docs and check them.',
+  read: 'Read me the guide as it is now.',
+  taken: 'Which of your changes did I undo?',
 } as const;
 
 /** The words a prompt is known by. A prompt may be longer than these, as a pasted text is. */
@@ -40,6 +44,10 @@ const KNOWN = {
   count: 'How many messages',
   command: 'release check',
   status: 'since the last commit',
+  review: 'agreed in the review',
+  both: 'note the reason',
+  read: 'Read me',
+  taken: 'did I undo',
   edit: 'timeout',
 } as const;
 
@@ -48,6 +56,9 @@ const KNOWN = {
  * latter `echo` and `sleep` are other names for `Write-Output` and `Start-Sleep`.
  */
 export const COMMAND = 'echo one; sleep 2; echo two; sleep 2; echo three';
+/** A file one answer creates, and a command that goes into the folder of that file. */
+export const NOTES = 'docs/notes.md';
+export const CHECK = 'cd docs; echo checked; sleep 1';
 /** A single everyday command, for which the program offers to allow others that begin like it. */
 export const STATUS = 'git status --short';
 /** The folder of the project, which is what the view calls it. */
@@ -66,6 +77,9 @@ export const ANSWERS = {
   ran: 'All three steps of the release check ran.',
   status: 'Nothing I can tell: this folder is not under version control yet.',
   slow: 'None so far: no test in this project reads `guide.md`.',
+  /** To `PROMPTS.review`, whose request fails once: how often the model was told of each thing. */
+  repeated: (messages: number, steps: number): string => `The timeout is 60 seconds now. I needed ${messages} message and ${steps} step for it.`,
+  both: 'The timeout is raised, and `docs/notes.md` says why.',
   /** To `PROMPTS.count`, which a chat that was opened again answers from all that was said in it. */
   count: (messages: number): string => `You have sent me ${messages} messages.`,
 } as const;
@@ -157,6 +171,16 @@ function sample(steps: number): string[] {
   return text(SAMPLE.done);
 }
 
+/** The steps of `PROMPTS.both`: change a file, create one, run a command in its folder. */
+function both(steps: number): string[] {
+  const calls = [
+    call('edit_file', { path: GUIDE, old_text: BEFORE, new_text: AFTER }),
+    call('write_file', { path: NOTES, content: 'The timeout follows the slowest of our services.\n' }),
+    call('run_shell', { command: CHECK }),
+  ];
+  return calls[steps] ?? text(ANSWERS.both);
+}
+
 /** The reply to a conversation, or `undefined` to leave the request open. */
 function reply(messages: readonly Message[]): string[] | undefined {
   const last = messages.at(-1);
@@ -165,6 +189,20 @@ function reply(messages: readonly Message[]): string[] | undefined {
   if (asked.includes(SAMPLE.prompt)) {
     const since = messages.slice(messages.lastIndexOf(prompt as Message));
     return sample(since.filter((message) => message.role === 'tool').length);
+  }
+  const steps = messages.slice(messages.lastIndexOf(prompt as Message)).filter((message) => message.role === 'tool').length;
+  if (asked.includes(KNOWN.both)) {
+    return both(steps);
+  }
+  if (asked.includes(KNOWN.review) && steps > 0) {
+    return text(ANSWERS.repeated(messages.filter((message) => message.role === 'user').length, steps));
+  }
+  if (asked.includes(KNOWN.read)) {
+    return steps === 0 ? call('read_file', { path: GUIDE }) : text(String(last?.content));
+  }
+  if (asked.includes(KNOWN.taken)) {
+    const told = messages.map((message) => (typeof message.content === 'string' ? message.content : '')).filter((said) => said.includes('took back'));
+    return text(told.join('\n\n'));
   }
   if (last?.role === 'tool') {
     // The program says in the result of a tool that the user rejected it.
@@ -224,7 +262,7 @@ function stream(response: ServerResponse): void {
   response.on('close', () => clearInterval(timer));
 }
 
-async function answer(request: IncomingMessage, response: ServerResponse, models: readonly string[]): Promise<void> {
+async function answer(request: IncomingMessage, response: ServerResponse, models: readonly string[], failing: { due: boolean }): Promise<void> {
   if (request.method === 'GET' && request.url?.endsWith('/models') === true) {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model', max_model_len: 128_000 })) }));
@@ -236,6 +274,15 @@ async function answer(request: IncomingMessage, response: ServerResponse, models
     return;
   }
   const sent = JSON.parse(await body(request)) as { messages?: Message[] };
+  // Every other request after the step of this prompt fails, as with an endpoint that is full.
+  if (sent.messages?.at(-1)?.role === 'tool' && JSON.stringify(sent.messages.findLast((message) => message.role === 'user')).includes(KNOWN.review)) {
+    failing.due = !failing.due;
+    if (failing.due) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'The model is being replaced. Try again in a moment.' } }));
+      return;
+    }
+  }
   const chunks = reply(sent.messages ?? []);
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const newest = JSON.stringify(sent.messages?.at(-1)?.content ?? '');
@@ -263,8 +310,9 @@ export interface Model {
 
 /** `models` are the ones the endpoint lists, each with the length of its context window. */
 export function startModel(models: readonly string[] = MODELS): Promise<Model> {
+  const failing = { due: false };
   const server: Server = createServer((request, response) => {
-    answer(request, response, models).catch(() => response.destroy());
+    answer(request, response, models, failing).catch(() => response.destroy());
   });
   return new Promise((resolve) => {
     // Loopback only, on a port the system picks.

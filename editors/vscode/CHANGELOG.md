@@ -14,7 +14,15 @@ version. What changed in the program is in the
   and a button leads back to the end.
 - **View Changes** below an answer opens all its file changes in one editor, file below
   file, with the number of files and of lines that came and went.
-- An approval says what is asked, what it touches and why. The two answers that hold for
+- **Undo** below an answer takes its file changes back, after a question that says what happens
+  to each file. A file somebody changed since is named and left alone.
+- The agent reads what is not saved in the editor, and asks to save it before it changes such a
+  file.
+- **Try again** repeats a request that failed, without sending the message or doing finished
+  steps a second time.
+- **View Changes** works in a chat that was opened again.
+- An approval says what is asked, what it touches and why, and the directory of a command that
+  leaves the root of the project first. The two answers that hold for
   the session are told apart, each takes two presses of its own, and `Ctrl+Enter` allows
   once.
 - The mode, the model and the thinking level are chosen from lists that explain each entry.
@@ -29,7 +37,8 @@ version. What changed in the program is in the
   the program with its source and lock, and the files it reads. The set-up in the side bar
   is gone.
 - A local MCP server is started only after the editor has shown its command, its arguments
-  and the file behind it.
+  and the file behind it. Programs of nvm, Volta, asdf and Homebrew are found by their bare name,
+  also when VS Code was started from the desktop.
 - The empty chat asks what it can do, offers the last chats with their time and at most
   three first requests, and leads to the first connection where there is none.
 - The title of a chat stands above the chat; the title bar of the view keeps its name.

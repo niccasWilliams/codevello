@@ -80,8 +80,17 @@ been on screen for a moment, in the chat as at the diff.
 
 Below an answer that changed files stands one line: how many files, how many lines came and
 went, and **View Changes**. It opens all changes of that answer in one editor, file below
-file. A file in the list opens its own diff. The chat takes nothing back; for that there is
-the undo of the editor and your version control.
+file. A file in the list opens its own diff.
+
+**Undo** beside it takes the changes of that answer back. You are first shown what happens to
+each file, and only your yes starts it. A file goes back only while it holds exactly what the
+agent wrote, and a file the agent created is deleted only then; every other file is named and
+left alone. What commands and MCP tools did is not undone. The agent hears of it with your
+next message.
+
+The agent reads a file with the changes you have not saved yet. Before it changes such a file
+it stops and asks: **Save and Continue** saves it, and the usual approval follows. Saving or
+reverting the file in the editor answers the question too.
 
 ## Problems
 
@@ -112,9 +121,12 @@ you wrote, and stands above the chat.
 - The empty chat offers the last three, each with when it was last used.
 - Leaving a chat while an answer is written or an approval waits asks first, and stops it.
   What you had typed and a message that was waiting are back in the prompt.
-- A chat that is opened again asks again. Its earlier approvals cannot be pressed, and an
-  earlier change shows how many lines it was, not its diff: the texts of a change are not
-  kept, so **View Changes** is offered for the answers of this window only.
+- A chat that is opened again asks again: its earlier approvals cannot be pressed. **View
+  Changes** and **Undo** work there too, as long as the program has kept what a change
+  replaced. It keeps that with the chat up to a limit, and never for text that looks like it
+  holds a credential; without it a change shows only how many lines it was.
+- A request that failed has **Try again**. It repeats that request alone: your message is not
+  sent twice, and steps that were done are not done again.
 - A chat is open in one place at a time. If the last one is open in another window or in a
   terminal, the window starts a new chat and says why. So it does if the file of the chat
   is gone or damaged.
@@ -122,8 +134,8 @@ you wrote, and stands above the chat.
 
 VS Code remembers only which chat a folder was in, never what was said. The program keeps
 the newest 200 chats, across all projects; `codevello config path` names the folder. An
-older `codevello` program named in `codevello.executablePath` may keep no chats: the list is
-then not offered, and everything else works as before.
+older `codevello` program named in `codevello.executablePath` may keep no chats, or not be able
+to undo or try again: that is then not offered, and everything else works as before.
 
 ## What it does not do
 
@@ -188,7 +200,8 @@ agent.
   room they take in every request. Add one by a form or by pasting the JSON other programs
   use, with a preview of what was found. Before a local program is started for the first
   time, the editor shows its command, its arguments and the file behind it, and starts it
-  only after your yes. A sign-in opens in your browser.
+  only after your yes. A bare command such as `npx` or `uvx` is also found where nvm, Volta,
+  asdf, Homebrew and other usual installers put it. A sign-in opens in your browser.
 - **Behavior** and **Project context**: every setting with where its value comes from and
   when a change applies. A change is saved at once. What your organisation has set is
   locked and says so. The files Codevello reads (your instructions, the rules of the
