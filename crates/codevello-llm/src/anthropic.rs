@@ -31,6 +31,8 @@ pub struct AnthropicProvider {
     http: Http,
     /// Cleared once the API has rejected `temperature`, as current Claude models do.
     temperature: AtomicBool,
+    /// Cleared once an endpoint has rejected the cache marks, as some gateways may.
+    caching: AtomicBool,
     recall: Recall,
 }
 
@@ -53,6 +55,7 @@ impl AnthropicProvider {
         Ok(Self {
             http: Http::new(profile, api_key, redactor)?,
             temperature: AtomicBool::new(true),
+            caching: AtomicBool::new(true),
             recall,
         })
     }
@@ -233,10 +236,13 @@ impl AnthropicProvider {
             if let Some(effort) = effort {
                 body["output_config"] = json!({ "effort": effort });
             }
+            let cached = self.caching.load(Ordering::Relaxed) && mark_for_cache(&mut body);
             let result = self.http.send(&url, &headers, Some(&body), retries).await;
             let blames = |field| http::rejection(&result).is_some_and(|why| why.contains(field));
             if temperature.is_some() && blames("temperature") {
                 self.temperature.store(false, Ordering::Relaxed);
+            } else if cached && (blames("cache_control") || blames("system")) {
+                self.caching.store(false, Ordering::Relaxed);
             } else if effort.is_some() && blames("effort") {
                 self.recall
                     .learn(&req.model, |known| known.efforts = Some(Vec::new()));
@@ -315,6 +321,29 @@ fn body(req: &ChatRequest, temperature: Option<f32>) -> (Value, u64) {
         body["tools"] = tools.into();
     }
     (body, prefix.value())
+}
+
+/// Marks what the next request will repeat, so that the API reads it from its cache, at a
+/// fraction of the price: tools and system prompt, and the conversation so far. Returns whether
+/// there was something to mark. A request without tools is a single question, which would pay
+/// for the cache and never use it.
+fn mark_for_cache(body: &mut Value) -> bool {
+    let mark = json!({ "type": "ephemeral" });
+    if body.get("tools").is_none() {
+        return false;
+    }
+    if let Some(system) = body.get("system").and_then(Value::as_str) {
+        body["system"] = json!([{ "type": "text", "text": system, "cache_control": mark }]);
+    }
+    let last = body["messages"]
+        .as_array_mut()
+        .and_then(|all| all.last_mut());
+    let block = last.and_then(|message| message["content"].as_array_mut()?.last_mut());
+    // Thinking blocks take no mark, but only an answer could end with one.
+    if let Some(block) = block.filter(|block| block["type"] != "thinking") {
+        block["cache_control"] = mark;
+    }
+    true
 }
 
 /// Everything but the system prompt, as the user and assistant turns the API expects.

@@ -709,3 +709,65 @@ fn messages_saved_without_recorded_blocks_still_load() {
     assert_eq!(message.replay, None);
     assert_eq!(serde_json::to_value(&message).unwrap(), saved);
 }
+
+/// A request in the middle of a turn, with a tool and its result.
+fn request_with_tools() -> ChatRequest {
+    let mut req = request();
+    req.messages.extend([
+        ChatMessage {
+            tool_calls: vec![ToolCall {
+                id: "a".into(),
+                name: "read".into(),
+                arguments: json!({}),
+                argument_error: None,
+            }],
+            ..ChatMessage::assistant("")
+        },
+        ChatMessage::tool_result("a", "read", "text"),
+    ]);
+    req.tools = vec![ToolDefinition {
+        name: "read".into(),
+        description: "Reads".into(),
+        parameters: json!({ "type": "object" }),
+    }];
+    req
+}
+
+#[tokio::test]
+async fn marks_what_the_next_request_repeats_and_counts_what_came_from_the_cache() {
+    let mut first = start(5);
+    first["message"]["usage"]["cache_read_input_tokens"] = json!(900);
+    first["message"]["usage"]["cache_creation_input_tokens"] = json!(95);
+    let text = block_delta(0, json!({ "type": "text_delta", "text": "Hello" }));
+    let server = MockServer::start([stream(&[first, text, stop("end_turn", 2)])]).await;
+
+    let response = chat(&provider(&server), request_with_tools()).await.0;
+
+    assert_eq!(response.unwrap().usage.prompt_tokens, 1_000);
+    let body = &server.received()[0].body;
+    let mark = json!({ "type": "ephemeral" });
+    assert_eq!(
+        body["system"],
+        json!([{ "type": "text", "text": "Be brief.", "cache_control": mark }])
+    );
+    assert_eq!(body["messages"][2]["content"][0]["cache_control"], mark);
+    assert_eq!(body.to_string().matches("cache_control").count(), 2);
+}
+
+#[tokio::test]
+async fn stops_marking_for_the_cache_once_an_endpoint_rejects_it() {
+    let rejection = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "messages.2.content.0.cache_control: Extra inputs are not permitted" } });
+    let server = MockServer::start([Reply::json(400, &rejection), greeting(), greeting()]).await;
+    let provider = provider(&server);
+    for _ in 0..2 {
+        let response = chat(&provider, request_with_tools()).await.0;
+        assert_eq!(response.unwrap().content, "Hello");
+    }
+    let sent = server.received();
+    let marked: Vec<bool> = sent
+        .iter()
+        .map(|sent| sent.body.to_string().contains("cache_control"))
+        .collect();
+    assert_eq!(marked, [true, false, false]);
+    assert_eq!(sent[1].body["system"], "Be brief.");
+}
