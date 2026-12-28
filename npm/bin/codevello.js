@@ -7,7 +7,7 @@ const { spawn } = require('node:child_process');
 // Windows on ARM has no build of its own and runs the x64 one through emulation.
 const EMULATED = { 'win32-arm64': 'win32-x64' };
 const platform = `${process.platform}-${process.arch}`;
-const platformPackage = `codevello-${EMULATED[platform] ?? platform}`;
+const platformPackage = `@niccaswilliams/codevello-${EMULATED[platform] ?? platform}`;
 const executable = process.platform === 'win32' ? 'codevello.exe' : 'codevello';
 
 let binary;

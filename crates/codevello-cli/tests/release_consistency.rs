@@ -15,6 +15,8 @@ use std::path::Path;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CLI_CRATE: &str = env!("CARGO_PKG_NAME");
 const BINARY: &str = "codevello";
+/// The scope of the npm account the platform packages belong to; the launcher has none.
+const NPM_SCOPE: &str = "@niccaswilliams";
 const GITHUB_HOSTS: [&str; 2] = ["github.com/", "raw.githubusercontent.com/"];
 
 fn read(path: &str) -> String {
@@ -161,10 +163,15 @@ fn npm_packages_match_the_release_targets() {
     let manifest = package_json();
     let name = text(&manifest, "/name");
     let launcher = text(&manifest, &format!("/bin/{BINARY}"));
+    let scoped = format!("{NPM_SCOPE}/{name}");
+    assert_contains(
+        "scripts/release-targets.mjs",
+        &format!("`{scoped}-${{target.npm}}`"),
+    );
 
     let expected: BTreeSet<String> = release_targets()
         .iter()
-        .map(|target| format!("{name}-{}", target.npm))
+        .map(|target| format!("{scoped}-{}", target.npm))
         .collect();
     let listed: BTreeSet<String> = manifest["optionalDependencies"]
         .as_object()
@@ -179,7 +186,7 @@ fn npm_packages_match_the_release_targets() {
     assert_contains(launcher, "`${process.platform}-${process.arch}`");
     assert_contains(
         launcher,
-        &format!("`{name}-${{EMULATED[platform] ?? platform}}`"),
+        &format!("`{scoped}-${{EMULATED[platform] ?? platform}}`"),
     );
     for target in release_targets() {
         let Some(processor) = &target.emulated_on else {
@@ -190,6 +197,22 @@ fn npm_packages_match_the_release_targets() {
     }
     // Not on the registry yet: a command for a free name would install whatever takes it.
     assert!(!read("README.md").contains(&format!("npm install -g {name}")));
+}
+
+/// npm says nothing about an optional dependency it cannot find, so a launcher without all of its
+/// packages would install and then not start.
+#[test]
+fn the_launcher_is_published_after_all_platform_packages() {
+    assert!(publish_job("npm").contains("scripts/publish-npm-packages.sh npm-dist"));
+    let script = read("scripts/publish-npm-packages.sh");
+    // A scoped package is private unless told otherwise.
+    assert!(script.contains("--access public"));
+    let platforms = script
+        .find("in \"$packages\"/*/")
+        .expect("platform packages");
+    let held_back = script.find("exit 1").expect("ends on a refusal");
+    let launcher = script.find("\npublish .\n").expect("launcher");
+    assert!(platforms < held_back && held_back < launcher);
 }
 
 #[test]

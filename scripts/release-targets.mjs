@@ -9,5 +9,9 @@ export const TARGETS = [
   { rust: 'x86_64-pc-windows-msvc', npm: 'win32-x64', emulatedOn: ['arm64'] },
 ];
 
+// Under the scope of the npm account: the registry refused a Windows package without one as spam.
+// The launcher in npm/bin builds the same name from what Node reports.
+export const npmPackage = (target) => `@niccaswilliams/codevello-${target.npm}`;
+
 export const executableName = (target) =>
   target.npm.startsWith('win32') ? 'codevello.exe' : 'codevello';

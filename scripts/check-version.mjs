@@ -2,7 +2,7 @@
 // Fails unless Cargo.toml, package.json, its platform packages, the VS Code extension and
 // (optionally) a release tag all name the same version.   usage: node scripts/check-version.mjs [vX.Y.Z]
 import { readFileSync } from 'node:fs';
-import { TARGETS } from './release-targets.mjs';
+import { TARGETS, npmPackage } from './release-targets.mjs';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -23,8 +23,8 @@ if (!cargoVersion) {
   problems.push('no version found under [workspace.package] in Cargo.toml');
 }
 expect('package.json version', manifest.version);
-for (const { npm } of TARGETS) {
-  const name = `${manifest.name}-${npm}`;
+for (const target of TARGETS) {
+  const name = npmPackage(target);
   expect(`optionalDependencies["${name}"]`, manifest.optionalDependencies?.[name]);
 }
 // The extension contains the program, so one version names both.

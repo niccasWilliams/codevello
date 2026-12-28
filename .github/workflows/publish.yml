@@ -168,18 +168,7 @@ jobs:
           # A pre-release is published under `next`, so `npm install codevello` keeps the last release.
           dist_tag=latest
           if [[ $GITHUB_REF_NAME == *-* ]]; then dist_tag=next; fi
-          publish() {
-            local id
-            id="$(node -p "const p = require('./$1/package.json'); p.name + '@' + p.version")"
-            # Makes a re-run after a partial failure pick up where it stopped.
-            if npm view "$id" version >/dev/null 2>&1; then
-              echo "$id is already published"
-            else
-              npm publish "./$1" --access public --provenance --ignore-scripts --tag "$dist_tag"
-            fi
-          }
-          for package in npm-dist/*/; do publish "${package%/}"; done
-          publish .
+          scripts/publish-npm-packages.sh npm-dist "$dist_tag"
 
   # The VS Code extension, once per platform with that platform's binary inside. None of the
   # jobs above needs what follows: a failure here leaves the release and npm as they are.

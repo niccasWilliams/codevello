@@ -73,7 +73,10 @@ run, and releases and publishes nothing.
 published release cannot be replaced. A faulty release gets a new version.
 
 The publishing job runs in the GitHub environment `npm`, which is where the registry token and
-the rules for who may release belong.
+the rules for who may release belong. The program comes as one package per platform,
+`@niccaswilliams/codevello-<platform>`, and `codevello` is the launcher that depends on them. It is
+published last and only when all of them are there. When npm refuses a package, the job names it
+with npm's reason; run it again once that is solved, and what is published already is skipped.
 
 The VS Code extension is packed once per platform from the same binaries
 (`scripts/build-vscode-packages.mjs`) and kept as an artifact of the workflow run. Two further

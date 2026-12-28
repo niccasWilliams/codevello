@@ -5,7 +5,7 @@
 // expects <binaries-dir>/<rust-target>/ with codevello[.exe] and the licence files of the archive
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { TARGETS, executableName } from './release-targets.mjs';
+import { TARGETS, executableName, npmPackage } from './release-targets.mjs';
 
 const [binariesDir, outputDir] = process.argv.slice(2);
 if (!binariesDir || !outputDir) {
@@ -25,9 +25,9 @@ const LICENCES = [
 
 for (const target of TARGETS) {
   const [os, cpu] = target.npm.split('-');
-  const name = `${main.name}-${target.npm}`;
+  const name = npmPackage(target);
   const executable = executableName(target);
-  const packageDir = join(outputDir, name);
+  const packageDir = join(outputDir, target.npm);
 
   mkdirSync(join(packageDir, 'bin'), { recursive: true });
   copyFileSync(join(binariesDir, target.rust, executable), join(packageDir, 'bin', executable));

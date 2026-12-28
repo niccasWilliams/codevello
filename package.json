@@ -18,11 +18,11 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "codevello-darwin-arm64": "0.1.0",
-    "codevello-darwin-x64": "0.1.0",
-    "codevello-linux-arm64": "0.1.0",
-    "codevello-linux-x64": "0.1.0",
-    "codevello-win32-x64": "0.1.0"
+    "@niccaswilliams/codevello-darwin-arm64": "0.1.0",
+    "@niccaswilliams/codevello-darwin-x64": "0.1.0",
+    "@niccaswilliams/codevello-linux-arm64": "0.1.0",
+    "@niccaswilliams/codevello-linux-x64": "0.1.0",
+    "@niccaswilliams/codevello-win32-x64": "0.1.0"
   },
   "scripts": {
     "check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && node scripts/check-version.mjs",
