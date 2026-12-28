@@ -20,6 +20,7 @@ test('known messages pass with exactly their fields', () => {
     [{ type: 'dropProblems', problems: ['x'] }, { type: 'dropProblems' }],
     [{ type: 'unqueue', text: 'x' }, { type: 'unqueue' }],
     [{ type: 'viewChanges', id: 'i9', files: ['x'] }, { type: 'viewChanges', id: 'i9' }],
+    [{ type: 'retry', prompt: 'x' }, { type: 'retry' }],
     [{ type: 'setThought', value: 'high' }, { type: 'setThought', value: 'high' }],
     [{ type: 'refreshModels', connection: 'x' }, { type: 'refreshModels' }],
     [{ type: 'modelsSeen', values: ['team::gpt-6', 7] }, { type: 'modelsSeen', values: ['team::gpt-6'] }],

@@ -375,6 +375,36 @@ test('a piece of a prompt without an id, or of a kind this view does not show, s
   );
 });
 
+/** A change of the program as it reports one when it is done, or tells one again. */
+const CHANGE = (id: string | null, more: object = {}): object => ({ 'codevello/change': { path: 'guide.md', additions: 1, deletions: 1, id, undone: false, ...more } });
+/** One change of a chat that is told again. */
+const again = (call: string, id: string | null, more: object = {}): unknown => ({ sessionUpdate: 'tool_call', toolCallId: call, title: 'Change guide.md', kind: 'edit', status: 'completed', _meta: CHANGE(id, more) });
+
+test('a request that failed is repeated without what it had said, and keeps the steps that were done', () => {
+  const log = transcript();
+  log.user('change it', []);
+  log.update(again('call-1', 'c1'));
+  log.update(chunk('agent_message_chunk', 'I was about to'));
+  log.settle();
+  log.failed('The endpoint did not answer.', true);
+  assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool', 'assistant', 'changes', 'notice']);
+
+  assert.deepEqual(log.retried().map((entry) => entry.type), ['remove', 'remove', 'remove']);
+  assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool']);
+  log.update(chunk('agent_message_chunk', 'Done.'));
+  log.settle();
+  assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool', 'assistant', 'changes']);
+});
+
+test('a failed request is not offered again once the conversation went on, or where it cannot be repeated', () => {
+  const log = transcript();
+  log.user('one', []);
+  log.failed('The endpoint did not answer.', true);
+  const changes = log.user('two', []);
+  assert.deepEqual(changes[0], { type: 'patch', id: 'i2', patch: { retry: false } });
+  assert.deepEqual(log.failed('No.', false).map((entry) => entry.type === 'append' && 'retry' in entry.item), [false]);
+});
+
 test('a file that is not saved is asked about as such, once, with the way on named by what it does', () => {
   const why = '`guide.md` has changes that are not saved. Save or discard them, so that the agent does not pass over them.';
   const log = transcript();

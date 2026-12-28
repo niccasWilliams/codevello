@@ -38,6 +38,7 @@ export type FromView =
   | { readonly type: 'openDiff'; readonly id: string }
   /** Opens all changes of an answer at once; `id` names the item that lists them. */
   | { readonly type: 'viewChanges'; readonly id: string }
+  | { readonly type: 'retry' }
   | { readonly type: 'setMode'; readonly value: string }
   | { readonly type: 'setModel'; readonly value: string }
   | { readonly type: 'setThought'; readonly value: string }
@@ -92,6 +93,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'compact':
     case 'dropProblems':
     case 'unqueue':
+    case 'retry':
       return { type: value['type'] };
     case 'send': {
       const { text, withFile, withSelection } = value;

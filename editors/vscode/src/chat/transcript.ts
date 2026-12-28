@@ -145,8 +145,37 @@ export class Transcript {
     return this.changeSets.get(itemId) ?? [];
   }
 
+  private remove(id: string): Change {
+    this.items = this.items.filter((item) => item.id !== id);
+    this.changeSets.delete(id);
+    return { type: 'remove', id };
+  }
+
+  /** The request failed. `retry` says that the program can repeat it. */
+  failed(why: string, retry: boolean): Change[] {
+    const item: Item = { id: this.id(), kind: 'notice', severity: 'error', title: 'The request failed', text: why, ...(retry ? { retry } : {}) };
+    return [this.append(item)];
+  }
+
+  /** The failed request is not to be repeated any more: the conversation goes on without it. */
+  private pass(): Change[] {
+    return this.items.flatMap((item) => (item.kind === 'notice' && item.retry === true ? this.patch(item.id, { retry: false }) : []));
+  }
+
+  /**
+   * The failed request is repeated: what it had said goes, and with it the error. Steps that
+   * were done stay, and what they changed is listed again at the end of the whole answer.
+   */
+  retried(): Change[] {
+    const from = this.items.findLastIndex((item) => item.kind === 'user' || item.kind === 'tool' || item.kind === 'question');
+    return this.items
+      .slice(from + 1)
+      .filter((item) => item.kind !== 'notice' || item.retry === true)
+      .map((item) => this.remove(item.id));
+  }
+
   user(prompt: string, attached: readonly string[]): Change[] {
-    return [...this.closeTurn(), this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
+    return [...this.pass(), ...this.closeTurn(), this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
   }
 
   /**

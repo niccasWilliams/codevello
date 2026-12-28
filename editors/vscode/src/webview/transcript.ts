@@ -238,6 +238,10 @@ export class TranscriptView {
         this.append(change.item, true);
         continue;
       }
+      if (change.type === 'remove') {
+        this.remove(change.id);
+        continue;
+      }
       const item = this.items.get(change.id);
       if (item === undefined) {
         continue;
@@ -298,6 +302,20 @@ export class TranscriptView {
       this.announce(`Codevello asks: ${item.question}`);
       this.offerQuestion(node);
     }
+  }
+
+  /** Takes an item out. Only texts, notices and lists of changes go, which stand for themselves. */
+  private remove(id: string): void {
+    const node = this.nodes.get(id);
+    this.items.delete(id);
+    this.order = this.order.filter((member) => member !== id);
+    this.nodes.delete(id);
+    this.prose.delete(id);
+    this.stale.delete(id);
+    if (node !== undefined && this.current === node) {
+      this.current = undefined;
+    }
+    node?.remove();
   }
 
   /**
@@ -552,7 +570,13 @@ export class TranscriptView {
             { class: 'notice-body' },
             h('strong', {}, item.title),
             item.text !== '' && h('span', { class: 'notice-text' }, ...worded(item.text)),
-            item.severity === 'error' && button('Show log', { class: 'link' }, () => send({ type: 'command', name: 'showLog' })),
+            item.severity === 'error' &&
+              h(
+                'div',
+                { class: 'notice-actions' },
+                item.retry === true && button('Try again', { class: 'quiet small', 'data-focus': 'retry' }, () => send({ type: 'retry' })),
+                button('Show log', { class: 'link' }, () => send({ type: 'command', name: 'showLog' })),
+              ),
           ),
         );
       }

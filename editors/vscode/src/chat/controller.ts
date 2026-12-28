@@ -1017,6 +1017,8 @@ export class ChatController {
         return this.openDiff(message.id);
       case 'viewChanges':
         return this.viewChanges(message.id);
+      case 'retry':
+        return this.retry();
       case 'setMode':
         return this.choose('mode', message.value);
       case 'setModel':
@@ -1078,20 +1080,34 @@ export class ChatController {
     }
     // From here on there is something to come back to after a reload.
     this.remember(sessionId);
-    let done = false;
-    const turn = ++this.turn;
     const context = editorContext.blocks(withFile, withSelection);
     const handed = this.handed;
     this.handed = undefined;
     const labels = handed === undefined ? context.labels : [...context.labels, label(handed)];
-    this.running = true;
     this.apply(this.transcript.user(prompt, labels));
+    const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
+    await this.converse(peer, { sessionId, prompt: [{ type: 'text', text: prompt }, ...told, ...context.blocks] });
+  }
+
+  /** Has the program repeat the request that failed. Nothing is sent or done a second time. */
+  private async retry(): Promise<void> {
+    const failed = this.transcript.snapshot().some((item) => item.kind === 'notice' && item.retry === true);
+    if (this.peer === undefined || this.sessionId === undefined || this.blocked !== undefined || this.running || !failed) {
+      return;
+    }
+    this.apply(this.transcript.retried());
+    await this.converse(this.peer, { sessionId: this.sessionId, prompt: [], _meta: { 'codevello/retry': true } });
+  }
+
+  /** One request of the conversation and the answer to it, up to its end. */
+  private async converse(peer: RpcPeer, request: Record<string, unknown>): Promise<void> {
+    let done = false;
+    const turn = ++this.turn;
+    this.running = true;
     this.refresh();
     const generation = this.generation;
     try {
-      const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
-      const blocks = [{ type: 'text', text: prompt }, ...told, ...context.blocks];
-      const result = record(await peer.request('session/prompt', { sessionId, prompt: blocks }));
+      const result = record(await peer.request('session/prompt', request));
       if (generation !== this.generation || turn !== this.turn) {
         return;
       }
@@ -1108,7 +1124,9 @@ export class ChatController {
       }
       this.abandonAsked();
       this.apply(this.transcript.settle());
-      this.apply(this.transcript.notice('error', 'The request failed', describe(error)));
+      // A request that is wrong in itself, or too large to be sent, fails the same way again.
+      const hopeless = error instanceof RpcError && error.code === (ErrorCode.InvalidRequest as number);
+      this.apply(this.transcript.failed(describe(error), this.offers('retry') && !hopeless));
     } finally {
       if (generation === this.generation && turn === this.turn) {
         this.running = false;

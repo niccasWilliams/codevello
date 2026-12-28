@@ -963,7 +963,11 @@ button.changed:hover {
   color: var(--muted);
 }
 
-.item.notice.error .link {
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
   margin-top: var(--s2);
 }
 

@@ -95,6 +95,8 @@ export type Item =
       readonly severity: 'info' | 'warning' | 'error';
       readonly title: string;
       readonly text: string;
+      /** The request that failed can be repeated. */
+      readonly retry?: boolean;
     };
 
 export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'kind'>> & {
@@ -102,13 +104,15 @@ export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'ki
   /** Of a prompt that is told again in pieces. */
   readonly text?: string;
   readonly attached?: readonly string[];
+  readonly retry?: boolean;
 };
 
 /** One change to the transcript, in the order it happened. */
 export type Change =
   | { readonly type: 'append'; readonly item: Item }
   | { readonly type: 'delta'; readonly id: string; readonly text: string }
-  | { readonly type: 'patch'; readonly id: string; readonly patch: ItemPatch };
+  | { readonly type: 'patch'; readonly id: string; readonly patch: ItemPatch }
+  | { readonly type: 'remove'; readonly id: string };
 
 export interface Select {
   readonly current: string;
