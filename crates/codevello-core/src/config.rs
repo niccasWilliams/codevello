@@ -477,6 +477,8 @@ pub struct SecurityConfig {
     pub allow_auto_mode: bool,
     pub require_diff_confirmation: bool,
     pub audit_mcp_calls: bool,
+    /// Lets editors ask the connection in use for its models without being told to.
+    pub discover_models: bool,
 }
 
 impl Default for SecurityConfig {
@@ -487,6 +489,7 @@ impl Default for SecurityConfig {
             allow_auto_mode: true,
             require_diff_confirmation: true,
             audit_mcp_calls: true,
+            discover_models: true,
         }
     }
 }
@@ -505,6 +508,7 @@ impl SecurityConfig {
         // Who wants every change confirmed does not want a mode that confirms none.
         self.allow_auto_mode &=
             !pinned("allow_auto_mode", false) && !pinned("require_diff_confirmation", true);
+        self.discover_models &= !pinned("discover_models", false);
     }
 }
 
@@ -519,6 +523,7 @@ pub struct SecurityFloor {
     pub diff_confirmation_on: bool,
     pub mcp_audit_on: bool,
     pub auto_mode_off: bool,
+    pub model_discovery_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,6 +585,8 @@ pub struct ConfigPaths {
     pub user_themes_dir: PathBuf,
     pub sessions_dir: PathBuf,
     pub audit_log_file: PathBuf,
+    /// What endpoints said about their models; see [`crate::ModelCatalog`].
+    pub models_file: PathBuf,
 }
 
 impl ConfigPaths {
@@ -605,6 +612,7 @@ impl ConfigPaths {
             user_themes_dir: user_dir.join("themes"),
             sessions_dir: user_dir.join("sessions"),
             audit_log_file: user_dir.join("audit.jsonl"),
+            models_file: user_dir.join("models.json"),
             user_dir,
         }
     }
@@ -792,6 +800,7 @@ impl AppConfig {
             diff_confirmation_on: loosest.require_diff_confirmation,
             mcp_audit_on: loosest.audit_mcp_calls,
             auto_mode_off: !loosest.allow_auto_mode,
+            model_discovery_off: !loosest.discover_models,
         })
     }
 
@@ -1103,7 +1112,8 @@ mod tests {
             SecurityFloor::default()
         );
 
-        let org = "[security]\nallow_shell_commands = false\naudit_mcp_calls = true";
+        let org = "[security]\nallow_shell_commands = false\naudit_mcp_calls = true\n\
+                   discover_models = false";
         let pinned = Layers::new().write("org/config.toml", org);
         assert_eq!(
             AppConfig::security_floor(&pinned.paths).unwrap(),
@@ -1112,6 +1122,7 @@ mod tests {
                 diff_confirmation_on: false,
                 mcp_audit_on: true,
                 auto_mode_off: false,
+                model_discovery_off: true,
             }
         );
     }

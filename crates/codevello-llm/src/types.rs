@@ -255,7 +255,14 @@ pub trait LlmProvider: Send + Sync {
         tx: mpsc::Sender<StreamEvent>,
     ) -> Result<ChatResponse, LlmError>;
 
+    /// The models to choose from: those the endpoint lists, or the configured ones if it has no
+    /// list.
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError>;
+
+    /// Only what the endpoint itself lists; `None` if it has no list of what can be used.
+    async fn served_models(&self) -> Result<Option<Vec<ModelInfo>>, LlmError> {
+        self.list_models().await.map(Some)
+    }
 
     /// What is known about `model` by now, without asking the endpoint.
     fn facts(&self, _model: &str) -> ModelFacts {

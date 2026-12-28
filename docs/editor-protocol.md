@@ -26,7 +26,7 @@ way an editor has to know about.
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
   "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1, "mcp": 1, "mcpImport": 1,
-  "modelRefresh": 1, "settings": 1
+  "modelDiscovery": 1, "modelRefresh": 1, "settings": 1
 } } } }
 ```
 
@@ -73,6 +73,8 @@ value is stored, not what it is.
 
 ## Connections and models
 
+`modelDiscovery` stands for `modelList`, `isNew` and `models/seen`.
+
 `connections` stands for listing, testing and saving, `connectionEditing` for everything else here:
 the fields below `builtIn`, `rename`, `delete` and `activate`, and the `checks` of a test.
 
@@ -88,14 +90,17 @@ the fields below `builtIn`, `rename`, `delete` and `activate`, and the `checks` 
     "name": "team", "label": "Team profile",
     "provider": "openai_compatible", "providerLabel": "OpenAI-compatible",
     "baseUrl": "https://ai.example.internal/v1", "apiVersion": null,
-    "model": "gpt-5", "models": ["gpt-5", "our-model"],
+    "model": "gpt-5", "models": ["our-model"],
+    "modelList": { "source": "server", "status": "listed", "message": null,
+                   "checkedAt": "2026-03-02T08:15:00Z", "listedAt": "2026-03-02T08:15:00Z" },
     "dataBoundary": "internal", "dataBoundaryLabel": "Company network",
     "needsKey": true, "hasKey": true, "builtIn": false,
     "managed": false,
     "modelDetails": [
       { "id": "gpt-5", "contextWindow": 400000, "contextWindowSource": "known_model",
-        "efforts": ["minimal", "low", "medium", "high"] },
-      { "id": "our-model", "contextWindow": null, "contextWindowSource": "unknown", "efforts": null }],
+        "efforts": ["minimal", "low", "medium", "high"], "isNew": false },
+      { "id": "our-model", "contextWindow": null, "contextWindowSource": "unknown", "efforts": null,
+        "isNew": false }],
     "authType": "bearer", "authHeaderName": null,
     "contextWindow": null, "maxTokens": 8192, "temperature": null,
     "wireApi": "auto", "reasoningEffort": null,
@@ -108,6 +113,9 @@ the fields below `builtIn`, `rename`, `delete` and `activate`, and the `checks` 
 - `active` is the connection of the session, or the one a new chat starts with.
 - `managed`: provided by the organisation. Only the key, the model and the reasoning effort can be
   changed; it can be neither renamed nor deleted. `builtIn` is the offline demo, which stays as it is.
+- `models` are those the user entered. `modelDetails` has these, the one in use and those the
+  endpoint listed, so it is the one to choose from. `isNew` and `modelList` are explained in
+  [Models found by the program](#models-found-by-the-program).
 - `modelDetails` says what is known: `contextWindowSource` is `server`, `configured`, `known_model`
   or `unknown`. `efforts` is `null` where nobody knows, and empty for a model that has none.
 - `null` in `contextWindow`, `temperature`, `reasoningEffort`, `thinking` and `idleTimeoutSecs`
@@ -130,6 +138,7 @@ call. Saves nothing. Takes up to a minute, or five for a local model that has to
   "modelDetails": [{ "id": "gpt-5", "contextWindow": 400000, "efforts": null, "tools": null }],
   "model": { "contextWindow": 400000, "contextWindowSource": "server",
              "efforts": ["minimal", "low", "medium", "high"] },
+  "modelList": { "source": "server", "status": "listed", "message": null },
   "api": "responses",
   "checks": [
     { "id": "answer", "status": "ok", "message": "gpt-5 answers." },
@@ -142,6 +151,8 @@ call. Saves nothing. Takes up to a minute, or five for a local model that has to
 - `checks` come in this order; one that could not be made is missing. `status` is `ok`, `warning`
   (the model answers but does not call tools) or `failed`.
 - `ok` is about the answer alone. `suggestion` is the next step for whatever is wrong.
+- `modelList` says why there is no list of models and what to enter instead; its `message` belongs
+  beside the field for the model. Without a list, `models` has the ones entered before.
 - `modelDetails` here is what the endpoint itself says about each model it lists. `api` and `model`
   are only there once they are known.
 
@@ -162,7 +173,8 @@ An error is a form that cannot be tried:
 
 ### `_codevello/connections/save`
 
-The request of `test`, and optionally `models` (names to remember) and `activate` (default `true`):
+The request of `test`, and optionally `models` (names to remember; those the endpoint lists are
+left out, since they come and go with it) and `activate` (default `true`):
 whether the connection becomes the one in use, also in the open chats.
 
 ```json
@@ -242,10 +254,57 @@ Makes it the one in use, in all open chats and for new ones. To change a single 
 { "code": -32602, "message": "Invalid params: there is no connection `team`" }
 ```
 
+### Models found by the program
+
+When a chat opens, Codevello asks the connection it uses which models there are, and again while
+it is used, but at most every six hours, over all windows and restarts together. No chat waits for
+it, and nothing is said when it fails. What it finds is kept in `models.json` beside the
+configuration file, not in it. The setting `discoverModels` switches it off.
+
+Every open chat is told with `config_option_update`. The model in use never changes by that, even
+if the endpoint no longer lists it. Models the user entered stay as well. In `configOptions` each
+group of the option `model` has the state of its list:
+
+```json
+{ "group": "azure", "name": "Azure · Cloud", "options": [],
+  "_meta": { "codevello/modelList": { "source": "configured", "status": "deployments",
+    "message": "Azure lists the models it could run, not the deployments you can use. Enter the name of your deployment as the model. Whoever set it up knows it; it is also in the Azure portal under Deployments.",
+    "checkedAt": null, "listedAt": null } } }
+```
+
+| `status` | Meaning |
+|---|---|
+| `unchecked` | Nobody has asked yet. |
+| `listed` | The endpoint answered with its list. |
+| `failed` | The last question failed; an older list stays. |
+| `unsupported` | The endpoint has no list. |
+| `deployments` | Azure: the names of deployments have to be entered. It is never asked. |
+
+- `source` is `server` if there is a list of the endpoint, else `configured`.
+- `checkedAt` is the last question, `listedAt` the last list.
+- `message` is for the user, or `null`. The whole object is `null` for the offline demo.
+- `isNew` in `_meta["codevello/model"]` marks a model that was not listed before. It goes once the
+  model is chosen or reported as seen. Nothing is new in the first list of a connection.
+
+### `_codevello/models/seen`
+
+Send this when the user closes the list, with the values of the option `model` it showed as new.
+The mark then goes in every chat.
+
+```json
+{ "models": ["team::gpt-6"] }
+```
+```json
+{}
+```
+```json
+{ "code": -32602, "message": "Invalid params: missing field `models`" }
+```
+
 ### `_codevello/models/refresh`
 
-Asks the connection in use which models it serves and remembers them. `sessionId` is required.
-Answers with all options of the session, as described next.
+Asks the connection in use for its models now, however long ago that was last done. `sessionId` is
+required. Answers with all options of the session, as described next.
 
 ```json
 { "sessionId": "sess_1" }
@@ -272,7 +331,8 @@ it, `thought_level` (its category has the same name):
     "options": [{ "group": "team", "name": "Team profile · Company network", "options": [
       { "value": "team::gpt-5", "name": "gpt-5",
         "_meta": { "codevello/model": { "contextWindow": 400000, "contextWindowSource": "known_model",
-                                         "efforts": ["minimal", "low", "medium", "high"] } } }] }] },
+                                         "efforts": ["minimal", "low", "medium", "high"],
+                                         "isNew": false } } }] }] },
   { "id": "thought_level", "category": "thought_level", "type": "select", "name": "Reasoning effort",
     "currentValue": "default",
     "options": [{ "value": "default", "name": "Model default", "description": "The model decides" },
@@ -695,6 +755,7 @@ A `missing` value that is not given does not prevent saving: the server then has
 | `allowAutoMode` | whether a chat may be switched to the [mode `auto`](#the-mode-auto) | `now` |
 | `requireDiffConfirmation` | whether the mode `auto-edit`, too, asks before the first change of each edit tool | `now` |
 | `auditMcpCalls` | whether MCP calls are logged | `now` |
+| `discoverModels` | whether the connection in use is asked for its models without being told to | `now` |
 
 - `source`: `default`, `organization`, `user` or, for the knowledge folder, `project`.
 - `default`: what a reset leads to.

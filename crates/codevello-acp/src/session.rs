@@ -1,6 +1,7 @@
 //! One conversation: its workspace, its policy, its engine and the turn that may be running.
 
 use crate::context::Usage;
+use crate::discovery::with_listed;
 use crate::hub::McpHub;
 use crate::options::{choose_again, config_options, offered_efforts, Modes};
 use crate::protocol::NewSession;
@@ -11,8 +12,8 @@ use crate::turn::Channel;
 use codevello_agent::{facts_by_name, AgentEngine, Connection, SavedHistory};
 use codevello_core::{
     knowledge, AppConfig, AuthType, ConfigError, ContextBundle, Effort, McpServerConfig,
-    McpTransportConfig, ModelProfile, PermissionMode, PolicyEngine, SessionClaim, SessionError,
-    SessionRecord, SessionStore,
+    McpTransportConfig, ModelCatalog, ModelProfile, PermissionMode, PolicyEngine, SessionClaim,
+    SessionError, SessionRecord, SessionStore,
 };
 use codevello_llm::{ContextWindow, LlmError, ModelFacts};
 use serde_json::Value;
@@ -42,6 +43,8 @@ struct Settings {
     config: AppConfig,
     /// Kept until the profile or its key changes: the provider holds the HTTP connections.
     opened: Option<(ModelProfile, Option<String>, Connection)>,
+    /// What the endpoints said about their models, as far as this program knows.
+    catalog: ModelCatalog,
 }
 
 impl Settings {
@@ -136,6 +139,14 @@ impl Session {
             history,
         } = saved;
         let connected = choose_again(&mut config, &record.profile, &record.model);
+        // Also where the endpoint no longer lists the model: it then says so itself, which is
+        // better than an answer from another one.
+        let catalog = ModelCatalog::load(&host.paths);
+        if let Some(profile) = config.profiles.get_mut(&record.profile) {
+            if catalog.has_listed(&record.profile, profile, &record.model) {
+                profile.model.clone_from(&record.model);
+            }
+        }
         let session = Self::assemble(
             host,
             channel,
@@ -209,6 +220,7 @@ impl Session {
             settings: Mutex::new(Settings {
                 config,
                 opened: None,
+                catalog: ModelCatalog::load(&host.paths),
             }),
             turn: Mutex::new(None),
         }
@@ -275,12 +287,23 @@ impl Session {
         }
     }
 
+    pub(crate) fn set_catalog(&self, catalog: ModelCatalog) {
+        self.settings().catalog = catalog;
+    }
+
+    /// The configuration with every model that can be chosen.
+    pub(crate) fn offered(&self) -> AppConfig {
+        let settings = self.settings();
+        with_listed(&settings.config, &settings.catalog)
+    }
+
     /// The complete list of options with their current values.
     pub(crate) async fn options(&self) -> Value {
         let modes = self.modes().await;
         let settings = self.settings();
         let facts = |_: &str, profile: &ModelProfile, model: &str| settings.facts(profile, model);
-        config_options(&settings.config, modes, facts)
+        let offered = with_listed(&settings.config, &settings.catalog);
+        config_options(&offered, modes, &settings.catalog, facts)
     }
 
     /// The efforts the model in use can be asked for.

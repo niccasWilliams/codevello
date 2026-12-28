@@ -216,13 +216,13 @@ impl Http {
         &self,
         url: &Url,
         headers: &HeaderMap,
-    ) -> Result<Vec<ModelInfo>, LlmError> {
+    ) -> Result<Option<Vec<ModelInfo>>, LlmError> {
         #[derive(serde::Deserialize)]
         struct Listing {
             data: Vec<Value>,
         }
         let response = self.send(url, headers, None, &mut Retries::default()).await;
-        // Many gateways have no such endpoint; the profile's own list stands in.
+        // Many gateways have no such endpoint.
         if matches!(
             response,
             Err(LlmError::Api {
@@ -230,12 +230,12 @@ impl Http {
                 ..
             })
         ) {
-            return Ok(self.configured_models());
+            return Ok(None);
         }
         let cards = self.json::<Listing>(response?).await?.data;
         let mut models: Vec<ModelInfo> = cards.iter().filter_map(model_info).collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(models)
+        Ok(Some(models))
     }
 
     pub(crate) fn configured_models(&self) -> Vec<ModelInfo> {

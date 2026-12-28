@@ -19,7 +19,7 @@ impl OpenAiCompatibleProvider {
             return self.ollama_window(model, &headers).await;
         }
         let listed = self.list().await.ok()?;
-        let listed = listed.into_iter().find(|card| card.id == model);
+        let listed = listed.into_iter().flatten().find(|card| card.id == model);
         if let Some(window) = listed.and_then(|card| card.context_window) {
             return Some(window);
         }

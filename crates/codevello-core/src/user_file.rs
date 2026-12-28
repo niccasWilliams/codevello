@@ -14,20 +14,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 use toml_edit::{DocumentMut, Item, Table as Lines, TableLike};
 
-const LOCK_EXTENSION: &str = "toml.lock";
 /// Whoever holds the lock reads and writes one small file; more than this means it hangs.
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
-/// Keeps other processes from changing the file until it is dropped.
+/// Keeps other processes from changing a file until it is dropped.
 pub(crate) struct FileLock {
     _file: Option<File>,
 }
 
 impl FileLock {
-    /// The lock is on a file of its own, because the configuration is replaced with every save.
+    /// The lock is on a file of its own, because the file itself is replaced with every save.
     pub fn acquire(path: &Path) -> Result<Self, ConfigError> {
-        let lock = path.with_extension(LOCK_EXTENSION);
+        let mut lock = path.as_os_str().to_owned();
+        lock.push(".lock");
+        let lock = PathBuf::from(lock);
         let failed = |error| ConfigError::Write {
             path: lock.clone(),
             error,
@@ -48,7 +49,7 @@ impl FileLock {
                     thread::sleep(LOCK_RETRY);
                 }
                 Err(TryLockError::WouldBlock) => {
-                    let why = "another program has been changing the configuration for too long";
+                    let why = "another program has been changing it for too long";
                     return Err(failed(io::Error::new(io::ErrorKind::TimedOut, why)));
                 }
                 // Some network file systems have no locks. Saving there is still atomic.

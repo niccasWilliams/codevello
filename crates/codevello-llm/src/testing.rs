@@ -17,6 +17,7 @@ pub(crate) struct Received {
     pub(crate) body: Value,
 }
 
+#[derive(Clone)]
 pub(crate) struct Reply {
     status: u16,
     headers: Vec<(String, String)>,

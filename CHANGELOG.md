@@ -44,6 +44,11 @@ Notable changes are listed here. The format follows
   `/compact`.
 - `${secret:NAME}` in the headers, variables, arguments or address of an MCP server stands for a
   value in the credential store. `codevello mcp secret` stores one.
+- Editors learn of new models by themselves: the connection in use is asked for its list when a chat
+  opens and then at most every six hours, over all windows together. New models are marked until
+  they were seen, and the one in use never changes. `discover_models = false` under `[security]`
+  switches it off, for everybody if the organisation sets it.
+- Where there is no list of models, as for Azure deployments, editors can say why and what to enter.
 - [docs/editor-protocol.md](docs/editor-protocol.md) describes everything Codevello adds to the
   Agent Client Protocol.
 

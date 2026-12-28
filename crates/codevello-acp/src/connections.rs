@@ -8,20 +8,22 @@
 mod draft;
 mod report;
 
+use crate::discovery::{model_list, served_models, with_listed, NO_LIST};
 use crate::options::model_details;
 use crate::rpc::RpcError;
 use crate::server::Host;
 use crate::session::config_error;
 use codevello_agent::facts_by_name;
-use codevello_core::{same_origin, AppConfig, AuthType, ModelProfile, DEMO_PROFILE};
-use codevello_llm::{check, idle_timeout};
+use codevello_core::{
+    same_origin, Answer, AppConfig, AuthType, ModelCatalog, ModelProfile, DEMO_PROFILE,
+};
+use codevello_llm::{check, idle_timeout, ModelInfo};
 use draft::{check_name, Draft};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a test may take, unless the connection allows its model less.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The same for a local model, which may first have to be loaded.
@@ -64,7 +66,22 @@ pub(crate) struct Renaming {
     pub(crate) new_name: String,
 }
 
+/// What the endpoint of a tested connection listed.
+pub(crate) struct Tested {
+    base_url: String,
+    models: Vec<String>,
+}
+
 impl Submitted {
+    /// The name of the connection.
+    pub(crate) fn name(&self) -> &str {
+        &self.connection.name
+    }
+
+    pub(crate) fn has_typed_key(&self) -> bool {
+        self.typed_key().is_some()
+    }
+
     fn typed_key(&self) -> Option<String> {
         let key = self.api_key.as_deref().map(str::trim).unwrap_or_default();
         (!key.is_empty()).then(|| key.to_owned())
@@ -81,10 +98,15 @@ fn managed(host: &Host) -> Result<BTreeSet<String>, RpcError> {
 /// absent, nothing more.
 pub(crate) async fn list(host: &Host, config: &AppConfig) -> Result<Value, RpcError> {
     let managed = managed(host)?;
+    let catalog = ModelCatalog::load(&host.paths);
+    let offered = with_listed(config, &catalog);
     let mut connections = Vec::new();
-    for (name, profile) in &config.profiles {
+    for (name, profile) in &offered.profiles {
         let has_key = host.stored_key(name, profile).await.is_some();
-        let mut entry = described(name, profile);
+        let mut entry = described(name, profile, &catalog);
+        // Those the user entered; the others come and go with the endpoint.
+        let own = config.profiles.get(name);
+        entry["models"] = json!(own.map(|profile| &profile.available_models));
         entry["hasKey"] = has_key.into();
         entry["managed"] = managed.contains(name).into();
         connections.push(entry);
@@ -96,13 +118,14 @@ pub(crate) async fn list(host: &Host, config: &AppConfig) -> Result<Value, RpcEr
     }))
 }
 
-fn described(name: &str, profile: &ModelProfile) -> Value {
+fn described(name: &str, profile: &ModelProfile, catalog: &ModelCatalog) -> Value {
     let models = std::iter::once(&profile.model).chain(&profile.available_models);
     let mut seen = BTreeSet::new();
     let details = models.filter(|model| !model.is_empty() && seen.insert(*model));
     let details = details.map(|model| {
         let mut details = model_details(&facts_by_name(profile, model));
         details["id"] = model.as_str().into();
+        details["isNew"] = catalog.is_new(name, profile, model).into();
         details
     });
     json!({
@@ -112,7 +135,7 @@ fn described(name: &str, profile: &ModelProfile) -> Value {
         "providerLabel": profile.provider.label(),
         "baseUrl": profile.base_url,
         "model": profile.model,
-        "models": profile.available_models,
+        "modelList": model_list(name, profile, catalog),
         "modelDetails": details.collect::<Vec<_>>(),
         "apiVersion": profile.api_version,
         "dataBoundary": profile.data_boundary,
@@ -232,18 +255,27 @@ pub(crate) async fn test(
     host: &Host,
     config: &AppConfig,
     submitted: &Submitted,
-) -> Result<Value, RpcError> {
+) -> Result<(Value, Option<Tested>), RpcError> {
     let (profile, key, _) = with_key(host, config, submitted).await?;
     let connection = match (host.connect)(&profile, key, host.redactor.clone()) {
         Ok(connection) => connection,
         Err(error) => {
             let why = Err(host.redactor.redact(&error.to_string()));
-            return Ok(report::of(&profile, &[], why, &host.redactor));
+            return Ok((report::of(&profile, &[], why, &host.redactor), None));
         }
     };
     let provider = connection.provider.as_ref();
-    let listed = tokio::time::timeout(MODEL_LIST_TIMEOUT, provider.list_models()).await;
-    let listed = listed.ok().and_then(Result::ok).unwrap_or_default();
+    let served = served_models(provider).await.unwrap_or_default();
+    let tested = served.as_ref().map(|models| Tested {
+        base_url: profile.base_url.clone(),
+        models: models.iter().map(|model| model.id.clone()).collect(),
+    });
+    let has_list = served.is_some();
+    let entered = |id: &String| ModelInfo {
+        id: id.clone(),
+        ..ModelInfo::default()
+    };
+    let listed = served.unwrap_or_else(|| profile.available_models.iter().map(entered).collect());
     let outcome = if profile.model.is_empty() {
         Err("Choose a model to test the connection with.".to_owned())
     } else {
@@ -258,7 +290,24 @@ pub(crate) async fn test(
         let checked = tokio::time::timeout(patience, checked).await;
         checked.map_err(|_| format!("no answer after {} s", patience.as_secs()))
     };
-    Ok(report::of(&profile, &listed, outcome, &host.redactor))
+    let mut report = report::of(&profile, &listed, outcome, &host.redactor);
+    report["modelList"] = tested_list(&profile, has_list);
+    Ok((report, tested))
+}
+
+/// What a form says beside its field for the model, as `modelList` of a saved connection does.
+fn tested_list(profile: &ModelProfile, has_list: bool) -> Value {
+    let list = model_list("", profile, &ModelCatalog::default());
+    let (source, status, message) = match list["status"].as_str() {
+        Some("deployments") => (
+            "configured",
+            list["status"].clone(),
+            list["message"].clone(),
+        ),
+        _ if has_list => ("server", "listed".into(), Value::Null),
+        _ => ("configured", "unsupported".into(), NO_LIST.into()),
+    };
+    json!({ "source": source, "status": status, "message": message })
 }
 
 /// Runs `work` on the credential store off the runtime's threads: it may wait for the user to
@@ -279,11 +328,13 @@ fn store(host: &Host, config: &mut AppConfig) -> Result<(), RpcError> {
 }
 
 /// Stores the key, if one was typed, and writes the connection to the user's configuration.
+/// Returns the models its endpoint listed, if it was tested just before.
 pub(crate) async fn save(
     host: &Host,
     config: &mut AppConfig,
     submitted: &Submitted,
-) -> Result<(), RpcError> {
+    tested: Option<Tested>,
+) -> Result<Option<Answer>, RpcError> {
     let name = submitted.connection.name.clone();
     let (mut profile, _, left_behind) = with_key(host, config, submitted).await?;
     if profile.model.is_empty() {
@@ -305,7 +356,16 @@ pub(crate) async fn save(
     } else if submitted.remove_key {
         forget_key(host, config, &name, key_ref).await?;
     }
-    remember_models(&mut profile, submitted.models.iter().cloned());
+    let tested = tested.filter(|tested| tested.base_url == profile.base_url);
+    let served = tested.map(|tested| tested.models).unwrap_or_default();
+    let known = ModelCatalog::load(&host.paths);
+    let listed = known.listing(&name, &profile);
+    let listed = listed.map_or(&[][..], |listing| &listing.models);
+    // A model the endpoint lists is not the user's own: it goes when the endpoint drops it.
+    let is_own = |model: &&String| !served.contains(model) && !listed.contains(model);
+    let chosen = profile.model.clone();
+    let own = std::iter::once(&chosen).chain(&submitted.models);
+    remember_models(&mut profile, own.filter(is_own).cloned());
     config.profiles.insert(name.clone(), profile);
     if submitted.activate {
         config.active_profile.clone_from(&name);
@@ -317,7 +377,7 @@ pub(crate) async fn save(
             tracing::warn!("the key for the old address could not be removed");
         }
     }
-    Ok(())
+    Ok((!served.is_empty()).then_some(Answer::Models(served)))
 }
 
 /// Of a connection the organisation provides, only what each user chooses may differ.
@@ -451,32 +511,13 @@ pub(crate) fn activate(host: &Host, config: &mut AppConfig, name: &str) -> Resul
     store(host, config)
 }
 
-/// Adds the models that are not listed yet, the chosen one among them, keeping the order.
-pub(crate) fn remember_models(profile: &mut ModelProfile, models: impl Iterator<Item = String>) {
-    let chosen = std::iter::once(profile.model.clone());
-    for model in chosen.chain(models.take(MAX_REMEMBERED_MODELS)) {
+/// Adds the models that are not there yet, keeping the order.
+fn remember_models(profile: &mut ModelProfile, models: impl Iterator<Item = String>) {
+    for model in models.take(MAX_REMEMBERED_MODELS) {
         if !model.is_empty() && !profile.available_models.contains(&model) {
             profile.available_models.push(model);
         }
     }
-}
-
-/// Asks an endpoint which models it serves.
-pub(crate) async fn served_models(
-    host: &Host,
-    provider: &dyn codevello_llm::LlmProvider,
-) -> Result<Vec<String>, RpcError> {
-    let listed = tokio::time::timeout(MODEL_LIST_TIMEOUT, provider.list_models()).await;
-    let unanswered = |_| {
-        RpcError::failed(format!(
-            "no answer after {} s",
-            MODEL_LIST_TIMEOUT.as_secs()
-        ))
-    };
-    let models = listed.map_err(unanswered)?;
-    let models =
-        models.map_err(|error| RpcError::failed(host.redactor.redact(&error.to_string())))?;
-    Ok(models.into_iter().map(|model| model.id).collect())
 }
 
 #[cfg(test)]
@@ -484,9 +525,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remembered_models_keep_their_order_and_include_the_chosen_one() {
+    fn remembered_models_keep_their_order() {
         let mut profile = ModelProfile {
-            model: "b".into(),
             available_models: vec!["a".into()],
             ..ModelProfile::default()
         };
@@ -496,6 +536,6 @@ mod tests {
             ["c", "a", "", "c"].map(String::from).into_iter(),
         );
 
-        assert_eq!(profile.available_models, ["a", "b", "c"]);
+        assert_eq!(profile.available_models, ["a", "c"]);
     }
 }

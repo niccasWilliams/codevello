@@ -1,6 +1,7 @@
 //! Shared foundation: configuration, policy, themes, redaction and session storage.
 
 pub mod brand;
+pub mod catalog;
 pub mod clock;
 mod command;
 pub mod config;
@@ -16,6 +17,7 @@ pub mod theme;
 mod user_file;
 
 pub use brand::BrandIdentity;
+pub use catalog::{Answer, ListStatus, ModelCatalog, ModelListing};
 pub use clock::UtcTime;
 pub use config::{
     AppConfig, AuthType, ConfigError, ConfigLayers, ConfigPaths, DataBoundary, Effort, Layer,

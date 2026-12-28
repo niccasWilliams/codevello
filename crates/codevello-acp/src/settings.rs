@@ -15,6 +15,7 @@ use codevello_core::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_LANGUAGE_CHARS: usize = 40;
 /// These go into every request.
@@ -31,9 +32,10 @@ enum Key {
     AllowAutoMode,
     RequireDiffConfirmation,
     AuditMcpCalls,
+    DiscoverModels,
 }
 
-const KEYS: [Key; 8] = [
+const KEYS: [Key; 9] = [
     Key::Language,
     Key::ResponseStyle,
     Key::KnowledgeFolder,
@@ -42,6 +44,7 @@ const KEYS: [Key; 8] = [
     Key::AllowAutoMode,
     Key::RequireDiffConfirmation,
     Key::AuditMcpCalls,
+    Key::DiscoverModels,
 ];
 
 #[derive(Deserialize)]
@@ -78,6 +81,7 @@ impl Key {
             Self::AllowAutoMode => "allowAutoMode",
             Self::RequireDiffConfirmation => "requireDiffConfirmation",
             Self::AuditMcpCalls => "auditMcpCalls",
+            Self::DiscoverModels => "discoverModels",
         }
     }
 
@@ -92,6 +96,7 @@ impl Key {
             Self::AllowAutoMode => ["security", "allow_auto_mode"],
             Self::RequireDiffConfirmation => ["security", "require_diff_confirmation"],
             Self::AuditMcpCalls => ["security", "audit_mcp_calls"],
+            Self::DiscoverModels => ["security", "discover_models"],
         }
     }
 
@@ -101,6 +106,7 @@ impl Key {
             Self::AllowAutoMode => floor.auto_mode_off,
             Self::RequireDiffConfirmation => floor.diff_confirmation_on,
             Self::AuditMcpCalls => floor.mcp_audit_on,
+            Self::DiscoverModels => floor.model_discovery_off,
             _ => false,
         }
     }
@@ -116,6 +122,7 @@ impl Key {
             Self::AllowAutoMode => json!(security.allow_auto_mode),
             Self::RequireDiffConfirmation => json!(security.require_diff_confirmation),
             Self::AuditMcpCalls => json!(security.audit_mcp_calls),
+            Self::DiscoverModels => json!(security.discover_models),
         }
     }
 
@@ -138,6 +145,7 @@ impl Key {
                 security.require_diff_confirmation = from.security.require_diff_confirmation;
             }
             Self::AuditMcpCalls => security.audit_mcp_calls = from.security.audit_mcp_calls,
+            Self::DiscoverModels => security.discover_models = from.security.discover_models,
         }
     }
 
@@ -202,6 +210,7 @@ impl Key {
             Self::AllowAutoMode => security.allow_auto_mode = switch()?,
             Self::RequireDiffConfirmation => security.require_diff_confirmation = switch()?,
             Self::AuditMcpCalls => security.audit_mcp_calls = switch()?,
+            Self::DiscoverModels => security.discover_models = switch()?,
         }
         Ok(())
     }
@@ -331,7 +340,11 @@ fn crashed(_: tokio::task::JoinError) -> RpcError {
 }
 
 impl Server {
-    pub(crate) async fn settings(&self, method: &str, request: Value) -> Result<Value, RpcError> {
+    pub(crate) async fn settings(
+        self: &Arc<Self>,
+        method: &str,
+        request: Value,
+    ) -> Result<Value, RpcError> {
         match method {
             "get" => self.all_settings(&request).await,
             "set" => self.change_setting(request).await,
@@ -362,7 +375,7 @@ impl Server {
         shown.await.map_err(crashed)
     }
 
-    async fn change_setting(&self, request: Value) -> Result<Value, RpcError> {
+    async fn change_setting(self: &Arc<Self>, request: Value) -> Result<Value, RpcError> {
         let root = self.session_of(&request)?;
         let root = root.map(|session| session.root.clone());
         let Change { key, value, check } = params(request)?;
@@ -417,7 +430,7 @@ impl Server {
     }
 
     /// Hands a changed setting to every open chat.
-    async fn apply(&self, key: Key, saved: &AppConfig) {
+    async fn apply(self: &Arc<Self>, key: Key, saved: &AppConfig) {
         for session in self.sessions() {
             session.configure(|config| key.copy(saved, config));
             let security = &saved.security;
@@ -444,6 +457,7 @@ impl Server {
                     policy.set_require_diff_confirmation(security.require_diff_confirmation);
                 }
                 Key::AuditMcpCalls => session.mcp.set_audit(security.audit_mcp_calls).await,
+                Key::DiscoverModels => self.look_for_models(&session),
             }
         }
     }

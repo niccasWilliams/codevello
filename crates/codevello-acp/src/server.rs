@@ -1,6 +1,6 @@
 //! The connection to one editor: reads its messages, answers them and keeps its sessions.
 
-use crate::connections::{self, Named, Renaming, Submitted};
+use crate::connections::{self, Named, Renaming, Submitted, Tested};
 use crate::files;
 use crate::mcp::Logins;
 use crate::options::{
@@ -19,8 +19,8 @@ use crate::{EXTENSION_PREFIX, META_PREFIX, PROTOCOL_VERSION};
 use codevello_agent::Connection;
 use codevello_auth::SecretStore;
 use codevello_core::{
-    knowledge, AppConfig, BrandIdentity, ConfigError, ConfigPaths, ModelProfile, PermissionMode,
-    SecretRedactor, SessionError, SessionSummary, UtcTime, AUTO_MODE_WARNING, DEMO_PROFILE,
+    knowledge, AppConfig, BrandIdentity, ConfigError, ConfigPaths, ModelCatalog, ModelProfile,
+    PermissionMode, SecretRedactor, SessionError, SessionSummary, UtcTime, AUTO_MODE_WARNING,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use futures_util::FutureExt;
@@ -90,6 +90,10 @@ pub(crate) struct Server {
     /// What the editor can show; `None` until it has said so with `initialize`.
     features: Mutex<Option<ClientFeatures>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// What the endpoints listed when a connection was tested, by its name.
+    pub tested: Mutex<HashMap<String, Tested>>,
+    /// Work nobody waits for. Unlike a turn it is dropped when the editor has gone.
+    asides: Mutex<JoinSet<()>>,
     /// Everything that answers later: opening sessions, turns, questions to an endpoint.
     work: Mutex<JoinSet<()>>,
 }
@@ -113,6 +117,8 @@ where
         logins: Logins::default(),
         features: Mutex::new(None),
         sessions: Mutex::default(),
+        tested: Mutex::default(),
+        asides: Mutex::default(),
         work: Mutex::default(),
     });
     let mut frames = FrameReader::new(input);
@@ -239,11 +245,11 @@ impl Server {
 
     /// [`Self::later`] for a request that opens a session, which `work` returns with the
     /// answer: only once the editor knows the session can it be told of its commands.
-    fn opening<F>(&self, id: Id, work: F)
+    fn opening<F>(self: &Arc<Self>, id: Id, work: F)
     where
         F: Future<Output = Result<(String, Value), RpcError>> + Send + 'static,
     {
-        let out = self.out.clone();
+        let (out, server) = (self.out.clone(), self.clone());
         self.in_background(async move {
             match work.await {
                 Ok((session, answer)) => {
@@ -255,10 +261,20 @@ impl Server {
                     }] });
                     let update = update(&session, "available_commands_update", commands);
                     out.notify("session/update", update).await;
+                    if let Ok(session) = server.session(&session) {
+                        server.look_for_models(&session);
+                    }
                 }
                 Err(error) => out.respond(&id, Err(error)).await,
             }
         });
+    }
+
+    /// Runs `work` as long as the editor is there.
+    pub(crate) fn aside(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let mut running = locked(&self.asides);
+        while running.try_join_next().is_some() {}
+        running.spawn(work);
     }
 
     /// Runs `work` until it is done or the editor has gone.
@@ -305,6 +321,7 @@ impl Server {
                         "fileSearch": 1,
                         "mcp": 1,
                         "mcpImport": 1,
+                        "modelDiscovery": 1,
                         "modelRefresh": 1,
                         "settings": 1,
                     },
@@ -503,6 +520,7 @@ impl Server {
             Ok(started) => started,
             Err(error) => return self.out.respond(&id, Err(error)).await,
         };
+        self.look_for_models(&session);
         let server = self.clone();
         self.later(id, async move {
             let channel = server.channel();
@@ -612,7 +630,7 @@ impl Server {
         self.out.notify("session/update", changed).await;
     }
 
-    async fn set_option(&self, request: Value) -> Result<Value, RpcError> {
+    async fn set_option(self: &Arc<Self>, request: Value) -> Result<Value, RpcError> {
         let request: SetConfigOption = params(request)?;
         let session = self.session(&request.session_id)?;
         let value = request.value.as_str().unwrap_or_default();
@@ -634,12 +652,20 @@ impl Server {
 
     /// Switches the session to a model and remembers the choice for the next one, as the
     /// terminal does. A choice that cannot be saved still holds for this session.
-    fn choose_model(&self, session: &Session, value: &str) -> Result<(), RpcError> {
-        let choices = model_choices(&session.config());
+    fn choose_model(self: &Arc<Self>, session: &Arc<Session>, value: &str) -> Result<(), RpcError> {
+        let choices = model_choices(&session.offered());
         let unknown = || RpcError::invalid_params(format!("unknown model `{value}`"));
         let choice = choices.into_iter().find(|choice| choice.value == value);
         let choice = choice.ok_or_else(unknown)?;
         self.remember(session, |config| choose(config, &choice));
+        let (server, session) = (self.clone(), session.clone());
+        self.aside(async move {
+            // Chosen, so no longer new, also in the other chats.
+            let _ = server
+                .models_seen(json!({ "models": [choice.value] }))
+                .await;
+            server.look_for_models(&session);
+        });
         Ok(())
     }
 
@@ -678,7 +704,7 @@ impl Server {
     }
 
     /// Tells the editor the session's options as they are now.
-    async fn options_changed(&self, session: &Session) {
+    pub(crate) async fn options_changed(&self, session: &Session) {
         let fields = json!({ "configOptions": session.options().await });
         let changed = update(&session.id, "config_option_update", fields);
         self.out.notify("session/update", changed).await;
@@ -694,17 +720,14 @@ impl Server {
         match name {
             "context/get" => self.context(request).await,
             "connections/list" => self.list_connections(&request).await,
-            "connections/test" => {
-                // Tested against the files: they say for which address a stored key was given.
-                let config = self.saved_config(&request)?;
-                connections::test(&self.host, &config, &params::<Submitted>(request)?).await
-            }
+            "connections/test" => self.test_connection(request).await,
             "connections/save" => self.save_connection(request).await,
             "connections/rename" => self.rename_connection(request).await,
             "connections/delete" => {
                 let mut config = self.saved_config(&request)?;
                 let name = params::<Named>(request.clone())?.name;
                 connections::delete(&self.host, &mut config, &name).await?;
+                self.models_moved(name, None).await;
                 self.adopt(&config, None).await;
                 self.list_connections(&request).await
             }
@@ -715,7 +738,11 @@ impl Server {
                 self.adopt(&config, Some(Adopted::InUse)).await;
                 self.list_connections(&request).await
             }
-            "models/refresh" => self.refresh_models(request).await,
+            "models/refresh" => {
+                let at: SessionRef = params(request)?;
+                self.refresh_models(&*self.session(&at.session_id)?).await
+            }
+            "models/seen" => self.models_seen(request).await,
             "files/search" => self.search_files(request).await,
             _ => Err(RpcError::method_not_found(method)),
         }
@@ -747,26 +774,48 @@ impl Server {
         load_config(&self.host, &root)
     }
 
-    async fn save_connection(&self, request: Value) -> Result<Value, RpcError> {
+    /// Tested against the files: they say for which address a stored key was given.
+    async fn test_connection(&self, request: Value) -> Result<Value, RpcError> {
+        let config = self.saved_config(&request)?;
+        let submitted: Submitted = params(request)?;
+        let (report, tested) = connections::test(&self.host, &config, &submitted).await?;
+        if let Some(tested) = tested {
+            locked(&self.tested).insert(submitted.name().to_owned(), tested);
+        }
+        Ok(report)
+    }
+
+    async fn save_connection(self: &Arc<Self>, request: Value) -> Result<Value, RpcError> {
         let mut config = self.saved_config(&request)?;
         let submitted: Submitted = params(request.clone())?;
-        connections::save(&self.host, &mut config, &submitted).await?;
+        let name = submitted.name().to_owned();
+        // What the test just before heard is the answer to the question for the models.
+        let tested = locked(&self.tested).remove(&name);
+        let served = connections::save(&self.host, &mut config, &submitted, tested).await?;
+        if let (Some(answer), Some(profile)) = (served, config.profiles.get(&name)) {
+            self.record_models(name, profile.clone(), answer).await?;
+        } else if submitted.has_typed_key() {
+            // Another key may be allowed to use other models.
+            self.models_moved(name, None).await;
+        }
         self.adopt(&config, submitted.activate.then_some(Adopted::InUse))
             .await;
         self.list_connections(&request).await
     }
 
-    async fn rename_connection(&self, request: Value) -> Result<Value, RpcError> {
+    async fn rename_connection(self: &Arc<Self>, request: Value) -> Result<Value, RpcError> {
         let mut config = self.saved_config(&request)?;
         let renaming: Renaming = params(request.clone())?;
         connections::rename(&self.host, &mut config, &renaming).await?;
+        let (name, new_name) = (renaming.name.clone(), renaming.new_name.clone());
+        self.models_moved(name, Some(new_name)).await;
         self.adopt(&config, Some(Adopted::Renamed(&renaming))).await;
         self.list_connections(&request).await
     }
 
     /// Hands the saved connections to every open session and tells the editor. A session keeps
     /// the connection it uses while that one exists, unless `how` says otherwise.
-    async fn adopt(&self, saved: &AppConfig, how: Option<Adopted<'_>>) {
+    async fn adopt(self: &Arc<Self>, saved: &AppConfig, how: Option<Adopted<'_>>) {
         for session in self.sessions() {
             session.configure(|config| {
                 config.profiles.clone_from(&saved.profiles);
@@ -784,25 +833,19 @@ impl Server {
                 }
             });
             self.options_changed(&session).await;
+            self.look_for_models(&session);
         }
     }
 
-    async fn refresh_models(&self, request: Value) -> Result<Value, RpcError> {
-        let at: SessionRef = params(request)?;
-        let session = self.session(&at.session_id)?;
-        let connection = session.connection(&self.host).await;
-        let connection = connection.map_err(|error| self.redacted(&error))?;
-        let active = session.config().active_model_profile().0.to_owned();
-        let models = connections::served_models(&self.host, connection.provider.as_ref()).await?;
-        if active != DEMO_PROFILE {
-            let saved = self.choose(&session, |config| {
-                if let Some(profile) = config.profiles.get_mut(&active) {
-                    connections::remember_models(profile, models.iter().cloned());
-                }
-            });
-            saved.map_err(|error| config_error(&self.host, &error))?;
+    /// Has the list of models follow a renamed connection, or forgets it.
+    async fn models_moved(&self, name: String, to: Option<String>) {
+        let moved = move |host: &Host| ModelCatalog::moved(&host.paths, &name, to.as_deref());
+        match self.host.catalog(moved).await {
+            Ok(catalog) => self.sessions().iter().for_each(|session| {
+                session.set_catalog(catalog.clone());
+            }),
+            Err(error) => tracing::warn!("{}", error.message),
         }
-        Ok(json!({ "configOptions": session.options().await }))
     }
 
     async fn search_files(&self, request: Value) -> Result<Value, RpcError> {
@@ -827,6 +870,8 @@ impl Server {
         self.logins.cancel_all();
         self.sessions().iter().for_each(|session| session.cancel());
         locked(&self.sessions).clear();
+        let mut asides = std::mem::take(&mut *locked(&self.asides));
+        asides.shutdown().await;
         let mut running = std::mem::take(&mut *locked(&self.work));
         let finished = async { while running.join_next().await.is_some() {} };
         if tokio::time::timeout(SHUTDOWN_GRACE, finished)

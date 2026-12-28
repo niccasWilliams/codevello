@@ -1,9 +1,12 @@
 //! What a session lets the editor choose: the permission mode, the model and how long it
 //! reasons.
 
+use crate::discovery::model_list;
 use crate::rpc::RpcError;
 use crate::META_PREFIX;
-use codevello_core::{AppConfig, Effort, ModelProfile, PermissionMode, AUTO_MODE_WARNING};
+use codevello_core::{
+    AppConfig, Effort, ModelCatalog, ModelProfile, PermissionMode, AUTO_MODE_WARNING,
+};
 use codevello_llm::ModelFacts;
 use serde_json::{json, Value};
 
@@ -131,7 +134,12 @@ pub(crate) fn choose_again(config: &mut AppConfig, profile: &str, model: &str) -
 /// carries it.
 ///
 /// `facts` says what is known about a model of a connection.
-pub(crate) fn config_options<F>(config: &AppConfig, modes: Modes, facts: F) -> Value
+pub(crate) fn config_options<F>(
+    config: &AppConfig,
+    modes: Modes,
+    catalog: &ModelCatalog,
+    facts: F,
+) -> Value
 where
     F: Fn(&str, &ModelProfile, &str) -> ModelFacts,
 {
@@ -153,7 +161,7 @@ where
             "category": "model",
             "type": "select",
             "currentValue": format!("{active}::{}", profile.model),
-            "options": model_groups(config, &facts),
+            "options": model_groups(config, catalog, &facts),
         }),
     ];
     let efforts = offered_efforts(profile, facts(active, profile, &profile.model));
@@ -227,7 +235,7 @@ pub(crate) fn model_details(facts: &ModelFacts) -> Value {
 
 /// The models grouped by connection, each group named by the connection and where its
 /// data goes.
-fn model_groups<F>(config: &AppConfig, facts: &F) -> Vec<Value>
+fn model_groups<F>(config: &AppConfig, catalog: &ModelCatalog, facts: &F) -> Vec<Value>
 where
     F: Fn(&str, &ModelProfile, &str) -> ModelFacts,
 {
@@ -236,14 +244,21 @@ where
         let of_profile = choices.iter().filter(|choice| &choice.profile == name);
         let options: Vec<Value> = of_profile
             .map(|choice| {
-                let details = model_details(&facts(name, profile, &choice.model));
+                let mut details = model_details(&facts(name, profile, &choice.model));
+                details["isNew"] = catalog.is_new(name, profile, &choice.model).into();
                 let meta = json!({ format!("{META_PREFIX}model"): details });
                 json!({ "value": choice.value, "name": choice.model, "_meta": meta })
             })
             .collect();
         let label = profile.effective_label(name);
         let boundary = profile.data_boundary.label();
-        json!({ "group": name, "name": format!("{label} · {boundary}"), "options": options })
+        let meta = json!({ format!("{META_PREFIX}modelList"): model_list(name, profile, catalog) });
+        json!({
+            "group": name,
+            "name": format!("{label} · {boundary}"),
+            "options": options,
+            "_meta": meta,
+        })
     });
     groups
         .filter(|group| {
@@ -301,19 +316,24 @@ mod tests {
         let last = &state["availableModes"][3];
         assert_eq!(last["id"], "auto");
         assert_eq!(last["_meta"]["codevello/warning"], AUTO_MODE_WARNING);
-        let options = config_options(&config(), modes, by_name);
+        let options = config_options(&config(), modes, &ModelCatalog::default(), by_name);
         assert_eq!(options[0]["options"][3]["value"], "auto");
 
         modes.auto = false;
         let state = mode_state(modes);
         assert_eq!(state["availableModes"].as_array().unwrap().len(), 3);
-        let options = config_options(&config(), modes, by_name);
+        let options = config_options(&config(), modes, &ModelCatalog::default(), by_name);
         assert_eq!(options[0]["options"].as_array().unwrap().len(), 3);
     }
 
     #[test]
     fn models_are_grouped_by_connection_and_the_one_in_use_is_current() {
-        let options = config_options(&config(), modes(PermissionMode::AskOnWrite), by_name);
+        let options = config_options(
+            &config(),
+            modes(PermissionMode::AskOnWrite),
+            &ModelCatalog::default(),
+            by_name,
+        );
 
         assert_eq!(options[0]["currentValue"], "ask");
         assert_eq!(options[1]["currentValue"], "team::gpt-4.1");
@@ -353,7 +373,12 @@ mod tests {
             let profile = config.profiles.get_mut("team").unwrap();
             profile.model = model.into();
             profile.reasoning_effort = configured;
-            let options = config_options(&config, modes(PermissionMode::AskOnWrite), by_name);
+            let options = config_options(
+                &config,
+                modes(PermissionMode::AskOnWrite),
+                &ModelCatalog::default(),
+                by_name,
+            );
             let Some(option) = options.get(2) else {
                 assert!(values.is_empty(), "{model}");
                 continue;
@@ -373,7 +398,12 @@ mod tests {
 
     #[test]
     fn a_model_says_what_is_known_about_it() {
-        let options = config_options(&config(), modes(PermissionMode::AskOnWrite), by_name);
+        let options = config_options(
+            &config(),
+            modes(PermissionMode::AskOnWrite),
+            &ModelCatalog::default(),
+            by_name,
+        );
         let team = options[1]["options"].as_array().unwrap();
         let team = team.iter().find(|group| group["group"] == "team").unwrap();
         assert_eq!(
@@ -382,6 +412,7 @@ mod tests {
                 "contextWindow": 200_000,
                 "contextWindowSource": "known_model",
                 "efforts": ["low", "medium", "high"],
+                "isNew": false,
             })
         );
     }

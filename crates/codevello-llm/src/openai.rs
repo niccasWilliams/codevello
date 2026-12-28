@@ -304,15 +304,25 @@ impl OpenAiCompatibleProvider {
     }
 
     /// The models as the endpoint lists them.
-    async fn list(&self) -> Result<Vec<ModelInfo>, LlmError> {
+    async fn list(&self) -> Result<Option<Vec<ModelInfo>>, LlmError> {
         // Azure lists base models, not the deployment names a request has to use.
         if self.is(ProviderKind::AzureOpenAi) {
-            return Ok(self.http.configured_models());
+            return Ok(None);
         }
         let url = self.url(|root| format!("{root}/models"))?;
         let models = self.http.list_models(&url, &self.headers()?).await?;
-        self.recall.learn_listing(&models);
+        self.recall
+            .learn_listing(models.as_deref().unwrap_or_default());
         Ok(models)
+    }
+
+    fn with_facts(&self, mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+        for model in &mut models {
+            let facts = self.facts(&model.id);
+            model.context_window = facts.window.tokens;
+            model.efforts = facts.efforts.unwrap_or_default();
+        }
+        models
     }
 }
 
@@ -359,13 +369,13 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
-        let mut models = self.list().await?;
-        for model in &mut models {
-            let facts = self.facts(&model.id);
-            model.context_window = facts.window.tokens;
-            model.efforts = facts.efforts.unwrap_or_default();
-        }
-        Ok(models)
+        let served = self.list().await?;
+        let models = served.unwrap_or_else(|| self.http.configured_models());
+        Ok(self.with_facts(models))
+    }
+
+    async fn served_models(&self) -> Result<Option<Vec<ModelInfo>>, LlmError> {
+        Ok(self.list().await?.map(|models| self.with_facts(models)))
     }
 
     fn facts(&self, model: &str) -> ModelFacts {

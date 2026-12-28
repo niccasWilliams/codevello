@@ -35,6 +35,8 @@
 # allow_auto_mode = true
 # require_diff_confirmation = true
 # audit_mcp_calls = true
+# Editors ask the connection in use for its models, at most every six hours.
+# discover_models = true
 
 # A company AI gateway: base URL and model here, the key in the credential store.
 # `data_boundary` is what the UI shows about where your code travels: local, internal

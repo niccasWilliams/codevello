@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::{tempdir, TempDir};
@@ -33,11 +34,14 @@ use tokio::task::JoinHandle;
 mod address;
 #[path = "editor/mcp.rs"]
 mod mcp;
+#[path = "editor/models.rs"]
+mod models;
 #[path = "editor/settings.rs"]
 mod settings;
 
 /// Long enough for a loaded machine, short enough that a hanging test fails.
 const PATIENCE: Duration = Duration::from_secs(20);
+const NO_DISCOVERY: &str = "[security]\ndiscover_models = false\n";
 const PIPE_BYTES: usize = 64 * 1024;
 
 enum Reply {
@@ -47,15 +51,26 @@ enum Reply {
     Hang,
 }
 
+/// What the endpoint says when it is asked for its models.
+#[derive(Clone)]
+enum Listing {
+    Models(&'static [&'static str]),
+    None,
+    Refuse,
+    Hang,
+}
+
 /// How a connection was opened: its address, key and header values.
 type Opened = (String, Option<String>, Vec<String>);
 
 /// Plays its replies in order and records every request. Once they are used up it answers
 /// `done`.
-#[derive(Default)]
 struct Scripted {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<ChatRequest>>,
+    listing: Mutex<Listing>,
+    /// How often it was asked for its models.
+    listed: AtomicUsize,
     opened: Mutex<Vec<Opened>>,
 }
 
@@ -92,11 +107,22 @@ impl LlmProvider for Scripted {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
-        let model = |id: &str| ModelInfo {
-            id: id.to_owned(),
+        Ok(self.served_models().await?.unwrap_or_default())
+    }
+
+    async fn served_models(&self) -> Result<Option<Vec<ModelInfo>>, LlmError> {
+        self.listed.fetch_add(1, Ordering::SeqCst);
+        let listing = self.listing.lock().unwrap().clone();
+        let model = |id: &&str| ModelInfo {
+            id: (*id).to_owned(),
             ..ModelInfo::default()
         };
-        Ok(vec![model("small"), model("large")])
+        match listing {
+            Listing::Models(ids) => Ok(Some(ids.iter().map(model).collect())),
+            Listing::None => Ok(None),
+            Listing::Refuse => Err(LlmError::Unauthorized(401)),
+            Listing::Hang => std::future::pending().await,
+        }
     }
 }
 
@@ -205,8 +231,17 @@ impl Editor {
     fn start_in(dir: Arc<TempDir>, replies: impl IntoIterator<Item = Reply>) -> Self {
         let provider = Arc::new(Scripted {
             replies: Mutex::new(replies.into_iter().collect()),
-            ..Scripted::default()
+            requests: Mutex::default(),
+            listing: Mutex::new(Listing::Models(&["small", "large"])),
+            listed: AtomicUsize::new(0),
+            opened: Mutex::default(),
         });
+        // What the program does on its own would come between the answers a test waits for.
+        let org = dir.path().join("org");
+        if !org.exists() {
+            fs::create_dir_all(&org).unwrap();
+            fs::write(org.join("config.toml"), NO_DISCOVERY).unwrap();
+        }
         let redactor = SecretRedactor::new();
         let secrets = MemorySecretStore::new(redactor.clone());
         let scripted = provider.clone();

@@ -49,6 +49,7 @@ const EVERYTHING_PINNED: SecurityFloor = SecurityFloor {
     diff_confirmation_on: true,
     mcp_audit_on: true,
     auto_mode_off: true,
+    model_discovery_off: true,
 };
 
 /// Everything the terminal UI needs from the process that starts it.

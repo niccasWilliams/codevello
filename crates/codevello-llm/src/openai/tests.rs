@@ -839,21 +839,22 @@ async fn lists_models() {
         (Reply::new(405, "text/plain", ""), vec!["configured"]),
     ];
     for (reply, expected) in cases {
-        let server = MockServer::start([reply]).await;
+        let server = MockServer::start([reply.clone(), reply]).await;
         let mut profile = profile(&server.url);
         profile.available_models = vec!["configured".into()];
-        let models = provider_with_key(profile, Some(KEY))
-            .list_models()
-            .await
-            .unwrap();
+        let provider = provider_with_key(profile, Some(KEY));
+        let models = provider.list_models().await.unwrap();
         let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(ids, expected);
+        let has_list = expected != ["configured"];
         let sent = &server.received()[0];
         assert_eq!(
             (sent.method.as_str(), sent.target.as_str()),
             ("GET", "/v1/models")
         );
         assert_eq!(sent.headers["authorization"], format!("Bearer {KEY}"));
+        let own = provider.served_models().await.unwrap();
+        assert_eq!(own.is_some(), has_list, "a list of the endpoint's own");
     }
 }
 
@@ -872,10 +873,9 @@ async fn lists_configured_deployments_for_azure_without_a_request() {
         available_models: vec!["prod-gpt".into()],
         ..profile(&server.url)
     };
-    let models = provider_with_key(profile, Some(KEY))
-        .list_models()
-        .await
-        .unwrap();
+    let provider = provider_with_key(profile, Some(KEY));
+    assert_eq!(provider.served_models().await.unwrap(), None);
+    let models = provider.list_models().await.unwrap();
     assert_eq!(
         models,
         [ModelInfo {

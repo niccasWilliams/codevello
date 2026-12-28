@@ -17,6 +17,7 @@
 
 mod connections;
 mod context;
+mod discovery;
 mod files;
 mod hub;
 mod mcp;

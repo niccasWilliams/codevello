@@ -178,16 +178,19 @@ impl LlmProvider for AnthropicProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        let served = self.served_models().await?;
+        Ok(served.unwrap_or_else(|| self.with_facts(self.http.configured_models())))
+    }
+
+    async fn served_models(&self) -> Result<Option<Vec<ModelInfo>>, LlmError> {
         let mut url = self.url("/models")?;
         url.query_pairs_mut().append_pair("limit", "1000");
-        let mut models = self.http.list_models(&url, &self.headers()?).await?;
+        let listed = self.http.list_models(&url, &self.headers()?).await?;
+        let Some(models) = listed else {
+            return Ok(None);
+        };
         self.recall.learn_listing(&models);
-        for model in &mut models {
-            let facts = self.facts(&model.id);
-            model.context_window = facts.window.tokens;
-            model.efforts = facts.efforts.unwrap_or_default();
-        }
-        Ok(models)
+        Ok(Some(self.with_facts(models)))
     }
 
     fn facts(&self, model: &str) -> ModelFacts {
@@ -214,6 +217,15 @@ impl LlmProvider for AnthropicProvider {
 }
 
 impl AnthropicProvider {
+    fn with_facts(&self, mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+        for model in &mut models {
+            let facts = self.facts(&model.id);
+            model.context_window = facts.window.tokens;
+            model.efforts = facts.efforts.unwrap_or_default();
+        }
+        models
+    }
+
     /// Sends the request, again without an optional field if that is what the API objects to.
     async fn post(
         &self,
