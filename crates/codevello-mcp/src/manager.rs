@@ -504,13 +504,7 @@ impl McpManager {
         let called = self.callable(namespaced_name);
         async move {
             let (client, tool) = called?;
-            let mut audited = AuditedCall {
-                audit,
-                server: tool.server_name,
-                tool: tool.raw_tool_name,
-                started: Instant::now(),
-                status: "cancelled",
-            };
+            let mut audited = AuditedCall::begin(audit, tool.server_name, tool.raw_tool_name);
             let result = client.call_tool(&tool.info, arguments).await;
             audited.status = match &result {
                 Ok(outcome) if outcome.is_error => "tool_error",
@@ -521,6 +515,12 @@ impl McpManager {
             };
             result
         }
+    }
+
+    /// Records a call to another server the user signed in to, with the same switch and in the
+    /// same log. It counts as cancelled unless [`AuditedCall::end`] says how it went.
+    pub fn audited(&self, server: &str, tool: &str) -> AuditedCall {
+        AuditedCall::begin(self.audit.clone(), server.to_owned(), tool.to_owned())
     }
 
     fn callable(&self, name: &str) -> Result<(Arc<McpClient>, NamespacedMcpTool), McpError> {
@@ -538,12 +538,28 @@ impl McpManager {
 
 /// Records its call when dropped. Cancelling a call drops it in the middle of
 /// the request, which the server may have received and carried out by then.
-struct AuditedCall {
+pub struct AuditedCall {
     audit: AuditLogger,
     server: String,
     tool: String,
     started: Instant,
     status: &'static str,
+}
+
+impl AuditedCall {
+    fn begin(audit: AuditLogger, server: String, tool: String) -> Self {
+        Self {
+            audit,
+            server,
+            tool,
+            started: Instant::now(),
+            status: "cancelled",
+        }
+    }
+
+    pub fn end(mut self, is_error: bool) {
+        self.status = if is_error { "error" } else { "ok" };
+    }
 }
 
 impl Drop for AuditedCall {

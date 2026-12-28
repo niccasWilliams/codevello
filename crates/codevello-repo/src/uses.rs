@@ -15,7 +15,7 @@ const MAX_USERS: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum UseKind {
+pub enum UseKind {
     Component,
     Include,
     Package,
@@ -25,7 +25,7 @@ pub(crate) enum UseKind {
 }
 
 impl UseKind {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Self::Component => "component",
             Self::Include => "include",
@@ -132,7 +132,7 @@ pub enum State {
 #[derive(Debug, Clone, Serialize)]
 pub struct VersionUse {
     pub id: String,
-    pub(crate) kind: UseKind,
+    pub kind: UseKind,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub written: Option<String>,

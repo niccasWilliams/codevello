@@ -8,7 +8,7 @@ mod changes;
 mod replace;
 mod servers;
 
-use super::{actions, unknown};
+use super::{actions, say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::Server;
@@ -22,6 +22,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) use servers::Gitlab;
+
+/// Pipelines the model is told of at once.
+const TOLD_PIPELINES: usize = 10;
 
 /// The project of a repository, on a server the user is signed in to.
 struct Place {
@@ -159,6 +162,65 @@ async fn place(server: &Arc<Server>, root: &Path) -> Result<Place, RpcError> {
     let project = client.project(&path).await;
     let project = project.map_err(|error| refused(&error))?;
     Ok(Place { client, project })
+}
+
+/// The server of the repository at `root`, if the user signed in to it. Reads files only.
+pub(super) fn known_server(server: &Server, root: &Path) -> Option<String> {
+    servers::known(server, &servers::remotes(root))
+}
+
+/// What the project says, for the model. Asks the server with the token of the user.
+pub(super) async fn tell(
+    server: &Arc<Server>,
+    root: &Path,
+    view: &str,
+    wanted: &Value,
+) -> Result<String, RpcError> {
+    let Place { client, project } = place(server, root).await?;
+    let project = project.id;
+    let number = |key: &str| wanted[key].as_u64();
+    let count = |key: &str| number(key).and_then(|number| usize::try_from(number).ok());
+    let reference = wanted["ref"].as_str().filter(|name| !name.is_empty());
+    let text = match view {
+        "pipelines" => {
+            let runs = client
+                .pipelines(project, reference, Some(TOLD_PIPELINES))
+                .await;
+            runs.map(|runs| say::pipelines(&runs))
+        }
+        "pipeline" => {
+            let newest = if let Some(id) = number("id") {
+                Ok(Some(id))
+            } else {
+                let runs = client.pipelines(project, reference, Some(1)).await;
+                runs.map(|runs| runs.first().map(|run| run.id))
+            };
+            match newest {
+                Ok(Some(id)) => {
+                    let detail = client.pipeline(project, id).await;
+                    detail.map(|detail| say::pipeline_run(&detail))
+                }
+                Ok(None) => Ok("There is no pipeline.".to_owned()),
+                Err(error) => Err(error),
+            }
+        }
+        "log" => {
+            let Some(job) = number("id") else {
+                let why = "`log` needs the `id` of a job; the view `pipeline` lists them.";
+                return Err(RpcError::invalid_params(why));
+            };
+            let log = client.log(project, job, count("from"), count("lines"));
+            log.await.map(|log| say::log(&log))
+        }
+        "refs" => client.refs(project).await.map(|refs| say::refs(&refs)),
+        "merge_requests" => {
+            let user = client.sign_in().await.ok().and_then(|user| user.user_id);
+            let requests = client.merge_requests(project, user).await;
+            requests.map(|requests| say::merge_requests(&requests))
+        }
+        _ => return Err(RpcError::invalid_params("there is no such `view`")),
+    };
+    text.map_err(|error| refused(&error))
 }
 
 /// The page for a new token, if the host of a remote can be a web address.

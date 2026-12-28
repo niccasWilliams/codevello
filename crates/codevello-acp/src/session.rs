@@ -213,6 +213,7 @@ impl Session {
             security.require_diff_confirmation,
         );
         policy.set_allow_auto_mode(security.allow_auto_mode);
+        policy.set_allow_server_reads(security.allow_gitlab_reads);
         policy.set_docs_dir(knowledge::locate(
             config.preferences.docs_dir.as_deref(),
             &root,

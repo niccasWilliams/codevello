@@ -14,7 +14,8 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
 - **Three grades of care.** `safe` is easily undone and seen by nobody else. `shared` is seen by
   others. `danger` replaces or removes something others use: the user types its name.
 - **Only for the user.** The editor calls these methods when somebody clicks. The model cannot
-  reach them. What it may read comes through tools of its own, under the policy engine.
+  reach them. What it may read comes through [tools of its own](#what-the-model-can-read), under the
+  policy engine.
 - **A repository is not trusted.** What a file of it says can narrow what is allowed, never widen
   it: a shared profile cannot name a registry as reachable that the user's own rules exclude, add
   folders to read, or start anything. No hook, filter or alias of a repository runs because
@@ -54,6 +55,20 @@ The shared file has `environment` at the top and no `folders`. It is measured ag
 the user, the nearest included: a value that allows more is left out and named in the overview. So
 is a file that is a link. Under "no internet", a registry of the internet such as `docker.io` and a
 `reachable` host count only if the user's own rules name them.
+
+## What the model can read
+
+Two tools, each with a `view`, because every request carries their descriptions. Both change
+nothing. Their answers are text of at most one page; what is left out is counted.
+
+| Tool | Offered | Views |
+|---|---|---|
+| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`; `name` narrows them |
+| `gitlab` | if the user is signed in to the server of a remote, unless `allow_gitlab_reads = false` | `pipelines`, `pipeline`, `log`, `refs`, `merge_requests`; `ref`, `id`, and for a log `from` and `lines` |
+
+`repository` sees the repositories the user sees: it looks in the `roots` the editor named last for
+the project. What `gitlab` answers is wrapped in `<server_text>`, which the model is told is data.
+More about that is in [SECURITY.md](../SECURITY.md).
 
 ## Where repositories are looked for
 

@@ -1,7 +1,7 @@
 //! Its branches: `codevello_git` finds out and acts, this passes it on.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::{actions, unknown};
+use super::{actions, say, unknown};
 use crate::rpc::RpcError;
 use crate::server::Server;
 use codevello_core::SecretRedactor;
@@ -26,6 +26,16 @@ pub(super) async fn handle(
         _ => desk.strategy().await.map(|strategy| json!(strategy)),
     };
     answer.map_err(|error| refused(&server.host.redactor, &error))
+}
+
+/// Where the branch stands, for the model.
+pub(super) async fn tell(server: &Arc<Server>, root: &Path) -> Result<String, RpcError> {
+    let desk = open(server, root).await?;
+    let (status, strategy) = tokio::join!(desk.status(), desk.strategy());
+    let redactor = &server.host.redactor;
+    let status = status.map_err(|error| refused(redactor, &error))?;
+    let strategy = strategy.map_err(|error| refused(redactor, &error))?;
+    Ok(say::branch(&status, &strategy))
 }
 
 /// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.

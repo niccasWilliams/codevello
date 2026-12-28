@@ -280,6 +280,14 @@ impl Reporter<'_> {
                     .note(|record| record.history = history);
                 self.channel.save(self.session).await;
             }
+            AgentEvent::Proposed { call_id, proposal } => {
+                let Some(known) = self.open.get(&call_id) else {
+                    return;
+                };
+                let meta = json!({ format!("{META_PREFIX}proposal"): proposal });
+                let fields = json!({ "toolCallId": known, "_meta": meta });
+                self.update("tool_call_update", fields).await;
+            }
             AgentEvent::TurnCompleted => {}
         }
     }

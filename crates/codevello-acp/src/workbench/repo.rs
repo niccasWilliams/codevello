@@ -1,7 +1,7 @@
 //! What the repository is: its environment, map and versions.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::unknown;
+use super::{say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::Server;
@@ -112,6 +112,7 @@ pub(super) async fn handle(
         return Err(unknown("repo", action));
     }
     let asked: Asked = params(request)?;
+    server.roots.note(root, &asked.roots);
     let (action, cwd) = (action.to_owned(), root.to_owned());
     let config = server.host.paths.user_dir.clone();
     blocking(move || {
@@ -135,6 +136,35 @@ pub(super) async fn handle(
             "map" => answer(map(&snapshot, &private, Scope::Repository, None)),
             _ => answer(versions(&snapshot)),
         }
+    })
+    .await
+}
+
+/// One of the views, for the model.
+pub(super) async fn tell(
+    server: &Arc<Server>,
+    root: &Path,
+    view: &str,
+    name: Option<&str>,
+) -> Result<String, RpcError> {
+    let (roots, config) = (server.roots.of(root), server.host.paths.user_dir.clone());
+    let (view, cwd, name) = (view.to_owned(), root.to_owned(), name.map(str::to_owned));
+    blocking(move || {
+        let private = private_rules(&config);
+        let snapshot = look(&cwd, roots, &private);
+        let here = environment(&private, snapshot.own());
+        let (root, name) = (&snapshot.own().root.clone(), name.as_deref());
+        Ok(match view.as_str() {
+            "overview" => say::overview(&overview(&INDEX, &snapshot, here), root),
+            "pipeline" => say::pipeline(&pipeline(&INDEX, &snapshot, &here), root, name),
+            "map" => say::map(
+                &map(&snapshot, &private, Scope::Repository, None),
+                root,
+                name,
+            ),
+            "versions" => say::versions(&versions(&snapshot), root, name),
+            _ => return Err(RpcError::invalid_params("there is no such `view`")),
+        })
     })
     .await
 }

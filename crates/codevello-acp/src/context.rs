@@ -99,6 +99,7 @@ fn kind_id(kind: ContextPartKind) -> &'static str {
         Kind::Source(Source::KnowledgeIndex) => "knowledgeIndex",
         Kind::Source(Source::ProjectRules) => "projectRules",
         Kind::Source(Source::PersonalNotes) => "personalNotes",
+        Kind::Source(Source::Repository) => "repository",
         Kind::McpServers => "mcpServers",
         Kind::BuiltinTools => "builtinTools",
         Kind::McpTools => "mcpTools",

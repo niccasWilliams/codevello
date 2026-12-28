@@ -4,6 +4,7 @@ mod compaction;
 mod connection;
 mod engine;
 mod events;
+mod host_tools;
 mod loops;
 mod mcp_tools;
 mod open_files;
@@ -18,6 +19,7 @@ pub use events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
     Question, UnsavedFile,
 };
+pub use host_tools::{HostAnswer, HostTool, HostTools};
 pub use mcp_tools::{tool_tokens, tools_are_searched};
 pub use open_files::OpenFiles;
 pub use saved::SavedHistory;

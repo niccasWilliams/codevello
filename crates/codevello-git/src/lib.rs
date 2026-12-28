@@ -27,5 +27,5 @@ pub use desk::Desk;
 pub use error::GitError;
 pub use names::{is_ref_name, slug};
 pub use repo::Underway;
-pub use status::{Conflicts, NextStep, Status};
+pub use status::{Changes, Conflicts, NextStep, Status};
 pub use strategy::{Kind, Origin, Store, Strategy, StrategyAnswer, VersionSource};

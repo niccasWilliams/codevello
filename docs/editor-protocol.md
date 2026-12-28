@@ -889,6 +889,7 @@ A `missing` value that is not given does not prevent saving: the server then has
 | `requireDiffConfirmation` | whether the mode `auto-edit`, too, asks before the first change of each edit tool | `now` |
 | `auditMcpCalls` | whether MCP calls are logged | `now` |
 | `discoverModels` | whether the connection in use is asked for its models without being told to | `now` |
+| `allowGitlabReads` | whether the agent may read the GitLab project of a repository, where the user signed in | `now` |
 
 - `source`: `default`, `organization`, `user` or, for the knowledge folder, `project`.
 - `default`: what a reset leads to.

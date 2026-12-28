@@ -1,14 +1,18 @@
 //! The repository behind a chat, for the editor to show and to change: `docs/workbench.md`.
 //!
-//! Only the editor calls these methods, for its user. The model has no way to them.
+//! Only the editor calls these methods, for its user. The model has no way to them; what it may
+//! read comes through [`tools`], under the policy.
 
 mod actions;
 mod git;
 mod gitlab;
 mod repo;
+mod say;
+mod tools;
 
 pub(crate) use actions::Actions;
 pub(crate) use gitlab::Gitlab;
+pub(crate) use tools::{attach, Roots};
 
 use crate::protocol::params;
 use crate::rpc::RpcError;

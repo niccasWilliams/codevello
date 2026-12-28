@@ -27,13 +27,13 @@ pub use environment::{
 };
 pub use facts::Facts;
 pub use index::{Index, Look, Snapshot};
-pub use map::{map, RepoMap, Scope};
+pub use map::{map, EdgeKind, NodeKind, RepoMap, Scope};
 pub use model::{Certainty, Finding, Place, RepositoryKind, Severity};
 pub use overview::{overview, Overview};
 pub use pipeline::{pipeline, WrittenPipeline};
 pub use plan::{Plan, Step};
 pub use store::{Private, Trouble, PRIVATE_FILE};
-pub use uses::{versions, VersionUse, Versions};
+pub use uses::{versions, Pin, State, UseKind, User, VersionUse, Versions};
 
 use std::path::PathBuf;
 

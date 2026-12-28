@@ -26,7 +26,7 @@ const ALIASES: &[(&str, &[&str])] = &[
 const REMARKS: &[&str] = &["description", "explanation", "reason"];
 
 /// `arguments` as the tool with the JSON schema `parameters` expects them, or what is wrong.
-pub(crate) fn tidied(parameters: &Value, arguments: &Value) -> Result<Value, String> {
+pub fn tidied(parameters: &Value, arguments: &Value) -> Result<Value, String> {
     let mut given = match arguments {
         // Models send `null` instead of `{}` for tools without required arguments.
         Value::Null => Map::new(),
@@ -100,7 +100,7 @@ fn whole(number: f64) -> Option<Value> {
 }
 
 /// One line that names every argument with its type.
-pub(crate) fn usage(parameters: &Value) -> String {
+pub fn usage(parameters: &Value) -> String {
     let required = parameters["required"].as_array();
     let is_required = |name: &str| required.is_some_and(|all| all.iter().any(|one| one == name));
     let known = parameters["properties"].as_object();
