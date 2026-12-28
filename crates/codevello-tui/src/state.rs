@@ -291,7 +291,7 @@ impl AppState {
     }
 
     /// Persists the user config and returns a message suited as inline feedback.
-    pub fn save_config(&self) -> Result<String, String> {
+    pub fn save_config(&mut self) -> Result<String, String> {
         self.config
             .save_user_config(&self.paths)
             .map(|()| "Saved".to_owned())

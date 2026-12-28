@@ -217,7 +217,7 @@ where
     done.map_err(|error| RpcError::failed(format!("The key could not be {what}: {error}")))
 }
 
-fn store(host: &Host, config: &AppConfig) -> Result<(), RpcError> {
+fn store(host: &Host, config: &mut AppConfig) -> Result<(), RpcError> {
     let failed = |error| RpcError::failed(format!("The connection could not be saved: {error}"));
     config.save_user_config(&host.paths).map_err(failed)
 }

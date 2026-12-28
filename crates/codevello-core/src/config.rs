@@ -1,8 +1,8 @@
 //! Layered configuration: built-in defaults, organisation file, user file, safe project overrides.
 
 use crate::brand::{self, BrandIdentity};
-use crate::fsutil;
 use crate::policy::PermissionMode;
+use crate::user_file::{self, FileLock};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +33,8 @@ pub enum ConfigError {
     Invalid(#[from] toml::de::Error),
     #[error("cannot serialise the configuration: {0}")]
     Serialize(#[from] toml::ser::Error),
+    #[error("invalid configuration file {}", .0.display())]
+    Unreadable(PathBuf),
     #[error("cannot write {}: {error}", path.display())]
     Write { path: PathBuf, error: io::Error },
 }
@@ -374,7 +376,7 @@ impl ModelProfile {
 }
 
 /// OAuth 2.0 Authorization Code + PKCE settings for a remote MCP server.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OAuthConfig {
     /// Discovered from the server's metadata when omitted.
     pub authorization_url: Option<String>,
@@ -389,14 +391,15 @@ pub struct OAuthConfig {
     pub resource: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpTransportConfig {
     Stdio {
         command: String,
         #[serde(default)]
         args: Vec<String>,
-        /// Non-secret variables added to the otherwise minimal child environment.
+        /// Variables added to the otherwise minimal child environment. A credential is named
+        /// as `${secret:NAME}` here and in `args`; its value is in the credential store.
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
@@ -412,7 +415,7 @@ pub enum McpTransportConfig {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     #[serde(default = "enabled")]
     pub enabled: bool,
@@ -518,6 +521,11 @@ pub struct AppConfig {
     /// saving does not turn a repository's choice into the user's setting.
     #[serde(skip)]
     pub project_overrides: Vec<(&'static str, String, String)>,
+    /// The settings as the organisation's and the user's file had them when they were read.
+    /// Saving writes what differs from this, so that it takes nothing back that somebody else
+    /// changed meanwhile. `None` for a configuration that was not read from files.
+    #[serde(skip)]
+    pub loaded: Option<toml::Table>,
 }
 
 impl Default for AppConfig {
@@ -532,6 +540,7 @@ impl Default for AppConfig {
             preferences: UserPreferences::default(),
             security: SecurityConfig::default(),
             project_overrides: Vec::new(),
+            loaded: None,
         }
     }
 }
@@ -610,12 +619,9 @@ impl AppConfig {
     /// Loads defaults, then the organisation file, then the user file, and
     /// finally the few overrides a project is allowed to make.
     pub fn load(paths: &ConfigPaths, workspace_root: &Path) -> Result<Self> {
-        let org = match &paths.org_dir {
-            Some(dir) => read_layer(&dir.join(CONFIG_FILE))?,
-            None => toml::Table::new(),
-        };
+        let ConfigLayers { org, user } = ConfigLayers::read(paths)?;
         let mut merged = org.clone();
-        merge(&mut merged, read_layer(&paths.user_config_file)?);
+        merge(&mut merged, without_orphans(user, &org));
         let mut cfg: Self = merged.try_into()?;
 
         cfg.security.enforce_floor(&org);
@@ -626,6 +632,7 @@ impl AppConfig {
             let configured = cfg.profiles.keys().find(|name| *name != DEMO_PROFILE);
             cfg.active_profile = configured.map_or(DEMO_PROFILE, String::as_str).to_owned();
         }
+        cfg.loaded = Some(toml::Table::try_from(&cfg)?);
         cfg.apply_project_overrides(workspace_root);
         Ok(cfg)
     }
@@ -660,34 +667,57 @@ impl AppConfig {
         }
     }
 
-    /// Persists only what differs from the defaults and the organisation file, so a later
-    /// change to either still reaches everyone who saved their settings once.
-    pub fn save_user_config(&self, paths: &ConfigPaths) -> Result<()> {
+    /// Persists what was changed in this configuration since it was read. Comments, unknown
+    /// settings and what another program changed in the file meanwhile stay as they are. What
+    /// equals the defaults and the organisation file is left out, so a later change to either
+    /// still reaches everyone who saved their settings once.
+    pub fn save_user_config(&mut self, paths: &ConfigPaths) -> Result<()> {
         paths.ensure_user_dirs()?;
-        let org = match &paths.org_dir {
-            Some(dir) => read_layer(&dir.join(CONFIG_FILE))?,
-            None => toml::Table::new(),
-        };
-        let mut inherited: Self = org.try_into()?;
+        let _lock = FileLock::acquire(&paths.user_config_file)?;
+        self.save_locked(paths)
+    }
+
+    /// Reads the configuration, changes it and saves it, while no other program can. Nothing is
+    /// written when `change` fails.
+    pub fn update<T, E: From<ConfigError>>(
+        paths: &ConfigPaths,
+        workspace_root: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<(Self, T), E> {
+        paths.ensure_user_dirs()?;
+        let _lock = FileLock::acquire(&paths.user_config_file)?;
+        let mut config = Self::load(paths, workspace_root)?;
+        let changed = change(&mut config)?;
+        config.save_locked(paths)?;
+        Ok((config, changed))
+    }
+
+    fn save_locked(&mut self, paths: &ConfigPaths) -> Result<()> {
+        let mut inherited: Self = read_org(paths)?.try_into()?;
         inherited
             .profiles
             .entry(DEMO_PROFILE.into())
             .or_insert_with(ModelProfile::demo);
         let inherited = toml::Table::try_from(inherited)?;
-        let mut user = toml::Table::try_from(self)?;
+        let mut user = toml::Table::try_from(&*self)?;
         for (key, chosen, own) in &self.project_overrides {
             if user.get(*key).and_then(toml::Value::as_str) == Some(chosen) {
                 user.insert((*key).to_owned(), own.clone().into());
             }
         }
-        subtract(&mut user, &inherited);
-        let path = &paths.user_config_file;
-        fsutil::write_private(path, toml::to_string_pretty(&user)?.as_bytes()).map_err(|error| {
-            ConfigError::Write {
-                path: path.clone(),
-                error,
-            }
-        })
+        let before = self.loaded.as_ref().unwrap_or(&inherited);
+        user_file::apply(&paths.user_config_file, before, &user, &inherited)?;
+        self.loaded = Some(user);
+        Ok(())
+    }
+
+    /// What applies to a user who has not changed anything: the defaults under the
+    /// organisation's settings.
+    pub fn inherited(paths: &ConfigPaths) -> Result<Self> {
+        let org = read_org(paths)?;
+        let mut inherited: Self = org.clone().try_into()?;
+        inherited.security.enforce_floor(&org);
+        Ok(inherited)
     }
 
     pub fn active_model_profile(&self) -> (&str, &ModelProfile) {
@@ -712,10 +742,7 @@ impl AppConfig {
     /// What the organisation file pins, so a front end can show those switches as locked
     /// instead of letting a session loosen them.
     pub fn security_floor(paths: &ConfigPaths) -> Result<SecurityFloor> {
-        let org = match &paths.org_dir {
-            Some(dir) => read_layer(&dir.join(CONFIG_FILE))?,
-            None => toml::Table::new(),
-        };
+        let org = read_org(paths)?;
         // Whatever the floor changes on the loosest possible settings is pinned.
         let mut loosest = SecurityConfig {
             allow_shell_commands: true,
@@ -734,10 +761,7 @@ impl AppConfig {
     /// The connections the organisation file defines. They come back after being deleted, and
     /// a value it sets cannot be unset by the user, so front ends show them as fixed.
     pub fn managed_profiles(paths: &ConfigPaths) -> Result<BTreeSet<String>> {
-        let org = match &paths.org_dir {
-            Some(dir) => read_layer(&dir.join(CONFIG_FILE))?,
-            None => toml::Table::new(),
-        };
+        let org = read_org(paths)?;
         let profiles = org.get("profiles").and_then(toml::Value::as_table);
         Ok(profiles
             .into_iter()
@@ -791,15 +815,79 @@ fn merge(base: &mut toml::Table, overlay: toml::Table) {
     }
 }
 
-/// Removes from `table` every value that `base` already provides; the inverse of [`merge`].
-fn subtract(table: &mut toml::Table, base: &toml::Table) {
-    table.retain(|key, value| match (value, base.get(key)) {
-        (toml::Value::Table(own), Some(toml::Value::Table(inherited))) => {
-            subtract(own, inherited);
-            !own.is_empty()
+/// `user` without entries that only switch a server of the organisation on or off which the
+/// organisation has removed since. On their own they say nothing, and would be an error.
+fn without_orphans(mut user: toml::Table, org: &toml::Table) -> toml::Table {
+    let servers = |layer: &toml::Table| layer.get("mcp_servers")?.as_table().cloned();
+    let known = servers(org).unwrap_or_default();
+    if let Some(own) = user
+        .get_mut("mcp_servers")
+        .and_then(toml::Value::as_table_mut)
+    {
+        own.retain(|name, server| {
+            let settings = server.as_table();
+            let only_switches = settings
+                .is_some_and(|settings| settings.len() == 1 && settings.contains_key("enabled"));
+            !only_switches || known.contains_key(name)
+        });
+    }
+    user
+}
+
+fn read_org(paths: &ConfigPaths) -> Result<toml::Table> {
+    match &paths.org_dir {
+        Some(dir) => read_layer(&dir.join(CONFIG_FILE)),
+        None => Ok(toml::Table::new()),
+    }
+}
+
+/// Who set a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Default,
+    Organisation,
+    User,
+}
+
+/// The configuration files as they are written, to tell where a setting comes from.
+#[derive(Debug, Clone, Default)]
+pub struct ConfigLayers {
+    org: toml::Table,
+    user: toml::Table,
+}
+
+impl ConfigLayers {
+    pub fn read(paths: &ConfigPaths) -> Result<Self> {
+        Ok(Self {
+            org: read_org(paths)?,
+            user: read_layer(&paths.user_config_file)?,
+        })
+    }
+
+    /// The layer whose value of the setting at `path`, such as `["preferences", "language"]`,
+    /// applies.
+    pub fn source(&self, path: &[&str]) -> Layer {
+        if lookup(&self.user, path).is_some() {
+            Layer::User
+        } else if self.organisation(path).is_some() {
+            Layer::Organisation
+        } else {
+            Layer::Default
         }
-        (own, inherited) => Some(&*own) != inherited,
-    });
+    }
+
+    /// What the organisation set at `path`.
+    pub fn organisation(&self, path: &[&str]) -> Option<&toml::Value> {
+        lookup(&self.org, path)
+    }
+}
+
+fn lookup<'a>(layer: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> {
+    let (last, parents) = path.split_last()?;
+    let parent = parents
+        .iter()
+        .try_fold(layer, |table, key| table.get(*key)?.as_table());
+    parent?.get(*last)
 }
 
 #[cfg(test)]
@@ -906,7 +994,7 @@ mod tests {
             assert_eq!((b.wire_api, b.reasoning_effort), (WireApi::Auto, None));
             assert_eq!(b.context_window, None, "not claimed to be known");
         };
-        let cfg = layers.load().unwrap();
+        let mut cfg = layers.load().unwrap();
         check(&cfg);
         cfg.save_user_config(&layers.paths).unwrap();
         check(&layers.load().unwrap());
@@ -1141,6 +1229,133 @@ mod tests {
         let saved = fs::read_to_string(&layers.paths.user_config_file).unwrap();
         assert!(saved.contains("theme = \"paper\"") && saved.contains("language = \"de\""));
         assert!(!saved.contains("winter"), "{saved}");
+    }
+
+    #[test]
+    fn saving_keeps_comments_order_and_unknown_settings() {
+        let written = "# my settings\nfuture = 1\ntheme = \"paper\" # calm\n\n\
+            [preferences]\n# why\nlanguage = \"en\"\nresponse_style = \"short\"\n\n\
+            [mcp_servers.docs]\ntype = \"stdio\"\ncommand = \"docs\"\nnote = \"kept\"\n";
+        let layers = Layers::new().write("user/config.toml", written);
+        let mut cfg = layers.load().unwrap();
+        cfg.theme = "winter".into();
+        cfg.preferences.response_style = UserPreferences::default().response_style;
+        cfg.mcp_servers.get_mut("docs").unwrap().enabled = false;
+        cfg.save_user_config(&layers.paths).unwrap();
+
+        let saved = fs::read_to_string(&layers.paths.user_config_file).unwrap();
+        let expected = written
+            .replace("\"paper\"", "\"winter\"")
+            .replace("response_style = \"short\"\n", "")
+            + "enabled = false\n";
+        assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_program_changed_meanwhile() {
+        let layers = Layers::new().write("user/config.toml", "theme = \"paper\"\n");
+        let (mut here, mut there) = (layers.load().unwrap(), layers.load().unwrap());
+        here.preferences.language = "de".into();
+        here.save_user_config(&layers.paths).unwrap();
+        there.theme = "winter".into();
+        there.save_user_config(&layers.paths).unwrap();
+        // What was saved once is not claimed again with the next save.
+        there.preferences.show_thinking = true;
+        layers.load().unwrap();
+        let (_, ()) = AppConfig::update(&layers.paths, layers.dir.path(), |cfg| {
+            cfg.theme = "ember".into();
+            Ok::<_, ConfigError>(())
+        })
+        .unwrap();
+        there.save_user_config(&layers.paths).unwrap();
+
+        let merged = layers.load().unwrap();
+        assert_eq!(merged.preferences.language, "de");
+        assert_eq!(merged.theme, "ember");
+        assert!(merged.preferences.show_thinking);
+    }
+
+    #[test]
+    fn many_windows_saving_at_once_lose_nothing() {
+        let layers = Layers::new();
+        let add = |name: String| {
+            let server = "type = \"stdio\"\ncommand = \"docs\"";
+            AppConfig::update(&layers.paths, layers.dir.path(), |cfg| {
+                cfg.mcp_servers.insert(name, toml::from_str(server)?);
+                Ok::<_, ConfigError>(())
+            })
+            .unwrap();
+        };
+        std::thread::scope(|scope| {
+            for window in 0..8 {
+                scope.spawn(move || (0..5).for_each(|n| add(format!("s{window}-{n}"))));
+            }
+        });
+        assert_eq!(layers.load().unwrap().mcp_servers.len(), 40);
+    }
+
+    #[test]
+    fn a_file_with_a_mistake_is_not_written_over() {
+        let layers = Layers::new();
+        let mut cfg = layers.load().unwrap();
+        let layers = layers.write("user/config.toml", "theme = ");
+        cfg.theme = "paper".into();
+
+        assert!(cfg.save_user_config(&layers.paths).is_err());
+
+        let left = fs::read_to_string(&layers.paths.user_config_file).unwrap();
+        assert_eq!(left, "theme = ");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_changed_where_it_is() {
+        let layers = Layers::new().write("dotfiles/config.toml", "theme = \"paper\"\n");
+        layers.paths.ensure_user_dirs().unwrap();
+        let real = layers.dir.path().join("dotfiles/config.toml");
+        std::os::unix::fs::symlink(&real, &layers.paths.user_config_file).unwrap();
+        let mut cfg = layers.load().unwrap();
+        cfg.theme = "winter".into();
+        cfg.save_user_config(&layers.paths).unwrap();
+
+        assert!(layers.paths.user_config_file.is_symlink());
+        assert_eq!(fs::read_to_string(real).unwrap(), "theme = \"winter\"\n");
+    }
+
+    #[test]
+    fn a_switch_for_a_server_of_the_organisation_outlives_neither_side() {
+        let org = "[mcp_servers.docs]\ntype = \"stdio\"\ncommand = \"docs\"\n";
+        let layers = Layers::new().write("org/config.toml", org);
+        let mut cfg = layers.load().unwrap();
+        cfg.mcp_servers.get_mut("docs").unwrap().enabled = false;
+        cfg.save_user_config(&layers.paths).unwrap();
+        let saved = fs::read_to_string(&layers.paths.user_config_file).unwrap();
+        assert_eq!(saved, "[mcp_servers.docs]\nenabled = false\n");
+        assert!(!layers.load().unwrap().mcp_servers["docs"].enabled);
+
+        let layers = layers.write("org/config.toml", "");
+        assert!(layers.load().unwrap().mcp_servers.is_empty());
+
+        let layers = layers.write("org/config.toml", org);
+        let mut cfg = layers.load().unwrap();
+        cfg.mcp_servers.get_mut("docs").unwrap().enabled = true;
+        cfg.save_user_config(&layers.paths).unwrap();
+        let saved = fs::read_to_string(&layers.paths.user_config_file).unwrap();
+        assert_eq!(saved, "");
+    }
+
+    #[test]
+    fn the_source_of_a_setting_is_the_last_layer_that_names_it() {
+        let layers = Layers::new()
+            .write(
+                "org/config.toml",
+                "theme = \"a\"\n[security]\naudit_mcp_calls = true",
+            )
+            .write("user/config.toml", "[security]\naudit_mcp_calls = true");
+        let read = ConfigLayers::read(&layers.paths).unwrap();
+        assert_eq!(read.source(&["theme"]), Layer::Organisation);
+        assert_eq!(read.source(&["security", "audit_mcp_calls"]), Layer::User);
+        assert_eq!(read.source(&["preferences", "language"]), Layer::Default);
     }
 
     #[test]

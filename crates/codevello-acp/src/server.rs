@@ -565,7 +565,7 @@ impl Server {
     }
 
     fn remember(&self, session: &Session, change: impl FnOnce(&mut AppConfig)) {
-        let config = session.configure(change);
+        let mut config = session.configure(change);
         if let Err(error) = config.save_user_config(&self.host.paths) {
             tracing::warn!(%error, "the choice could not be saved");
         }
