@@ -13,10 +13,25 @@ export type Block =
   | { readonly t: 'paragraph'; readonly children: readonly Inline[] }
   | { readonly t: 'heading'; readonly level: number; readonly children: readonly Inline[] }
   | { readonly t: 'code'; readonly lang: string; readonly text: string }
-  | { readonly t: 'list'; readonly ordered: boolean; readonly start: number; readonly items: readonly (readonly Block[])[] }
+  | {
+      readonly t: 'list';
+      readonly ordered: boolean;
+      readonly start: number;
+      readonly items: readonly (readonly Block[])[];
+      /** Of a task list: per item whether it is ticked, `null` for an item that is no task. */
+      readonly tasks?: readonly (boolean | null)[];
+    }
   | { readonly t: 'quote'; readonly children: readonly Block[] }
   | { readonly t: 'rule' }
-  | { readonly t: 'table'; readonly head: readonly (readonly Inline[])[]; readonly rows: readonly (readonly (readonly Inline[])[])[] };
+  | {
+      readonly t: 'table';
+      readonly head: readonly (readonly Inline[])[];
+      readonly rows: readonly (readonly (readonly Inline[])[])[];
+      /** Per column, where the table says so. */
+      readonly align?: readonly (Align | null)[];
+    };
+
+export type Align = 'left' | 'center' | 'right';
 
 /** Nesting beyond this is shown as plain text; no answer needs it and a hostile one might. */
 const MAX_DEPTH = 6;
@@ -28,6 +43,7 @@ const HEADING = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const QUOTE = /^ {0,3}>\s?/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+const TASK = /^\[([ xX])\]\s+(.*)$/;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 /** Addresses a link may lead to; anything else is shown as the text it is. */
 const SAFE_LINK = /^(?:https?:\/\/|mailto:)[^\s<>"]+$/i;
@@ -121,13 +137,16 @@ function list(lines: readonly string[], start: number, depth: number, out: Block
   const indent = (first?.[1] ?? '').length;
   const ordered = /\d/.test(first?.[2] ?? '');
   const items: Block[][] = [];
+  const tasks: (boolean | null)[] = [];
   let index = start;
   while (index < lines.length) {
     const marker = ITEM.exec(lines[index] ?? '');
     if (marker === null || (marker[1] ?? '').length !== indent || /\d/.test(marker[2] ?? '') !== ordered) {
       break;
     }
-    const content = [marker[3] ?? ''];
+    const task = TASK.exec(marker[3] ?? '');
+    tasks.push(task === null ? null : task[1] !== ' ');
+    const content = [task === null ? (marker[3] ?? '') : (task[2] ?? '')];
     index += 1;
     while (index < lines.length) {
       const line = lines[index] ?? '';
@@ -148,7 +167,8 @@ function list(lines: readonly string[], start: number, depth: number, out: Block
     }
   }
   const number = Number.parseInt(first?.[2] ?? '1', 10);
-  out.push({ t: 'list', ordered, start: Number.isFinite(number) ? number : 1, items });
+  const isTaskList = tasks.some((task) => task !== null);
+  out.push({ t: 'list', ordered, start: Number.isFinite(number) ? number : 1, items, ...(isTaskList ? { tasks } : {}) });
   return index;
 }
 
@@ -159,13 +179,22 @@ function cells(line: string): Inline[][] {
 
 function table(lines: readonly string[], start: number, out: Block[]): number {
   const head = cells(lines[start] ?? '');
+  const align = (lines[start + 1] ?? '')
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((rule): Align | null => {
+      const [left, right] = [rule.trim().startsWith(':'), rule.trim().endsWith(':')];
+      return left && right ? 'center' : right ? 'right' : left ? 'left' : null;
+    });
   const rows: Inline[][][] = [];
   let index = start + 2;
   while (index < lines.length && (lines[index] ?? '').includes('|') && (lines[index] ?? '').trim() !== '') {
     rows.push(cells(lines[index] ?? ''));
     index += 1;
   }
-  out.push({ t: 'table', head, rows });
+  out.push({ t: 'table', head, rows, ...(align.some((side) => side !== null) ? { align } : {}) });
   return index;
 }
 

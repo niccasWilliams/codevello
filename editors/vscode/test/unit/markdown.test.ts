@@ -133,3 +133,22 @@ test('hostile nesting and length end as text instead of deep recursion', () => {
   assert.equal(show(inline(stars)).length, stars.length);
   assert.deepEqual(parse(''), []);
 });
+
+test('a list of tasks says which are done, and a plain item among them is neither', () => {
+  const [list] = parse(['- [x] Raise the timeout', '- [ ] Update the guide', '- [X] Tell the team', '- plain', '- [y] not a box'].join('\n'));
+  assert.ok(list?.t === 'list');
+  assert.deepEqual(list.tasks, [true, false, true, null, null]);
+  assert.deepEqual(outline([list]), ['ul (p Raise the timeout)(p Update the guide)(p Tell the team)(p plain)(p [y] not a box)']);
+  const [plain] = parse('- one\n- two');
+  assert.ok(plain?.t === 'list');
+  assert.equal(plain.tasks, undefined, 'a list without boxes carries none');
+});
+
+test('the columns of a table stand where its second line puts them', () => {
+  const [table] = parse(['| File | Lines | State |', '|:---|---:|:---:|', '| a.rs | 120 | ok |'].join('\n'));
+  assert.ok(table?.t === 'table');
+  assert.deepEqual(table.align, ['left', 'right', 'center']);
+  const [unset] = parse(['| a | b |', '|---|---|', '| 1 | 2 |'].join('\n'));
+  assert.ok(unset?.t === 'table');
+  assert.equal(unset.align, undefined);
+});
