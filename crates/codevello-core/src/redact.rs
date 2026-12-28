@@ -1,6 +1,7 @@
 //! Scrubs credentials from everything that is logged, stored or displayed.
 
 use regex::{Captures, Regex};
+use serde_json::Value;
 use std::cmp::Reverse;
 use std::fmt;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
@@ -115,6 +116,36 @@ impl SecretRedactor {
                 }
             })
             .into_owned()
+    }
+
+    /// Scrubs every text in `value`. A text is judged together with the name of its field,
+    /// since `"api_key"` beside it is what gives some credentials away.
+    pub fn redact_json(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => *text = self.redact(text),
+            Value::Array(items) => items.iter_mut().for_each(|item| self.redact_json(item)),
+            Value::Object(fields) => {
+                for (name, value) in std::mem::take(fields) {
+                    let value = self.redact_field(&name, value);
+                    fields.insert(self.redact(&name), value);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    fn redact_field(&self, name: &str, mut value: Value) -> Value {
+        self.redact_json(&mut value);
+        let Value::String(text) = &value else {
+            return value;
+        };
+        let assigned = format!("{name}={text}");
+        let scrubbed = self.redact(&assigned);
+        if scrubbed == assigned {
+            value
+        } else {
+            PLACEHOLDER.into()
+        }
     }
 }
 
@@ -248,6 +279,30 @@ mod tests {
 
         let scrubbed = redactor.redact("a=corp-token-with-suffix b=corp-token c=abc");
         assert_eq!(scrubbed, "a=[REDACTED] b=[REDACTED] c=abc");
+    }
+
+    #[test]
+    fn json_is_scrubbed_in_every_text_and_judged_by_its_field_names() {
+        let redactor = SecretRedactor::new();
+        redactor.register_secret("corp-token-12345");
+        let mut value = serde_json::json!({
+            "path": "src/main.rs",
+            "lines": 7,
+            "nested": [{ "text": "use corp-token-12345 here" }],
+            "api_key": sample(&["01234567", "89abcdef"]),
+            "corp-token-12345": true,
+        });
+
+        redactor.redact_json(&mut value);
+
+        let expected = serde_json::json!({
+            "path": "src/main.rs",
+            "lines": 7,
+            "nested": [{ "text": "use [REDACTED] here" }],
+            "api_key": "[REDACTED]",
+            "[REDACTED]": true,
+        });
+        assert_eq!(value, expected);
     }
 
     #[test]

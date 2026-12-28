@@ -6,7 +6,7 @@ use crate::modal::{Approval, Asking, Guard, Modal};
 use codevello_agent::{AgentEvent, AttachedFileInfo, Compaction, Question};
 use codevello_core::{
     AppConfig, BrandIdentity, ConfigPaths, ContextBundle, PermissionMode, SavedMessage,
-    SeasonalEffect, SecurityFloor, SessionRecord, Theme, ThemeRegistry, UtcTime, DEMO_PROFILE,
+    SeasonalEffect, SecurityFloor, SessionRecord, Theme, ThemeRegistry, DEMO_PROFILE,
 };
 use codevello_llm::TokenUsage;
 use codevello_mcp::McpServerStatus;
@@ -233,11 +233,8 @@ impl AppState {
     }
 
     pub fn record(&mut self, role: &str, content: String) {
-        self.session.messages.push(SavedMessage {
-            role: role.to_owned(),
-            content,
-            timestamp: UtcTime::now(),
-        });
+        let message = SavedMessage::new(role, content);
+        self.session.messages.push(message);
     }
 
     /// Forgets the conversation: the timeline, the token count, and the session that would

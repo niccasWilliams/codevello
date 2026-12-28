@@ -25,5 +25,8 @@ pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback};
 pub use knowledge::KnowledgeIndex;
 pub use policy::{PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk};
 pub use redact::SecretRedactor;
-pub use session::{SavedMessage, SessionError, SessionRecord, SessionStore};
+pub use session::{
+    SavedChange, SavedMessage, SavedToolCall, SavedToolStatus, SessionClaim, SessionError,
+    SessionRecord, SessionStore, SessionSummary, MAX_SESSIONS, ROLE_ASSISTANT, ROLE_USER,
+};
 pub use theme::{RgbColor, Theme, ThemeBranding, ThemePalette, ThemeRegistry};

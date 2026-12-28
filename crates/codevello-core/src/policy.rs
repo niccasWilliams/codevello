@@ -43,6 +43,16 @@ impl PermissionMode {
         }
     }
 
+    /// The one of the two that lets the agent do less without asking.
+    #[must_use]
+    pub fn stricter(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::ReadOnly, _) | (_, Self::ReadOnly) => Self::ReadOnly,
+            (Self::AskOnWrite, _) | (_, Self::AskOnWrite) => Self::AskOnWrite,
+            (Self::AutoEdit, Self::AutoEdit) => Self::AutoEdit,
+        }
+    }
+
     #[must_use]
     pub fn next(self) -> Self {
         match self {
