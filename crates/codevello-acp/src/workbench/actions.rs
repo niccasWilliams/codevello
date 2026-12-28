@@ -190,7 +190,9 @@ mod tests {
         let (actions, here) = (Actions::default(), Path::new("/a"));
         let id = actions.keep(here, prepared(Care::Safe, None));
         assert!(actions.take(Path::new("/b"), &id, None).is_err());
-        let work = actions.take(here, &id, None).ok().expect("first time");
+        let Ok(work) = actions.take(here, &id, None) else {
+            panic!("refused the first time");
+        };
         assert_eq!(work().await.ok(), Some(json!({ "done": true })));
         assert!(actions.take(here, &id, None).is_err());
     }
