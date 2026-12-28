@@ -5,7 +5,7 @@ use crate::{Challenge, SecretStore, SecretStoreError};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use codevello_core::{is_exposed, OAuthConfig, UtcTime};
-use rand::RngCore;
+use rand::Rng;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -333,7 +333,7 @@ pub(crate) fn secure_endpoint(raw: &str) -> Result<Url> {
 /// 256 bits of randomness, URL-safe: serves as PKCE verifier and as `state`.
 fn random_token() -> String {
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

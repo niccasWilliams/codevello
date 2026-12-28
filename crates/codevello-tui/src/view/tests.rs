@@ -507,14 +507,13 @@ async fn control_characters_are_spelled_out_in_the_conversation_and_below_it() {
 #[tokio::test]
 async fn what_reaches_a_frame_unescaped_is_blanked_before_the_terminal_sees_it() {
     let (mut app, _dir) = app().await;
-    app.state.config.branding.display_name = Some(format!("Acme {HOSTILE}"));
+    // The joiner clings to the letter before it, so ratatui, which drops control characters and
+    // what has no width, would let it through.
+    app.state.config.branding.display_name = Some(format!("Acme {HOSTILE} b\u{200d}"));
     let screen = screen(&app);
     let raw = |c: char| is_unprintable(c) && c != '\n';
     assert!(!screen.contains(raw), "{screen}");
-    assert_shows(
-        &screen,
-        &["Acme x\u{fffd}]52;c;eA==\u{fffd}\u{fffd}y\u{fffd}2J"],
-    );
+    assert_shows(&screen, &["Acme x]52;c;eA==y2Jzw \u{fffd}"]);
 }
 
 #[tokio::test]
