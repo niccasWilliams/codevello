@@ -474,6 +474,7 @@ dependencies = [
  "codevello-core",
  "codevello-forge",
  "codevello-git",
+ "codevello-gitlab",
  "codevello-llm",
  "codevello-mcp",
  "codevello-repo",
@@ -568,12 +569,14 @@ name = "codevello-forge"
 version = "0.2.0"
 dependencies = [
  "codevello-core",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
 ]
 
