@@ -995,11 +995,10 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
   await vscode.commands.executeCommand('workbench.view.explorer');
   await until('the view to go', () => !api.view.isLoaded);
   await openView(api);
-  const again = await until('the chat in the view', async () => {
+  await until('the end of the chat when the view comes back', async () => {
     const now = await shownChat();
-    return now.items === api.controller.items().length ? now : undefined;
+    return now.items === api.controller.items().length && now.atEnd;
   });
-  assert.equal(again.atEnd, true, 'and again when the view comes back');
 
   // It goes on from all that was said: the model is sent the earlier messages too.
   await asked(api, PROMPTS.count);
@@ -1020,11 +1019,11 @@ async function theChatIsBackWhenTheExtensionStartsOver(api: TestApi): Promise<vo
   assert.equal(api.controller.chat, chat);
   assert.deepEqual(told(api), before);
   assert.deepEqual(notices(api), []);
-  const shown = await until('the chat in the view', async () => {
+  const shown = await until('the end of the chat in the view', async () => {
     const now = await shownChat();
-    return now.items === api.controller.items().length ? now : undefined;
+    // The prompt comes back with the chat and takes some of its room, for a frame of its end.
+    return now.items === api.controller.items().length && now.atEnd ? now : undefined;
   });
-  assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
   assert.equal(shown.approvals + shown.openDiff, 0);
 
   // It ends without being asked to, in the middle of an answer.

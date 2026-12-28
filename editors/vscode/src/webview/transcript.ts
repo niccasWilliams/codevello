@@ -61,8 +61,21 @@ export class TranscriptView {
     );
     // A view that showed the end still shows it when its room changes: the side bar is
     // made narrower, the prompt grows by a line.
-    scroller.addEventListener('scroll', () => (this.pinned = this.atEnd()), { passive: true });
+    // A scroll that comes with new room is the browser's doing and not the user leaving the end.
+    let room = scroller.clientHeight;
+    scroller.addEventListener(
+      'scroll',
+      () => {
+        if (this.atEnd()) {
+          this.pinned = true;
+        } else if (scroller.clientHeight === room) {
+          this.pinned = false;
+        }
+      },
+      { passive: true },
+    );
     new ResizeObserver(() => {
+      room = scroller.clientHeight;
       if (this.pinned) {
         this.toEnd();
       }

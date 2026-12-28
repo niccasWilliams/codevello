@@ -69,6 +69,7 @@ function layout(): void {
     return;
   }
   const blocked = frame.blocked;
+  const returns = transcript.element.hidden && blocked === undefined;
   setup.element.hidden = !setupOpen || blocked !== undefined;
   const chat = setup.element.hidden;
   scroller.hidden = !chat;
@@ -77,6 +78,10 @@ function layout(): void {
   showBefore(true);
   composer.update(frame);
   tick();
+  if (returns) {
+    // While it was hidden there was no end to scroll to.
+    transcript.toEnd();
+  }
 }
 
 let beforeDrawn = '';
