@@ -156,14 +156,14 @@
     "check": "npm run typecheck && npm run lint && npm test && npm run bundle"
   },
   "devDependencies": {
-    "@types/node": "22.20.8",
-    "@types/vscode": "1.100.0",
-    "@vscode/test-electron": "3.1.0",
+    "@types/node": "26.6.12",
+    "@types/vscode": "1.150.0",
+    "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "eslint": "10.17.0",
     "ovsx": "1.5.0",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "typescript-eslint": "8.77.0"
   }
 }
