@@ -23,6 +23,7 @@ tracing-subscriber.workspace = true
 codevello-acp.workspace = true
 codevello-auth.workspace = true
 codevello-core.workspace = true
+codevello-gitlab.workspace = true
 codevello-llm.workspace = true
 codevello-mcp.workspace = true
 codevello-tui.workspace = true

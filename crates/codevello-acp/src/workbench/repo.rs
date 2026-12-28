@@ -1,0 +1,213 @@
+//! What the repository is: its environment, map and versions.
+
+use super::actions::{Care, Prepared, Preview, Step};
+use super::unknown;
+use crate::protocol::params;
+use crate::rpc::RpcError;
+use crate::server::Server;
+use codevello_repo::{
+    change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
+    share_profile, versions, Error, Index, Look, NewVersion, Plan, PrivateRules, Scope, Snapshot,
+    To,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+
+/// What was read of the repositories, for as long as the program runs. It is about files of this
+/// machine and not about one editor.
+static INDEX: LazyLock<Index> = LazyLock::new(Index::default);
+
+#[derive(Default, Deserialize)]
+struct Asked {
+    /// Folders to look for repositories in, from the settings of the user. Without them the
+    /// folder the user has rules for, and the one around the repository.
+    #[serde(default)]
+    roots: Vec<PathBuf>,
+    #[serde(default)]
+    scope: Option<MapScope>,
+    /// For the map of a folder.
+    #[serde(default)]
+    folder: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MapScope {
+    Repository,
+    Folder,
+}
+
+#[derive(Deserialize)]
+struct NewRules {
+    folder: PathBuf,
+    rules: Value,
+}
+
+#[derive(Deserialize)]
+struct Shared {
+    /// What holds in the repository, unless the user chose something else.
+    rules: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Changed {
+    #[serde(rename = "use")]
+    usage: String,
+    to: Option<String>,
+    /// Another image altogether, in place of `to`.
+    image: Option<String>,
+}
+
+/// Reads files, and so runs where it holds up nothing else.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, RpcError> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.unwrap_or_else(|_| Err(RpcError::failed("The repository could not be read.")))
+}
+
+fn refusal(error: &Error) -> RpcError {
+    let reason = match error {
+        Error::Changed(_) => "changed",
+        Error::Invalid(_) => "invalid_value",
+        Error::Blocked(_) => "blocked",
+        Error::File { .. } => "file",
+    };
+    RpcError::refused(reason, error.to_string())
+}
+
+fn answer(value: impl serde::Serialize) -> Result<Value, RpcError> {
+    serde_json::to_value(value).map_err(|error| RpcError::failed(error.to_string()))
+}
+
+fn look(cwd: &Path, roots: Vec<PathBuf>, private: &PrivateRules) -> Snapshot {
+    let folders = roots
+        .into_iter()
+        .filter(|root| root.is_absolute())
+        .collect();
+    let cwd = cwd.to_owned();
+    INDEX.look(&Look { cwd, folders }, private)
+}
+
+fn real_folder(folder: &Path) -> Result<PathBuf, RpcError> {
+    let real = Some(folder)
+        .filter(|folder| folder.is_absolute())
+        .and_then(|folder| dunce::canonicalize(folder).ok())
+        .filter(|folder| folder.is_dir());
+    real.ok_or_else(|| {
+        let text = format!("There is no folder {}.", folder.display());
+        RpcError::refused("invalid_value", text)
+    })
+}
+
+pub(super) async fn handle(
+    server: &Arc<Server>,
+    root: &Path,
+    action: &str,
+    request: Value,
+) -> Result<Value, RpcError> {
+    if !["environment", "overview", "pipeline", "map", "versions"].contains(&action) {
+        return Err(unknown("repo", action));
+    }
+    let asked: Asked = params(request)?;
+    let (action, cwd) = (action.to_owned(), root.to_owned());
+    let config = server.host.paths.user_dir.clone();
+    blocking(move || {
+        let private = private_rules(&config);
+        if action == "map" && asked.scope == Some(MapScope::Folder) {
+            let folder = asked.folder.as_deref().map(real_folder).transpose()?;
+            let snapshot = match &folder {
+                Some(folder) => INDEX.look_below(&cwd, folder),
+                None => look(&cwd, asked.roots, &private),
+            };
+            return answer(map(&snapshot, &private, Scope::Folder, folder.as_deref()));
+        }
+        if action == "environment" {
+            return answer(environment(&private, &INDEX.own(&cwd)));
+        }
+        let snapshot = look(&cwd, asked.roots, &private);
+        let here = environment(&private, snapshot.own());
+        match action.as_str() {
+            "overview" => answer(overview(&INDEX, &snapshot, here)),
+            "pipeline" => answer(pipeline(&INDEX, &snapshot, &here)),
+            "map" => answer(map(&snapshot, &private, Scope::Repository, None)),
+            _ => answer(versions(&snapshot)),
+        }
+    })
+    .await
+}
+
+/// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.
+pub(super) async fn prepare(
+    server: &Arc<Server>,
+    root: &Path,
+    kind: &str,
+    request: Value,
+) -> Result<Prepared, RpcError> {
+    let (kind, cwd) = (kind.to_owned(), root.to_owned());
+    let config = server.host.paths.user_dir.clone();
+    let plan = blocking(move || {
+        let refused = |error: Error| refusal(&error);
+        match kind.as_str() {
+            "saveEnvironment" => {
+                let NewRules { folder, rules } = params(request)?;
+                let rules = rules_from(&rules).map_err(refused)?;
+                save_rules(&config, &folder, rules).map_err(refused)
+            }
+            "shareProfile" => {
+                let Shared { rules } = params(request)?;
+                let facts = INDEX.own(&cwd);
+                let rules = match rules.filter(|rules| !rules.is_null()) {
+                    Some(rules) => rules_from(&rules).map_err(refused)?,
+                    None => environment(&private_rules(&config), &facts).rules,
+                };
+                share_profile(&facts.root, &rules).map_err(refused)
+            }
+            "changeVersion" => {
+                let Asked { roots, .. } = params(request.clone())?;
+                let Changed { usage, to, image } = params(request)?;
+                let to = match (to, image) {
+                    (Some(to), None) => To::Version(to),
+                    (None, Some(image)) => To::Image(image),
+                    _ => return Err(RpcError::invalid_params("either `to` or `image` is needed")),
+                };
+                let private = private_rules(&config);
+                let snapshot = look(&cwd, roots, &private);
+                let here = environment(&private, snapshot.own());
+                change_version(&snapshot, &here, &NewVersion { usage, to }).map_err(refused)
+            }
+            _ => Err(super::actions::unknown_kind("repo", &kind)),
+        }
+    })
+    .await?;
+    Ok(prepared(plan))
+}
+
+/// All changes here are to files of the user alone: nobody else sees them before Git does.
+fn prepared(plan: Plan) -> Prepared {
+    let steps = plan.steps.into_iter().map(|step| Step {
+        text: step.text,
+        detail: step.detail,
+    });
+    let run = plan.run;
+    Prepared {
+        preview: Preview {
+            title: plan.title,
+            care: Care::Safe,
+            steps: steps.collect(),
+            warnings: plan.warnings,
+            blocked: plan.blocked,
+            undo: plan.undo,
+            button: plan.button,
+            confirm: None,
+        },
+        run: Box::new(|| {
+            Box::pin(blocking(move || {
+                let text = run().map_err(|error| refusal(&error))?;
+                Ok(json!({ "text": text }))
+            }))
+        }),
+    }
+}

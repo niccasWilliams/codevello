@@ -45,9 +45,9 @@ test('it starts nothing in a workspace that is not trusted and keeps its path se
   assert.ok(controller.indexOf('vscode.workspace.isTrusted') < controller.indexOf('new AgentProcess('));
 });
 
-test('only one module starts a process, and none opens a connection or reports usage', () => {
+test('only the two modules that talk to the program start a process, and none opens a connection or reports usage', () => {
   const starters = SOURCES.filter((source) => /node:child_process/.test(source.text));
-  assert.deepEqual(starters.map((source) => source.path), ['src/agent/process.ts']);
+  assert.deepEqual(starters.map((source) => source.path), ['src/agent/process.ts', 'src/gitlab/server.ts']);
   const network = /\bfetch\(|XMLHttpRequest|WebSocket|node:https?|node:net|node:dgram|sendBeacon|telemetry/i;
   const calling = SOURCES.filter((source) => network.test(source.text));
   assert.deepEqual(calling.map((source) => source.path), []);

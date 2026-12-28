@@ -173,6 +173,23 @@ to undo or try again: that is then not offered, and everything else works as bef
   it. Long output is cut in the view.
 - `Ctrl+Alt+C` (`Cmd+Alt+C` on macOS) puts the cursor into the prompt.
 
+## GitLab pipelines
+
+In `.gitlab-ci.yml` and the files it includes, Codevello helps while you type. It works from the
+files on your machine, without a model and without the network, and needs no connection set up.
+
+- Templates for `extends`, jobs for `needs`, stages, inputs, variables and images are suggested
+  with what they do and where they come from, across all repositories you have checked out.
+- Pointing at a job shows it as GitLab puts it together, and the file and line of every value.
+- **Go to Definition** opens the template in the version your pipeline includes.
+- What is certain to fail is marked. What is not on your machine is a note, not an error.
+
+Set `codevello.gitlab.roots` to the folder that holds your repositories, or run **Codevello: Add
+Folder with GitLab Repositories…**.
+[The documentation](https://github.com/niccasWilliams/codevello/blob/main/docs/gitlab.md) has the
+other settings, what cannot be known this way, and how it goes with the extensions of Red Hat and
+GitLab.
+
 ## In the terminal
 
 **Codevello: Open in Terminal** starts the same program as a terminal agent in the folder
@@ -217,6 +234,7 @@ These belong to VS Code and are found in its own settings.
 | `codevello.autoContext` | What of the editor goes with a prompt by default: `fileAndSelection` (default), `selection`, or `never`. |
 | `codevello.quickFixes` | Offer **Fix with Codevello** and **Explain with Codevello** for problems. On by default. |
 | `codevello.terminal.addToPath` | Make `codevello` a command in the terminals of VS Code. On by default. |
+| `codevello.gitlab.*` | Help with GitLab pipelines, see above. |
 
 ## Known limits
 

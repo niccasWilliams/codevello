@@ -16,6 +16,7 @@ use crate::session::{config_error, load_config, workspace_root, Saved, Session, 
 use crate::transcript;
 use crate::turn::{self, Channel};
 use crate::wire::{write_lines, Frame, FrameReader, MAX_MESSAGE_BYTES};
+use crate::workbench;
 use crate::{EXTENSION_PREFIX, META_PREFIX, PROTOCOL_VERSION};
 use codevello_agent::Connection;
 use codevello_auth::SecretStore;
@@ -97,6 +98,10 @@ pub(crate) struct Server {
     asides: Mutex<JoinSet<()>>,
     /// Everything that answers later: opening sessions, turns, questions to an endpoint.
     work: Mutex<JoinSet<()>>,
+    /// Changes to a repository that were shown and wait for a yes.
+    pub prepared: workbench::Actions,
+    /// The GitLab servers the user is signed in to.
+    pub gitlab: workbench::Gitlab,
 }
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,6 +126,8 @@ where
         tested: Mutex::default(),
         asides: Mutex::default(),
         work: Mutex::default(),
+        prepared: workbench::Actions::default(),
+        gitlab: workbench::Gitlab::default(),
     });
     let mut frames = FrameReader::new(input);
     let read = loop {
@@ -749,6 +756,9 @@ impl Server {
         match name.split_once('/') {
             Some(("mcp", action)) => return self.mcp(action, request).await,
             Some(("settings", action)) => return self.settings(action, request).await,
+            Some((area @ ("repo" | "git" | "gitlab" | "actions"), action)) => {
+                return workbench::handle(self, area, action, request).await;
+            }
             _ => {}
         }
         match name {

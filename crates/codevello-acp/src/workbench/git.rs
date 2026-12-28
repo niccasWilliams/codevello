@@ -1,0 +1,90 @@
+//! Its branches: `codevello_git` finds out and acts, this passes it on.
+
+use super::actions::{Care, Prepared, Preview, Step};
+use super::{actions, unknown};
+use crate::rpc::RpcError;
+use crate::server::Server;
+use codevello_core::SecretRedactor;
+use codevello_git::{Desk, GitError, Store};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+
+pub(super) async fn handle(
+    server: &Arc<Server>,
+    root: &Path,
+    action: &str,
+    _request: Value,
+) -> Result<Value, RpcError> {
+    if !["status", "branches", "strategy"].contains(&action) {
+        return Err(unknown("git", action));
+    }
+    let desk = open(server, root).await?;
+    let answer = match action {
+        "status" => desk.status().await.map(|status| json!(status)),
+        "branches" => desk.branches().await.map(|branches| json!(branches)),
+        _ => desk.strategy().await.map(|strategy| json!(strategy)),
+    };
+    answer.map_err(|error| refused(&server.host.redactor, &error))
+}
+
+/// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.
+pub(super) async fn prepare(
+    server: &Arc<Server>,
+    root: &Path,
+    kind: &str,
+    request: Value,
+) -> Result<Prepared, RpcError> {
+    let redactor = server.host.redactor.clone();
+    let plan = open(server, root).await?.prepare(kind, request).await;
+    let plan = plan.map_err(|error| refused(&redactor, &error))?;
+    let (preview, run) = plan
+        .ok_or_else(|| actions::unknown_kind("git", kind))?
+        .split();
+    Ok(Prepared {
+        preview: shown(preview),
+        run: Box::new(move || {
+            Box::pin(async move {
+                let done = run().await.map_err(|error| refused(&redactor, &error))?;
+                let mut answer = json!(done);
+                redactor.redact_json(&mut answer);
+                Ok(answer)
+            })
+        }),
+    })
+}
+
+async fn open(server: &Server, root: &Path) -> Result<Desk, RpcError> {
+    let store = Store::new(&server.host.paths.user_dir);
+    let desk = Desk::open(root, &store).await;
+    desk.map_err(|error| refused(&server.host.redactor, &error))
+}
+
+fn refused(redactor: &SecretRedactor, error: &GitError) -> RpcError {
+    let text = redactor.redact(&error.to_string());
+    match error {
+        GitError::Invalid(_) => RpcError::invalid_params(text),
+        _ => RpcError::refused(error.reason(), text),
+    }
+}
+
+fn shown(preview: codevello_git::Preview) -> Preview {
+    let step = |step: codevello_git::Step| Step {
+        text: step.text,
+        detail: step.detail,
+    };
+    Preview {
+        title: preview.title,
+        care: match preview.care {
+            codevello_git::Care::Safe => Care::Safe,
+            codevello_git::Care::Shared => Care::Shared,
+            codevello_git::Care::Danger => Care::Danger,
+        },
+        steps: preview.steps.into_iter().map(step).collect(),
+        warnings: preview.warnings,
+        blocked: preview.blocked,
+        undo: preview.undo,
+        button: preview.button,
+        confirm: preview.confirm,
+    }
+}

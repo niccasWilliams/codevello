@@ -1,0 +1,312 @@
+// What the program says about the repository behind a chat, and what may be asked of it.
+// The other half is `crates/codevello-acp/src/workbench`; `docs/workbench.md` explains it.
+// Every method takes `cwd`, the folder of the project. Field names are the same on both sides.
+
+/** How sure a statement is. What is guessed is drawn differently from what is written down. */
+export type Certainty = 'stated' | 'read' | 'guessed';
+
+/** A place in a file, to jump to. `line` counts from 1. `path` is absolute. */
+export interface Place {
+  readonly path: string;
+  readonly line?: number;
+}
+
+/** Something that needs attention. `id` names the kind, as in the checks of pipeline files. */
+export interface Finding {
+  readonly id: string;
+  readonly severity: 'error' | 'warning' | 'note';
+  readonly text: string;
+  readonly place?: Place;
+  /** An action that settles it, for `actions/preview`. */
+  readonly fix?: ActionRequest & { readonly label: string };
+}
+
+// repo/overview: local, fast enough to be asked on every focus.
+export interface Overview {
+  readonly name: string;
+  /** `group/project` on its server, if it has a remote. */
+  readonly project?: string;
+  readonly host?: string;
+  readonly kind: 'application' | 'library' | 'component' | 'infrastructure' | 'unknown';
+  readonly kindCertainty: Certainty;
+  readonly description?: string;
+  readonly environment: Environment;
+  /** The newest version tag, if the repository has versions. */
+  readonly version?: string;
+  readonly counts: { readonly jobs: number; readonly includes: number; readonly outdated: number; readonly users: number };
+  readonly findings: readonly Finding[];
+}
+
+// repo/environment, and the actions `repo.saveEnvironment` with { folder, rules } and
+// `repo.shareProfile` with { rules? }; without `rules` it shares what holds here. An empty list says
+// nothing, like a missing one.
+/** Rules for everything below a folder. A nearer folder and the repository itself win, value by value. */
+export interface EnvironmentRules {
+  readonly name?: string;
+  /** Whether jobs reach the internet. */
+  readonly internet?: 'yes' | 'no' | 'proxy';
+  /** Registries images may come from. `docker.io` stands for images without an address. */
+  readonly registries?: readonly string[];
+  /** Hosts jobs reach all the same, such as a package index. */
+  readonly reachable?: readonly string[];
+  /** What the agent and colleagues should know, in a sentence or two. */
+  readonly notes?: string;
+}
+export interface Environment {
+  /** What holds here, and for each value where it comes from. */
+  readonly rules: EnvironmentRules;
+  readonly origins: Readonly<Partial<Record<keyof EnvironmentRules, Origin>>>;
+  /** From the outermost folder to the repository. */
+  readonly layers: readonly { readonly folder: string; readonly origin: Origin; readonly rules: EnvironmentRules }[];
+  /** Values read from the files that nobody confirmed, to fill the questions with. */
+  readonly suggested: EnvironmentRules;
+}
+/** `private` lies in the user's own settings, `shared` in a file of the repository. */
+export type Origin = 'private' | 'shared' | 'guessed';
+
+// repo/map { scope?, folder? }. Without `folder`, the folder map shows all repositories that are
+// found. This one, `repo/overview`, `repo/pipeline`, `repo/versions` and `repo.changeVersion` also
+// take `roots`: folders to look for repositories in, only ever from the settings of the user.
+export interface RepoMap {
+  readonly scope: 'repository' | 'folder';
+  readonly nodes: readonly MapNode[];
+  readonly edges: readonly MapEdge[];
+  readonly findings: readonly Finding[];
+  /** Something was left out because a limit was reached. */
+  readonly truncated: boolean;
+}
+export interface MapNode {
+  readonly id: string;
+  readonly kind: 'repository' | 'component' | 'package' | 'image' | 'registry' | 'internet' | 'artifact';
+  readonly label: string;
+  readonly detail?: string;
+  /** Repositories only: on this machine, so it can be opened. */
+  readonly folder?: string;
+  readonly repositoryKind?: Overview['kind'];
+  readonly version?: string;
+  readonly certainty: Certainty;
+  readonly findings: readonly Finding[];
+}
+export interface MapEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly kind: 'includes' | 'component' | 'package' | 'image' | 'triggers' | 'publishes' | 'reaches';
+  readonly label?: string;
+  /** `pinned` stays as it is, `moving` follows a branch or the latest version. */
+  readonly pin?: 'pinned' | 'moving';
+  readonly blocked?: boolean;
+  readonly places: readonly Place[];
+  readonly certainty: Certainty;
+}
+
+// repo/pipeline: as written, without asking a server.
+export interface WrittenPipeline {
+  readonly entry?: Place;
+  readonly stages: readonly { readonly name: string; readonly jobs: readonly WrittenJob[] }[];
+  readonly findings: readonly Finding[];
+  /** An include could not be read, so there may be more. */
+  readonly incomplete: boolean;
+}
+export interface WrittenJob {
+  readonly name: string;
+  readonly place?: Place;
+  /** The project and file a job comes from, if not from here. */
+  readonly from?: string;
+  readonly image?: string;
+  readonly needs: readonly string[];
+  /** Files handed to later jobs, and what is published. */
+  readonly artifacts: readonly string[];
+  /** When it runs, in words: `on main`, `on tags`, `by hand`. */
+  readonly when: readonly string[];
+  readonly tags: readonly string[];
+  readonly environment?: string;
+}
+
+// repo/versions, and the action `repo.changeVersion` with { use, to }, or for an image to take
+// another one altogether { use, image }.
+export interface Versions {
+  readonly uses: readonly VersionUse[];
+  /** Repositories on this machine that use this one. */
+  readonly users: readonly { readonly project: string; readonly folder: string; readonly use: VersionUse }[];
+  /** Repositories only on the server are not in `users`. */
+  readonly usersAreLocalOnly: true;
+}
+export interface VersionUse {
+  readonly id: string;
+  readonly kind: 'component' | 'include' | 'image' | 'package';
+  readonly name: string;
+  /** As written; absent where nothing is written and the default branch counts. */
+  readonly written?: string;
+  readonly pin: 'tag' | 'commit' | 'branch' | 'latest' | 'range' | 'none';
+  readonly newest?: string;
+  readonly state: 'current' | 'outdated' | 'moving' | 'missing' | 'unknown';
+  /** Newest first, for a choice. */
+  readonly available: readonly string[];
+  readonly place: Place;
+}
+
+// git/status
+export interface GitStatus {
+  readonly branch?: string;
+  readonly head?: string;
+  readonly defaultBranch?: string;
+  readonly upstream?: { readonly name: string; readonly ahead: number; readonly behind: number; readonly gone: boolean };
+  /** Against the branch it goes to next. */
+  readonly base?: { readonly name: string; readonly ahead: number; readonly behind: number; readonly conflicts: 'none' | 'likely' | 'unknown' };
+  readonly changes: { readonly staged: number; readonly unstaged: number; readonly untracked: number; readonly conflicted: number };
+  /** A merge, rebase or the like that was begun and not ended. */
+  readonly underway?: 'merge' | 'rebase' | 'cherryPick' | 'revert' | 'bisect';
+  readonly lastFetch?: string;
+  /** Where the branch has arrived, in the order of the strategy. */
+  readonly stages: readonly { readonly branch: string; readonly state: 'arrived' | 'partly' | 'missing' | 'noBranch'; readonly missing: number }[];
+  readonly next: readonly NextStep[];
+}
+/** One sensible thing to do now, the most useful first; at most three. */
+export interface NextStep {
+  readonly text: string;
+  readonly why: string;
+  readonly action: ActionRequest;
+  readonly label: string;
+}
+
+// git/strategy, and the action `git.saveStrategy` with { strategy, origin }.
+export interface StrategyAnswer {
+  readonly strategy: Strategy;
+  readonly origin: Origin;
+  /** What it was read from, for the user to judge: `12 of 14 merges into main came from test`. */
+  readonly evidence: readonly string[];
+  /** What the repository's own practice says, if it differs from what was chosen. */
+  readonly detected: Strategy;
+  readonly presets: readonly Strategy[];
+}
+export interface Strategy {
+  readonly kind: 'stages' | 'trunk' | 'releaseBranches' | 'custom';
+  readonly name: string;
+  /** Long-lived branches in order, such as dev, test, main. The last one is what counts as done. */
+  readonly stages: readonly string[];
+  /** Where new branches start. */
+  readonly startFrom: string;
+  /** Names of new branches: `{prefix}/{user}/{text}`, filled in by the user. */
+  readonly names: readonly { readonly label: string; readonly template: string }[];
+  readonly mergeRequest: { readonly title?: string; readonly description?: string; readonly draft?: boolean; readonly removeBranch?: boolean; readonly squash?: boolean };
+  readonly versions: { readonly from: 'none' | 'tags'; readonly branch?: string; readonly pattern?: string };
+  /** One sentence for colleagues and the agent. */
+  readonly summary: string;
+}
+// git/branches
+export interface Branch {
+  readonly name: string;
+  readonly current: boolean;
+  readonly local: boolean;
+  readonly remote: boolean;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly merged: boolean;
+  readonly lastCommit: string;
+  readonly author?: string;
+}
+
+// gitlab/status, gitlab/signIn { host, token }, gitlab/signOut { host }
+export interface GitlabStatus {
+  readonly host?: string;
+  readonly project?: string;
+  readonly signedIn: boolean;
+  readonly user?: string;
+  readonly expires?: string;
+  /** For each thing that can be done: what it needs, why, and whether the token has it. */
+  readonly features: readonly { readonly id: string; readonly name: string; readonly why: string; readonly scope: 'read_api' | 'api'; readonly available: boolean }[];
+  readonly problem?: string;
+  /** The page of the server where a token is made, with name and scopes filled in. */
+  readonly tokenPage?: string;
+}
+export type RunState = 'created' | 'waiting' | 'pending' | 'running' | 'success' | 'failed' | 'canceled' | 'skipped' | 'manual';
+// gitlab/pipelines { ref?, limit? }
+export interface PipelineRun {
+  readonly id: number;
+  readonly state: RunState;
+  readonly ref: string;
+  readonly tag: boolean;
+  readonly commit: string;
+  readonly title?: string;
+  readonly created: string;
+  readonly seconds?: number;
+  readonly url: string;
+}
+// gitlab/pipeline { id }
+export interface PipelineDetail extends PipelineRun {
+  readonly stages: readonly { readonly name: string; readonly jobs: readonly JobRun[] }[];
+  readonly downstream: readonly (PipelineRun & { readonly project: string })[];
+}
+export interface JobRun {
+  readonly id: number;
+  readonly name: string;
+  readonly state: RunState;
+  readonly allowFailure: boolean;
+  readonly seconds?: number;
+  readonly failure?: string;
+  readonly runner?: string;
+  readonly artifacts: readonly string[];
+  readonly url: string;
+}
+// gitlab/log { job, from?, lines? }: the parts that matter. With `from`, those lines as they are.
+export interface JobLog {
+  readonly job: number;
+  readonly totalLines: number;
+  readonly complete: boolean;
+  readonly sections: readonly { readonly title: string; readonly reason: 'error' | 'command' | 'end' | 'asked'; readonly firstLine: number; readonly lines: readonly string[] }[];
+  /** What it most likely is, where a known pattern fits. */
+  readonly diagnosis?: { readonly text: string; readonly line: number };
+}
+// gitlab/refs
+export interface ProtectedRefs {
+  readonly branches: readonly { readonly name: string; readonly protected: boolean; readonly push?: string; readonly merge?: string; readonly forcePush: boolean; readonly default: boolean }[];
+  readonly tags: readonly { readonly name: string; readonly commit: string; readonly created?: string; readonly protected: boolean; readonly release: boolean; readonly inCatalog?: boolean }[];
+  /** What GitLab does not show this user, or that there is more than is listed here. */
+  readonly unknown?: string;
+}
+// gitlab/mergeRequests
+export interface MergeRequest {
+  readonly number: number;
+  readonly title: string;
+  readonly from: string;
+  readonly to: string;
+  readonly draft: boolean;
+  readonly mine: boolean;
+  readonly pipeline?: RunState;
+  readonly conflicts: boolean;
+  readonly url: string;
+}
+
+// actions/preview and actions/run
+/** Every change goes through both. What is not listed here does not exist. */
+export const ACTIONS = [
+  'repo.saveEnvironment', 'repo.shareProfile', 'repo.changeVersion',
+  'git.fetch', 'git.newBranch', 'git.switchBranch', 'git.updateBranch', 'git.push', 'git.openMergeRequest',
+  'git.takeRemote', 'git.deleteBranch', 'git.newTag', 'git.saveStrategy', 'git.abort',
+  'gitlab.retryJob', 'gitlab.runManualJob', 'gitlab.cancelPipeline', 'gitlab.createMergeRequest', 'gitlab.replaceVersion',
+] as const;
+export type ActionKind = (typeof ACTIONS)[number];
+export interface ActionRequest {
+  readonly kind: ActionKind;
+  readonly [field: string]: unknown;
+}
+export interface Prepared {
+  readonly id: string;
+  readonly preview: Preview;
+}
+export interface Preview {
+  readonly title: string;
+  readonly care: 'safe' | 'shared' | 'danger';
+  readonly steps: readonly { readonly text: string; readonly detail: string | null }[];
+  readonly warnings: readonly string[];
+  readonly blocked: string | null;
+  readonly undo: string | null;
+  readonly button: string;
+  readonly confirm: string | null;
+}
+/** What an action answers: words for the user, and what to look at next. */
+export interface Outcome {
+  readonly text: string;
+  readonly url?: string;
+  readonly next?: NextStep;
+}

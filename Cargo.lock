@@ -100,6 +100,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -466,8 +472,12 @@ dependencies = [
  "codevello-agent",
  "codevello-auth",
  "codevello-core",
+ "codevello-forge",
+ "codevello-git",
+ "codevello-gitlab",
  "codevello-llm",
  "codevello-mcp",
+ "codevello-repo",
  "codevello-tools",
  "dunce",
  "futures-util",
@@ -523,6 +533,7 @@ dependencies = [
  "codevello-acp",
  "codevello-auth",
  "codevello-core",
+ "codevello-gitlab",
  "codevello-llm",
  "codevello-mcp",
  "codevello-tui",
@@ -551,6 +562,50 @@ dependencies = [
  "toml_edit",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "codevello-forge"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "codevello-git"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "process-wrap",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "codevello-gitlab"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "dunce",
+ "regex",
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -587,6 +642,22 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "codevello-repo"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "codevello-gitlab",
+ "dunce",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "url",
 ]
 
 [[package]]
@@ -2572,6 +2643,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror",
 ]
 
 [[package]]

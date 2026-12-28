@@ -9,6 +9,7 @@
 !media/sidebar.svg
 !media/mark-light.svg
 !media/mark-dark.svg
+!media/gitlab-shell.tmLanguage.json
 !bin/**
 !package.json
 !README.md

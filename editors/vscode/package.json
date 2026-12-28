@@ -28,7 +28,8 @@
     "coding agent",
     "openai compatible",
     "self-hosted",
-    "mcp"
+    "mcp",
+    "gitlab ci"
   ],
   "engines": {
     "vscode": "^1.100.0"
@@ -161,6 +162,11 @@
         "title": "Deny",
         "category": "Codevello",
         "enablement": "codevello.canDecide"
+      },
+      {
+        "command": "codevello.gitlab.addRoot",
+        "title": "Add Folder with GitLab Repositories…",
+        "category": "Codevello"
       }
     ],
     "menus": {
@@ -299,9 +305,143 @@
           ],
           "default": "fileAndSelection",
           "markdownDescription": "What of the editor goes with a prompt by default. File and selection stay above the prompt either way, where one press switches each on or off."
+        },
+        "codevello.gitlab.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Help while writing GitLab pipeline files: suggestions, explanations, links to where something is defined, and hints about what is certain to fail. Works from the files on this machine, without a model and without the network."
+        },
+        "codevello.gitlab.roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "Folders with checkouts of the repositories your pipelines include files from, as absolute paths. Subfolders are searched, so one folder that holds them all is enough. The folders of the workspace are always searched."
+        },
+        "codevello.gitlab.projects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "scope": "machine",
+          "markdownDescription": "Names the folder of a GitLab project where its Git address does not say it, for example `{\"platform/ci-modules\": \"/home/me/src/modules\"}`."
+        },
+        "codevello.gitlab.variables": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "description": {
+                    "type": "string",
+                    "description": "What the variable is for."
+                  },
+                  "value": {
+                    "type": "string",
+                    "description": "Its value, if it is needed to find an included file. Not the place for a secret."
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "default": {},
+          "markdownDescription": "Variables that exist only in the settings of a GitLab project or group, each with a description: `{\"DEPLOY_HOST\": \"The machine to deploy to\"}`. They are suggested like the ones in files. Do not enter secrets here."
+        },
+        "codevello.gitlab.registries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "The registries your runners can take images from, each a host or a host with a path, for example `registry.example.com/docker`. With at least one entry, other images are not suggested and get a hint. An image without a registry, such as `python:3.12`, comes from Docker Hub: add `docker.io` if your runners reach it, directly or through a mirror."
+        },
+        "codevello.gitlab.disabledChecks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "duplicate-key",
+              "extends-circle",
+              "image-not-reachable",
+              "include-not-found",
+              "include-not-read",
+              "input-missing",
+              "input-unknown",
+              "input-value",
+              "job-without-script",
+              "keyword-spelling",
+              "needs-later-stage",
+              "unknown-job",
+              "unknown-needs",
+              "unknown-reference",
+              "unknown-stage"
+            ]
+          },
+          "default": [],
+          "markdownDescription": "Hints not to show, by the name that stands behind each of them."
+        },
+        "codevello.gitlab.keywords": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Leave the keywords in files called *.gitlab-ci.yml to the YAML extension, if it is installed, so that nothing is suggested twice",
+            "Always suggest and explain keywords",
+            "Never suggest or explain keywords"
+          ],
+          "default": "auto",
+          "markdownDescription": "Whether to suggest and explain the keywords of pipeline files. The YAML extension of Red Hat does it too, with a schema it fetches from the internet. Choose `on` if it cannot do that."
+        },
+        "codevello.gitlab.predefinedVariables": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Leave them to the GitLab extension in files called *.gitlab-ci.yml, if it is installed",
+            "Always suggest them",
+            "Never suggest them"
+          ],
+          "default": "auto",
+          "markdownDescription": "Whether to suggest the variables GitLab sets itself, such as `CI_COMMIT_SHA`."
         }
       }
-    }
+    },
+    "configurationDefaults": {
+      "[yaml]": {
+        "editor.quickSuggestions": {
+          "other": true,
+          "comments": false,
+          "strings": true
+        }
+      }
+    },
+    "grammars": [
+      {
+        "scopeName": "codevello.gitlab.shell.injection",
+        "path": "./media/gitlab-shell.tmLanguage.json",
+        "injectTo": [
+          "source.yaml"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.shell.gitlab": "shellscript"
+        }
+      }
+    ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
