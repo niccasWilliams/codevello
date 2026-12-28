@@ -117,6 +117,14 @@ pub(crate) fn add_text(record: &mut SessionRecord, role: &str, delta: &str) {
     }
 }
 
+/// Drops what a failed request had said so far: the next one says it anew.
+pub(crate) fn drop_unfinished(record: &mut SessionRecord) {
+    let said = |message: &SavedMessage| [ROLE_ASSISTANT, ROLE_THOUGHT].contains(&&*message.role);
+    while record.messages.last().is_some_and(said) {
+        record.messages.pop();
+    }
+}
+
 pub(crate) fn tool_started(record: &mut SessionRecord, name: &str, title: &str) {
     let call = SavedToolCall {
         name: name.to_owned(),

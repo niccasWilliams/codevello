@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::{tempdir, TempDir};
@@ -47,6 +47,8 @@ const PIPE_BYTES: usize = 64 * 1024;
 enum Reply {
     Say(ChatResponse),
     Refuse(&'static str),
+    /// The connection breaks after some text.
+    Break(&'static str),
     /// The model never answers, as a request to a stalled endpoint does not.
     Hang,
 }
@@ -90,6 +92,13 @@ impl LlmProvider for Scripted {
                     status: 400,
                     message: why.into(),
                 })
+            }
+            Some(Reply::Break(text)) => {
+                let _ = tx.send(StreamEvent::TextDelta(text.into())).await;
+                return Err(LlmError::Api {
+                    status: 500,
+                    message: "the connection broke".into(),
+                });
             }
             Some(Reply::Hang) => std::future::pending().await,
             None => say("done"),
@@ -184,6 +193,8 @@ struct Editor {
     /// The agent's own notifications, those under `_codevello/`.
     told: Vec<Value>,
     answer: Answer,
+    /// No connection can be opened, as with a key that is missing.
+    refuse_connection: Arc<AtomicBool>,
 }
 
 /// A finished request: its result or error, and what the agent sent meanwhile.
@@ -245,12 +256,17 @@ impl Editor {
         let redactor = SecretRedactor::new();
         let secrets = MemorySecretStore::new(redactor.clone());
         let scripted = provider.clone();
+        let refuse_connection = Arc::new(AtomicBool::new(false));
+        let refused = refuse_connection.clone();
         let host = Host {
             brand: BrandIdentity::default(),
             paths: ConfigPaths::new(dir.path().join("config"), Some(dir.path().join("org"))),
             secrets: Arc::new(secrets.clone()),
             redactor,
             connect: Arc::new(move |profile, key, _redactor| {
+                if refused.load(Ordering::SeqCst) {
+                    return Err(LlmError::Unauthorized(401));
+                }
                 let headers = profile.extra_headers.values().cloned().collect();
                 let opened = (profile.base_url.clone(), key, headers);
                 scripted.opened.lock().unwrap().push(opened);
@@ -271,6 +287,7 @@ impl Editor {
             lines: Vec::new(),
             told: Vec::new(),
             answer: Some(deny),
+            refuse_connection,
         }
     }
 
@@ -464,6 +481,81 @@ impl Editor {
         let served = tokio::time::timeout(PATIENCE, &mut self.served);
         served.await.expect("the agent kept running").unwrap()
     }
+}
+
+#[tokio::test]
+async fn a_failed_request_is_repeated_without_the_prompt_or_the_tools_before_it() {
+    let replies = [
+        edit_guide(),
+        Reply::Break("Half an ans"),
+        Reply::Refuse("overloaded"),
+        Reply::Say(say("Done.")),
+    ];
+    let mut editor = Editor::greeted(replies).await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let retry = json!({
+        "sessionId": session, "prompt": [], "_meta": { "codevello/retry": true },
+    });
+
+    let nothing = editor.call("session/prompt", retry.clone()).await;
+    assert_eq!(nothing.error_code(), -32600);
+    let broken = editor.turn(&session, "Use 60 seconds").await;
+    assert_eq!(broken.text("agent_message_chunk"), "Half an ans");
+    assert!(broken.outcome.is_err());
+    let refused = editor.call("session/prompt", retry.clone()).await;
+    assert!(refused.outcome.is_err());
+    // By hand, as a second run of the tool would undo it.
+    fs::write(editor.work().join("guide.md"), "timeout = 30 of mine\n").unwrap();
+    let done = editor.call("session/prompt", retry.clone()).await;
+
+    assert_eq!(done.result()["stopReason"], "end_turn");
+    assert_eq!(done.text("agent_message_chunk"), "Done.");
+    assert_eq!(done.updates("tool_call"), Vec::<&Value>::new());
+    assert_eq!(editor.guide(), "timeout = 30 of mine\n");
+    {
+        let requests = editor.provider.requests.lock().unwrap();
+        let said = |index: usize| {
+            let messages = requests[index].messages.iter();
+            let said = messages.map(|message| (message.role, message.content.clone()));
+            said.collect::<Vec<_>>()
+        };
+        assert_eq!(requests.len(), 4);
+        assert_eq!((said(1), said(1)), (said(2), said(3)));
+    }
+    let nothing = editor.call("session/prompt", retry).await;
+    assert_eq!(nothing.error_code(), -32600);
+    assert_eq!(
+        editor.turn(&session, "Thanks").await.result()["stopReason"],
+        "end_turn"
+    );
+
+    editor
+        .call("session/close", json!({ "sessionId": session }))
+        .await
+        .result();
+    let reopened = editor.reopen("session/load", &session).await;
+    assert_eq!(reopened.text("user_message_chunk"), "Use 60 secondsThanks");
+    assert_eq!(reopened.text("agent_message_chunk"), "Done.done");
+    assert_eq!(reopened.updates("tool_call").len(), 1);
+}
+
+#[tokio::test]
+async fn a_message_that_was_never_sent_is_sent_by_trying_again() {
+    let mut editor = Editor::greeted([Reply::Say(say("Hello."))]).await;
+    editor.refuse_connection.store(true, Ordering::SeqCst);
+    let session = editor.session().await;
+    let failed = editor.turn(&session, "Hi there").await;
+    assert!(failed.outcome.is_err());
+    assert!(editor.provider.requests.lock().unwrap().is_empty());
+
+    editor.refuse_connection.store(false, Ordering::SeqCst);
+    let retry = json!({
+        "sessionId": session, "prompt": [], "_meta": { "codevello/retry": true },
+    });
+    let done = editor.call("session/prompt", retry).await;
+    assert_eq!(done.text("agent_message_chunk"), "Hello.");
+    assert_eq!(editor.told(0), "Hi there");
 }
 
 #[tokio::test]

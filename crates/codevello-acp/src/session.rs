@@ -4,7 +4,7 @@ use crate::context::Usage;
 use crate::discovery::with_listed;
 use crate::hub::McpHub;
 use crate::options::{choose_again, config_options, offered_efforts, Modes};
-use crate::protocol::NewSession;
+use crate::protocol::{ContentBlock, NewSession};
 use crate::rpc::{Id, RpcError};
 use crate::server::{locked, Host};
 use crate::transcript::{self, Transcript};
@@ -36,6 +36,8 @@ pub(crate) struct Session {
     context_files: Mutex<Vec<FileState>>,
     settings: Mutex<Settings>,
     turn: Mutex<Option<RunningTurn>>,
+    /// How to repeat the last turn, if its request failed.
+    failed: Mutex<Option<Work>>,
 }
 
 /// The configuration a session works with, and the connection last opened from it.
@@ -66,6 +68,14 @@ fn same_endpoint(one: &ModelProfile, other: &ModelProfile) -> bool {
         ..one.clone()
     };
     as_other == *other
+}
+
+/// What a turn is to do.
+pub(crate) enum Work {
+    Compact,
+    Prompt(Vec<ContentBlock>),
+    /// Go on with the request that failed, from where the conversation stands.
+    Resume,
 }
 
 struct RunningTurn {
@@ -223,6 +233,7 @@ impl Session {
                 catalog: ModelCatalog::load(&host.paths),
             }),
             turn: Mutex::new(None),
+            failed: Mutex::new(None),
         }
     }
 
@@ -354,6 +365,16 @@ impl Session {
             stop: stop.clone(),
         });
         Some(stop)
+    }
+
+    /// Remembers how a turn that failed can be repeated.
+    pub(crate) fn failed_at(&self, work: Work) {
+        *locked(&self.failed) = Some(work);
+    }
+
+    /// What repeats the failed turn. It can be had once: whatever comes next is another turn.
+    pub(crate) fn take_failed(&self) -> Option<Work> {
+        locked(&self.failed).take()
     }
 
     pub(crate) fn is_busy(&self) -> bool {

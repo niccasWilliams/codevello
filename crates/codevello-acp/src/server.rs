@@ -7,11 +7,11 @@ use crate::options::{
     choose, effort_named, mode_named, mode_state, model_choices, EFFORT, MODE, MODEL,
 };
 use crate::protocol::{
-    params, update, CancelRequest, ClientFeatures, ContentBlock, ListSessions, NewSession, Prompt,
-    SavedSession, SessionRef, SetConfigOption, SetMode,
+    params, update, CancelRequest, ClientFeatures, ListSessions, NewSession, Prompt, SavedSession,
+    SessionRef, SetConfigOption, SetMode,
 };
 use crate::rpc::{self, Id, Incoming, Outbox, RpcError};
-use crate::session::{config_error, load_config, workspace_root, Saved, Session};
+use crate::session::{config_error, load_config, workspace_root, Saved, Session, Work};
 use crate::transcript;
 use crate::turn::{self, Channel};
 use crate::wire::{write_lines, Frame, FrameReader, MAX_MESSAGE_BYTES};
@@ -323,6 +323,7 @@ impl Server {
                         "mcpImport": 1,
                         "modelDiscovery": 1,
                         "modelRefresh": 1,
+                        "retry": 1,
                         "settings": 1,
                     },
                 },
@@ -513,10 +514,20 @@ impl Server {
             let session = self.session(&prompt.session_id)?;
             let busy = || RpcError::invalid_request("this session is still answering a prompt");
             let stop = session.begin_turn(id.clone()).ok_or_else(busy)?;
-            let blocks = (prompt.command() != Some(COMPACT)).then_some(prompt.prompt);
-            Ok((session, blocks, stop))
+            let failed = session.take_failed();
+            let work = if prompt.is_retry() {
+                failed.ok_or_else(|| {
+                    session.end_turn();
+                    RpcError::invalid_request("there is no failed request to try again")
+                })?
+            } else if prompt.command() == Some(COMPACT) {
+                Work::Compact
+            } else {
+                Work::Prompt(prompt.prompt)
+            };
+            Ok((session, work, stop))
         });
-        let (session, blocks, stop) = match started {
+        let (session, work, stop) = match started {
             Ok(started) => started,
             Err(error) => return self.out.respond(&id, Err(error)).await,
         };
@@ -525,7 +536,7 @@ impl Server {
         self.later(id, async move {
             let channel = server.channel();
             let offered = session.options().await;
-            let outcome = server.turn(&channel, &session, blocks, &stop).await;
+            let outcome = server.turn(&channel, &session, work, &stop).await;
             // The endpoint may have taught what its model can do.
             if session.options().await != offered {
                 server.options_changed(&session).await;
@@ -538,26 +549,35 @@ impl Server {
 
     /// One turn up to its stop reason. A cancelled turn is dropped where it stands, which
     /// ends the commands it started and withdraws its open questions, and then says so.
-    /// Without `blocks` it only compacts the conversation.
     async fn turn(
         &self,
         channel: &Channel,
         session: &Session,
-        blocks: Option<Vec<ContentBlock>>,
+        work: Work,
         stop: &Notify,
     ) -> Result<Value, RpcError> {
         let turn = async {
             let connection = session.connection(&self.host).await;
-            let connection = connection.map_err(|error| self.redacted(&error))?;
-            let Some(blocks) = blocks else {
+            let connection = match connection {
+                Ok(connection) => connection,
+                Err(error) => {
+                    session.failed_at(work);
+                    return Err(self.redacted(&error));
+                }
+            };
+            if matches!(work, Work::Compact) {
                 turn::compact(channel, session, connection).await;
                 return Ok(None);
-            };
+            }
             session.mcp.ready().await;
             let mut engine = session.engine.lock().await;
             session.refresh_context(&self.host, &mut engine).await;
             drop(engine);
-            Ok(turn::run(channel, session, blocks, connection).await)
+            let failed = turn::run(channel, session, work, connection).await;
+            if failed.is_some() {
+                session.failed_at(Work::Resume);
+            }
+            Ok(failed)
         };
         tokio::select! {
             biased;

@@ -4,11 +4,11 @@ use crate::context;
 use crate::prompt::assemble;
 use crate::protocol::{
     approval_call, approval_decision, approval_options, diff_content, output_content,
-    question_answer, question_form, text, tool_kind, update, ClientFeatures, ContentBlock,
+    question_answer, question_form, text, tool_kind, update, ClientFeatures,
 };
 use crate::rpc::Outbox;
 use crate::server::locked;
-use crate::session::Session;
+use crate::session::{Session, Work};
 use crate::transcript::{self, ROLE_COMPACTION, ROLE_THOUGHT};
 use crate::META_PREFIX;
 use codevello_agent::{
@@ -68,17 +68,16 @@ impl Channel {
     }
 }
 
-/// Runs `blocks` as one turn of `session` and returns why it failed, if it did. Dropped
+/// Runs one turn of `session` and returns why it failed, if it did. Dropped
 /// half-way, as a cancelled turn is, it leaves nothing running.
 pub(crate) async fn run(
     channel: &Channel,
     session: &Session,
-    blocks: Vec<ContentBlock>,
+    work: Work,
     connection: Connection,
 ) -> Option<String> {
     let mut engine = session.engine.lock().await;
     context::count(session, &engine).await;
-    let prompt = assemble(&engine, &session.root, blocks).await;
     let mut reporter = Reporter {
         channel,
         session,
@@ -86,12 +85,24 @@ pub(crate) async fn run(
         call: None,
         error: None,
     };
-    for refused in &prompt.refused {
-        reporter.notice("warning", "Not attached", refused).await;
-    }
-    reporter.prompted(prompt.written, prompt.attached).await;
+    let prompt = if let Work::Prompt(blocks) = work {
+        let prompt = assemble(&engine, &session.root, blocks).await;
+        for refused in &prompt.refused {
+            reporter.notice("warning", "Not attached", refused).await;
+        }
+        reporter.prompted(prompt.written, prompt.attached).await;
+        Some(prompt.text)
+    } else {
+        session.transcript.note(transcript::drop_unfinished);
+        None
+    };
     let (events, mut incoming) = mpsc::channel(AGENT_EVENT_BUFFER);
-    let turn = engine.run_turn(prompt.text, &connection, events);
+    let turn = async {
+        match prompt {
+            Some(prompt) => engine.run_turn(prompt, &connection, events).await,
+            None => engine.resume_turn(&connection, events).await,
+        }
+    };
     let report = async {
         while let Some(event) = incoming.recv().await {
             reporter.report(event).await;

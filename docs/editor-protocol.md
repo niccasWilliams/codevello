@@ -10,6 +10,7 @@ way to reach them, and no file of a project changes what they do.
 - [Conventions](#conventions)
 - [Connections and models](#connections-and-models)
 - [Options and usage of a session](#options-and-usage-of-a-session)
+- [Trying a failed request again](#trying-a-failed-request-again)
 - [Modes and approvals](#modes-and-approvals)
 - [MCP servers](#mcp-servers)
 - [Import of MCP servers](#import-of-mcp-servers)
@@ -26,7 +27,7 @@ way an editor has to know about.
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
   "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1, "mcp": 1, "mcpImport": 1,
-  "modelDiscovery": 1, "modelRefresh": 1, "settings": 1
+  "modelDiscovery": 1, "modelRefresh": 1, "retry": 1, "settings": 1
 } } } }
 ```
 
@@ -385,6 +386,27 @@ has said what the model takes. So always draw what the last message lists.
   percentage.
 - `cachedTokens` are part of `inputTokens`, `reasoningTokens` of `outputTokens`. All four are missing
   right after a conversation was opened again and after compacting.
+
+## Trying a failed request again
+
+`retry` in the capabilities means: after `session/prompt` was answered with an error, a prompt
+without content repeats the request that failed.
+
+```json
+{ "sessionId": "sess_1", "prompt": [], "_meta": { "codevello/retry": true } }
+```
+
+- The message is not written into the chat a second time, and tools that ran before the failure do
+  not run again: the model gets their results as they are. The connection and model in use now are
+  asked.
+- What the failed request had said is forgotten. Drop the text and the thoughts that came after the
+  last tool call or message from the view, and the error with them.
+- It is answered like any prompt. Only the last turn can be repeated, and only until the next
+  prompt, not in a chat that was opened again:
+
+```json
+{ "code": -32600, "message": "Invalid request: there is no failed request to try again" }
+```
 
 ## Modes and approvals
 

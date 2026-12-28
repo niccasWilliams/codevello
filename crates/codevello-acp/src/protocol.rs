@@ -105,9 +105,17 @@ pub(crate) struct ListSessions {
 pub(crate) struct Prompt {
     pub session_id: String,
     pub prompt: Vec<ContentBlock>,
+    #[serde(rename = "_meta", default)]
+    meta: Option<Value>,
 }
 
 impl Prompt {
+    /// Whether the editor asks for the failed request once more instead of sending a message.
+    pub(crate) fn is_retry(&self) -> bool {
+        let meta = self.meta.as_ref();
+        meta.is_some_and(|meta| meta[format!("{META_PREFIX}retry")] == true)
+    }
+
     /// The command the prompt consists of, without its slash. What the editor attached on its
     /// own, such as the open file, does not count.
     pub(crate) fn command(&self) -> Option<&str> {

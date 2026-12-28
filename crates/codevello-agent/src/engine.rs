@@ -324,10 +324,7 @@ impl AgentEngine {
     /// Runs one user prompt to completion: model turns and tool rounds until the model answers
     /// without requesting a tool. Always ends with [`AgentEvent::TurnCompleted`].
     pub async fn run_turn(&mut self, user_prompt: String, connection: &Connection, events: Events) {
-        self.history.extend(self.interrupted_command());
-        self.set_running(None);
-        // An aborted turn can leave tool calls without results, which providers reject outright.
-        self.history = well_formed(std::mem::take(&mut self.history));
+        self.tidy_history();
         connection.look_up().await;
         let mut auto = AutoCompaction::default();
         self.shorten_old_results(connection);
@@ -336,8 +333,28 @@ impl AgentEngine {
             .await;
         self.history.push(ChatMessage::user(user_prompt));
         self.report_history(&events).await;
+        self.answer(auto, connection, &events).await;
+    }
 
-        if let Some(message) = self.run_rounds(&mut auto, connection, &events).await {
+    /// Goes on with a turn whose request failed, from the last thing the model was to answer:
+    /// the prompt, or the results of the tools that ran since. Neither is repeated. Reports
+    /// like [`Self::run_turn`].
+    pub async fn resume_turn(&mut self, connection: &Connection, events: Events) {
+        self.tidy_history();
+        connection.look_up().await;
+        self.answer(AutoCompaction::default(), connection, &events)
+            .await;
+    }
+
+    /// Closes the calls an aborted turn left without results, which providers reject outright.
+    fn tidy_history(&mut self) {
+        self.history.extend(self.interrupted_command());
+        self.set_running(None);
+        self.history = well_formed(std::mem::take(&mut self.history));
+    }
+
+    async fn answer(&mut self, mut auto: AutoCompaction, connection: &Connection, events: &Events) {
+        if let Some(message) = self.run_rounds(&mut auto, connection, events).await {
             let _ = events.send(AgentEvent::Error(message)).await;
         }
         let _ = events.send(AgentEvent::TurnCompleted).await;

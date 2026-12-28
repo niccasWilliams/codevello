@@ -54,6 +54,7 @@ Notable changes are listed here. The format follows
   Agent Client Protocol.
 - The approval of a command that moves out of the root of the project first, such as
   `cd web && npm test`, names the directory it runs in.
+- An editor can repeat a request that failed. The message is not sent twice and no tool runs again.
 
 ### Changed
 
