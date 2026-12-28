@@ -484,6 +484,75 @@ impl Editor {
 }
 
 #[tokio::test]
+async fn a_change_can_be_compared_again_in_a_reopened_chat() {
+    let write =
+        |path: &str, content: &str| call("write_file", json!({ "path": path, "content": content }));
+    let secret = "api_key = \"abcdefgh12345678\"\n";
+    let replies = [
+        edit_guide(),
+        write("new.txt", "new\n"),
+        write("login.txt", secret),
+    ];
+    let mut editor = Editor::greeted(replies).await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let done = editor.turn(&session, "go").await;
+    let change = |update: &Value| update["_meta"]["codevello/change"].clone();
+    let finished = |update: &&&Value| update["status"] == "completed";
+    let live = done.updates("tool_call_update");
+    let live: Vec<Value> = live.iter().filter(finished).map(|u| change(u)).collect();
+    assert_eq!(live[0]["path"], "guide.md");
+    assert!(
+        live.iter().all(|change| change["id"].is_string()),
+        "{live:?}"
+    );
+    let get = |id: &Value| json!({ "sessionId": session, "id": id });
+    let of_secret = editor
+        .call("_codevello/changes/get", get(&live[2]["id"]))
+        .await;
+    assert_eq!(of_secret.result()["after"], secret);
+
+    editor
+        .call("session/close", json!({ "sessionId": session }))
+        .await
+        .result();
+    let reopened = editor.reopen("session/load", &session).await;
+    let told: Vec<Value> = reopened
+        .updates("tool_call")
+        .into_iter()
+        .map(change)
+        .collect();
+    assert_eq!(told[..2], live[..2]);
+    assert_eq!(
+        told[2]["id"],
+        Value::Null,
+        "a credential is not written down"
+    );
+    let texts = editor
+        .call("_codevello/changes/get", get(&told[0]["id"]))
+        .await;
+    let expected =
+        json!({ "path": "guide.md", "before": "timeout = 30\n", "after": "timeout = 60\n" });
+    assert_eq!(*texts.result(), expected);
+    let created = editor
+        .call("_codevello/changes/get", get(&told[1]["id"]))
+        .await;
+    assert_eq!(created.result()["before"], Value::Null);
+
+    let kept = editor.saved(&session).with_extension("changes");
+    assert_eq!(fs::read_dir(&kept).unwrap().count(), 2);
+    for id in [&live[2]["id"], &json!("unknown"), &json!("../guide")] {
+        let refused = editor.call("_codevello/changes/get", get(id)).await;
+        assert_eq!(refused.outcome.unwrap_err()["data"]["reason"], "not_kept");
+    }
+    editor
+        .call("session/delete", json!({ "sessionId": session }))
+        .await
+        .result();
+    assert!(!kept.exists());
+}
+
+#[tokio::test]
 async fn a_failed_request_is_repeated_without_the_prompt_or_the_tools_before_it() {
     let replies = [
         edit_guide(),
@@ -1591,8 +1660,12 @@ async fn a_conversation_is_listed_replayed_and_continued_after_a_restart() {
     assert_eq!(call["status"], "completed");
     assert_eq!(call["kind"], "edit");
     assert_eq!(call["rawOutput"]["summary"], "guide.md (+1 -1)");
-    let change = json!({ "path": "guide.md", "additions": 1, "deletions": 1 });
-    assert_eq!(call["_meta"]["codevello/change"], change);
+    let change = &call["_meta"]["codevello/change"];
+    assert_eq!(change["path"], "guide.md");
+    assert_eq!(
+        (&change["additions"], &change["deletions"]),
+        (&json!(1), &json!(1))
+    );
     let file = editor.work().join("guide.md");
     assert_eq!(
         call["locations"][0]["path"],

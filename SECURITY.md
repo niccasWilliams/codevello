@@ -36,7 +36,11 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 - **Saved conversations.** What you wrote, the answers, the tool calls with their outcome and what
   the model was sent, file contents included, are kept in your configuration directory, in files
   only you can read, until you delete them or 200 newer ones exist. Known secrets are removed
-  first. A conversation opens only in the project it belongs to. No approval is saved: opened
+  first. Beside a conversation held in an editor lies what each file held before and after a change
+  of the agent, under the same permissions and deleted with it: at most 2 MiB for a change and
+  16 MiB for a conversation. A text with a known secret or credential format in it is not written
+  there at all, and a protected file cannot be among them, as the agent cannot change one. A
+  conversation opens only in the project it belongs to. No approval is saved: opened
   again, a conversation starts with nothing approved, and its permission mode can be stricter than
   the configured one but never looser.
 - **Command output.** What a command prints is shown while it runs, with the same secrets removed

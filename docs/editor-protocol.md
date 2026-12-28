@@ -12,6 +12,7 @@ way to reach them, and no file of a project changes what they do.
 - [Options and usage of a session](#options-and-usage-of-a-session)
 - [Trying a failed request again](#trying-a-failed-request-again)
 - [Modes and approvals](#modes-and-approvals)
+- [File changes](#file-changes)
 - [MCP servers](#mcp-servers)
 - [Import of MCP servers](#import-of-mcp-servers)
 - [Settings](#settings)
@@ -26,7 +27,7 @@ way an editor has to know about.
 
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
-  "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1, "mcp": 1, "mcpImport": 1,
+  "changes": 1, "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1, "mcp": 1, "mcpImport": 1,
   "modelDiscovery": 1, "modelRefresh": 1, "retry": 1, "settings": 1
 } } } }
 ```
@@ -476,6 +477,38 @@ it before and is opened again.
   `"cwd": "web"` in `rawInput`: relative to the root, or the full path outside of it.
 - In `auto`, `codevello/reason` names what is risky: "The auto mode asks here: `git push` sends
   commits to another machine."
+
+## File changes
+
+A tool call that changed a file says so in `_meta` when it ends, and again when the chat is loaded:
+
+```json
+{ "sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed",
+  "_meta": { "codevello/durationMs": 12,
+    "codevello/change": { "path": "src/app.ts", "additions": 4, "deletions": 1,
+                          "id": "8f14e45fceea467a9b1c", "undone": false } } }
+```
+
+`path` is relative to the project. `id` is `null` where the texts were not kept: for changes above
+2 MiB, the oldest beyond 16 MiB in one chat, and, once the chat was opened again, for texts that
+hold what looks like a credential.
+
+### `_codevello/changes/get`
+
+What the file held before and after the change; `before` is `null` for a file it created.
+
+```json
+{ "sessionId": "sess_1", "id": "8f14e45fceea467a9b1c" }
+```
+```json
+{ "path": "src/app.ts", "before": "let a = 1;\n", "after": "let a = 2;\n" }
+```
+```json
+{ "code": -32602, "message": "What the file held before and after this change is not kept any more.",
+  "data": { "reason": "not_kept" } }
+```
+
+`reason` is `blocked` for a file the agent may not read any more.
 
 ## MCP servers
 

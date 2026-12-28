@@ -14,7 +14,9 @@ use crate::META_PREFIX;
 use codevello_agent::{
     AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Question,
 };
-use codevello_core::{BrandIdentity, SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER};
+use codevello_core::{
+    BrandIdentity, ChangeTexts, SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER,
+};
 use codevello_llm::{ContextWindow, TokenUsage};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -247,11 +249,24 @@ impl Reporter<'_> {
                 ..
             } => {
                 let duration_ms = u64::try_from(duration_ms).ok();
-                let changed = diff.map(|diff| SavedChange {
+                let mut changed = diff.map(|diff| SavedChange {
                     path: diff.path,
                     additions: diff.additions,
                     deletions: diff.deletions,
+                    id: None,
+                    undone: false,
                 });
+                if let (Some(changed), Some(change), false) = (&mut changed, &change, is_error) {
+                    let texts = ChangeTexts {
+                        before: change.before.clone(),
+                        after: change.after.clone(),
+                    };
+                    changed.id = self.session.transcript.keep_change(texts).await;
+                }
+                let mut meta = json!({ format!("{META_PREFIX}durationMs"): duration_ms });
+                if let Some(changed) = &changed {
+                    meta[format!("{META_PREFIX}change")] = transcript::change_meta(changed);
+                }
                 self.session.transcript.note(|record| {
                     transcript::tool_finished(record, is_error, &summary, duration_ms, changed);
                 });
@@ -274,7 +289,7 @@ impl Reporter<'_> {
                     "status": if is_error { "failed" } else { "completed" },
                     "content": content,
                     "rawOutput": raw,
-                    "_meta": { format!("{META_PREFIX}durationMs"): duration_ms },
+                    "_meta": meta,
                 });
                 self.update("tool_call_update", fields).await;
                 self.call = None;

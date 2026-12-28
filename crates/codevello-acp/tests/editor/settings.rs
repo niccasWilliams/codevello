@@ -488,7 +488,7 @@ async fn the_description_of_the_protocol_names_methods_that_exist() {
     let methods: Vec<&str> = headings
         .flat_map(|line| line.split('`').skip(1).step_by(2))
         .collect();
-    assert_eq!(methods.len(), 24);
+    assert_eq!(methods.len(), 25);
     for method in methods {
         let answer = editor.call(method, json!({})).await;
         let code = answer.outcome.err().map(|error| error["code"].clone());

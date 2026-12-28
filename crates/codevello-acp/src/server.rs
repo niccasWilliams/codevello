@@ -1,5 +1,6 @@
 //! The connection to one editor: reads its messages, answers them and keeps its sessions.
 
+use crate::changes;
 use crate::connections::{self, Named, Renaming, Submitted, Tested};
 use crate::files;
 use crate::mcp::Logins;
@@ -315,6 +316,7 @@ impl Server {
                 "sessionCapabilities": { "close": {}, "delete": {}, "list": {}, "resume": {} },
                 "_meta": {
                     format!("{META_PREFIX}extensions"): {
+                        "changes": 1,
                         "connections": 1,
                         "connectionEditing": 1,
                         "context": 1,
@@ -363,7 +365,10 @@ impl Server {
         let (session, connected) = reopened.await?;
 
         if replay {
-            let updates = transcript::replay(&record, &session.root, channel.features);
+            let updates = {
+                let kept = self.host.sessions().kept_changes(&record.id);
+                transcript::replay(&record, &session.root, channel.features, &kept)
+            };
             for (kind, fields) in updates {
                 channel.update(&session, kind, fields).await;
             }
@@ -763,6 +768,10 @@ impl Server {
                 self.refresh_models(&*self.session(&at.session_id)?).await
             }
             "models/seen" => self.models_seen(request).await,
+            "changes/get" => {
+                let wanted: changes::OneChange = params(request)?;
+                changes::get(&*self.session(&wanted.session_id)?, wanted).await
+            }
             "files/search" => self.search_files(request).await,
             _ => Err(RpcError::method_not_found(method)),
         }

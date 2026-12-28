@@ -5,17 +5,22 @@ use crate::protocol::{text, tool_kind, ClientFeatures};
 use crate::META_PREFIX;
 use codevello_agent::SavedHistory;
 use codevello_core::{
-    PermissionMode, SavedChange, SavedMessage, SavedToolCall, SavedToolStatus, SessionClaim,
-    SessionError, SessionRecord, SessionStore, ROLE_ASSISTANT, ROLE_USER,
+    ChangeTexts, PermissionMode, SavedChange, SavedMessage, SavedToolCall, SavedToolStatus,
+    SessionClaim, SessionError, SessionRecord, SessionStore, MAX_CHANGE_BYTES, ROLE_ASSISTANT,
+    ROLE_USER,
 };
 use codevello_llm::MessageRole;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub(crate) const ROLE_THOUGHT: &str = "thought";
 const ROLE_TOOL: &str = "tool";
 pub(crate) const ROLE_COMPACTION: &str = "compaction";
+
+/// Texts of changes held in memory because they may not be written to the disk.
+const MAX_HELD_BYTES: usize = 4 * MAX_CHANGE_BYTES;
 
 const CANCELLED: &str = "Cancelled";
 
@@ -36,6 +41,8 @@ struct State {
     deleted: bool,
     /// A failure was handed to the caller, who told the user. Once is enough.
     failed: bool,
+    /// The texts of changes that hold what looks like a credential, for as long as this runs.
+    held: BTreeMap<String, ChangeTexts>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,6 +62,7 @@ impl Transcript {
                 claim,
                 deleted: false,
                 failed: false,
+                held: BTreeMap::new(),
             }),
             writing: Mutex::new(()),
         })
@@ -97,6 +105,59 @@ impl Transcript {
             state.record.clone()
         };
         self.store.save(&record).map(drop)
+    }
+
+    /// Keeps what a file held before and after a change, and returns the name to ask for it by.
+    /// `None` where that is too much, or the disk refuses.
+    pub(crate) async fn keep_change(self: &Arc<Self>, texts: ChangeTexts) -> Option<String> {
+        let transcript = self.clone();
+        let kept = tokio::task::spawn_blocking(move || transcript.keep(texts)).await;
+        kept.ok().flatten()
+    }
+
+    fn keep(&self, texts: ChangeTexts) -> Option<String> {
+        if texts.bytes() > MAX_CHANGE_BYTES {
+            return None;
+        }
+        let _writing = locked(&self.writing);
+        let id = {
+            let state = locked(&self.state);
+            // Without a claim nothing was saved, so this would belong to nobody.
+            if state.deleted || state.claim.is_none() {
+                return None;
+            }
+            state.record.id.clone()
+        };
+        let change = uuid::Uuid::new_v4().simple().to_string();
+        match self.store.keep_change(&id, &change, &texts) {
+            Ok(true) => return Some(change),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the texts of a change were not kept");
+                return None;
+            }
+        }
+        let held = &mut locked(&self.state).held;
+        let total: usize = held.values().map(ChangeTexts::bytes).sum();
+        if total + texts.bytes() > MAX_HELD_BYTES {
+            return None;
+        }
+        held.insert(change.clone(), texts);
+        Some(change)
+    }
+
+    /// The change `id` with its texts, if there is one and they were kept.
+    pub(crate) fn change(&self, id: &str) -> Option<(SavedChange, ChangeTexts)> {
+        let (change, held, session) = {
+            let state = locked(&self.state);
+            let calls = state.record.messages.iter().filter_map(|m| m.tool.as_ref());
+            let mut changes = calls.filter_map(|tool| tool.change.as_ref());
+            let change = changes.find(|change| change.id.as_deref() == Some(id))?;
+            let held = state.held.get(id).cloned();
+            (change.clone(), held, state.record.id.clone())
+        };
+        let texts = held.or_else(|| self.store.change_texts(&session, id))?;
+        Some((change, texts))
     }
 
     /// Removes the conversation from the disk and keeps it from coming back.
@@ -209,10 +270,11 @@ pub(crate) fn replay(
     record: &SessionRecord,
     root: &Path,
     features: ClientFeatures,
+    kept: &BTreeSet<String>,
 ) -> Vec<(&'static str, Value)> {
     let entries = record.messages.iter().enumerate();
     entries
-        .flat_map(|(index, message)| replayed(index, message, root, features))
+        .flat_map(|(index, message)| replayed(index, message, root, features, kept))
         .collect()
 }
 
@@ -221,6 +283,7 @@ fn replayed(
     message: &SavedMessage,
     root: &Path,
     features: ClientFeatures,
+    kept: &BTreeSet<String>,
 ) -> Vec<(&'static str, Value)> {
     let time = message.timestamp.to_string();
     let chunk = |content: Value| {
@@ -231,7 +294,7 @@ fn replayed(
         })
     };
     if let Some(tool) = &message.tool {
-        return vec![("tool_call", replayed_call(index, message, tool, root))];
+        return vec![("tool_call", replayed_call(index, message, tool, root, kept))];
     }
     match message.role.as_str() {
         ROLE_USER => {
@@ -262,9 +325,26 @@ fn replayed(
     }
 }
 
+/// A change as `_meta` of its call names it. With an `id` its texts can be asked for.
+pub(crate) fn change_meta(change: &SavedChange) -> Value {
+    json!({
+        "path": change.path,
+        "additions": change.additions,
+        "deletions": change.deletions,
+        "id": change.id,
+        "undone": change.undone,
+    })
+}
+
 /// A finished call in one update. The protocol has no status for a cancelled one: it is
 /// reported as failed and marked in `_meta`.
-fn replayed_call(index: usize, message: &SavedMessage, tool: &SavedToolCall, root: &Path) -> Value {
+fn replayed_call(
+    index: usize,
+    message: &SavedMessage,
+    tool: &SavedToolCall,
+    root: &Path,
+    kept: &BTreeSet<String>,
+) -> Value {
     let (status, cancelled) = match tool.status {
         SavedToolStatus::Completed => ("completed", false),
         SavedToolStatus::Failed => ("failed", false),
@@ -287,11 +367,9 @@ fn replayed_call(index: usize, message: &SavedMessage, tool: &SavedToolCall, roo
         format!("{META_PREFIX}cancelled"): cancelled,
     });
     if let Some(change) = &tool.change {
-        meta[format!("{META_PREFIX}change")] = json!({
-            "path": change.path,
-            "additions": change.additions,
-            "deletions": change.deletions,
-        });
+        let mut change = change.clone();
+        change.id = change.id.filter(|id| kept.contains(id));
+        meta[format!("{META_PREFIX}change")] = change_meta(&change);
     }
     json!({
         "toolCallId": format!("call_{index}"),
@@ -330,7 +408,12 @@ mod tests {
         tool_finished(&mut record, false, "3 lines", Some(5), None);
         add_text(&mut record, ROLE_ASSISTANT, "Done.");
 
-        let updates = replay(&record, Path::new("/work"), ClientFeatures::default());
+        let updates = replay(
+            &record,
+            Path::new("/work"),
+            ClientFeatures::default(),
+            &BTreeSet::new(),
+        );
 
         let told: Vec<(&str, &str)> = updates
             .iter()
@@ -364,7 +447,7 @@ mod tests {
             SavedToolStatus::Cancelled
         );
         for record in [killed, stopped] {
-            let updates = replay(&record, root, ClientFeatures::default());
+            let updates = replay(&record, root, ClientFeatures::default(), &BTreeSet::new());
             let (kind, call) = &updates[0];
             assert_eq!((*kind, &call["status"]), ("tool_call", &json!("failed")));
             assert_eq!(call["_meta"]["codevello/cancelled"], true);
@@ -384,9 +467,9 @@ mod tests {
         };
         let root = Path::new("/work");
 
-        let unknown = replay(&record, root, ClientFeatures::default());
+        let unknown = replay(&record, root, ClientFeatures::default(), &BTreeSet::new());
         assert_eq!(unknown.len(), 0);
-        let updates = replay(&record, root, knows);
+        let updates = replay(&record, root, knows, &BTreeSet::new());
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].0, "compaction_update");
         assert_eq!(updates[0].1["_meta"]["codevello/detail"], "text");

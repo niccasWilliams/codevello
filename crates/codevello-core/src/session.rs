@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 use uuid::Uuid;
 
+mod changes;
+
+pub use changes::{ChangeTexts, MAX_CHANGE_BYTES};
+
 /// Conversations kept across all projects. Saving another one removes those that were not
 /// written to for the longest time.
 pub const MAX_SESSIONS: usize = 200;
@@ -94,12 +98,19 @@ pub struct SavedToolCall {
     pub change: Option<SavedChange>,
 }
 
-/// The size of a file change; the texts themselves are not kept.
+/// The size of a file change. What the file held before and after is kept beside the
+/// conversation, see [`SessionStore::keep_change`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedChange {
     pub path: String,
     pub additions: usize,
     pub deletions: usize,
+    /// Names the change in its conversation. Missing where its texts cannot be had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The user took it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +202,12 @@ pub struct SessionClaim {
     _lock: File,
 }
 
+/// Whether an id is safe as the name of a file.
+fn is_plain_id(id: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.is_empty() && id.len() <= 100 && id.chars().all(is_plain)
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     dir: PathBuf,
@@ -204,8 +221,7 @@ impl SessionStore {
 
     /// The file of a session. An id becomes a file name and may come from an editor or a file.
     fn path(&self, id: &str) -> Result<PathBuf, SessionError> {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        if id.is_empty() || id.len() > 100 || !id.chars().all(is_plain) {
+        if !is_plain_id(id) {
             return Err(SessionError::InvalidId);
         }
         Ok(self.dir.join(format!("{id}.{RECORD_EXTENSION}")))
@@ -329,6 +345,8 @@ impl SessionStore {
         }
         // Held to the end, so that nobody else can write the session while it goes.
         let _claim = self.claim(id)?;
+        // First, so that a failure leaves a conversation that can be deleted once more.
+        self.delete_changes(id)?;
         match fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(SessionError::Write { path, error })
