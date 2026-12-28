@@ -153,6 +153,7 @@ async function aSessionStartsWithTheConfiguredModel(api: TestApi): Promise<void>
     'read-only',
     'ask',
     'auto-edit',
+    'auto',
   ]);
   assert.equal(frame.mode.current, 'ask');
 }
