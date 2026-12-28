@@ -125,8 +125,10 @@ The same agent runs in the side bar of VS Code. The extension
 [Codevello](https://marketplace.visualstudio.com/items?itemName=Niccaswilliams.codevello), a
 preview, contains the program for your platform, so there is nothing to install in a terminal.
 A change opens in the editor's diff view and waits for your approval there, a command is shown
-in full before it runs, and a connection is set up and tested in the view. Connections,
-instructions and MCP servers are the ones described below, shared with the terminal.
+in full before it runs, and a connection is set up and tested in the view. The chat a folder
+was last in is back when the window is reloaded, and earlier chats, those held in the terminal
+included, are opened from a list. Connections, instructions and MCP servers are the ones
+described below, shared with the terminal.
 [editors/vscode/README.md](editors/vscode/README.md) has the details.
 
 The extension speaks to the program through `codevello acp`, the

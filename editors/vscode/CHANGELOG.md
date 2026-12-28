@@ -6,6 +6,14 @@ version. What changed in the program is in the
 
 ## Unreleased
 
+- Chats are kept. The chat a folder was last in is back when the window is reloaded, with
+  everything that was said, and goes on from there. **Codevello: Open Previous Chat** lists
+  the chats of the folder, those of the terminal agent included, to search, open and delete,
+  and the empty chat offers the last three. The title of the chat stands in the title bar of
+  the view.
+- Leaving a chat while an answer is written or an approval waits asks first. The draft and
+  a message that was waiting stay in the prompt.
+- If the program ends unexpectedly, it is started again and the chat is opened again.
 - Problems can be handed to the chat: **Fix with Codevello** and **Explain with Codevello**
   at the light bulb and in the Problems view, and commands for all problems of a file or of
   the project. They fill the prompt and send nothing; the problems go along as a mark above
@@ -24,6 +32,9 @@ version. What changed in the program is in the
 - The empty chat offers a first request for the open file and the project.
 - Fixed: **Stop** did not react and selected text was lost while an answer was written.
   `Esc` now stops an answer too.
+- Fixed: the row of a change lost its line counts once the change was written.
+- Fixed: the prompt kept its height, and the chat lost sight of its end, when the view was
+  made wider or narrower.
 
 ## 0.1.0 (preview)
 

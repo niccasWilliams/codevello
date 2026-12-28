@@ -79,6 +79,34 @@ request into the prompt. Nothing is sent until you send it, and what you had alr
 written stays. Errors come first; at most 40 problems go along, each with its file, line,
 source and code, and they reach the model as output of a tool, not as instructions.
 
+## Chats
+
+A chat is saved while it runs, by the program, on your machine. Its title is the first line
+you wrote, and stands in the title bar of the view.
+
+- The chat a folder was last in is back when the window is reloaded or VS Code is started
+  again, with everything that was said, and goes on from there. **New Chat** begins another
+  one, which stays new.
+- **Codevello: Open Previous Chat**, the clock in the title bar of the view, lists the chats
+  of the folder with the newest first, those held with the terminal agent included. Type to
+  search, `Enter` opens a chat, and the bin in its row deletes it after a question. With the
+  keyboard, `Tab` leads from the search to the list and on to the bin.
+- The empty chat offers the last three.
+- Leaving a chat while an answer is written or an approval waits asks first, and stops it.
+  What you had typed and a message that was waiting are back in the prompt.
+- A chat that is opened again asks again. Its earlier approvals cannot be pressed, and an
+  earlier change shows how many lines it was, not its diff: the texts of a change are not
+  kept.
+- A chat is open in one place at a time. If the last one is open in another window or in a
+  terminal, the window starts a new chat and says why. So it does if the file of the chat
+  is gone or damaged.
+- If the program ends unexpectedly, it is started again and the chat is opened again.
+
+VS Code remembers only which chat a folder was in, never what was said. The program keeps
+the newest 200 chats, across all projects; `codevello config path` names the folder. An
+older `codevello` program named in `codevello.executablePath` may keep no chats: the list is
+then not offered, and everything else works as before.
+
 ## What it does not do
 
 - **No telemetry.** The extension collects nothing and contains no code to do so.
@@ -126,7 +154,7 @@ shared with the terminal agent: what you set up in one works in the other.
 
 ## Known limits of the preview
 
-- One conversation at a time, and it is not kept when the window is reloaded.
+- A window shows one chat at a time, and an answer is not written on in a chat you left.
 - Remote workspaces (SSH, containers, WSL) run the program on the remote side, where the
   package for that platform is installed. The key is then stored there.
 - Packages exist for Windows (x64, and ARM through emulation), macOS (Apple silicon and

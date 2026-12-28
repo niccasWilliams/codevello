@@ -61,9 +61,11 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   reports. It runs no command, writes no project file and opens no connection of its own, so
   every rule above holds there unchanged. A key typed into its setup goes to the program once,
   over the pipe between the two, and from there into the credential store; the extension keeps
-  no copy, in no setting and in no log. It does not start in a workspace the editor has not
-  been told to trust, and it shows characters that hide or reorder text written out before you
-  approve anything.
+  no copy, in no setting and in no log. Of a saved conversation it has the editor remember
+  only which one a folder was last in; what was said stays with the program, and nothing in a
+  conversation that is opened again can be approved or answered. It does not start in a
+  workspace the editor has not been told to trust, and it shows characters that hide or reorder
+  text written out before you approve anything.
 
 - **Settings from an editor.** An editor can change connections, MCP servers and settings through
   methods the model cannot reach and no project file triggers. A credential goes in once and is in
