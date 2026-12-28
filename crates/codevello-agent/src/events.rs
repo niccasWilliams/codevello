@@ -1,0 +1,124 @@
+//! Everything the agent loop reports to, or asks of, its front end.
+
+use codevello_core::PermissionMode;
+use codevello_llm::{StreamEvent, TokenUsage};
+use codevello_tools::{AnswerOption, FileChange, UnifiedDiff};
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    AllowOnce,
+    AllowForSession,
+    Deny,
+}
+
+#[derive(Debug, Clone)]
+pub enum ApprovalKind {
+    FileWrite {
+        diff: UnifiedDiff,
+    },
+    ShellCommand {
+        command: String,
+    },
+    McpWrite {
+        server: String,
+        tool: String,
+        args_preview: String,
+    },
+}
+
+impl ApprovalKind {
+    /// Whether "for the session" is an answer worth offering in `mode`: only where the policy
+    /// would then stop asking. Read-only asks for every command again, and a file change
+    /// keeps its diff review until the mode allows edits without one.
+    pub fn can_allow_for_session(&self, mode: PermissionMode) -> bool {
+        !matches!(
+            (self, mode),
+            (_, PermissionMode::ReadOnly) | (Self::FileWrite { .. }, PermissionMode::AskOnWrite)
+        )
+    }
+}
+
+pub struct ApprovalRequest {
+    pub tool_name: String,
+    pub reason: String,
+    pub kind: ApprovalKind,
+    /// The file before and after, for a file write: a front end with a diff view of its own
+    /// compares these instead of drawing the prepared lines of the diff.
+    pub change: Option<FileChange>,
+    pub responder: oneshot::Sender<ApprovalDecision>,
+}
+
+/// A question the model asks through `ask_user`. The answer is an option's label or the
+/// user's own words; `None`, like a dropped responder, means they declined to answer.
+pub struct Question {
+    pub question: String,
+    pub options: Vec<AnswerOption>,
+    pub responder: oneshot::Sender<Option<String>>,
+}
+
+/// What compacting did to the history, counted in messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compaction {
+    pub before: usize,
+    pub after: usize,
+    /// The model wrote the summary; otherwise one-line previews stand in for it, which only
+    /// happens when the user asked for compaction.
+    pub summarised: bool,
+    /// The context window was nearly full, as opposed to the user asking for it.
+    pub automatic: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachedFileInfo {
+    pub path: String,
+    pub lines: usize,
+    pub bytes: usize,
+}
+
+pub enum AgentEvent {
+    ThinkingDelta(String),
+    TextDelta(String),
+    ToolStarted {
+        call_id: String,
+        tool_name: String,
+        summary: String,
+    },
+    ToolFinished {
+        call_id: String,
+        tool_name: String,
+        summary: String,
+        is_error: bool,
+        duration_ms: u128,
+        diff: Option<UnifiedDiff>,
+        /// The file before and after, when the call changed or tried to change one.
+        change: Option<FileChange>,
+    },
+    ApprovalRequested(ApprovalRequest),
+    QuestionAsked(Question),
+    /// The model stopped at the output limit of `max_tokens`; its answer is incomplete.
+    OutputTruncated {
+        max_tokens: u32,
+    },
+    Compacted(Compaction),
+    /// The context window is nearly full and no summary could be written. The history is
+    /// unchanged and the turn goes on.
+    CompactionFailed(String),
+    McpAuthRequired {
+        server: String,
+        detail: String,
+    },
+    UsageUpdated(TokenUsage),
+    TurnCompleted,
+    Error(String),
+}
+
+impl From<StreamEvent> for AgentEvent {
+    fn from(event: StreamEvent) -> Self {
+        match event {
+            StreamEvent::ThinkingDelta(delta) => Self::ThinkingDelta(delta),
+            StreamEvent::TextDelta(delta) => Self::TextDelta(delta),
+            StreamEvent::Usage(usage) => Self::UsageUpdated(usage),
+        }
+    }
+}

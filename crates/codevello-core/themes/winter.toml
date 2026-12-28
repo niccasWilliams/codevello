@@ -1,0 +1,30 @@
+id = "winter"
+name = "Winter Frost ❄"
+description = "Clear winter-night blue with ice accents and a snowman logo"
+
+[branding]
+logo = [
+  "  ▄█▄   ",
+  " (•‿•)  ",
+  " ( : )  ",
+]
+
+[palette]
+bg = "#0F1622"
+surface = "#162030"
+surface_alt = "#202E44"
+border = "#3E5472"
+border_focused = "#7DD3FC"
+text = "#F0F8FF"
+text_muted = "#94AECC"
+primary = "#7DD3FC"
+accent = "#F8C471"
+success = "#6EE7B7"
+warning = "#FBBF24"
+error = "#F87171"
+diff_add = "#6EE7B7"
+diff_add_bg = "#10302A"
+diff_remove = "#FCA5A5"
+diff_remove_bg = "#381822"
+code_bg = "#0B111B"
+badge_fg = "#0F1622"

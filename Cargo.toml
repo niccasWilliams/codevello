@@ -1,0 +1,85 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/codevello-core",
+    "crates/codevello-auth",
+    "crates/codevello-llm",
+    "crates/codevello-mcp",
+    "crates/codevello-tools",
+    "crates/codevello-agent",
+    "crates/codevello-acp",
+    "crates/codevello-tui",
+    "crates/codevello-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Codevello Contributors"]
+repository = "https://github.com/niccasWilliams/codevello"
+# The oldest toolchain CI builds with; rust-toolchain.toml pins the one releases are built with.
+rust-version = "1.89"
+# Released as binaries, not as crates: keeps `cargo publish` from uploading one by accident.
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+# Pedantic lints that add ceremony without making an application workspace safer.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive", "env"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+directories = "6.0"
+dunce = "1.0"
+futures-util = "0.3"
+ignore = "0.4"
+jiff = "1.1"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native-async-persistent", "async-io", "crypto-rust"] }
+rand = "0.8"
+ratatui = "0.29"
+regex = "1.11"
+rpassword = "7.3"
+rustix = { version = "1.1", features = ["process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots", "gzip"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+similar = "2.7"
+tempfile = "3.16"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+url = "2.5"
+uuid = { version = "1.12", features = ["v4"] }
+
+# Internal workspace crates
+codevello-core = { path = "crates/codevello-core" }
+codevello-auth = { path = "crates/codevello-auth" }
+codevello-llm = { path = "crates/codevello-llm" }
+codevello-mcp = { path = "crates/codevello-mcp" }
+codevello-tools = { path = "crates/codevello-tools" }
+codevello-agent = { path = "crates/codevello-agent" }
+codevello-acp = { path = "crates/codevello-acp" }
+codevello-tui = { path = "crates/codevello-tui" }

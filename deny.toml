@@ -1,0 +1,38 @@
+# What a dependency may bring in; CI runs `cargo deny check`. The licences are the ones whose
+# conditions a binary under MIT or Apache-2.0 can meet: `about.toml` lists the same.
+
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+ignore = [
+    # zbus 4 comes with keyring 3 and has no fixed version. A peer on the user's own session bus
+    # can end the connection to the Secret Service: saving a key then falls back to the kernel
+    # keyring, nothing is disclosed. Goes away with the move to keyring 4.
+    { id = "RUSTSEC-2026-0724", reason = "session bus only, falls back to the kernel keyring" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0", # option-ext, unchanged; its source is on crates.io
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow" # the crates of this workspace name each other by path
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,38 @@
+# A team theme: colours and branding from one file, no rebuild needed.
+# Copy it to the themes directory (see `codevello config path`) as corporate.toml, then pick it
+# with /theme or set `theme = "corporate"` in config.toml.
+
+id = "corporate"
+name = "Corporate Blue"
+description = "Template for your own brand colours"
+
+[branding]
+display_name = "Engineering Agent"
+tagline = "Terminal Workspace"
+badge = "INTERNAL"
+# Optional three-line logo shown at the top left.
+logo = [
+  " ▛▀▀▜ ",
+  " ▌  ▐ ",
+  " ▙▄▄▟ ",
+]
+
+[palette]
+bg = "#0C1829"
+surface = "#13233A"
+surface_alt = "#1C3252"
+border = "#2E4A73"
+border_focused = "#38BDF8"
+text = "#F1F5F9"
+text_muted = "#94A3B8"
+primary = "#38BDF8"
+accent = "#F59E0B"
+success = "#34D399"
+warning = "#FBBF24"
+error = "#F87171"
+diff_add = "#4ADE80"
+diff_add_bg = "#123326"
+diff_remove = "#FCA5A5"
+diff_remove_bg = "#3D1A21"
+code_bg = "#08111E"
+badge_fg = "#0C1829"

@@ -1,0 +1,68 @@
+# {name} user configuration
+#
+# Every setting below is commented out and shows its default or an example. Remove the `#` of
+# a line to set it: whatever stands here wins over the organisation's configuration, so a
+# line left commented keeps following it. `{bin} setup` and the settings screen (`/config`)
+# write to this file as well.
+#
+# API keys never go in this file. Store them in the OS credential store with
+# `{bin} auth set <profile>` or from the settings screen of the terminal UI.
+
+# theme = "ember"
+# active_profile = "internal"
+
+# White-label branding (a theme file under themes/ can set the same fields):
+# [branding]
+# display_name = "My Team Agent"
+# tagline = "Engineering Assistant"
+# badge = "INTERNAL"
+
+# [preferences]
+# "auto" answers in the language you write in; or name one, e.g. "en" or "de".
+# language = "auto"
+# response_style = "precise, structured, with clear source references"
+# show_thinking = false
+# Knowledge folder: Markdown docs on how you or your team work. The agent sees an index of it,
+# reads what is relevant and proposes updates. `{bin} config docs <folder>` sets it too.
+# docs_dir = "~/handbook"
+
+# [security]
+# read_only: no changes at all · ask_on_write: every change needs approval · auto_edit
+# default_mode = "ask_on_write"
+# allow_shell_commands = true
+# require_diff_confirmation = true
+# audit_mcp_calls = true
+
+# A company AI gateway: base URL and model here, the key in the credential store.
+# `data_boundary` is what the UI shows about where your code travels: local, internal
+# (company network) or external (cloud).
+# [profiles.internal]
+# label = "Team profile"
+# provider = "openai_compatible"
+# base_url = "https://ai.example.internal/v1"
+# model = "gpt-4.1"
+# available_models = ["gpt-4.1"]
+# auth_type = "bearer"
+# data_boundary = "internal"
+# context_window = 128000
+# max_tokens = 8192
+# Only for the provider "anthropic": "adaptive", or "extended" for Claude 4.5 and older. The
+# display is "summarized" (shown with Ctrl+T) or "omitted".
+# thinking = "adaptive"
+# thinking_display = "summarized"
+
+# MCP servers: remote (Streamable HTTP, optionally with OAuth) or a local process (stdio).
+# [mcp_servers.docs]
+# description = "Knowledge base and tickets"
+# read_only = true   # calls run without approval; leave out to be asked each time
+# type = "streamable_http"
+# url = "https://mcp.example.internal/mcp"
+# [mcp_servers.docs.oauth]
+# client_id = "00000000-0000-0000-0000-000000000000"
+# scopes = ["api://example-mcp/Mcp.Read", "offline_access"]
+#
+# A local server starts outside the project; `${workspace}` hands it the project directory.
+# [mcp_servers.files]
+# type = "stdio"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "${workspace}"]

@@ -1,0 +1,464 @@
+//! The built-in tools as the model sees them (specs) and as the agent runs them (typed calls).
+
+use crate::files::{grep_search, list_files, prepare_edit, prepare_write, read_file};
+use crate::{PendingFileWrite, ToolError, ToolOutput};
+use codevello_core::{PolicyEngine, ToolRisk};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const DEFAULT_LISTED_FILES: usize = 200;
+const DEFAULT_READ_LINES: usize = 250;
+const DEFAULT_MATCHES: usize = 60;
+const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 120;
+const MAX_SHELL_TIMEOUT_SECS: u64 = 600;
+const MAX_SUMMARY_CHARS: usize = 60;
+/// Fewer than two options is not a choice; more than four no longer fit one glance.
+const ANSWER_OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
+
+/// Name, description and JSON schema advertised to the model.
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: Value,
+}
+
+/// A built-in tool call with validated arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "name", content = "arguments", rename_all = "snake_case")]
+pub enum BuiltinTool {
+    ListFiles {
+        subpath: Option<String>,
+        max_results: Option<usize>,
+    },
+    ReadFile {
+        path: String,
+        start_line: Option<usize>,
+        max_lines: Option<usize>,
+    },
+    GrepSearch {
+        pattern: String,
+        subpath: Option<String>,
+        case_insensitive: Option<bool>,
+        max_matches: Option<usize>,
+    },
+    EditFile {
+        path: String,
+        old_text: String,
+        new_text: String,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    RunShell {
+        command: String,
+        timeout_secs: Option<u64>,
+    },
+    AskUser {
+        question: String,
+        options: Vec<AnswerOption>,
+    },
+}
+
+/// One answer the model offers with a question.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnswerOption {
+    pub label: String,
+    /// One line on what choosing it means.
+    pub description: Option<String>,
+}
+
+/// A call after its side-effect-free part has run.
+#[derive(Debug)]
+pub enum Staged {
+    Done(ToolOutput),
+    /// Computed, but nothing is on disk until the pending write is committed.
+    Write(PendingFileWrite),
+    Shell {
+        command: String,
+        timeout: Duration,
+    },
+    /// Waits for the user; nothing else happens.
+    Ask {
+        question: String,
+        options: Vec<AnswerOption>,
+    },
+}
+
+impl BuiltinTool {
+    pub fn parse(name: &str, arguments: &Value) -> Result<Self, ToolError> {
+        // Models send `null` instead of `{}` for tools without required arguments.
+        let arguments = if arguments.is_null() {
+            json!({})
+        } else {
+            arguments.clone()
+        };
+        serde_json::from_value(json!({ "name": name, "arguments": arguments })).map_err(|source| {
+            if Self::specs().iter().any(|spec| spec.name == name) {
+                ToolError::InvalidArguments {
+                    tool: name.to_string(),
+                    source,
+                }
+            } else {
+                ToolError::UnknownTool(name.to_string())
+            }
+        })
+    }
+
+    pub fn risk(&self) -> ToolRisk {
+        match self {
+            // A question changes nothing, so it is allowed in every mode without approval.
+            Self::ListFiles { .. }
+            | Self::ReadFile { .. }
+            | Self::GrepSearch { .. }
+            | Self::AskUser { .. } => ToolRisk::Read,
+            Self::EditFile { .. } | Self::WriteFile { .. } => ToolRisk::Write,
+            Self::RunShell { .. } => ToolRisk::Shell,
+        }
+    }
+
+    /// The workspace path the call is confined to, if it names one.
+    pub fn target_path(&self) -> Option<&str> {
+        match self {
+            Self::ListFiles { subpath, .. } | Self::GrepSearch { subpath, .. } => {
+                subpath.as_deref()
+            }
+            Self::ReadFile { path, .. }
+            | Self::EditFile { path, .. }
+            | Self::WriteFile { path, .. } => Some(path),
+            Self::RunShell { .. } | Self::AskUser { .. } => None,
+        }
+    }
+
+    /// One line for the UI describing what the call is about to do.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::ListFiles { subpath, .. } => {
+                format!("List {}", subpath.as_deref().unwrap_or("files"))
+            }
+            Self::ReadFile { path, .. } => format!("Read {path}"),
+            Self::GrepSearch { pattern, .. } => format!("Search '{pattern}'"),
+            Self::EditFile { path, .. } => format!("Edit {path}"),
+            Self::WriteFile { path, .. } => format!("Write {path}"),
+            Self::RunShell { command, .. } => format!("$ {}", shortened(command)),
+            Self::AskUser { question, .. } => format!("Ask: {}", shortened(question)),
+        }
+    }
+
+    /// Runs everything that has no side effect and returns what is left to approve and apply.
+    pub fn stage(self, policy: &PolicyEngine) -> Result<Staged, ToolError> {
+        Ok(match self {
+            Self::ListFiles {
+                subpath,
+                max_results,
+            } => Staged::Done(list_files(
+                policy,
+                subpath.as_deref(),
+                max_results.unwrap_or(DEFAULT_LISTED_FILES),
+            )?),
+            Self::ReadFile {
+                path,
+                start_line,
+                max_lines,
+            } => Staged::Done(
+                read_file(
+                    policy,
+                    &path,
+                    start_line.unwrap_or(1),
+                    max_lines.unwrap_or(DEFAULT_READ_LINES),
+                )?
+                .output,
+            ),
+            Self::GrepSearch {
+                pattern,
+                subpath,
+                case_insensitive,
+                max_matches,
+            } => Staged::Done(grep_search(
+                policy,
+                &pattern,
+                subpath.as_deref(),
+                case_insensitive.unwrap_or(false),
+                max_matches.unwrap_or(DEFAULT_MATCHES),
+            )?),
+            Self::EditFile {
+                path,
+                old_text,
+                new_text,
+            } => Staged::Write(prepare_edit(policy, &path, &old_text, &new_text)?),
+            Self::WriteFile { path, content } => {
+                Staged::Write(prepare_write(policy, &path, &content)?)
+            }
+            Self::RunShell {
+                command,
+                timeout_secs,
+            } => Staged::Shell {
+                command,
+                timeout: Duration::from_secs(
+                    timeout_secs
+                        .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS)
+                        .clamp(1, MAX_SHELL_TIMEOUT_SECS),
+                ),
+            },
+            Self::AskUser { question, options } => ask(question, options)?,
+        })
+    }
+
+    pub fn specs() -> Vec<ToolSpec> {
+        let mut specs = reading_specs();
+        specs.extend(changing_specs());
+        specs.push(ask_user_spec());
+        specs
+    }
+}
+
+/// A question is only put to the user when it has text and offers a real choice.
+fn ask(question: String, options: Vec<AnswerOption>) -> Result<Staged, ToolError> {
+    if question.trim().is_empty() || !ANSWER_OPTIONS.contains(&options.len()) {
+        return Err(ToolError::Question(options.len()));
+    }
+    Ok(Staged::Ask { question, options })
+}
+
+fn shortened(text: &str) -> String {
+    text.chars().take(MAX_SUMMARY_CHARS).collect()
+}
+
+fn spec(
+    name: &'static str,
+    description: &'static str,
+    required: &[&str],
+    properties: Value,
+) -> ToolSpec {
+    let mut parameters = json!({ "type": "object", "required": required });
+    parameters["properties"] = properties;
+    ToolSpec {
+        name,
+        description,
+        parameters,
+    }
+}
+
+fn string(description: &str) -> Value {
+    json!({ "type": "string", "description": description })
+}
+
+fn integer(description: &str) -> Value {
+    json!({ "type": "integer", "description": description })
+}
+
+fn reading_specs() -> Vec<ToolSpec> {
+    vec![
+        spec(
+            "list_files",
+            "List the files in the workspace, or below `subpath`, honouring .gitignore. \
+             Use it to get oriented before reading.",
+            &[],
+            json!({
+                "subpath": string("Directory relative to the workspace root."),
+                "max_results": integer("Maximum number of files (default 200, at most 500)."),
+            }),
+        ),
+        spec(
+            "read_file",
+            "Read a text file with line numbers. Returns up to `max_lines` lines from \
+             `start_line`; page through large files rather than guessing their content.",
+            &["path"],
+            json!({
+                "path": string("File path relative to the workspace root."),
+                "start_line": integer("First line to return, 1-based (default 1)."),
+                "max_lines": integer("Number of lines to return (default 250, at most 600)."),
+            }),
+        ),
+        spec(
+            "grep_search",
+            "Search file contents with a regular expression (Rust `regex` syntax). \
+             Returns matches as `path:line: text`.",
+            &["pattern"],
+            json!({
+                "pattern": string("Regular expression; escape literal metacharacters."),
+                "subpath": string("Directory or file to search, relative to the workspace root."),
+                "case_insensitive": { "type": "boolean", "description": "Ignore case (default false)." },
+                "max_matches": integer("Maximum number of matches (default 60, at most 200)."),
+            }),
+        ),
+    ]
+}
+
+fn changing_specs() -> Vec<ToolSpec> {
+    vec![
+        spec(
+            "edit_file",
+            "Replace one exact occurrence of `old_text` with `new_text` in an existing file. \
+             `old_text` must match the file character for character and occur exactly once; \
+             include surrounding lines to make it unique. The user reviews the diff before \
+             anything is written.",
+            &["path", "old_text", "new_text"],
+            json!({
+                "path": string("File path relative to the workspace root."),
+                "old_text": string("Exact text to replace."),
+                "new_text": string("Replacement text."),
+            }),
+        ),
+        spec(
+            "write_file",
+            "Create a file or replace its whole content. Prefer `edit_file` for changes to \
+             existing files. The user reviews the diff before anything is written.",
+            &["path", "content"],
+            json!({
+                "path": string("File path relative to the workspace root."),
+                "content": string("Complete new content of the file."),
+            }),
+        ),
+        spec(
+            "run_shell",
+            "Run a non-interactive command in the workspace root (`sh -c` on Unix, PowerShell \
+             on Windows) and return its exit code and output. Requires user approval.",
+            &["command"],
+            json!({
+                "command": string("Command line to run."),
+                "timeout_secs": integer("Seconds before the command is stopped (default 120, at most 600)."),
+            }),
+        ),
+    ]
+}
+
+fn ask_user_spec() -> ToolSpec {
+    let option = json!({
+        "type": "object",
+        "required": ["label"],
+        "properties": {
+            "label": string("The answer in a few words."),
+            "description": string("One line on what choosing it means."),
+        },
+    });
+    spec(
+        "ask_user",
+        "Ask the user one question and wait for the answer. Use it when a request is \
+         ambiguous or a decision is theirs to make, never for something your tools can \
+         find out. The user picks an option or answers in their own words.",
+        &["question", "options"],
+        json!({
+            "question": string("One precise question that can be answered without further context."),
+            "options": {
+                "type": "array",
+                "minItems": ANSWER_OPTIONS.start(),
+                "maxItems": ANSWER_OPTIONS.end(),
+                "description": "The answers you consider reasonable, the one you recommend first.",
+                "items": option,
+            },
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_advertised_tool_parses_with_only_its_required_arguments() {
+        for spec in BuiltinTool::specs() {
+            let required = spec.parameters["required"].as_array().unwrap();
+            let sample = |name: &str| match spec.parameters["properties"][name]["type"].as_str() {
+                Some("array") => json!([]),
+                _ => json!("x"),
+            };
+            let arguments: Value = required
+                .iter()
+                .map(|name| name.as_str().unwrap())
+                .map(|name| (name.to_string(), sample(name)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+
+            let tool = BuiltinTool::parse(spec.name, &arguments);
+            assert!(tool.is_ok(), "{}: {tool:?}", spec.name);
+        }
+    }
+
+    #[test]
+    fn null_arguments_are_treated_as_empty() {
+        assert_eq!(
+            BuiltinTool::parse("list_files", &Value::Null).unwrap(),
+            BuiltinTool::ListFiles {
+                subpath: None,
+                max_results: None
+            }
+        );
+    }
+
+    #[test]
+    fn parse_errors_tell_unknown_tools_from_bad_arguments() {
+        assert!(matches!(
+            BuiltinTool::parse("launch_rocket", &json!({})),
+            Err(ToolError::UnknownTool(name)) if name == "launch_rocket"
+        ));
+        let missing_path = BuiltinTool::parse("read_file", &json!({ "start_line": 3 }));
+        assert!(matches!(
+            missing_path,
+            Err(ToolError::InvalidArguments { ref tool, .. }) if tool == "read_file"
+        ));
+        assert!(missing_path.unwrap_err().to_string().contains("path"));
+    }
+
+    #[test]
+    fn a_question_needs_text_and_two_to_four_options() {
+        let policy = PolicyEngine::new(
+            std::env::temp_dir(),
+            codevello_core::PermissionMode::ReadOnly,
+            false,
+            true,
+        );
+        let ask = |question: &str, options: usize| {
+            let options: Vec<Value> = (0..options)
+                .map(|n| json!({ "label": format!("option {n}") }))
+                .collect();
+            let arguments = json!({ "question": question, "options": options });
+            BuiltinTool::parse("ask_user", &arguments).unwrap()
+        };
+        assert_eq!(ask("Which one?", 2).risk(), ToolRisk::Read);
+        assert_eq!(ask("Which one?", 2).summary(), "Ask: Which one?");
+
+        // (question, options, accepted)
+        let cases = [
+            ("Which one?", 2, true),
+            ("Which one?", 4, true),
+            ("Which one?", 1, false),
+            ("Which one?", 5, false),
+            ("  ", 3, false),
+        ];
+        for (question, options, accepted) in cases {
+            let staged = ask(question, options).stage(&policy);
+            assert_eq!(
+                matches!(staged, Ok(Staged::Ask { .. })),
+                accepted,
+                "{question:?} with {options} options: {staged:?}"
+            );
+        }
+        let described =
+            json!({ "question": "?", "options": [{ "label": "a", "description": "b" }] });
+        let Ok(BuiltinTool::AskUser { options, .. }) = BuiltinTool::parse("ask_user", &described)
+        else {
+            panic!("expected a question");
+        };
+        assert_eq!(options[0].description.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn risk_and_target_path_follow_the_kind_of_call() {
+        let edit = BuiltinTool::parse(
+            "edit_file",
+            &json!({ "path": "src/lib.rs", "old_text": "a", "new_text": "b" }),
+        )
+        .unwrap();
+        assert_eq!(edit.risk(), ToolRisk::Write);
+        assert_eq!(edit.target_path(), Some("src/lib.rs"));
+        assert_eq!(edit.summary(), "Edit src/lib.rs");
+
+        let shell = BuiltinTool::parse("run_shell", &json!({ "command": "cargo test" })).unwrap();
+        assert_eq!(shell.risk(), ToolRisk::Shell);
+        assert_eq!(shell.target_path(), None);
+        assert_eq!(shell.summary(), "$ cargo test");
+    }
+}

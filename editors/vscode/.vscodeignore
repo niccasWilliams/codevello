@@ -1,0 +1,16 @@
+# The package holds the bundle, the program and what a reader needs; nothing else.
+**
+!dist/extension.js
+!dist/webview.js
+!dist/webview.css
+!media/icon.png
+!media/sidebar.svg
+!bin/**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE.md
+!LICENSE-MIT
+!LICENSE-APACHE
+!THIRD-PARTY-LICENSES.txt
+!RUST-STANDARD-LIBRARY-LICENSES.html

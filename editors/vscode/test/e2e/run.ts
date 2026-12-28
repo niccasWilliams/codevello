@@ -1,0 +1,163 @@
+// Starts a real VS Code with this extension and the built program, once per scenario.
+//
+// Nothing of the developer's machine is used: settings, extensions, the program's
+// configuration and the project all live in a temporary folder, and the model is the
+// scripted one in model.ts. The keychain is never touched, since that model needs no key.
+
+import { downloadAndUnzipVSCode } from '@vscode/test-electron';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { BEFORE, GUIDE, MODEL, startModel } from './model';
+import { servePictures } from './shots';
+
+/** The extension to run: this checkout, or a folder an editor installed a package into. */
+const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
+const SCENARIOS = ['turn', 'untrusted', 'noFolder'] as const;
+/** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
+const EDITOR = process.env['CODEVELLO_E2E_VSCODE'] ?? 'stable';
+const DEBUG_PORT = 9333;
+/** Where the downloaded editor is kept between runs; by default next to the extension. */
+const CACHE = process.env['CODEVELLO_E2E_CACHE'];
+
+/** The program to test: the one named, or the one packed into the extension. */
+function program(): string | undefined {
+  const named = process.env['CODEVELLO_E2E_PROGRAM'];
+  if (named !== undefined && named !== '') {
+    if (!existsSync(named)) {
+      throw new Error(`CODEVELLO_E2E_PROGRAM names no file: ${named}`);
+    }
+    return resolve(named);
+  }
+  const packed = join(EXTENSION, 'bin', process.platform === 'win32' ? 'codevello.exe' : 'codevello');
+  if (!existsSync(packed)) {
+    throw new Error('Build the program and set CODEVELLO_E2E_PROGRAM to it, or put it into bin/.');
+  }
+  return undefined;
+}
+
+function settings(scenario: string, executable: string | undefined): Record<string, unknown> {
+  return {
+    ...(executable === undefined ? {} : { 'codevello.executablePath': executable }),
+    // The untrusted scenario wants the restricted window itself, not the question about it.
+    'security.workspace.trust.enabled': scenario === 'untrusted',
+    'security.workspace.trust.startupPrompt': 'never',
+    'security.workspace.trust.banner': 'never',
+    'telemetry.telemetryLevel': 'off',
+    'update.mode': 'none',
+    'extensions.autoUpdate': false,
+    'workbench.startupEditor': 'none',
+    // The editor's own assistant would open beside the view under test.
+    'chat.disableAIFeatures': true,
+    'workbench.secondarySideBar.defaultVisibility': 'hidden',
+    'workbench.tips.enabled': false,
+    'window.restoreWindows': 'none',
+  };
+}
+
+/**
+ * Starts the editor and waits for its end. The usual test launcher always switches
+ * workspace trust off, which is the very thing one scenario is about.
+ */
+async function launch(editor: string, args: string[], env: Record<string, string>): Promise<void> {
+  const inherited = { ...process.env };
+  // Set inside an editor's own terminal, it would make the editor start as plain Node.
+  delete inherited['ELECTRON_RUN_AS_NODE'];
+  const child = spawn(editor, args, { env: { ...inherited, ...env }, stdio: 'inherit' });
+  const code = await new Promise<number | null>((done, failed) => {
+    child.on('error', failed);
+    child.on('exit', done);
+  });
+  if (code !== 0) {
+    throw new Error(`the run in the editor failed (exit code ${String(code)})`);
+  }
+}
+
+async function scenario(name: string, baseUrl: string, editor: string, executable: string | undefined): Promise<void> {
+  // The path as the system spells it: on macOS the temporary folder is reached through a
+  // link, and on Windows its name may be given in the short 8.3 form.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'codevello-e2e-')));
+  const at = (...parts: string[]): string => join(root, ...parts);
+  for (const dir of ['user/User', 'extensions', 'config', 'project']) {
+    mkdirSync(at(dir), { recursive: true });
+  }
+  writeFileSync(at('user/User/settings.json'), JSON.stringify(settings(name, executable), null, 2));
+  writeFileSync(at('project', GUIDE), `# Guide\n\n${BEFORE}\n`);
+  writeFileSync(
+    at('config/config.toml'),
+    [
+      'active_profile = "scripted"',
+      '',
+      '[profiles.scripted]',
+      'provider = "openai_compatible"',
+      `base_url = "${baseUrl}"`,
+      `model = "${MODEL}"`,
+      'auth_type = "none"',
+      '',
+    ].join('\n'),
+  );
+  const shots = process.env['CODEVELLO_E2E_SHOTS'];
+  const debugPort = shots === undefined ? [] : [`--remote-debugging-port=${DEBUG_PORT}`];
+  const stopPictures = shots === undefined ? undefined : servePictures(resolve(shots), DEBUG_PORT);
+  try {
+    await launch(
+      editor,
+      [
+        ...(name === 'noFolder' ? [] : [at('project')]),
+        `--user-data-dir=${at('user')}`,
+        `--extensions-dir=${at('extensions')}`,
+        `--extensionDevelopmentPath=${EXTENSION}`,
+        `--extensionTestsPath=${join(__dirname, 'suite.js')}`,
+        // The untrusted scenario needs a window that really is restricted.
+        ...(name === 'untrusted' ? [] : ['--disable-workspace-trust']),
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-gpu-sandbox',
+        '--disable-updates',
+        '--skip-welcome',
+        '--skip-release-notes',
+        '--no-cached-data',
+        ...debugPort,
+      ],
+      {
+        CODEVELLO_CONFIG_DIR_PATH: at('config'),
+        CODEVELLO_E2E_SCENARIO: name,
+        CODEVELLO_E2E_PROJECT: at('project'),
+        CODEVELLO_E2E_MODEL_URL: baseUrl,
+        ...(shots === undefined ? {} : { CODEVELLO_E2E_SHOTS: resolve(shots) }),
+      },
+    );
+  } finally {
+    stopPictures?.();
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // On Windows the editor may still hold a file for a moment; the system clears the rest.
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const executable = program();
+  const chosen = process.argv.slice(2);
+  const editor = await downloadAndUnzipVSCode({
+    version: EDITOR,
+    ...(CACHE === undefined ? {} : { cachePath: resolve(CACHE) }),
+  });
+  const model = await startModel();
+  try {
+    for (const name of chosen.length === 0 ? SCENARIOS : chosen) {
+      console.log(`\n=== scenario: ${name} ===`);
+      await scenario(name, model.baseUrl, editor, executable);
+    }
+  } finally {
+    model.close();
+  }
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});
+

@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Actions are pinned to a commit: a tag can be moved to other code after it was reviewed.
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: cargo fmt --all -- --check
+      - run: node scripts/check-version.mjs
+      - run: shellcheck install.sh scripts/*.sh
+      - name: install.ps1 parses
+        shell: pwsh
+        run: $null = [scriptblock]::Create((Get-Content -Raw install.ps1))
+
+  # Stops at a licence `deny.toml` does not allow and at a published advisory for a crate in
+  # Cargo.lock. The texts are only collected here to know before a release that it works.
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - run: rustup toolchain install
+      - run: scripts/third-party-licenses.sh "$RUNNER_TEMP/licenses"
+
+  # Proves `rust-version` in Cargo.toml: the oldest toolchain the workspace builds with.
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" check --workspace --locked
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # On every platform: code behind `cfg(windows)` is seen by no other lint run.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  # The VS Code extension: its own checks, then a real VS Code on every platform with the
+  # program built from this commit. The run opens a session, lets a change wait for approval,
+  # denies it (nothing is written) and allows it (the file is written).
+  extension:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --bin codevello
+      # Install scripts stay off: nothing of what is installed needs one.
+      - name: Install the pinned tools
+        working-directory: editors/vscode
+        run: npm ci --ignore-scripts
+      - name: Types, lint, unit tests, bundle
+        working-directory: editors/vscode
+        run: npm run check
+      - name: Put the program where a package has it
+        run: |
+          mkdir -p editors/vscode/bin
+          cp target/debug/codevello${{ runner.os == 'Windows' && '.exe' || '' }} editors/vscode/bin/
+      - name: Run the extension in VS Code
+        working-directory: editors/vscode
+        env:
+          CODEVELLO_E2E_SHOTS: ${{ runner.temp }}/codevello-shots
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            xvfb-run -a npm run test:e2e
+          else
+            npm run test:e2e
+          fi
+      # Pictures of the window on this platform, to look at after a change to the view.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-${{ matrix.os }}
+          path: ${{ runner.temp }}/codevello-shots/*.png
+          if-no-files-found: ignore
+      # A release packs on Linux from release binaries; this proves the packing itself.
+      - name: The package builds
+        if: runner.os == 'Linux'
+        run: |
+          from="$RUNNER_TEMP/binaries/x86_64-unknown-linux-gnu"
+          scripts/third-party-licenses.sh "$from"
+          cp target/debug/codevello LICENSE-MIT LICENSE-APACHE "$from/"
+          node scripts/build-vscode-packages.mjs "$RUNNER_TEMP/binaries" "$RUNNER_TEMP/vsix" linux-x64

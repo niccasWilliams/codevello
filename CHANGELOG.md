@@ -1,0 +1,33 @@
+# Changelog
+
+Notable changes are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+First public version.
+
+### Added
+
+- Terminal agent for an OpenAI-compatible endpoint, Azure OpenAI, Ollama or the Anthropic API,
+  with an offline demo model for a first look.
+- File tools confined to the project directory, with credential files out of reach; every change
+  is a diff that is written only after approval.
+- Shell commands with a scrubbed environment, a timeout and bounded output.
+- Permission modes `read-only`, `ask` and `auto-edit`.
+- With the Anthropic API, a model's signed thinking is sent back unchanged during tool use.
+  `thinking` and `thinking_display` of a connection turn thinking and its text on.
+- MCP servers over stdio and streamable HTTP, protocol version 2026-07-28 and earlier ones, with
+  OAuth sign-in and an audit log. Many tools are searched instead of listed.
+- Layered configuration for organisation, user and project; keys in the OS credential store,
+  on Linux in the Secret Service or else the kernel keyring.
+- Instructions, preferences and a knowledge folder that the agent reads and keeps current.
+- Conversation compaction, by hand with `/compact` and on its own before the context is full.
+- Themes and white-label branding as TOML files.
+- `setup`, `doctor`, `config`, `auth` and `mcp` commands.
+- `codevello acp` serves an editor over the Agent Client Protocol, with the same approvals and
+  limits as the terminal.
+- A VS Code extension (preview) built on it, packaged per platform with the program inside.
+- Installers for Windows, macOS and Linux and an npm package with prebuilt binaries, which carry
+  the licences of their dependencies. The Linux builds run with glibc 2.28 and newer.

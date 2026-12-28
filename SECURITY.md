@@ -1,0 +1,87 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report security issues privately through
+[GitHub security advisories](https://github.com/niccasWilliams/codevello/security/advisories/new),
+not in a public issue. You will get an answer within a few days. Fixes are released for the latest
+version.
+
+## What Codevello protects, and how
+
+Codevello runs a language model that can read files, change them and run commands on your
+machine. The model is treated as untrusted: nothing it writes, and nothing it reads from a file or
+a tool, can change what it is allowed to do. All limits are enforced by the client.
+
+- **Workspace confinement.** File tools only reach paths inside the directory Codevello was
+  started in. `..` segments, absolute paths and symbolic links that lead outside are refused; a
+  link that stays inside is followed only to a file the same rules allow.
+  The one exception is the knowledge folder you or your organisation configured, reachable as
+  `@docs/…` under the same rules; a repository can only nominate a folder inside itself.
+- **Protected files.** `.env` files, private keys, credential files such as `.npmrc` or `.netrc`,
+  and the `.git`, `.ssh`, `.aws` and `.gnupg` directories can be neither read nor written.
+- **Approval before effect.** A file change is computed in memory and shown as a diff; it is
+  written, atomically, only after you approve it, and not at all if the file changed in the
+  meantime. Shell commands and writing MCP calls ask as well. The permission mode decides what
+  may be approved once for the whole session.
+- **Credentials.** API keys and OAuth tokens are stored in the operating system's credential
+  store, never in configuration files. Known secrets and common credential formats are removed
+  from logs, saved sessions, error messages and tool output.
+- **Shell environment.** Commands do not inherit environment variables whose name marks them as
+  credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, …).
+- **Model endpoint.** Requests to the model never follow a redirect, so neither the API key nor
+  your code can be sent on to another host. A response that ends without the provider's end
+  marker counts as broken, and none of its tool calls are run.
+- **Text from the repository.** Project rules, notes and attached files are passed to the model
+  as marked data. They cannot close their own block to pose as organisation or user
+  instructions, and whatever a tool returns is cut to a fixed size and stripped of known
+  secrets before the model sees it.
+- **MCP servers.** A local server starts in an empty directory outside the project, with a
+  minimal environment, and learns the project path only where its configuration says
+  `${workspace}`. Requests to a remote server never follow a redirect, so its credentials cannot
+  be sent to another host. Replies are limited in size and time, and every call is written to
+  the audit log, a cancelled one included. An OAuth token is used only for the server, client and
+  issuer it was requested for; a server cannot describe itself as another one to obtain a token
+  for that one, and an answer in the name of another issuer ends the sign-in.
+- **Configuration layers.** An organisation file can pin three switches to their safe value:
+  shell commands off, diff confirmation on, MCP audit log on. A project file can choose a theme
+  and switch between connections you already configured, except to one labelled `external`. It
+  cannot define a connection, change a security setting or name a knowledge folder outside the
+  repository.
+- **The editor extension.** The VS Code extension starts this same program and draws what it
+  reports. It runs no command, writes no project file and opens no connection of its own, so
+  every rule above holds there unchanged. A key typed into its setup goes to the program once,
+  over the pipe between the two, and from there into the credential store; the extension keeps
+  no copy, in no setting and in no log. It does not start in a workspace the editor has not
+  been told to trust, and it shows characters that hide or reorder text written out before you
+  approve anything.
+
+## Known limits
+
+- An approved shell command runs with your user's permissions. Codevello does not sandbox it;
+  read a command before you approve it. Approving shell commands for the session approves every
+  later command, not only similar ones.
+- A command that runs into the timeout or is interrupted is stopped together with the processes
+  it started. Two kinds escape: on Linux and macOS a process that moved to a session of its own
+  (`setsid`, a daemon), and on Windows every process but the shell itself. Ending the whole tree
+  there takes a job object, which needs `unsafe` code this project does not allow.
+- The organisation configuration guards against mistakes and against what a repository asks
+  for, not against the user: whoever controls the environment can point Codevello at another
+  directory with `CODEVELLO_ORG_CONFIG_DIR`.
+- The label of a connection (`local`, `internal`, `external`) is what the configuration says.
+  `setup` derives it from the address; nothing verifies it afterwards.
+- Over plain `http://`, an API key or a configured header is sent to this machine only, unless
+  the connection or MCP server says `allow_insecure_http = true`; an OAuth token never is. A
+  connection without a key is not refused, and your code then travels unencrypted.
+- On a Linux machine without a Secret Service (GNOME Keyring, KWallet), or if you do not unlock
+  it, a key goes to the kernel keyring instead, which lasts until the next restart at most.
+- An MCP server marked `read_only = true` is trusted to describe its tools honestly.
+- A token for an MCP server written into `headers` or `env` sits in the configuration file in
+  plain text. OAuth tokens are kept in the credential store.
+- The organisation configuration is read from `%PROGRAMDATA%\codevello` on Windows and
+  `/etc/codevello` elsewhere. On Windows that directory should be created by an administrator
+  with restricted write access; any local user can create it otherwise.
+- A model can still be talked into a bad proposal by text it reads. The limits above decide
+  what such a proposal can do without you; they do not make the proposal trustworthy.
+- Redaction recognises known secrets and common formats. It cannot recognise a secret in a
+  format it has never seen that appears, for example, in a file the model reads.

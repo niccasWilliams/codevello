@@ -1,0 +1,249 @@
+//! One turn of the agent, told to the editor as it happens.
+
+use crate::prompt::assemble;
+use crate::protocol::{
+    approval_call, approval_decision, approval_options, diff_content, question_answer,
+    question_form, text, tool_kind, update, ClientFeatures, ContentBlock,
+};
+use crate::rpc::Outbox;
+use crate::session::Session;
+use crate::META_PREFIX;
+use codevello_agent::{
+    AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Question,
+};
+use codevello_core::BrandIdentity;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use tokio::sync::mpsc;
+
+const AGENT_EVENT_BUFFER: usize = 256;
+
+/// What the reporter of a turn needs besides the session it reports on.
+pub(crate) struct Channel {
+    pub out: Outbox,
+    pub features: ClientFeatures,
+    pub brand: BrandIdentity,
+}
+
+/// Runs `blocks` as one turn of `session` and returns why it failed, if it did. Dropped
+/// half-way, as a cancelled turn is, it leaves nothing running.
+pub(crate) async fn run(
+    channel: Channel,
+    session: &Session,
+    blocks: Vec<ContentBlock>,
+    connection: Connection,
+) -> Option<String> {
+    let mut engine = session.engine.lock().await;
+    let prompt = assemble(&engine, &session.root, blocks).await;
+    let mut reporter = Reporter {
+        channel,
+        session,
+        context_window: connection.context_window,
+        open: HashMap::new(),
+        call: None,
+        error: None,
+    };
+    for refused in &prompt.refused {
+        reporter.notice("warning", "Not attached", refused).await;
+    }
+    let (events, mut incoming) = mpsc::channel(AGENT_EVENT_BUFFER);
+    let turn = engine.run_turn(prompt.text, &connection, events);
+    let report = async {
+        while let Some(event) = incoming.recv().await {
+            reporter.report(event).await;
+        }
+    };
+    tokio::join!(turn, report);
+    reporter.error
+}
+
+/// The id an editor knows a tool call by. The protocol asks for one that is unique in the
+/// session, and a model may repeat its own from one answer to the next: an approval would
+/// then land on a call the user has already answered.
+fn call_id_for_editor() -> String {
+    format!("call_{}", uuid::Uuid::new_v4().simple())
+}
+
+struct Reporter<'a> {
+    channel: Channel,
+    session: &'a Session,
+    context_window: usize,
+    /// Calls that have started and not finished: the model's id, and the id the editor knows.
+    open: HashMap<String, String>,
+    /// The tool call that is running; approvals and questions belong to it.
+    call: Option<String>,
+    error: Option<String>,
+}
+
+impl Reporter<'_> {
+    async fn update(&self, kind: &str, fields: Value) {
+        let params = update(&self.session.id, kind, fields);
+        self.channel.out.notify("session/update", params).await;
+    }
+
+    async fn report(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::TextDelta(delta) => self.chunk("agent_message_chunk", &delta).await,
+            AgentEvent::ThinkingDelta(delta) => self.chunk("agent_thought_chunk", &delta).await,
+            AgentEvent::ToolStarted {
+                call_id,
+                tool_name,
+                summary,
+            } => self.tool_started(call_id, &tool_name, &summary).await,
+            AgentEvent::ToolFinished {
+                call_id,
+                summary,
+                is_error,
+                duration_ms,
+                change,
+                ..
+            } => {
+                let content = match &change {
+                    Some(change) => diff_content(change, &summary),
+                    None => json!({ "type": "content", "content": text(&summary) }),
+                };
+                let known = self
+                    .open
+                    .remove(&call_id)
+                    .unwrap_or_else(call_id_for_editor);
+                let fields = json!({
+                    "toolCallId": known,
+                    "status": if is_error { "failed" } else { "completed" },
+                    "content": [content],
+                    "rawOutput": { "summary": summary },
+                    "_meta": { format!("{META_PREFIX}durationMs"): u64::try_from(duration_ms).ok() },
+                });
+                self.update("tool_call_update", fields).await;
+                self.call = None;
+            }
+            AgentEvent::ApprovalRequested(request) => self.ask_approval(request).await,
+            AgentEvent::QuestionAsked(question) => self.ask_question(question).await,
+            AgentEvent::OutputTruncated { max_tokens } => {
+                let body = format!(
+                    "The model reached its output limit of {max_tokens} tokens, so the answer is \
+                     incomplete. Raise `max_tokens` of the connection to allow longer answers."
+                );
+                self.notice("warning", "Answer cut off", &body).await;
+            }
+            AgentEvent::Compacted(done) => self.compacted(done).await,
+            AgentEvent::CompactionFailed(why) => {
+                self.notice("warning", "History not compacted", &why).await;
+            }
+            AgentEvent::McpAuthRequired { server, detail } => {
+                let app = &self.channel.brand.app_id;
+                let body = format!(
+                    "{detail}\nRun `{app} mcp login {server}` in a terminal to sign in again."
+                );
+                let title = format!("MCP sign-in required ({server})");
+                self.notice("warning", &title, &body).await;
+            }
+            AgentEvent::UsageUpdated(usage) => {
+                let fields = json!({ "used": usage.total_tokens, "size": self.context_window });
+                self.update("usage_update", fields).await;
+            }
+            AgentEvent::Error(message) => {
+                self.error.get_or_insert(message);
+            }
+            AgentEvent::TurnCompleted => {}
+        }
+    }
+
+    async fn chunk(&self, kind: &str, delta: &str) {
+        self.update(kind, json!({ "content": text(delta) })).await;
+    }
+
+    async fn tool_started(&mut self, call_id: String, tool_name: &str, summary: &str) {
+        let known = call_id_for_editor();
+        let fields = json!({
+            "toolCallId": known,
+            "title": summary,
+            "name": tool_name,
+            "kind": tool_kind(tool_name),
+            "status": "in_progress",
+        });
+        self.update("tool_call", fields).await;
+        self.open.insert(call_id, known.clone());
+        self.call = Some(known);
+    }
+
+    /// Puts the approval to the editor's user and hands the decision to the engine. While
+    /// the editor is asked, the call counts as pending.
+    async fn ask_approval(&self, request: ApprovalRequest) {
+        let mode = self.session.mode().await;
+        let offers_session = request.kind.can_allow_for_session(mode);
+        let call_id = self.call.as_deref().unwrap_or_default();
+        let params = json!({
+            "sessionId": self.session.id,
+            "toolCall": approval_call(
+                call_id,
+                &request.kind,
+                request.change.as_ref(),
+                &request.reason,
+            ),
+            "options": approval_options(&request.kind, mode),
+        });
+        let asked = "session/request_permission";
+        let answer = self.channel.out.request(asked, params).await;
+        let decision = approval_decision(&answer, offers_session);
+        if decision != ApprovalDecision::Deny {
+            let fields = json!({ "toolCallId": call_id, "status": "in_progress" });
+            self.update("tool_call_update", fields).await;
+        }
+        let _ = request.responder.send(decision);
+    }
+
+    /// Puts the model's question to the user as a form. An editor without forms cannot ask,
+    /// which the model is told the same way as a user who declines.
+    async fn ask_question(&self, asked: Question) {
+        let answer = if self.channel.features.forms {
+            let form = question_form(
+                &self.session.id,
+                self.call.as_deref(),
+                &asked.question,
+                &asked.options,
+            );
+            let answer = self.channel.out.request("elicitation/create", form).await;
+            question_answer(&answer)
+        } else {
+            None
+        };
+        let _ = asked.responder.send(answer);
+    }
+
+    async fn compacted(&self, done: Compaction) {
+        let how = if done.summarised {
+            "summarised by the model"
+        } else {
+            "kept as one-line previews because the summary request failed"
+        };
+        let body = format!(
+            "The context window was almost full: {} → {} messages, {how}.",
+            done.before, done.after
+        );
+        if !self.channel.features.compaction {
+            return self.notice("info", "History compacted", &body).await;
+        }
+        let fields = json!({
+            // Never used twice in a session, as the protocol requires.
+            "compactionId": format!("cmp_{}", uuid::Uuid::new_v4().simple()),
+            "status": "completed",
+            "_meta": { format!("{META_PREFIX}detail"): body },
+        });
+        self.update("compaction_update", fields).await;
+    }
+
+    /// Something the user should know that is not part of the answer. An editor without
+    /// notices gets it as a paragraph of the answer instead.
+    async fn notice(&self, severity: &str, title: &str, description: &str) {
+        if self.channel.features.notices {
+            let fields = json!({
+                "severity": severity,
+                "title": title,
+                "description": description,
+            });
+            return self.update("notice", fields).await;
+        }
+        let paragraph = format!("\n\n> **{title}.** {description}\n\n");
+        self.chunk("agent_message_chunk", &paragraph).await;
+    }
+}

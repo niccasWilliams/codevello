@@ -1,0 +1,4 @@
+# Link the C runtime statically on Windows so the binary runs on machines without the
+# Visual C++ redistributable, which locked-down corporate images often lack.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

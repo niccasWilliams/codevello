@@ -1,0 +1,11 @@
+/node_modules
+/dist
+/out
+/bin
+/.vscode-test
+*.vsix
+# Copied in when a package is built.
+/LICENSE-MIT
+/LICENSE-APACHE
+/THIRD-PARTY-LICENSES.txt
+/RUST-STANDARD-LIBRARY-LICENSES.html

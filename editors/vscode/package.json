@@ -1,0 +1,169 @@
+{
+  "name": "codevello",
+  "displayName": "Codevello",
+  "description": "Coding agent for your own model endpoint. Every file change is a diff you approve, every command is shown before it runs.",
+  "version": "0.1.0",
+  "preview": true,
+  "publisher": "Niccaswilliams",
+  "license": "(MIT OR Apache-2.0)",
+  "private": true,
+  "homepage": "https://github.com/niccasWilliams/codevello#readme",
+  "bugs": "https://github.com/niccasWilliams/codevello/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niccasWilliams/codevello.git",
+    "directory": "editors/vscode"
+  },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1B1815",
+    "theme": "dark"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "keywords": [
+    "agent",
+    "coding agent",
+    "openai compatible",
+    "self-hosted",
+    "mcp"
+  ],
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Codevello reads the workspace and runs commands in it, so it only starts in a trusted workspace.",
+      "restrictedConfigurations": [
+        "codevello.executablePath"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Codevello works on files on disk."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codevello",
+          "title": "Codevello",
+          "icon": "media/sidebar.svg"
+        }
+      ]
+    },
+    "views": {
+      "codevello": [
+        {
+          "type": "webview",
+          "id": "codevello.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codevello.newChat",
+        "title": "New Chat",
+        "category": "Codevello",
+        "icon": "$(add)"
+      },
+      {
+        "command": "codevello.stop",
+        "title": "Stop",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.setupConnection",
+        "title": "Set Up Model Connection",
+        "category": "Codevello",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "codevello.restart",
+        "title": "Restart Agent",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.showLog",
+        "title": "Show Log",
+        "category": "Codevello"
+      },
+      {
+        "command": "codevello.focus",
+        "title": "Focus Chat",
+        "category": "Codevello"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "codevello.newChat",
+          "when": "view == codevello.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codevello.setupConnection",
+          "when": "view == codevello.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codevello.restart",
+          "when": "view == codevello.chat",
+          "group": "agent@1"
+        },
+        {
+          "command": "codevello.showLog",
+          "when": "view == codevello.chat",
+          "group": "agent@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "codevello.focus",
+        "key": "ctrl+alt+c",
+        "mac": "cmd+alt+c"
+      }
+    ],
+    "configuration": {
+      "title": "Codevello",
+      "properties": {
+        "codevello.executablePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute path of the `codevello` program to use instead of the one that comes with the extension. Leave empty for the built-in one."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "bundle": "node scripts/bundle.mjs",
+    "test": "node scripts/bundle.mjs --tests && node --test \"out/unit/*.test.js\"",
+    "test:e2e": "node scripts/bundle.mjs --tests && node out/e2e/run.js",
+    "check": "npm run typecheck && npm run lint && npm test && npm run bundle"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.100.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "ovsx": "1.5.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0"
+  }
+}

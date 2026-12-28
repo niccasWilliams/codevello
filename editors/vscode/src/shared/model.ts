@@ -1,0 +1,132 @@
+// What the chat view shows, as plain data. The extension host keeps it and sends it to the
+// webview, which only draws: closing and reopening the view loses nothing.
+
+import type { ChoiceGroup, QuestionOption } from '../agent/protocol';
+
+export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed';
+
+/** How an approval ended. */
+export type ApprovalOutcome = 'allowed' | 'allowed-session' | 'denied' | 'cancelled';
+
+export interface ApprovalChoice {
+  readonly id: string;
+  readonly label: string;
+  /** `once`, `session` or `deny`, by which the view orders and guards the buttons. */
+  readonly role: 'once' | 'session' | 'deny';
+}
+
+export interface Approval {
+  readonly requestId: string;
+  /** What is asked, e.g. "Run a shell command". */
+  readonly title: string;
+  /** The command or the arguments, in full. Empty for a file change. */
+  readonly body: string;
+  /** Why the policy asks. */
+  readonly reason: string;
+  readonly choices: readonly ApprovalChoice[];
+  readonly outcome?: ApprovalOutcome;
+}
+
+export interface DiffSummary {
+  /** The path as the user knows it, relative to the workspace where it is inside. */
+  readonly label: string;
+  readonly additions?: number;
+  readonly deletions?: number;
+  /** Both texts are known, so the editor's diff view can be opened. */
+  readonly canOpen: boolean;
+}
+
+export type Item =
+  | { readonly id: string; readonly kind: 'user'; readonly text: string; readonly attached: readonly string[] }
+  | { readonly id: string; readonly kind: 'assistant'; readonly text: string }
+  | { readonly id: string; readonly kind: 'thought'; readonly text: string }
+  | {
+      readonly id: string;
+      readonly kind: 'tool';
+      readonly title: string;
+      /** The protocol's category: read, search, edit, execute or other. */
+      readonly toolKind: string;
+      readonly status: ToolStatus;
+      readonly detail: string;
+      readonly diff?: DiffSummary;
+      readonly approval?: Approval;
+      readonly durationMs?: number;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'question';
+      readonly requestId: string;
+      readonly question: string;
+      readonly options: readonly QuestionOption[];
+      readonly freeText: boolean;
+      /** The answer given, or `null` once the question was declined. */
+      readonly answer?: string | null;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'notice';
+      readonly severity: 'info' | 'warning' | 'error';
+      readonly title: string;
+      readonly text: string;
+    };
+
+export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'kind'>> & {
+  readonly answer?: string | null;
+};
+
+/** One change to the transcript, in the order it happened. */
+export type Change =
+  | { readonly type: 'append'; readonly item: Item }
+  | { readonly type: 'delta'; readonly id: string; readonly text: string }
+  | { readonly type: 'patch'; readonly id: string; readonly patch: ItemPatch };
+
+export interface Select {
+  readonly current: string;
+  readonly groups: readonly ChoiceGroup[];
+}
+
+/** Why there is no conversation to show. */
+export type Blocked =
+  | { readonly kind: 'untrusted' }
+  | { readonly kind: 'noFolder' }
+  | { readonly kind: 'starting' }
+  | {
+      readonly kind: 'failed';
+      readonly title: string;
+      readonly detail: string;
+      readonly log: readonly string[];
+      /** The cause lies in a setting the user can change. */
+      readonly settings: boolean;
+    };
+
+export interface EditorContext {
+  /** The file in the active editor, as a label. */
+  readonly file?: string;
+  /** The selection in it, as a label such as `src/main.rs:3-9`. */
+  readonly selection?: string;
+}
+
+/** Everything around the transcript. */
+export interface Frame {
+  readonly blocked?: Blocked;
+  readonly agent: string;
+  readonly folder: string;
+  readonly folders: number;
+  readonly running: boolean;
+  readonly mode?: Select;
+  readonly model?: Select;
+  readonly usage?: { readonly used: number; readonly size: number };
+  readonly context: EditorContext;
+  readonly canSetUp: boolean;
+  readonly canSearchFiles: boolean;
+  /** The built-in offline connection is in use, which answers without a model. */
+  readonly demo: boolean;
+}
+
+export interface ConnectionDraft {
+  readonly name: string;
+  readonly provider: string;
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly apiVersion?: string;
+}

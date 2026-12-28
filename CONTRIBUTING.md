@@ -1,0 +1,97 @@
+# Contributing
+
+Thanks for taking the time. Bug reports, fixes and focused improvements are welcome.
+
+## Getting started
+
+You need [rustup](https://rustup.rs); the toolchain version is pinned in `rust-toolchain.toml` and
+installed automatically.
+
+```sh
+cargo run                 # starts the agent with the offline demo provider
+cargo test --workspace
+```
+
+## Before you open a pull request
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The VS Code extension in `editors/vscode` has its own tools (Node 22 or newer):
+
+```sh
+cd editors/vscode
+npm ci
+npm run check             # types, lint, unit tests, bundle
+cargo build --bin codevello
+CODEVELLO_E2E_PROGRAM=../../target/debug/codevello npm run test:e2e
+```
+
+`test:e2e` downloads VS Code, starts it with the extension and the program you built, and has a
+scripted model propose a change: it must wait for approval, write nothing when denied and write
+the file when allowed. On Linux without a display, put `xvfb-run -a` in front. To try the
+extension by hand, run `npm run bundle`, start `code --extensionDevelopmentPath="$PWD"` and set
+`codevello.executablePath` to the program you built.
+
+The extension draws and asks; it runs nothing and writes no project file. What may happen is
+decided by the program, so a change to the rules belongs in the Rust crates. Its icon is
+`media/icon.png` (Marketplace) and `media/sidebar.svg` (activity bar, one colour); the drawings
+they come from are in `art/`.
+
+CI checks the formatting once and runs clippy and the tests on Linux, macOS and Windows. On the
+same three systems it checks the extension and runs it in VS Code. It also
+builds with the oldest supported toolchain (`rust-version` in `Cargo.toml`) and runs
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny): a dependency with a licence that
+`deny.toml` does not allow, or with a published advisory, stops it.
+
+- Keep a pull request to one topic and explain the why in its description.
+- Add a test for changed behaviour.
+- [AGENTS.md](AGENTS.md) describes the code style and the crate layout.
+- For larger changes, open an issue first so the direction is agreed before you invest time.
+
+## Releases
+
+The version lives in `Cargo.toml` (`[workspace.package]`), `package.json` and
+`editors/vscode/package.json`. `cargo test` fails
+when versions, npm package names, release targets or install addresses drift apart
+(`crates/codevello-cli/tests/release_consistency.rs`); `node scripts/check-version.mjs vX.Y.Z`
+also compares them with the release tag. Pushing a tag `vX.Y.Z` on a commit of `main` runs the
+tests, builds all platforms, creates the GitHub release and publishes the npm packages. A tag
+with a suffix, such as `v1.2.0-rc.1`, becomes a pre-release on GitHub and the `next` tag on npm.
+Every archive and platform package carries the licences of all dependencies, collected by
+`scripts/third-party-licenses.sh`. The Linux binaries are built in a container with glibc 2.28
+(`scripts/build-linux.sh <target>` does the same locally).
+
+Started by hand on `main` (Actions, Publish, "Run workflow"), the same workflow is a rehearsal: it
+builds and packs everything, keeps the archives and the extension packages as artifacts of the
+run, and releases and publishes nothing.
+
+"Release immutability" has to be on in the repository settings, so that files and tag of a
+published release cannot be replaced. A faulty release gets a new version.
+
+The publishing job runs in the GitHub environment `npm`, which is where the registry token and
+the rules for who may release belong.
+
+The VS Code extension is packed once per platform from the same binaries
+(`scripts/build-vscode-packages.mjs`) and kept as an artifact of the workflow run. Two further
+jobs publish these packages, and neither holds back the release or npm:
+
+| Job | Runs when the repository variable is `true` | GitHub environment | Signs in with |
+| --- | --- | --- | --- |
+| `vscode-marketplace` | `PUBLISH_VSCODE_MARKETPLACE` | `vscode-marketplace` | the workflow's identity (trusted publishing); no token is stored |
+| `open-vsx` | `PUBLISH_OPEN_VSX` | `open-vsx` | the secret `OVSX_PAT` for the first version, the workflow's identity afterwards |
+
+The publisher is named in `editors/vscode/package.json` and nowhere else. While `preview` is
+`true` there, the packages go to the Marketplace's pre-release channel. A tag with a suffix
+publishes no extension: both registries take versions of the form `X.Y.Z` only.
+
+GitHub Actions are pinned to a commit, with the version as a comment; Dependabot proposes the
+updates.
+
+## License
+
+Contributions are accepted under the project's dual license, [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE), at the user's option.

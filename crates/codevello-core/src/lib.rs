@@ -1,0 +1,29 @@
+//! Shared foundation: configuration, policy, themes, redaction and session storage.
+
+pub mod brand;
+pub mod clock;
+pub mod config;
+pub mod context;
+pub mod endpoint;
+pub mod environment;
+pub mod fsutil;
+pub mod knowledge;
+pub mod policy;
+pub mod redact;
+pub mod session;
+pub mod theme;
+
+pub use brand::BrandIdentity;
+pub use clock::UtcTime;
+pub use config::{
+    AppConfig, AuthType, ConfigError, ConfigPaths, DataBoundary, McpServerConfig,
+    McpTransportConfig, ModelProfile, OAuthConfig, ProviderKind, SeasonalEffect, SecurityFloor,
+    Thinking, ThinkingDisplay, UserPreferences, DEFAULT_PROFILE, DEMO_PROFILE,
+};
+pub use context::{ContextBundle, ContextSource, ContextSourceKind, DEFAULT_INSTRUCTIONS};
+pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback};
+pub use knowledge::KnowledgeIndex;
+pub use policy::{PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk};
+pub use redact::SecretRedactor;
+pub use session::{SavedMessage, SessionError, SessionRecord, SessionStore};
+pub use theme::{RgbColor, Theme, ThemeBranding, ThemePalette, ThemeRegistry};

@@ -1,0 +1,303 @@
+// The conversation as a list of items, built from what the program reports. Pure: every
+// method returns the changes it made, which the caller forwards to the view.
+
+import {
+  count,
+  type FileDiff,
+  meta,
+  permissionOptions,
+  type QuestionForm,
+  record,
+  text,
+  toolContent,
+} from '../agent/protocol';
+import type {
+  Approval,
+  ApprovalChoice,
+  ApprovalOutcome,
+  Change,
+  DiffSummary,
+  Item,
+  ItemPatch,
+  ToolStatus,
+} from '../shared/model';
+
+type Tool = Extract<Item, { kind: 'tool' }>;
+
+/** Turns an absolute path into the label the user knows the file by. */
+export type Labeller = (path: string) => string;
+
+const STATUS: Readonly<Record<string, ToolStatus>> = {
+  pending: 'waiting',
+  in_progress: 'running',
+  completed: 'done',
+  failed: 'failed',
+};
+
+function role(kind: string): ApprovalChoice['role'] {
+  if (kind === 'allow_once') {
+    return 'once';
+  }
+  return kind === 'allow_always' ? 'session' : 'deny';
+}
+
+export class Transcript {
+  private items: Item[] = [];
+  private nextId = 1;
+  /** Item ids by the program's tool call ids. */
+  private readonly tools = new Map<string, string>();
+  /** Both texts of the changes shown, by item id, for the editor's diff view. */
+  private readonly diffs = new Map<string, FileDiff>();
+
+  constructor(private readonly label: Labeller) {}
+
+  snapshot(): readonly Item[] {
+    return this.items;
+  }
+
+  diff(itemId: string): FileDiff | undefined {
+    return this.diffs.get(itemId);
+  }
+
+  private id(): string {
+    return `i${this.nextId++}`;
+  }
+
+  private append(item: Item): Change {
+    this.items.push(item);
+    return { type: 'append', item };
+  }
+
+  private patch(id: string, patch: ItemPatch): Change[] {
+    const index = this.items.findIndex((item) => item.id === id);
+    const item = this.items[index];
+    if (item === undefined) {
+      return [];
+    }
+    this.items[index] = { ...item, ...patch };
+    return [{ type: 'patch', id, patch }];
+  }
+
+  user(prompt: string, attached: readonly string[]): Change[] {
+    return [this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
+  }
+
+  notice(severity: 'info' | 'warning' | 'error', title: string, body: string): Change[] {
+    return [this.append({ id: this.id(), kind: 'notice', severity, title, text: body })];
+  }
+
+  /** Adds streamed text to the last item if it is of that kind, or starts a new one. */
+  private stream(kind: 'assistant' | 'thought', delta: string): Change[] {
+    if (delta === '') {
+      return [];
+    }
+    const last = this.items[this.items.length - 1];
+    if (last?.kind === kind) {
+      this.items[this.items.length - 1] = { ...last, text: last.text + delta };
+      return [{ type: 'delta', id: last.id, text: delta }];
+    }
+    return [this.append({ id: this.id(), kind, text: delta })];
+  }
+
+  private tool(callId: string): Tool | undefined {
+    const id = this.tools.get(callId);
+    const item = this.items.find((candidate) => candidate.id === id);
+    return item?.kind === 'tool' ? item : undefined;
+  }
+
+  private summary(diff: FileDiff, input: unknown): DiffSummary {
+    const stats = record(input);
+    const additions = count(stats['additions']);
+    const deletions = count(stats['deletions']);
+    return {
+      // The program names a change by where it lands, relative to the project. That is the
+      // name to show; the absolute path is only for an agent that names nothing else.
+      label: text(stats['path']) ?? this.label(diff.path),
+      canOpen: true,
+      ...(additions === undefined ? {} : { additions }),
+      ...(deletions === undefined ? {} : { deletions }),
+    };
+  }
+
+  /** Reads the fields a tool call and its updates share. */
+  private toolFields(update: Record<string, unknown>, itemId: string): ItemPatch {
+    const content = toolContent(update['content']);
+    const status = STATUS[text(update['status']) ?? ''];
+    const title = text(update['title']);
+    const duration = count(meta(update, 'durationMs'));
+    if (content.diff !== undefined) {
+      this.diffs.set(itemId, content.diff);
+    }
+    const summary = text(record(update['rawOutput'])['summary']);
+    const detail = content.texts.join('\n') || summary;
+    return {
+      ...(status === undefined ? {} : { status }),
+      ...(title === undefined ? {} : { title }),
+      ...(detail === undefined || detail === '' ? {} : { detail }),
+      ...(content.diff === undefined ? {} : { diff: this.summary(content.diff, update['rawInput']) }),
+      ...(duration === undefined ? {} : { durationMs: duration }),
+    };
+  }
+
+  private startTool(callId: string, update: Record<string, unknown>): Change[] {
+    const id = this.id();
+    this.tools.set(callId, id);
+    const item: Tool = {
+      id,
+      kind: 'tool',
+      title: 'Tool call',
+      toolKind: text(update['kind']) ?? 'other',
+      status: 'running',
+      detail: '',
+      ...this.toolFields(update, id),
+    };
+    return [this.append(item)];
+  }
+
+  /** One `session/update` of the program. Kinds this view does not know are ignored. */
+  update(value: unknown): Change[] {
+    const update = record(value);
+    switch (update['sessionUpdate']) {
+      case 'agent_message_chunk':
+        return this.stream('assistant', text(record(update['content'])['text']) ?? '');
+      case 'agent_thought_chunk':
+        return this.stream('thought', text(record(update['content'])['text']) ?? '');
+      case 'tool_call':
+      case 'tool_call_update': {
+        const callId = text(update['toolCallId']);
+        if (callId === undefined) {
+          return [];
+        }
+        const known = this.tool(callId);
+        if (known === undefined) {
+          return this.startTool(callId, update);
+        }
+        return this.patch(known.id, this.toolFields(update, known.id));
+      }
+      case 'notice': {
+        const severity = update['severity'];
+        return this.notice(
+          severity === 'error' || severity === 'info' ? severity : 'warning',
+          text(update['title']) ?? 'Notice',
+          text(update['description']) ?? '',
+        );
+      }
+      case 'compaction_update':
+        return this.notice('info', 'History compacted', text(meta(update, 'detail')) ?? '');
+      default:
+        return [];
+    }
+  }
+
+  /** The program asks for an approval; it is shown on the tool call it belongs to. */
+  approvalRequested(requestId: string, params: unknown): Change[] {
+    const request = record(params);
+    const call = record(request['toolCall']);
+    const callId = text(call['toolCallId']) ?? `approval-${requestId}`;
+    const changes: Change[] = [];
+    let tool = this.tool(callId);
+    if (tool === undefined) {
+      changes.push(...this.startTool(callId, call));
+      tool = this.tool(callId);
+    }
+    if (tool === undefined) {
+      return changes;
+    }
+    const content = toolContent(call['content']);
+    if (content.diff !== undefined) {
+      this.diffs.set(tool.id, content.diff);
+    }
+    const approval: Approval = {
+      requestId,
+      title: text(call['title']) ?? 'Approve this action?',
+      body: content.diff === undefined ? content.texts.join('\n') : '',
+      reason: text(meta(call, 'reason')) ?? '',
+      choices: permissionOptions(request['options']).map((option) => ({
+        id: option.id,
+        label: option.name,
+        role: role(option.kind),
+      })),
+    };
+    const patch: ItemPatch = {
+      status: 'waiting',
+      approval,
+      ...(content.diff === undefined ? {} : { diff: this.summary(content.diff, call['rawInput']) }),
+    };
+    return [...changes, ...this.patch(tool.id, patch)];
+  }
+
+  approvalResolved(requestId: string, outcome: ApprovalOutcome): Change[] {
+    const tool = this.items.find(
+      (item): item is Tool => item.kind === 'tool' && item.approval?.requestId === requestId,
+    );
+    if (tool?.approval === undefined || tool.approval.outcome !== undefined) {
+      return [];
+    }
+    const allowed = outcome === 'allowed' || outcome === 'allowed-session';
+    return this.patch(tool.id, {
+      approval: { ...tool.approval, outcome },
+      status: allowed ? 'running' : 'failed',
+    });
+  }
+
+  questionAsked(requestId: string, form: QuestionForm): Change[] {
+    return [
+      this.append({
+        id: this.id(),
+        kind: 'question',
+        requestId,
+        question: form.question,
+        options: form.options,
+        freeText: form.textField !== undefined,
+      }),
+    ];
+  }
+
+  questionResolved(requestId: string, answer: string | null): Change[] {
+    const question = this.items.find(
+      (item) => item.kind === 'question' && item.requestId === requestId,
+    );
+    if (question?.kind !== 'question' || question.answer !== undefined) {
+      return [];
+    }
+    return this.patch(question.id, { answer });
+  }
+
+  /**
+   * The turn is over. Whatever still looked like running or waiting did not finish, and an
+   * approval nobody answered can no longer be given.
+   */
+  settle(): Change[] {
+    const changes: Change[] = [];
+    for (const item of [...this.items]) {
+      if (item.kind === 'tool' && (item.status === 'running' || item.status === 'waiting')) {
+        const open = item.approval !== undefined && item.approval.outcome === undefined;
+        changes.push(
+          ...this.patch(item.id, {
+            status: 'failed',
+            ...(open
+              ? { approval: { ...item.approval, outcome: 'cancelled' as const } }
+              : {}),
+          }),
+        );
+      } else if (item.kind === 'question' && item.answer === undefined) {
+        changes.push(...this.patch(item.id, { answer: null }));
+      }
+    }
+    return changes;
+  }
+
+  /** Open approvals and questions, which a cancelled turn has to answer. */
+  open(): { approvals: string[]; questions: string[] } {
+    const approvals: string[] = [];
+    const questions: string[] = [];
+    for (const item of this.items) {
+      if (item.kind === 'tool' && item.approval !== undefined && item.approval.outcome === undefined) {
+        approvals.push(item.approval.requestId);
+      } else if (item.kind === 'question' && item.answer === undefined) {
+        questions.push(item.requestId);
+      }
+    }
+    return { approvals, questions };
+  }
+}

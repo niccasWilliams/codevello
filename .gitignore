@@ -1,0 +1,18 @@
+/target
+/node_modules
+/node-compile-cache
+/npm-dist
+/dist
+.DS_Store
+*.swp
+*.log
+.env
+.env.*
+
+# Personal assistant tooling; AGENTS.md is the shared rule file.
+CLAUDE.md
+.claude/
+
+# Per-user project state
+.codevello/notes.local.md
+.codevello/sessions/

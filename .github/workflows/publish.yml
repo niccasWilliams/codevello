@@ -1,0 +1,290 @@
+name: Publish
+
+# A tag vX.Y.Z builds every platform, creates the GitHub release and publishes the npm packages.
+# The VS Code extension is packed from the same binaries and published where that is switched on.
+# Started by hand on a branch it is a rehearsal: everything is built and kept as artifacts of
+# the run, and nothing is released or published.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Actions are pinned to a commit: a tag can be moved to other code after it was reviewed,
+# and the last job of this workflow holds the right to publish.
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Without a tag, in a rehearsal, the files are only compared with each other.
+      - run: node scripts/check-version.mjs ${{ github.ref_type == 'tag' && '"$GITHUB_REF_NAME"' || '' }}
+      - name: The tagged commit is part of main
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: rustup toolchain install
+      - run: cargo test --workspace --locked
+      - run: scripts/third-party-licenses.sh licenses
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licenses
+          path: licenses
+          if-no-files-found: error
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No build cache here: what is released is compiled from the tagged source alone.
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      - if: runner.os != 'Linux'
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin codevello
+      - if: runner.os == 'Linux'
+        run: scripts/build-linux.sh ${{ matrix.target }}
+      # The Linux build ends with the same proof; the runner cannot start the Intel build for macOS.
+      - name: The program starts
+        if: runner.os != 'Linux' && matrix.target != 'x86_64-apple-darwin'
+        run: target/${{ matrix.target }}/release/codevello --version
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: licenses
+      - name: Package
+        run: |
+          target=${{ matrix.target }}
+          mkdir -p "dist/$target"
+          cp README.md LICENSE-MIT LICENSE-APACHE licenses/* "dist/$target/"
+          if [[ $target == *windows* ]]; then
+            cp "target/$target/release/codevello.exe" "dist/$target/"
+            (cd "dist/$target" && 7z a -tzip "../codevello-$target.zip" . >/dev/null)
+          else
+            cp "target/$target/release/codevello" "dist/$target/"
+            tar -czf "dist/codevello-$target.tar.gz" -C "dist/$target" .
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # Every publishing job needs this one, so a rehearsal ends before all of them.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write # signs the attestation
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      # Lets anybody check that an archive came out of this workflow and commit:
+      # `gh attestation verify <archive> --repo <owner>/<name>`. Needs a public repository.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/codevello-*.tar.gz
+            dist/codevello-*.zip
+      # The files are uploaded to a draft, which is published last: from then on the repository
+      # setting "Release immutability" keeps files and tag as they are.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum codevello-*.tar.gz codevello-*.zip > SHA256SUMS
+          # A version such as 1.2.0-rc.1 must not become what the installers call "latest".
+          prerelease=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${prerelease[@]}" \
+            codevello-*.tar.gz codevello-*.zip SHA256SUMS
+
+  npm:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Lets the repository settings restrict who and which tags may reach the publishing token.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - run: node scripts/build-npm-packages.mjs dist npm-dist
+      - name: Publish platform packages, then the launcher that depends on them
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # A pre-release is published under `next`, so `npm install codevello` keeps the last release.
+          dist_tag=latest
+          if [[ $GITHUB_REF_NAME == *-* ]]; then dist_tag=next; fi
+          publish() {
+            local id
+            id="$(node -p "const p = require('./$1/package.json'); p.name + '@' + p.version")"
+            # Makes a re-run after a partial failure pick up where it stopped.
+            if npm view "$id" version >/dev/null 2>&1; then
+              echo "$id is already published"
+            else
+              npm publish "./$1" --access public --provenance --ignore-scripts --tag "$dist_tag"
+            fi
+          }
+          for package in npm-dist/*/; do publish "${package%/}"; done
+          publish .
+
+  # The VS Code extension, once per platform with that platform's binary inside. None of the
+  # jobs above needs what follows: a failure here leaves the release and npm as they are.
+  vscode-package:
+    needs: build
+    # On Linux: a package made on Windows loses the executable bit of the program.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - name: Install the pinned packaging tools
+        working-directory: editors/vscode
+        run: npm ci --ignore-scripts
+      - run: node scripts/build-vscode-packages.mjs dist vscode-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vscode-packages
+          path: vscode-dist/*.vsix
+          if-no-files-found: error
+
+  vscode-marketplace:
+    needs: [release, vscode-package]
+    # Off until the repository variable is set to `true`. A tag with a suffix never goes there:
+    # the Marketplace takes versions of the form X.Y.Z only.
+    if: vars.PUBLISH_VSCODE_MARKETPLACE == 'true' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Lets the repository settings restrict who and which tags may publish.
+    environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Marketplace credential; no token is stored
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the pinned publishing tool
+        working-directory: editors/vscode
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vscode-packages
+          path: vscode-dist
+      - name: Publish every platform package
+        working-directory: editors/vscode
+        run: |
+          # `preview` in package.json is the one switch: the packages were built as
+          # pre-releases with it, and vsce refuses here if they were not.
+          pre_release=()
+          if [[ $(node -p "require('./package.json').preview === true") == true ]]; then
+            pre_release=(--pre-release)
+          fi
+          # One call: vsce asks for a fresh credential for each package, and with
+          # --skip-duplicate a re-run after a partial failure picks up where it stopped.
+          npx --no-install vsce publish --oidc --skip-duplicate "${pre_release[@]}" \
+            --packagePath ../../vscode-dist/*.vsix
+
+  open-vsx:
+    needs: [release, vscode-package]
+    # Off until the repository variable is set to `true`.
+    if: vars.PUBLISH_OPEN_VSX == 'true' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: open-vsx
+    permissions:
+      contents: read
+      id-token: write # trusted publishing, once the first version is there
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the pinned publishing tool
+        working-directory: editors/vscode
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vscode-packages
+          path: vscode-dist
+      - name: Publish every platform package
+        working-directory: editors/vscode
+        env:
+          # The registry accepts a trusted publisher only for an extension that exists, so the
+          # first version needs a token in this environment. Without one, the workflow's
+          # identity is used.
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          trusted=()
+          if [[ -z $OVSX_PAT ]]; then
+            unset OVSX_PAT
+            trusted=(--trusted-publishing)
+          fi
+          npx --no-install ovsx publish --skip-duplicate "${trusted[@]}" \
+            --packagePath ../../vscode-dist/*.vsix

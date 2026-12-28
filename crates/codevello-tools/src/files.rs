@@ -1,0 +1,652 @@
+//! File tools. Every path goes through the policy engine before it is touched.
+
+use crate::{ToolError, UnifiedDiff};
+use codevello_core::PolicyEngine;
+use ignore::WalkBuilder;
+use regex::RegexBuilder;
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
+
+const MAX_WALK_DEPTH: usize = 12;
+const MAX_LISTED_FILES: usize = 500;
+const MAX_READ_LINES: usize = 600;
+const MAX_MATCHES: usize = 200;
+const MAX_SEARCHED_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// Largest file the tools load into memory.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SNIPPET_CHARS: usize = 180;
+
+/// Result of a side-effect-free tool: `content` goes to the model, `summary` to the UI.
+#[derive(Debug, Clone)]
+pub struct ToolOutput {
+    pub content: String,
+    pub summary: String,
+}
+
+/// A numbered slice of a file together with the number of lines it covers.
+#[derive(Debug, Clone)]
+pub struct FileExcerpt {
+    pub lines: usize,
+    pub output: ToolOutput,
+}
+
+/// A file change that exists only in memory until [`commit`](Self::commit) is called.
+#[derive(Debug, Clone)]
+pub struct PendingFileWrite {
+    pub display_path: String,
+    pub absolute_path: PathBuf,
+    pub new_content: String,
+    pub diff: UnifiedDiff,
+    /// What the diff was computed against; `None` for a file that did not exist.
+    original: Option<String>,
+}
+
+/// A file before and after a change, in full: what a front end needs to draw the comparison
+/// itself instead of the prepared diff lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub absolute_path: PathBuf,
+    /// `None` for a file that did not exist.
+    pub before: Option<String>,
+    pub after: String,
+}
+
+impl PendingFileWrite {
+    pub fn change(&self) -> FileChange {
+        FileChange {
+            absolute_path: self.absolute_path.clone(),
+            before: self.original.clone(),
+            after: self.new_content.clone(),
+        }
+    }
+
+    /// Writes through a sibling temp file and a rename, so a failure leaves the original intact.
+    ///
+    /// Refuses when the file no longer is what the diff was shown against: the user approved
+    /// that diff, and writing anyway would silently discard whatever changed in between.
+    pub fn commit(&self) -> Result<(), ToolError> {
+        if on_disk(&self.absolute_path) != self.original {
+            return Err(ToolError::Stale(self.display_path.clone()));
+        }
+        self.write_atomically().map_err(|source| ToolError::Write {
+            path: self.display_path.clone(),
+            source,
+        })
+    }
+
+    fn write_atomically(&self) -> io::Result<()> {
+        let dir = self
+            .absolute_path
+            .parent()
+            .ok_or_else(|| io::Error::other("path has no parent directory"))?;
+        fs::create_dir_all(dir)?;
+
+        let mut tmp = new_temp_file(dir)?;
+        tmp.write_all(self.new_content.as_bytes())?;
+        // A replaced file keeps its mode; otherwise scripts would lose their executable bit.
+        if let Ok(existing) = fs::metadata(&self.absolute_path) {
+            fs::set_permissions(tmp.path(), existing.permissions())?;
+        }
+        tmp.persist(&self.absolute_path)?;
+        Ok(())
+    }
+}
+
+/// Temp files default to 0600; this requests 0666 and lets the umask narrow it like any new file.
+#[cfg(unix)]
+fn new_temp_file(dir: &Path) -> io::Result<NamedTempFile> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(dir)
+}
+
+#[cfg(not(unix))]
+fn new_temp_file(dir: &Path) -> io::Result<NamedTempFile> {
+    NamedTempFile::new_in(dir)
+}
+
+/// The current text of a file, or `None` when there is none to read.
+fn on_disk(path: &Path) -> Option<String> {
+    load(path).ok()
+}
+
+/// Reads a text file. Only regular files of bounded size: a FIFO or device would block
+/// the read forever, and a huge file would exhaust memory.
+fn load(path: &Path) -> io::Result<String> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        let limit = MAX_FILE_BYTES / (1024 * 1024);
+        return Err(io::Error::other(format!(
+            "larger than {limit} MiB; inspect it with a shell command instead"
+        )));
+    }
+    fs::read_to_string(path)
+}
+
+fn resolve(policy: &PolicyEngine, raw: &str) -> Result<PathBuf, ToolError> {
+    let path = policy
+        .resolve_path(Path::new(raw))
+        .map_err(ToolError::Blocked)?;
+    if policy.is_protected_file(&path) {
+        return Err(ToolError::Protected(raw.to_string()));
+    }
+    Ok(path)
+}
+
+/// Yields `(absolute, displayed)` for every visible, unprotected file below `subpath`.
+fn walk<'a>(
+    policy: &'a PolicyEngine,
+    subpath: Option<&str>,
+) -> Result<impl Iterator<Item = (PathBuf, String)> + 'a, ToolError> {
+    let root = match subpath.map(str::trim).filter(|sub| !sub.is_empty()) {
+        Some(sub) => resolve(policy, sub)?,
+        None => policy.workspace_root().to_path_buf(),
+    };
+    let walker = WalkBuilder::new(root)
+        .hidden(false)
+        .max_depth(Some(MAX_WALK_DEPTH))
+        .sort_by_file_name(Ord::cmp)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+
+    Ok(walker.flatten().filter_map(move |entry| {
+        let path = entry.into_path();
+        if !path.is_file() || policy.is_protected_file(&path) {
+            return None;
+        }
+        let displayed = policy.display_path(&path)?;
+        // The walk reports a symbolic link under its own name, but a read follows it: the
+        // target has to pass the same checks as a path the model names itself.
+        let target = resolve(policy, &displayed).ok()?;
+        Some((target, displayed))
+    }))
+}
+
+pub(crate) fn list_files(
+    policy: &PolicyEngine,
+    subpath: Option<&str>,
+    max_results: usize,
+) -> Result<ToolOutput, ToolError> {
+    let limit = max_results.clamp(1, MAX_LISTED_FILES);
+    let mut files: Vec<String> = walk(policy, subpath)?
+        .map(|(_, relative)| relative)
+        .take(limit + 1)
+        .collect();
+    let truncated = files.len() > limit;
+    files.truncate(limit);
+
+    let summary = format!("{}{} files", files.len(), if truncated { "+" } else { "" });
+    let mut content = if files.is_empty() {
+        "No files found.".to_string()
+    } else {
+        files.join("\n")
+    };
+    if truncated {
+        content.push_str("\n… more files exist; pass `subpath` to narrow the listing.");
+    }
+    Ok(ToolOutput { content, summary })
+}
+
+/// Reads up to `max_lines` lines starting at the 1-based `start_line`, prefixed with line numbers.
+pub fn read_file(
+    policy: &PolicyEngine,
+    raw_path: &str,
+    start_line: usize,
+    max_lines: usize,
+) -> Result<FileExcerpt, ToolError> {
+    let text = load(&resolve(policy, raw_path)?).map_err(|source| ToolError::Read {
+        path: raw_path.to_string(),
+        source,
+    })?;
+    let total = text.lines().count();
+    let first = start_line.max(1);
+    if first > total {
+        return Ok(FileExcerpt {
+            lines: 0,
+            output: ToolOutput {
+                content: format!("{raw_path} has {total} lines; there is no line {first}."),
+                summary: format!("{raw_path} ({total} lines)"),
+            },
+        });
+    }
+    let last = (first - 1 + max_lines.clamp(1, MAX_READ_LINES)).min(total);
+
+    let mut content = format!("{raw_path} (lines {first}-{last} of {total})\n");
+    for (number, line) in (first..=last).zip(text.lines().skip(first - 1)) {
+        let _ = writeln!(content, "{number:>5} | {line}");
+    }
+    if last < total {
+        let _ = writeln!(content, "… continue with start_line={}", last + 1);
+    }
+    Ok(FileExcerpt {
+        lines: last + 1 - first,
+        output: ToolOutput {
+            content,
+            summary: format!("{raw_path}:{first}-{last}"),
+        },
+    })
+}
+
+pub(crate) fn grep_search(
+    policy: &PolicyEngine,
+    pattern: &str,
+    subpath: Option<&str>,
+    case_insensitive: bool,
+    max_matches: usize,
+) -> Result<ToolOutput, ToolError> {
+    let regex = RegexBuilder::new(pattern)
+        .case_insensitive(case_insensitive)
+        .build()?;
+    let limit = max_matches.clamp(1, MAX_MATCHES);
+
+    let mut hits: Vec<String> = walk(policy, subpath)?
+        .filter(|(path, _)| fs::metadata(path).is_ok_and(|m| m.len() <= MAX_SEARCHED_FILE_BYTES))
+        // Files that are not valid UTF-8 are binary for our purposes.
+        .filter_map(|(path, relative)| Some((load(&path).ok()?, relative)))
+        .flat_map(|(text, relative)| {
+            text.lines()
+                .enumerate()
+                .filter(|(_, line)| regex.is_match(line))
+                .map(|(index, line)| {
+                    let snippet: String = line.chars().take(MAX_SNIPPET_CHARS).collect();
+                    format!("{relative}:{}: {snippet}", index + 1)
+                })
+                .collect::<Vec<_>>()
+        })
+        .take(limit + 1)
+        .collect();
+    let truncated = hits.len() > limit;
+    hits.truncate(limit);
+
+    let summary = format!(
+        "{}{} matches for '{pattern}'",
+        hits.len(),
+        if truncated { "+" } else { "" }
+    );
+    let mut content = if hits.is_empty() {
+        format!("No matches for '{pattern}'.")
+    } else {
+        hits.join("\n")
+    };
+    if truncated {
+        content.push_str("\n… more matches exist; refine the pattern or pass `subpath`.");
+    }
+    Ok(ToolOutput { content, summary })
+}
+
+pub(crate) fn prepare_edit(
+    policy: &PolicyEngine,
+    raw_path: &str,
+    old_text: &str,
+    new_text: &str,
+) -> Result<PendingFileWrite, ToolError> {
+    let absolute_path = resolve(policy, raw_path)?;
+    let current = load(&absolute_path).map_err(|source| ToolError::Read {
+        path: raw_path.to_string(),
+        source,
+    })?;
+
+    // Models emit `\n`; a CRLF file would otherwise never match a multi-line `old_text`.
+    let (mut needle, mut replacement) = (Cow::Borrowed(old_text), Cow::Borrowed(new_text));
+    if !current.contains(old_text) && current.contains("\r\n") {
+        needle = Cow::Owned(to_crlf(old_text));
+        replacement = Cow::Owned(to_crlf(new_text));
+    }
+
+    let occurrences = if needle.is_empty() {
+        0
+    } else {
+        current.matches(needle.as_ref()).count()
+    };
+    match occurrences {
+        0 => Err(ToolError::NoMatch(raw_path.to_string())),
+        1 => {
+            let new_content = current.replacen(needle.as_ref(), &replacement, 1);
+            Ok(pending(policy, absolute_path, Some(current), new_content))
+        }
+        count => Err(ToolError::AmbiguousMatch {
+            path: raw_path.to_string(),
+            count,
+        }),
+    }
+}
+
+pub(crate) fn prepare_write(
+    policy: &PolicyEngine,
+    raw_path: &str,
+    new_content: &str,
+) -> Result<PendingFileWrite, ToolError> {
+    let absolute_path = resolve(policy, raw_path)?;
+    let current = match load(&absolute_path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        // Refuse to silently replace something we cannot show a diff for, such as a binary file.
+        Err(source) => {
+            return Err(ToolError::Read {
+                path: raw_path.to_string(),
+                source,
+            })
+        }
+    };
+    Ok(pending(
+        policy,
+        absolute_path,
+        current,
+        new_content.to_string(),
+    ))
+}
+
+/// Names the change by where it lands, not by how the model spelled the path: a spelling
+/// such as `src/a.rs/../../.github/workflows/ci.yml` must not head the diff the user approves.
+fn pending(
+    policy: &PolicyEngine,
+    absolute_path: PathBuf,
+    original: Option<String>,
+    new_content: String,
+) -> PendingFileWrite {
+    let display_path = policy
+        .display_path(&absolute_path)
+        .unwrap_or_else(|| absolute_path.to_string_lossy().into_owned());
+    let before = original.as_deref().unwrap_or_default();
+    PendingFileWrite {
+        diff: UnifiedDiff::between(&display_path, before, &new_content),
+        display_path,
+        absolute_path,
+        new_content,
+        original,
+    }
+}
+
+fn to_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codevello_core::PermissionMode;
+    use tempfile::{tempdir, TempDir};
+
+    fn workspace(files: &[(&str, &str)]) -> (TempDir, PolicyEngine) {
+        let dir = tempdir().unwrap();
+        for (path, content) in files {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let policy = PolicyEngine::new(
+            dir.path().to_path_buf(),
+            PermissionMode::AskOnWrite,
+            false,
+            true,
+        );
+        (dir, policy)
+    }
+
+    #[test]
+    fn edit_touches_the_disk_only_on_commit() {
+        let (dir, policy) = workspace(&[("guide.md", "timeout = 30\n")]);
+        let file = dir.path().join("guide.md");
+
+        let pending = prepare_edit(&policy, "guide.md", "30", "60").unwrap();
+        assert_eq!((pending.diff.additions, pending.diff.deletions), (1, 1));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "timeout = 30\n");
+
+        pending.commit().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "timeout = 60\n");
+    }
+
+    #[test]
+    fn commit_refuses_a_file_that_changed_after_the_diff_was_made() {
+        let (dir, policy) = workspace(&[("guide.md", "timeout = 30\n")]);
+        let file = dir.path().join("guide.md");
+
+        let edit = prepare_edit(&policy, "guide.md", "30", "60").unwrap();
+        fs::write(&file, "timeout = 30\nretries = 2\n").unwrap();
+        assert!(matches!(edit.commit(), Err(ToolError::Stale(path)) if path == "guide.md"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "timeout = 30\nretries = 2\n"
+        );
+
+        let create = prepare_write(&policy, "new.md", "mine\n").unwrap();
+        fs::write(dir.path().join("new.md"), "theirs\n").unwrap();
+        assert!(matches!(create.commit(), Err(ToolError::Stale(_))));
+    }
+
+    #[test]
+    fn a_change_is_named_by_the_file_it_lands_in() {
+        let (_dir, policy) = workspace(&[("src/a.rs", ""), ("ci.yml", "old\n")]);
+
+        let pending = prepare_write(&policy, "src/a.rs/../../ci.yml", "new\n").unwrap();
+
+        assert_eq!(pending.display_path, "ci.yml");
+        assert_eq!(pending.diff.path, "ci.yml");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed_only_to_files_the_policy_allows() {
+        use std::os::unix::fs::symlink;
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("key.txt"), "needle outside\n").unwrap();
+        let (dir, policy) = workspace(&[(".env", "needle secret\n"), ("a.txt", "needle a\n")]);
+        symlink(
+            outside.path().join("key.txt"),
+            dir.path().join("escape.txt"),
+        )
+        .unwrap();
+        symlink(dir.path().join(".env"), dir.path().join("settings.txt")).unwrap();
+        symlink(dir.path().join("a.txt"), dir.path().join("alias.txt")).unwrap();
+
+        let hits = grep_search(&policy, "needle", None, false, 10).unwrap();
+        assert_eq!(hits.content, "a.txt:1: needle a\nalias.txt:1: needle a");
+        let listing = list_files(&policy, None, 10).unwrap();
+        assert_eq!(listing.content, "a.txt\nalias.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_of_bounded_size_are_read() {
+        let (dir, policy) = workspace(&[("src/a.rs", "")]);
+        let big = fs::File::create(dir.path().join("big.log")).unwrap();
+        big.set_len(MAX_FILE_BYTES + 1).unwrap();
+        std::process::Command::new("mkfifo")
+            .arg(dir.path().join("pipe"))
+            .status()
+            .unwrap();
+
+        for path in ["big.log", "pipe", "src"] {
+            let read = read_file(&policy, path, 1, 10);
+            assert!(
+                matches!(read, Err(ToolError::Read { .. })),
+                "{path}: {read:?}"
+            );
+        }
+        let refused = read_file(&policy, "big.log", 1, 10)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("larger than 8 MiB"), "{refused}");
+        assert!(prepare_write(&policy, "pipe", "x").is_err());
+    }
+
+    #[test]
+    fn edit_requires_exactly_one_match() {
+        let (_dir, policy) = workspace(&[("a.txt", "x = 1\nx = 1\n")]);
+
+        assert!(matches!(
+            prepare_edit(&policy, "a.txt", "x = 1", "x = 2"),
+            Err(ToolError::AmbiguousMatch { count: 2, .. })
+        ));
+        for missing in ["y = 1", ""] {
+            assert!(matches!(
+                prepare_edit(&policy, "a.txt", missing, "z"),
+                Err(ToolError::NoMatch(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn edit_matches_lf_text_against_crlf_files_and_keeps_crlf() {
+        let (dir, policy) = workspace(&[("win.txt", "one\r\ntwo\r\nthree\r\n")]);
+
+        prepare_edit(&policy, "win.txt", "one\ntwo", "1\n2")
+            .unwrap()
+            .commit()
+            .unwrap();
+
+        let written = fs::read_to_string(dir.path().join("win.txt")).unwrap();
+        assert_eq!(written, "1\r\n2\r\nthree\r\n");
+    }
+
+    #[test]
+    fn write_creates_missing_parents_and_reports_everything_as_added() {
+        let (dir, policy) = workspace(&[]);
+
+        let pending = prepare_write(&policy, "docs/new.md", "a\nb\n").unwrap();
+        assert_eq!((pending.diff.additions, pending.diff.deletions), (2, 0));
+        pending.commit().unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("docs/new.md")).unwrap(),
+            "a\nb\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_preserves_the_mode_of_a_replaced_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, policy) = workspace(&[("run.sh", "echo old\n")]);
+        let file = dir.path().join("run.sh");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+
+        prepare_write(&policy, "run.sh", "echo new\n")
+            .unwrap()
+            .commit()
+            .unwrap();
+
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[test]
+    fn paths_outside_the_workspace_and_protected_files_are_refused() {
+        let (_dir, policy) = workspace(&[(".env", "TOKEN=1\n")]);
+
+        assert!(matches!(
+            read_file(&policy, "../outside.txt", 1, 10),
+            Err(ToolError::Blocked(_))
+        ));
+        assert!(matches!(
+            read_file(&policy, ".env", 1, 10),
+            Err(ToolError::Protected(_))
+        ));
+        assert!(matches!(
+            prepare_write(&policy, ".env", "TOKEN=2\n"),
+            Err(ToolError::Protected(_))
+        ));
+    }
+
+    #[test]
+    fn knowledge_folder_is_reached_through_its_alias() {
+        let docs = tempdir().unwrap();
+        fs::create_dir(docs.path().join("git")).unwrap();
+        fs::write(docs.path().join("git/flow.md"), "# Flow\nRebase daily.\n").unwrap();
+        fs::write(docs.path().join(".env"), "TOKEN=1\n").unwrap();
+        let (dir, mut policy) = workspace(&[("src/a.rs", "// Rebase\n")]);
+        policy.set_docs_dir(Some(docs.path().to_path_buf()));
+
+        let listing = list_files(&policy, Some("@docs"), 10).unwrap();
+        assert_eq!(listing.content, "@docs/git/flow.md");
+        let hits = grep_search(&policy, "Rebase", Some("@docs/git"), false, 10).unwrap();
+        assert_eq!(hits.content, "@docs/git/flow.md:2: Rebase daily.");
+        let page = read_file(&policy, "@docs/git/flow.md", 2, 1).unwrap();
+        assert_eq!(page.output.summary, "@docs/git/flow.md:2-2");
+
+        let edit = prepare_edit(&policy, "@docs/git/flow.md", "daily", "often").unwrap();
+        assert_eq!(edit.display_path, "@docs/git/flow.md");
+        edit.commit().unwrap();
+        prepare_write(&policy, "@docs/new.md", "# New\n")
+            .unwrap()
+            .commit()
+            .unwrap();
+        let written = fs::read_to_string(docs.path().join("git/flow.md")).unwrap();
+        assert_eq!(written, "# Flow\nRebase often.\n");
+        assert!(docs.path().join("new.md").exists() && !dir.path().join("@docs").exists());
+
+        // (path, refusal)
+        for path in ["@docs/../escape.md", "@docs/.env"] {
+            let refused = prepare_write(&policy, path, "x");
+            assert!(
+                matches!(
+                    refused,
+                    Err(ToolError::Blocked(_) | ToolError::Protected(_))
+                ),
+                "{path}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_numbers_lines_and_points_to_the_next_page() {
+        let (_dir, policy) = workspace(&[("a.txt", "one\ntwo\nthree\nfour\n")]);
+
+        let page = read_file(&policy, "a.txt", 2, 2).unwrap();
+
+        assert_eq!((page.lines, page.output.summary.as_str()), (2, "a.txt:2-3"));
+        assert_eq!(
+            page.output.content,
+            "a.txt (lines 2-3 of 4)\n    2 | two\n    3 | three\n… continue with start_line=4\n"
+        );
+    }
+
+    #[test]
+    fn listing_is_sorted_skips_protected_files_and_flags_truncation() {
+        let (_dir, policy) = workspace(&[
+            ("src/b.rs", ""),
+            ("src/a.rs", ""),
+            (".env", "SECRET=1"),
+            (".git/config", ""),
+            ("README.md", ""),
+        ]);
+
+        let all = list_files(&policy, None, 10).unwrap();
+        assert_eq!(all.content, "README.md\nsrc/a.rs\nsrc/b.rs");
+        assert_eq!(all.summary, "3 files");
+
+        let limited = list_files(&policy, Some("src"), 1).unwrap();
+        assert_eq!(limited.summary, "1+ files");
+        assert!(limited.content.starts_with("src/a.rs\n…"));
+    }
+
+    #[test]
+    fn grep_reports_path_line_and_text() {
+        let (_dir, policy) = workspace(&[
+            ("src/main.rs", "fn main() {}\n// TODO: tidy\n"),
+            ("notes.txt", "todo later\n"),
+            (".env", "TODO_SECRET=1\n"),
+        ]);
+
+        let sensitive = grep_search(&policy, "TODO", None, false, 10).unwrap();
+        assert_eq!(sensitive.content, "src/main.rs:2: // TODO: tidy");
+
+        let insensitive = grep_search(&policy, "todo", None, true, 10).unwrap();
+        assert_eq!(insensitive.summary, "2 matches for 'todo'");
+
+        assert!(matches!(
+            grep_search(&policy, "(", None, false, 10),
+            Err(ToolError::Pattern(_))
+        ));
+    }
+}

@@ -1,0 +1,17 @@
+Third-party software in Codevello
+=================================
+
+The codevello program contains the crates below, each under the licence that follows it. The
+source of every crate is at https://crates.io/crates/<name>/<version>.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{{name}}}
+
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+{{/each}}
