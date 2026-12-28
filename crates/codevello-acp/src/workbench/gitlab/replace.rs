@@ -11,7 +11,7 @@ use codevello_forge::replace::{short, Package, Plan, Record, Replaced, Wanted};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -219,6 +219,31 @@ fn warnings(plan: &Plan, file: &Path) -> Vec<String> {
     warnings
 }
 
+/// The next version with the same fix. Not once the old one is half gone.
+fn alternative(plan: &Plan) -> Option<Value> {
+    let next = plan.next_version.as_ref();
+    let next = next.filter(|_| plan.begun.is_none())?;
+    Some(json!({
+        "kind": "git.newTag", "name": next, "on": plan.commit,
+        "label": format!("Publish {next} instead"),
+    }))
+}
+
+/// Keeps other windows from replacing a version at the same time: both would delete and create by
+/// what they saw before the other one began.
+fn alone(dir: &Path) -> Result<File, RpcError> {
+    let path = dir.join(FILE).with_extension("json.lock");
+    let held = fsutil::private_dir(dir).and_then(|()| fsutil::lock(&path, Duration::ZERO));
+    held.map_err(|error| {
+        if error.kind() == io::ErrorKind::TimedOut {
+            let why = "A version is being replaced in another window right now, so nothing was \
+                       done here. Wait until that is finished, then look again.";
+            return RpcError::refused("busy", why);
+        }
+        RpcError::failed(format!("Nothing was done: {} {error}", path.display()))
+    })
+}
+
 pub(super) async fn prepare(
     server: &Arc<Server>,
     root: &Path,
@@ -251,6 +276,7 @@ pub(super) async fn prepare(
         undo,
         button: "Replace version".into(),
         confirm: Some(plan.tag.clone()),
+        alternative: alternative(&plan),
     };
     let later = Later::new(server, root, project.id);
     Ok(prepared(preview, move || run(later, request, plan)))
@@ -258,6 +284,8 @@ pub(super) async fn prepare(
 
 async fn run(later: Later, request: Request, shown: Plan) -> Result<Value, RpcError> {
     let server = later.server()?;
+    // Held to the end, before anything is looked at again.
+    let _alone = alone(&server.host.paths.user_dir)?;
     let place = later.place().await?;
     let plan = look(&server, &place, &request).await?;
     if !plan.is_as(&shown) {
@@ -339,6 +367,16 @@ mod tests {
         let records = read(dir.path()).unwrap();
         assert_eq!(records.len(), MAX_KEPT + 1);
         assert!(records.iter().any(|one| one.tag == "begun"));
+    }
+
+    #[test]
+    fn only_one_replaces_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = alone(dir.path()).unwrap();
+        let refused = alone(dir.path()).unwrap_err();
+        assert_eq!(refused.data.unwrap()["reason"], "busy");
+        drop(held);
+        alone(dir.path()).unwrap();
     }
 
     #[test]

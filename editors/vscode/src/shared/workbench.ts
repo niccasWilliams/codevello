@@ -38,7 +38,8 @@ export interface Overview {
 }
 
 // repo/environment, and the actions `repo.saveEnvironment` with { folder, rules } and
-// `repo.shareProfile` with { rules? }; without `rules` it shares what holds here. An empty list says
+// `repo.shareProfile` with { rules?, strategy? }; without `rules` it shares what holds here, without
+// `strategy` the one the user chose, and `strategy: null` leaves it out. An empty list says
 // nothing, like a missing one.
 /** Rules for everything below a folder. A nearer folder and the repository itself win, value by value. */
 export interface EnvironmentRules {
@@ -368,6 +369,8 @@ export interface Preview {
   readonly undo: string | null;
   readonly button: string;
   readonly confirm: string | null;
+  /** A gentler way to the same end, to preview instead. */
+  readonly alternative?: ActionRequest & { readonly label: string };
 }
 /**
  * What the model thinks should hold here. It comes with a `tool_call_update` of its tool `propose`,

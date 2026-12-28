@@ -172,6 +172,7 @@ pub(super) async fn start_job(
         undo: Some("Cancel the pipeline. What the job did until then stays.".into()),
         button: format!("{verb} job"),
         confirm: production.then(|| job.name.clone()),
+        alternative: None,
     };
     let later = Later::new(server, root, project.id);
     Ok(prepared(preview, move || async move {
@@ -245,6 +246,7 @@ pub(super) async fn cancel_pipeline(
         undo: Some("Retry its jobs. They start from the beginning.".into()),
         button: "Cancel pipeline".into(),
         confirm: None,
+        alternative: None,
     };
     let later = Later::new(server, root, project.id);
     Ok(prepared(preview, move || async move {
@@ -285,6 +287,7 @@ fn existing(project: &str, number: u64, url: String, to: &str) -> Prepared {
         undo: None,
         button: format!("Open !{number}"),
         confirm: None,
+        alternative: None,
     };
     prepared(preview, move || async move {
         Ok(json!({ "text": format!("!{number} is open already."), "url": url }))
@@ -372,6 +375,7 @@ pub(super) async fn create_merge_request(
         undo: Some("Close the merge request. Those who were told keep the message.".into()),
         button: "Create merge request".into(),
         confirm: None,
+        alternative: None,
     };
     let new = NewMergeRequest {
         from,

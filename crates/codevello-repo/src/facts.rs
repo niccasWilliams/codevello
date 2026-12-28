@@ -5,7 +5,7 @@ use crate::files::{find, Kind, Stamps};
 use crate::model::{join, tidy, Certainty, RepositoryKind};
 use crate::packages::{self, Manifest, Published};
 use crate::uses::{Edit, Raw, Target, UseKind};
-use crate::version::{versions_in, Version};
+use crate::version::{parts_in, versions_in, Version};
 use codevello_gitlab::git::RefKind;
 use codevello_gitlab::images::{registry, written, DOCKER_HUB};
 use codevello_gitlab::include::{includes, Ask, At, Component, Site, Workspace};
@@ -15,7 +15,7 @@ use codevello_gitlab::source::{read_text, Source, MAX_FILE_BYTES};
 use codevello_gitlab::view::{looks_like_pipeline, redacted, ENTRY};
 use codevello_gitlab::yaml::{Entry, Node, Style, Value};
 use regex::Regex;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use url::Url;
@@ -36,6 +36,8 @@ pub struct Facts {
     pub(crate) description: Option<String>,
     /// The tags that are versions, newest first.
     pub(crate) versions: Vec<Version>,
+    /// The same for parts that have versions of their own, such as `sdk/1.2.0`.
+    pub(crate) parts: BTreeMap<String, Vec<Version>>,
     pub(crate) components: Vec<String>,
     pub(crate) published: Vec<Published>,
     pub(crate) uses: Vec<Raw>,
@@ -84,6 +86,7 @@ impl Facts {
             scan.file(&mut workspace, &site, path, *kind);
         }
         let tags = repo.as_ref().map(|repo| repo.git.ref_names(RefKind::Tag));
+        let tags = tags.unwrap_or_default();
         let mut uses = scan.uses;
         let mut published = Vec::new();
         let mut description = None;
@@ -117,7 +120,8 @@ impl Facts {
             kind,
             certainty,
             description: description.filter(|text| !text.is_empty()),
-            versions: versions_in(&tags.unwrap_or_default()),
+            versions: versions_in(&tags),
+            parts: parts_in(&tags),
             components: scan.components.into_iter().collect(),
             published,
             uses,
@@ -158,10 +162,42 @@ impl Facts {
         }
     }
 
-    /// The newest release, or without any the newest pre-release.
+    /// The newest release, or without any the newest pre-release. Of a repository with several
+    /// parts that have versions of their own, none stands for all.
     pub(crate) fn version(&self) -> Option<&Version> {
-        let release = self.versions.iter().find(|version| version.pre.is_none());
-        release.or(self.versions.first())
+        let mut versions = &self.versions;
+        if versions.is_empty() && self.parts.len() == 1 {
+            versions = self.parts.values().next()?;
+        }
+        let release = versions.iter().find(|version| version.pre.is_none());
+        release.or(versions.first())
+    }
+
+    /// The versions that count for somebody who takes `name` in the version `written`: those of
+    /// the part the tag names, or of the one called like it, or of the whole repository.
+    pub(crate) fn versions_of(&self, name: Option<&str>, written: Option<&str>) -> &[Version] {
+        // `~latest` too is about the tags of the whole repository.
+        let is_whole = written == Some("~latest");
+        match written.and_then(Version::of_tag) {
+            Some((Some(part), _)) => {
+                if let Some(versions) = self.parts.get(&part.to_lowercase()) {
+                    return versions;
+                }
+            }
+            whole if (whole.is_some() || is_whole) && !self.versions.is_empty() => {
+                return &self.versions;
+            }
+            _ => {}
+        }
+        let part = name.and_then(|name| {
+            let name = name.to_lowercase();
+            // `@group/sdk` and `com.example:sdk` are both called `sdk` in tags.
+            let last = name.rsplit(['/', ':']).next().unwrap_or_default();
+            let ends = |part: &&String| part.rsplit('/').next() == Some(last);
+            let same = self.parts.get(&name);
+            same.or_else(|| self.parts.get(self.parts.keys().find(ends)?))
+        });
+        part.unwrap_or(&self.versions)
     }
 }
 

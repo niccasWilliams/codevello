@@ -200,7 +200,7 @@ fn partial(text: &str) -> Option<Vec<u64>> {
 
 /// Compares `written` with what the tags of its repository offer.
 fn compare(written: &str, versions: &[Version]) -> Judged {
-    let used = Version::parse(written);
+    let used = Version::of_tag(written).map(|(_, version)| version);
     let offered = offered(versions, used.as_ref());
     let newest = offered.first();
     let state = match (&used, newest) {
@@ -231,8 +231,14 @@ fn tags(versions: &[&Version]) -> Vec<String> {
 }
 
 /// A tag, branch or commit of another repository; `target` is its checkout on this machine.
-fn judge_reference(written: Option<&str>, target: Option<&Facts>, is_component: bool) -> Judged {
-    let versions = target.map(|target| target.versions.as_slice());
+/// `component` is the name of the one that is used, if it is one.
+fn judge_reference(
+    written: Option<&str>,
+    target: Option<&Facts>,
+    component: Option<&str>,
+) -> Judged {
+    let is_component = component.is_some();
+    let versions = target.map(|target| target.versions_of(component, written));
     let versions = versions.unwrap_or_default();
     let compared = compare(written.unwrap_or(""), versions);
     let judged = |pin, state| Judged {
@@ -276,7 +282,7 @@ fn judge_reference(written: Option<&str>, target: Option<&Facts>, is_component: 
         }
         (None, Some(_)) => judged(Pin::Range, State::Unknown),
         (missing, None) => {
-            let pin = if Version::parse(written).is_some() {
+            let pin = if Version::of_tag(written).is_some() {
                 Pin::Tag
             } else {
                 Pin::Branch
@@ -292,8 +298,8 @@ fn judge_reference(written: Option<&str>, target: Option<&Facts>, is_component: 
     }
 }
 
-fn judge_package(written: Option<&str>, target: Option<&Facts>) -> Judged {
-    let versions = target.map(|target| target.versions.as_slice());
+fn judge_package(name: &str, written: Option<&str>, target: Option<&Facts>) -> Judged {
+    let versions = target.map(|target| target.versions_of(Some(name), None));
     let versions = versions.unwrap_or_default();
     let spec = written.unwrap_or("");
     let exact = spec.trim_start_matches('=').trim();
@@ -354,9 +360,11 @@ pub(crate) fn judge(snapshot: &Snapshot, from: &Facts, raw: &Raw) -> Judged {
     let written = raw.written.as_deref();
     match &raw.target {
         Target::Image { address } => judge_image(written, snapshot.image_tags(address)),
-        Target::Package { .. } => judge_package(written, snapshot.target(from, raw)),
-        Target::Component { .. } => judge_reference(written, snapshot.target(from, raw), true),
-        Target::Project { .. } => judge_reference(written, snapshot.target(from, raw), false),
+        Target::Package { .. } => judge_package(&raw.name, written, snapshot.target(from, raw)),
+        Target::Component { name, .. } => {
+            judge_reference(written, snapshot.target(from, raw), Some(name))
+        }
+        Target::Project { .. } => judge_reference(written, snapshot.target(from, raw), None),
     }
 }
 

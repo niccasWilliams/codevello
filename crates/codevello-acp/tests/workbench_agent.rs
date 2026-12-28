@@ -684,3 +684,56 @@ async fn a_plan_works_without_a_server_and_refuses_answers_it_does_not_know() {
     let refused = chat.ask("git/strategy/plan", odd).await.unwrap_err();
     assert_eq!(refused["code"], -32602);
 }
+
+#[tokio::test]
+async fn sharing_takes_the_chosen_strategy_along_unless_it_is_left_out() {
+    let remote = "https://git.example.com/platform/app.git";
+    let mut chat = Chat::start(remote, &[(".gitlab-ci.yml", PIPELINE)], "").await;
+    let share = |strategy: Option<Value>| {
+        let mut request = json!({ "kind": "repo.shareProfile", "rules": { "internet": "no" } });
+        if let Some(strategy) = strategy {
+            request["strategy"] = strategy;
+        }
+        request
+    };
+    let written = |seen: &Value| seen["preview"]["steps"][0]["detail"].to_string();
+    let seen = chat.ask("actions/preview", share(None)).await.unwrap();
+    assert!(
+        !written(&seen).contains("strategy"),
+        "a guess is not shared: {seen}"
+    );
+
+    let strategy = json!({
+        "kind": "trunk", "name": "Main only", "stages": ["main"], "startFrom": "main",
+        "summary": "Short branches go back to main.",
+    });
+    let save = json!({ "kind": "git.saveStrategy", "origin": "private", "strategy": strategy });
+    let seen = chat.ask("actions/preview", save).await.unwrap();
+    let run = json!({ "id": seen["id"] });
+    chat.ask("actions/run", run).await.unwrap();
+    let seen = chat
+        .ask("actions/preview", share(Some(Value::Null)))
+        .await
+        .unwrap();
+    assert!(!written(&seen).contains("strategy"), "{seen}");
+    let odd = json!({ "kind": "trunk", "name": "x", "stages": ["--x"], "startFrom": "main" });
+    let refused = chat
+        .ask("actions/preview", share(Some(odd)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["data"]["reason"], "invalid_value", "{refused}");
+    let seen = chat.ask("actions/preview", share(None)).await.unwrap();
+    assert!(written(&seen).contains("Main only"), "{seen}");
+    let run = json!({ "id": seen["id"] });
+    chat.ask("actions/run", run).await.unwrap();
+    // Without the private choice the file is what counts, as it does for everybody else.
+    let forget = json!({ "kind": "git.saveStrategy", "origin": "private", "strategy": null });
+    let seen = chat.ask("actions/preview", forget).await.unwrap();
+    let run = json!({ "id": seen["id"] });
+    chat.ask("actions/run", run).await.unwrap();
+    let answer = chat.ask("git/strategy", json!({})).await.unwrap();
+    assert_eq!(
+        (&answer["origin"], &answer["strategy"]["name"]),
+        (&json!("shared"), &json!("Main only"))
+    );
+}

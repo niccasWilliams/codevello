@@ -2,6 +2,7 @@
 
 use codevello_gitlab::complete::version_key;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Version {
@@ -10,6 +11,8 @@ pub(crate) struct Version {
     pub pre: Option<String>,
     /// As the tag is written.
     pub tag: String,
+    /// Bytes of the tag before the version: 4 in `sdk/1.2.0`.
+    before: usize,
 }
 
 impl Version {
@@ -22,12 +25,37 @@ impl Version {
             numbers,
             pre,
             tag: tag.to_owned(),
+            before: 0,
         })
     }
 
-    /// The version without the `v` some tags have in front.
+    /// Reads the tag of a part as well, such as `sdk/1.2.0`, `sdk-v1.2.0` or `@group/sdk@1.2.0`,
+    /// and says of which part it is.
+    pub fn of_tag(tag: &str) -> Option<(Option<&str>, Self)> {
+        if let Some(version) = Self::parse(tag) {
+            return Some((None, version));
+        }
+        let ends = tag.char_indices().filter(|(_, c)| "/@-".contains(*c));
+        for (at, _) in ends {
+            let (part, rest) = (&tag[..at], &tag[at + 1..]);
+            // `sdk/v1` says less than a version, and in `build-2024` there is none.
+            let version = Self::parse(rest).filter(|version| version.numbers.len() > 1);
+            if let Some(version) = version.filter(|_| !part.is_empty()) {
+                let whole = Self {
+                    tag: tag.to_owned(),
+                    before: at + 1,
+                    ..version
+                };
+                return Some((Some(part), whole));
+            }
+        }
+        None
+    }
+
+    /// The version without the part and the `v` some tags have in front.
     pub fn bare(&self) -> &str {
-        self.tag.strip_prefix('v').unwrap_or(&self.tag)
+        let version = &self.tag[self.before..];
+        version.strip_prefix('v').unwrap_or(version)
     }
 
     pub fn starts_with(&self, numbers: &[u64]) -> bool {
@@ -101,6 +129,21 @@ pub(crate) fn versions_in(tags: &[String]) -> Vec<Version> {
     }
     versions.sort_by(|a, b| b.cmp(a));
     versions
+}
+
+/// The versions of the parts of a repository, each newest first, by the name the tags use, in
+/// lower case.
+pub(crate) fn parts_in(tags: &[String]) -> BTreeMap<String, Vec<Version>> {
+    let mut parts: BTreeMap<String, Vec<Version>> = BTreeMap::new();
+    for tag in tags {
+        if let Some((Some(part), version)) = Version::of_tag(tag) {
+            parts.entry(part.to_lowercase()).or_default().push(version);
+        }
+    }
+    for versions in parts.values_mut() {
+        versions.sort_by(|a, b| b.cmp(a));
+    }
+    parts
 }
 
 /// Those of `versions` that somebody who uses `written` would want to hear of: pre-releases only
@@ -214,6 +257,27 @@ mod tests {
         assert_eq!(offered(&versions, Some(&used))[0].tag, "v1.10.0");
         let used = version("2.0.0-rc.2");
         assert_eq!(offered(&versions, Some(&used))[0].tag, "2.0.0-rc.10");
+    }
+
+    #[test]
+    fn a_part_has_versions_of_its_own() {
+        for (tag, part, bare) in [
+            ("sdk/1.2.0", "sdk", "1.2.0"),
+            ("packages/sdk/v1.2.0-rc.1", "packages/sdk", "1.2.0-rc.1"),
+            ("web-sdk-v1.2.0", "web-sdk", "1.2.0"),
+            ("@group/sdk@2.0.0", "@group/sdk", "2.0.0"),
+        ] {
+            let (named, version) = Version::of_tag(tag).unwrap();
+            assert_eq!((named, version.bare()), (Some(part), bare));
+        }
+        assert_eq!(Version::of_tag("1.2.0-rc.1").unwrap().0, None);
+        for none in ["nightly", "build-2024", "sdk/v1", "-1.2.0", "a/b"] {
+            assert!(Version::of_tag(none).is_none(), "{none}");
+        }
+        let tags = ["sdk/1.9.0", "1.0.0", "SDK/1.10.0", "cli/3.0.0"].map(str::to_owned);
+        let parts = parts_in(&tags);
+        assert_eq!(parts["sdk"][0].tag, "SDK/1.10.0");
+        assert_eq!((parts.len(), versions_in(&tags).len()), (2, 1));
     }
 
     #[test]

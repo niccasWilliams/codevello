@@ -148,9 +148,26 @@ knowledge is, and `actions/run` fetches first where it matters.
 | `git.takeRemote`, `git.abort` | none |
 | `git.push` | `force` |
 | `git.openMergeRequest` | `to`, `title`, `description`, `draft`, `removeBranch`, `squash`; what is missing comes from the strategy and the last commit |
-| `git.newTag` | `name`, by default the next version; `on`: a branch or a full commit id; `message` |
+| `git.newTag` | `name`, by default the next version; `part`: the next one of a part, such as `sdk` where tags are `sdk/1.2.0`; `on`: a branch or a full commit id; `message` |
 | `git.saveStrategy` | `strategy` (`null` forgets the choice), `origin` (needed) |
 | `git.savePlan` | `answers`, `choice`, `done`, or `forget`: `true` |
+
+## Versions of a part
+
+A repository can publish several things with versions of their own. Tags such as `sdk/1.2.0`,
+`sdk-v1.2.0` or `@group/sdk@1.2.0` are the versions of the part `sdk`. A ref with such a tag is
+compared with that part, and so are packages and components of that name; the others with the plain
+versions of the repository.
+
+## Calling off a request
+
+`$/cancel_request` with the `requestId` ends every request under `repo/`, `git/` and `gitlab/`
+and `actions/preview` at once, with the code -32800 and the reason `cancelled`. None of them changes
+anything. `actions/run`, `gitlab/signIn` and `gitlab/signOut` are finished once they were begun,
+because half of a change is worse than either end.
+
+Replacing a version holds a lock for as long as it takes. In another window it is refused meanwhile
+with the reason `busy`. Its preview has an `alternative`: publishing the next version instead.
 
 Besides the reasons above, an error can name `no_git`, `no_repository`, `untrusted`, `too_slow`,
 `blocked` or `failed`. Its message is for the user.

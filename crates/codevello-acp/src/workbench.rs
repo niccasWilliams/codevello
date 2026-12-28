@@ -59,6 +59,21 @@ pub(crate) async fn standing(host: &Host, root: &Path) -> Option<String> {
     (!lines.is_empty()).then(|| say::standing(&lines))
 }
 
+/// Whether `method` is one of the workbench that changes nothing, so that it can be dropped half
+/// way. Running an action and signing in or out is finished once it was begun.
+pub(crate) fn only_looks(method: &str) -> bool {
+    let name = method.strip_prefix(crate::EXTENSION_PREFIX);
+    let Some((area, action)) = name.and_then(|name| name.split_once('/')) else {
+        return false;
+    };
+    match area {
+        "repo" | "git" => true,
+        "gitlab" => !["signIn", "signOut"].contains(&action),
+        "actions" => action == "preview",
+        _ => false,
+    }
+}
+
 fn unknown(area: &str, action: &str) -> RpcError {
     RpcError::method_not_found(&format!("{}{area}/{action}", crate::EXTENSION_PREFIX))
 }

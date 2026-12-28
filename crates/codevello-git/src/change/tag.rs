@@ -6,7 +6,7 @@ use crate::error::{said, GitError};
 use crate::names::{is_commit_id, is_ref_name};
 use crate::repo::{LOCAL_LIMIT, PUSH_LIMIT};
 use crate::strategy::VersionSource;
-use crate::version::{next, parse, series, tags, Tag};
+use crate::version::{next, parse, part_of, series, tags, Tag};
 use crate::words::command;
 use serde::Deserialize;
 
@@ -20,6 +20,8 @@ pub(super) struct NewTag {
     on: Option<String>,
     #[serde(default)]
     message: String,
+    /// The part to suggest the next version of, such as `sdk` where tags are `sdk/1.2.0`.
+    part: Option<String>,
 }
 
 pub(super) struct Found {
@@ -225,6 +227,16 @@ impl NewTag {
         }
     }
 
+    /// The tags of the part that was asked for, otherwise all.
+    fn of_part(&self, tags: &[Tag]) -> Vec<Tag> {
+        let Some(part) = &self.part else {
+            return tags.to_vec();
+        };
+        let is_of =
+            |tag: &&Tag| parse(&tag.name).is_some_and(|(before, _)| part_of(before) == part);
+        tags.iter().filter(is_of).cloned().collect()
+    }
+
     /// The name given, or the next version. Empty if there is none, which blocks the preview.
     async fn choose_name(
         &self,
@@ -236,11 +248,17 @@ impl NewTag {
         let given = self.name.as_deref().map(str::trim).unwrap_or_default();
         let name = if !given.is_empty() {
             given.to_owned()
-        } else if let Some((name, why)) = next(&desk.repo, tags, commit).await? {
+        } else if let Some((name, why)) = next(&desk.repo, &self.of_part(tags), commit).await? {
             preview.warn(format!("`{name}` is a suggestion. {why}"));
             name
         } else {
-            preview.block("There is no version yet to go on from. Choose a name, such as `1.0.0`.");
+            preview.block(match self.part.as_deref() {
+                Some(part) => format!(
+                    "There is no version of `{}` yet to go on from. Choose a name, such as `sdk/1.0.0`.",
+                    part.escape_debug()
+                ),
+                None => "There is no version yet to go on from. Choose a name, such as `1.0.0`.".into(),
+            });
             return Ok(String::new());
         };
         if !is_ref_name(&name) {
@@ -273,6 +291,16 @@ impl NewTag {
 }
 
 fn compare_with_series(name: &str, tags: &[Tag], pattern: Option<&str>, preview: &mut Preview) {
+    // Each part has its own row of versions.
+    let own = parse(name).map(|(prefix, _)| prefix.to_owned());
+    let own = own.filter(|prefix| !part_of(prefix).is_empty());
+    let mine = tags.iter().filter(|tag| {
+        let prefix = parse(&tag.name).map(|(prefix, _)| prefix);
+        prefix.is_some() && prefix == own.as_deref()
+    });
+    let mine: Vec<Tag> = mine.cloned().collect();
+    let tags = if mine.is_empty() { tags } else { &mine };
+    let pattern = pattern.filter(|_| mine.is_empty());
     let known = series(tags);
     let prefix = pattern
         .and_then(|pattern| pattern.split_once("{version}"))

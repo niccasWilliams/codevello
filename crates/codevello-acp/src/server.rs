@@ -102,6 +102,8 @@ pub(crate) struct Server {
     pub prepared: workbench::Actions,
     /// The GitLab servers the user is signed in to.
     pub gitlab: workbench::Gitlab,
+    /// Requests about the repository that are being answered, with what ends them.
+    looking: Mutex<HashMap<Id, Arc<Notify>>>,
     /// Where the user has the program look for repositories, by project.
     pub roots: workbench::Roots,
 }
@@ -130,6 +132,7 @@ where
         work: Mutex::default(),
         prepared: workbench::Actions::default(),
         gitlab: workbench::Gitlab::default(),
+        looking: Mutex::default(),
         roots: workbench::Roots::default(),
     });
     let mut frames = FrameReader::new(input);
@@ -212,6 +215,11 @@ impl Server {
             method if method.starts_with(EXTENSION_PREFIX) => {
                 let method = method.to_owned();
                 let at = id.clone();
+                if workbench::only_looks(&method) {
+                    return self.cancellable(id, async move {
+                        server.extension(at, &method, params).await
+                    });
+                }
                 self.later(
                     id,
                     async move { server.extension(at, &method, params).await },
@@ -235,6 +243,9 @@ impl Server {
             "$/cancel_request" => {
                 if let Ok(cancelled) = params::<CancelRequest>(sent) {
                     let request = &cancelled.request_id;
+                    if let Some(stop) = locked(&self.looking).get(request) {
+                        return stop.notify_one();
+                    }
                     let _ = self
                         .sessions()
                         .iter()
@@ -255,6 +266,26 @@ impl Server {
         self.in_background(async move {
             let outcome = work.await;
             out.respond(&id, outcome).await;
+        });
+    }
+
+    /// [`Self::later`] for work the editor may call off, which is dropped where it stands. So it
+    /// must not change anything.
+    fn cancellable<F>(self: &Arc<Self>, id: Id, work: F)
+    where
+        F: Future<Output = Result<Value, RpcError>> + Send + 'static,
+    {
+        let stop = Arc::new(Notify::new());
+        locked(&self.looking).insert(id.clone(), stop.clone());
+        let server = self.clone();
+        self.later(id.clone(), async move {
+            let outcome = tokio::select! {
+                biased;
+                () = stop.notified() => Err(RpcError::cancelled()),
+                outcome = work => outcome,
+            };
+            locked(&server.looking).remove(&id);
+            outcome
         });
     }
 

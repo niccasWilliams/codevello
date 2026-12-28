@@ -5,7 +5,7 @@ use super::{say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
-use codevello_git::guide;
+use codevello_git::{guide, Strategy};
 use codevello_repo::{
     change_version, consumers, environment, map, overview, pipeline, private_rules, rules_from,
     save_rules, share_profile, versions, Certainty, Consumer, Environment, Error, Index, Layer,
@@ -50,6 +50,36 @@ struct NewRules {
 struct Shared {
     /// What holds in the repository, unless the user chose something else.
     rules: Option<Value>,
+    /// How changes travel. Absent: what the user chose, if anything. `null`: not part of it.
+    #[serde(default, deserialize_with = "present")]
+    strategy: Option<Value>,
+}
+
+/// Tells `null` from a field that is not there.
+fn present<'a, D: serde::Deserializer<'a>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
+}
+
+/// The strategy to share. One that was sent is checked like one that is saved.
+async fn shared_strategy(
+    host: &Host,
+    root: &Path,
+    request: &Value,
+) -> Result<Option<Value>, RpcError> {
+    match params::<Shared>(request.clone())?.strategy {
+        Some(Value::Null) => Ok(None),
+        Some(sent) => {
+            let strategy: Strategy = params(sent)?;
+            let checked = strategy.check();
+            checked.map_err(|why| RpcError::refused("invalid_value", why))?;
+            Ok(Some(json!(strategy)))
+        }
+        None => {
+            let written = super::git::written(host, root).await;
+            let own = written.filter(|(_, origin)| *origin == codevello_git::Origin::Private);
+            Ok(own.map(|(strategy, _)| json!(strategy)))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -265,6 +295,10 @@ pub(super) async fn prepare(
     kind: &str,
     request: Value,
 ) -> Result<Prepared, RpcError> {
+    let strategy = match kind {
+        "shareProfile" => shared_strategy(&server.host, root, &request).await?,
+        _ => None,
+    };
     let (kind, cwd) = (kind.to_owned(), root.to_owned());
     let config = server.host.paths.user_dir.clone();
     let plan = blocking(move || {
@@ -276,13 +310,13 @@ pub(super) async fn prepare(
                 save_rules(&config, &folder, rules).map_err(refused)
             }
             "shareProfile" => {
-                let Shared { rules } = params(request)?;
+                let Shared { rules, .. } = params(request)?;
                 let facts = INDEX.own(&cwd);
                 let rules = match rules.filter(|rules| !rules.is_null()) {
                     Some(rules) => rules_from(&rules).map_err(refused)?,
                     None => environment(&private_rules(&config), &facts).rules,
                 };
-                share_profile(&facts.root, &rules).map_err(refused)
+                share_profile(&facts.root, &rules, strategy).map_err(refused)
             }
             "changeVersion" => {
                 let Asked { roots, .. } = params(request.clone())?;
@@ -321,6 +355,7 @@ fn prepared(plan: Plan) -> Prepared {
             undo: plan.undo,
             button: plan.button,
             confirm: None,
+            alternative: None,
         },
         run: Box::new(|| {
             Box::pin(blocking(move || {

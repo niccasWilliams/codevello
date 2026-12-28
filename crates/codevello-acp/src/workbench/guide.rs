@@ -271,6 +271,7 @@ pub(super) async fn prepare_save(
             undo: Some("Forget the plan, or save another one.".to_owned()),
             button: button.to_owned(),
             confirm: None,
+            alternative: None,
         },
         run: Box::new(move || {
             Box::pin(async move {

@@ -561,6 +561,37 @@ async fn a_version_is_suggested_and_only_that_tag_is_pushed() {
 }
 
 #[tokio::test]
+async fn a_part_gets_the_next_version_of_its_own() {
+    let world = World::new();
+    let me = &world.me;
+    for tag in ["1.0.0", "1.1.0", "sdk/v2.0.0", "cli-0.3.0"] {
+        me.git(&["tag", tag]);
+    }
+    world.colleague_pushes("main", "a.txt", "a\n");
+    me.git(&["fetch", "-q"]);
+    let title = |part: Option<&str>| {
+        let request = json!({ "part": part });
+        let look = Box::pin(world.look("newTag", request));
+        async move { look.await.preview.title }
+    };
+    assert_eq!(title(None).await, "Publish version `1.1.1`");
+    assert_eq!(title(Some("sdk")).await, "Publish version `sdk/v2.0.1`");
+    assert_eq!(title(Some("cli")).await, "Publish version `cli-0.3.1`");
+    // Neither the plain versions nor those of another part say that this one is odd.
+    let plan = world.look("newTag", json!({ "name": "sdk/v2.1.0" })).await;
+    assert!(
+        plan.preview.warnings.is_empty(),
+        "{:?}",
+        plan.preview.warnings
+    );
+    let plan = world.look("newTag", json!({ "name": "sdk/v1.9.0" })).await;
+    let warnings = plan.preview.warnings.concat();
+    assert!(warnings.contains("`sdk/v2.0.0` is newer"), "{warnings}");
+    let why = world.blocked("newTag", json!({ "part": "docs" })).await;
+    assert!(why.contains("no version of `docs`"), "{why}");
+}
+
+#[tokio::test]
 async fn a_version_somebody_published_meanwhile_stays_theirs() {
     let world = World::new();
     let plan = world.look("newTag", json!({ "name": "1.0.0" })).await;

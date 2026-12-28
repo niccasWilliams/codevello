@@ -123,5 +123,6 @@ fn shown(preview: codevello_git::Preview) -> Preview {
         undo: preview.undo,
         button: preview.button,
         confirm: preview.confirm,
+        alternative: None,
     }
 }

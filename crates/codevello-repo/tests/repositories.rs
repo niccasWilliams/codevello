@@ -296,7 +296,7 @@ fn a_damaged_shared_file_does_not_count() {
     );
     assert_eq!(world.environment("shop/storefront")["rules"], json!({}));
     let rules = rules_from(&json!({ "internet": "no" })).unwrap();
-    let plan = share_profile(&world.at("shop/storefront"), &rules).unwrap();
+    let plan = share_profile(&world.at("shop/storefront"), &rules, None).unwrap();
     assert!(plan.blocked.is_some(), "it is not written over");
 }
 
@@ -312,7 +312,7 @@ fn links_are_neither_read_nor_written_through() {
     fs::write(outside.join("repository.json"), &rules).unwrap();
     let share = || {
         let rules = rules_from(&json!({ "internet": "no" })).unwrap();
-        share_profile(&folder, &rules).unwrap()
+        share_profile(&folder, &rules, None).unwrap()
     };
     // The folder is a link, then the file is, then one is planted between look and click.
     symlink(&outside, folder.join(".codevello")).unwrap();
@@ -336,6 +336,12 @@ fn links_are_neither_read_nor_written_through() {
     assert_eq!(read(outside.join("repository.json")), rules);
 }
 
+fn shown_without(text: &str, key: &str) -> Value {
+    let mut document: Value = serde_json::from_str(text).unwrap();
+    document.as_object_mut().unwrap().remove(key);
+    document
+}
+
 #[test]
 fn sharing_shows_the_file_and_writes_exactly_that() {
     let world = World::new();
@@ -347,13 +353,23 @@ fn sharing_shows_the_file_and_writes_exactly_that() {
         r#"{"version":1,"strategy":{"kind":"trunk"}}"#,
     );
     let rules = environment(&private_rules(&world.config()), &world.index.own(&folder)).rules;
-    let plan = share_profile(&folder, &rules).unwrap();
+    let plan = share_profile(&folder, &rules, None).unwrap();
     let shown = plan.steps[0].detail.clone().unwrap();
     assert!(shown.contains("trunk"), "what others wrote stays: {shown}");
     (plan.run)().unwrap();
     assert_eq!(read(folder.join(SHARED_FILE)), shown);
-    let again = share_profile(&folder, &rules).unwrap();
+    let again = share_profile(&folder, &rules, None).unwrap();
     assert!(again.blocked.is_some());
+    // With another strategy only that part is another one.
+    let trunk = Some(json!({ "kind": "stages" }));
+    let plan = share_profile(&folder, &codevello_repo::Rules::default(), trunk).unwrap();
+    assert_eq!(plan.blocked, None);
+    let shown = plan.steps[0].detail.clone().unwrap();
+    assert_eq!(
+        shown_without(&shown, "strategy"),
+        shown_without(&read(folder.join(SHARED_FILE)), "strategy")
+    );
+    assert!(shown.contains("stages") && !shown.contains("trunk"));
 }
 
 #[test]
@@ -496,6 +512,40 @@ fn versions_are_compared_with_local_tags() {
     assert!(
         uses.iter().all(|one| one["name"] != "requests"),
         "not from here"
+    );
+}
+
+#[test]
+fn a_part_is_compared_with_its_own_versions() {
+    let world = World::new();
+    let manifest = "{ \"name\": \"@parts/client\", \"version\": \"0.0.0\" }\n";
+    let module = "build:\n  script: [make]\n";
+    repo(
+        &world.work(),
+        "sdk/parts",
+        &[("client/package.json", manifest), ("ci/build.yml", module)],
+        &["client/1.2.0", "client/1.10.0", "server-v5.0.0"],
+    );
+    let shop = world.at("shop/storefront");
+    let uses = "{\n  \"dependencies\": {\n    \"@parts/client\": \"1.2.0\"\n  }\n}\n";
+    write(&shop, "package.json", uses);
+    let include =
+        "include:\n  - project: sdk/parts\n    file: ci/build.yml\n    ref: client/1.2.0\n";
+    write(&shop, ".gitlab-ci.yml", include);
+    let found = world.uses("shop/storefront");
+    let package = named(&found, "package", Some("1.2.0"));
+    assert_eq!(
+        (&package["state"], &package["newest"]),
+        (&json!("outdated"), &json!("1.10.0"))
+    );
+    let include = named(&found, "include", Some("client/1.2.0"));
+    assert_eq!(
+        (&include["pin"], &include["state"], &include["newest"]),
+        (&json!("tag"), &json!("outdated"), &json!("client/1.10.0"))
+    );
+    assert_eq!(
+        include["available"],
+        json!(["client/1.10.0", "client/1.2.0"])
     );
 }
 
