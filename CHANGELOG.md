@@ -74,6 +74,9 @@ Notable changes are listed here. The format follows
 ### Fixed
 
 - Tokens the Anthropic API read from its cache count towards the size of the conversation.
+- A stored API key or header value no longer goes along when the address of a connection changes to
+  another scheme, host or port. Editors, `/config` and `setup` ask for it again, and the old key is
+  removed.
 - A request the endpoint refuses as too long is summarised and sent once more instead of ending
   the turn.
 - Requests are also repeated after 408, 500 and connections that break before an answer begins,

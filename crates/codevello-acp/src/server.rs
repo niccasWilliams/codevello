@@ -695,7 +695,8 @@ impl Server {
             "context/get" => self.context(request).await,
             "connections/list" => self.list_connections(&request).await,
             "connections/test" => {
-                let config = self.config_for(&request)?;
+                // Tested against the files: they say for which address a stored key was given.
+                let config = self.saved_config(&request)?;
                 connections::test(&self.host, &config, &params::<Submitted>(request)?).await
             }
             "connections/save" => self.save_connection(request).await,

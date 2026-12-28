@@ -13,7 +13,7 @@ use crate::rpc::RpcError;
 use crate::server::Host;
 use crate::session::config_error;
 use codevello_agent::facts_by_name;
-use codevello_core::{AppConfig, AuthType, ModelProfile, DEMO_PROFILE};
+use codevello_core::{same_origin, AppConfig, AuthType, ModelProfile, DEMO_PROFILE};
 use codevello_llm::{check, idle_timeout};
 use draft::{check_name, Draft};
 use serde::Deserialize;
@@ -136,16 +136,71 @@ fn described(name: &str, profile: &ModelProfile) -> Value {
     })
 }
 
+/// A credential was given for one address. Sent to another without being asked for again, a slip
+/// in the address would hand it to a stranger. Returns the entry of a key that belongs to the
+/// old address and is to be replaced or removed.
+async fn check_destination(
+    host: &Host,
+    config: &AppConfig,
+    submitted: &Submitted,
+    profile: &ModelProfile,
+) -> Result<Option<String>, RpcError> {
+    let draft = &submitted.connection;
+    let Some(known) = config.profiles.get(&draft.name) else {
+        return Ok(None);
+    };
+    if same_origin(&known.base_url, &profile.base_url) {
+        return Ok(None);
+    }
+    let key_ref = known.effective_key_ref(&draft.name);
+    // Also one that is not in use just now: it would be, once a key is asked for again.
+    let (secrets, entry) = (host.secrets.clone(), key_ref.clone());
+    let stored = tokio::task::spawn_blocking(move || secrets.get_secret(&entry)).await;
+    let has_key = match stored.map_err(|error| error.to_string()) {
+        Ok(Ok(key)) => key.is_some(),
+        // A connection without a key works without a credential store.
+        _ if known.auth_type == AuthType::None => false,
+        Ok(Err(error)) => return Err(unreadable(&error.to_string())),
+        Err(error) => return Err(unreadable(&error)),
+    };
+    let needs_key = has_key && !submitted.remove_key && submitted.typed_key().is_none();
+    let is_kept = |name: &&String| match &draft.extra_headers {
+        Some(headers) => headers.get(*name).is_some_and(Option::is_none),
+        None => true,
+    };
+    let kept: Vec<&String> = known.extra_headers.keys().filter(is_kept).collect();
+    if !needs_key && kept.is_empty() {
+        return Ok(has_key.then_some(key_ref));
+    }
+    let mut missing: Vec<String> = Vec::new();
+    missing.extend(needs_key.then(|| "the API key".to_owned()));
+    missing.extend(kept.iter().map(|name| format!("the value of {name}")));
+    let why = format!(
+        "The address changed. Enter {} again to send it there, or remove it.",
+        missing.join(", ")
+    );
+    Err(RpcError::refused("address_changed", why)
+        .with("apiKey", needs_key.into())
+        .with("names", json!(kept)))
+}
+
+fn unreadable(error: &str) -> RpcError {
+    RpcError::failed(format!("The stored key could not be read: {error}"))
+        .with("reason", "credential_store".into())
+}
+
 /// The draft's profile with the key it would use: the typed one, or else the stored one.
 /// Unless the form says how to authenticate, whether to do so follows from there being a key,
-/// as in `setup`.
+/// as in `setup`. Also names the entry of a key that has to stay behind; see
+/// [`check_destination`].
 async fn with_key(
     host: &Host,
     config: &AppConfig,
     submitted: &Submitted,
-) -> Result<(ModelProfile, Option<String>), RpcError> {
+) -> Result<(ModelProfile, Option<String>, Option<String>), RpcError> {
     let draft = &submitted.connection;
     let mut profile = draft.profile(config)?;
+    let left_behind = check_destination(host, config, submitted, &profile).await?;
     let typed = submitted.typed_key();
     if let Some(key) = &typed {
         host.redactor.register_secret(key);
@@ -168,7 +223,7 @@ async fn with_key(
             (true, configured) => configured,
         };
     }
-    Ok((profile, key))
+    Ok((profile, key, left_behind))
 }
 
 /// Asks the endpoint for its models and, when a model is chosen, for one short answer with a
@@ -178,7 +233,7 @@ pub(crate) async fn test(
     config: &AppConfig,
     submitted: &Submitted,
 ) -> Result<Value, RpcError> {
-    let (profile, key) = with_key(host, config, submitted).await?;
+    let (profile, key, _) = with_key(host, config, submitted).await?;
     let connection = match (host.connect)(&profile, key, host.redactor.clone()) {
         Ok(connection) => connection,
         Err(error) => {
@@ -230,12 +285,15 @@ pub(crate) async fn save(
     submitted: &Submitted,
 ) -> Result<(), RpcError> {
     let name = submitted.connection.name.clone();
-    let (mut profile, _) = with_key(host, config, submitted).await?;
+    let (mut profile, _, left_behind) = with_key(host, config, submitted).await?;
     if profile.model.is_empty() {
         return Err(RpcError::invalid_params("no model chosen"));
     }
     if managed(host)?.contains(&name) {
         only_choices_changed(config.profiles.get(&name), &profile)?;
+    }
+    if left_behind.is_some() {
+        profile.key_ref = config.fresh_key_ref(&name);
     }
     let key_ref = profile.effective_key_ref(&name);
     if let Some(key) = submitted.typed_key() {
@@ -250,9 +308,16 @@ pub(crate) async fn save(
     remember_models(&mut profile, submitted.models.iter().cloned());
     config.profiles.insert(name.clone(), profile);
     if submitted.activate {
-        config.active_profile = name;
+        config.active_profile.clone_from(&name);
     }
-    store(host, config)
+    store(host, config)?;
+    // Last: had saving failed, the old address would still need its key.
+    if let Some(entry) = left_behind.filter(|entry| !config.uses_key_ref(entry)) {
+        if forget_key(host, config, &name, entry).await.is_err() {
+            tracing::warn!("the key for the old address could not be removed");
+        }
+    }
+    Ok(())
 }
 
 /// Of a connection the organisation provides, only what each user chooses may differ.

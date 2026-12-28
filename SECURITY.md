@@ -44,9 +44,12 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   of a secret.
 - **Shell environment.** Commands do not inherit environment variables whose name marks them as
   credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, …).
-- **Model endpoint.** Requests to the model never follow a redirect, so neither the API key nor
-  your code can be sent on to another host. A response that ends without the provider's end
-  marker counts as broken, and none of its tool calls are run.
+- **Model endpoint.** A stored API key or header value stays with the scheme, host and port it was
+  given for: if the address of a connection is changed in an editor, `/config` or `setup`, it has
+  to be entered again. Only a configuration file edited by hand takes it along. Requests to the
+  model never follow a redirect, so neither the API key nor your code can be sent on to another
+  host. A response that ends without the provider's end marker counts as broken, and none of its
+  tool calls are run.
 - **Text from the repository.** Project rules, notes and attached files are passed to the model
   as marked data. They cannot close their own block to pose as organisation or user
   instructions, and whatever a tool returns is cut to a fixed size and stripped of known

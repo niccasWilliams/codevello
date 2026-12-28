@@ -736,6 +736,25 @@ impl AppConfig {
         Ok(inherited)
     }
 
+    /// Whether a connection reads its key from the entry `key_ref` of the credential store.
+    pub fn uses_key_ref(&self, key_ref: &str) -> bool {
+        let mut profiles = self.profiles.iter();
+        profiles.any(|(name, profile)| profile.effective_key_ref(name) == key_ref)
+    }
+
+    /// The `key_ref` for a connection whose address changes: an entry no connection uses. A
+    /// window that still has the old address can then not send the new key there, and where
+    /// saving fails, the old address keeps the old key.
+    pub fn fresh_key_ref(&self, name: &str) -> Option<String> {
+        let usual = format!("profile:{name}");
+        if !self.uses_key_ref(&usual) {
+            return None;
+        }
+        // `#` is in no connection's name, so none gets such an entry by its name alone.
+        let numbered = (2..).map(|number| format!("{usual}#{number}"));
+        numbered.into_iter().find(|entry| !self.uses_key_ref(entry))
+    }
+
     pub fn active_model_profile(&self) -> (&str, &ModelProfile) {
         self.profiles
             .get_key_value(&self.active_profile)

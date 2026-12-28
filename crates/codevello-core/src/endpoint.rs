@@ -20,6 +20,13 @@ pub fn is_exposed(url: &Url) -> bool {
     url.scheme() != "https" && !is_loopback(url)
 }
 
+/// Whether two addresses lead to the same place: scheme, host and port. A credential was given
+/// for one place and must not follow to another.
+pub fn same_origin(one: &str, other: &str) -> bool {
+    let origin = |address: &str| Some(Url::parse(address.trim()).ok()?.origin());
+    origin(one).is_some_and(|one| origin(other) == Some(one))
+}
+
 /// Where an endpoint sits, judged by its address alone. Whatever is not provably on this
 /// machine or in a private network counts as external: a cloud endpoint must never be shown
 /// as the company's own, and a repository may switch a session to internal profiles only.
@@ -74,6 +81,32 @@ mod tests {
         ];
         for (base_url, expected) in cases {
             assert_eq!(boundary_of(base_url), expected, "{base_url}");
+        }
+    }
+
+    #[test]
+    fn a_place_is_scheme_host_and_port() {
+        // (one address, another, same place)
+        let cases = [
+            (
+                "https://ai.example/v1",
+                "https://AI.example:443/v2?x=1",
+                true,
+            ),
+            ("http://localhost:11434", "http://localhost:11434/v1", true),
+            ("https://ai.example", "http://ai.example", false),
+            ("https://ai.example", "https://ai.example:8443", false),
+            ("https://ai.example", "https://ai.example.org", false),
+            (
+                "https://ai.example",
+                "https://ai.example@other.example",
+                false,
+            ),
+            ("", "", false),
+            ("not a url", "not a url", false),
+        ];
+        for (one, other, same) in cases {
+            assert_eq!(same_origin(one, other), same, "{one} {other}");
         }
     }
 

@@ -4,7 +4,8 @@ use crate::app::{add_missing, App};
 use crate::modal::{digit_index, navigate, Modal};
 use codevello_agent::facts_by_name;
 use codevello_core::{
-    knowledge, AppConfig, ModelProfile, SecurityFloor, ThemeRegistry, WireApi, DEFAULT_PROFILE,
+    knowledge, same_origin, AppConfig, AuthType, ModelProfile, SecurityFloor, ThemeRegistry,
+    WireApi, DEFAULT_PROFILE,
 };
 use crossterm::event::KeyCode;
 
@@ -215,6 +216,8 @@ pub(crate) struct Settings {
     pub selected: usize,
     pub show_advanced: bool,
     pub editing: Option<InlineEdit>,
+    /// A new address that waits for the key to send there.
+    moving_to: Option<String>,
     pub has_api_key: bool,
     /// Whether a connection test is waiting for the endpoint.
     pub testing: bool,
@@ -299,6 +302,7 @@ impl App {
             selected: 0,
             show_advanced: false,
             editing: None,
+            moving_to: None,
             has_api_key: self.api_key().is_some(),
             testing: false,
             status: None,
@@ -374,6 +378,7 @@ impl App {
             }
             KeyCode::Esc => {
                 settings.editing = None;
+                settings.moving_to = None;
                 settings.status = Some(Ok("Edit cancelled".to_owned()));
             }
             KeyCode::Enter => {
@@ -388,6 +393,13 @@ impl App {
 
     async fn commit(&mut self, settings: &mut Settings, field: &Field, value: String) {
         let status = match field {
+            Field::BaseUrl if self.leaves_credentials(&value) => {
+                self.ask_for_new_key(settings, value)
+            }
+            Field::ApiKey if settings.moving_to.is_some() => {
+                let address = settings.moving_to.take().unwrap_or_default();
+                self.move_connection(address, &value)
+            }
             Field::ApiKey => self.store_api_key(&value),
             Field::NewConnection => self.add_connection(&value),
             Field::DocsDir => self.set_docs_dir(non_empty(value)).await,
@@ -500,6 +512,77 @@ impl App {
         Ok(format!(
             "Connected · {found} {models} found. Pick one with /model."
         ))
+    }
+
+    /// Whether the active connection has credentials that were given for another address than
+    /// `address`.
+    fn leaves_credentials(&self, address: &str) -> bool {
+        let (name, profile) = self.state.config.active_model_profile();
+        if same_origin(&profile.base_url, address) {
+            return false;
+        }
+        // Also a key that is not in use just now. If the store cannot tell, there may be one.
+        let stored = self.secrets.get_secret(&profile.effective_key_ref(name));
+        let has_key = stored.map_or(profile.auth_type != AuthType::None, |key| key.is_some());
+        has_key || !profile.extra_headers.is_empty()
+    }
+
+    /// A key given for one address is not sent to another: the new address is taken once the
+    /// key for it was typed.
+    fn ask_for_new_key(&self, settings: &mut Settings, address: String) -> Result<String, String> {
+        if !address.starts_with("http://") && !address.starts_with("https://") {
+            return Err("The base URL must start with http:// or https://.".to_owned());
+        }
+        let (_, profile) = self.state.config.active_model_profile();
+        if !profile.extra_headers.is_empty() {
+            let names: Vec<&str> = profile.extra_headers.keys().map(String::as_str).collect();
+            return Err(format!(
+                "Not changed: the values of {} were given for the old address. Add a connection \
+                 for the new one with `n`, or remove them from {} first.",
+                names.join(", "),
+                self.state.paths.user_config_file.display()
+            ));
+        }
+        settings.moving_to = Some(address);
+        settings.edit(Field::ApiKey, String::new());
+        Ok(
+            "The stored key was given for the old address. Type the key for the new one, or \
+            leave it empty if it needs none; the stored key is then removed. Esc changes nothing."
+                .to_owned(),
+        )
+    }
+
+    fn move_connection(&mut self, address: String, key: &str) -> Result<String, String> {
+        let config = &mut self.state.config;
+        let name = config.active_profile.clone();
+        let old = config.editable_profile().effective_key_ref(&name);
+        let key_ref = config.fresh_key_ref(&name);
+        let mut profile = config.editable_profile().clone();
+        profile.key_ref = key_ref;
+        profile.base_url = address;
+        if key.is_empty() {
+            profile.auth_type = AuthType::None;
+            // Whatever a forgotten connection of this name left there is for another address.
+            let removed = self
+                .secrets
+                .delete_secret(&profile.effective_key_ref(&name));
+            removed.map_err(|error| format!("Keychain error: {error}"))?;
+        } else {
+            if profile.auth_type == AuthType::None {
+                profile.auth_type = AuthType::default();
+            }
+            self.secrets
+                .set_secret(&profile.effective_key_ref(&name), key)
+                .map_err(|error| format!("Keychain error: {error}"))?;
+        }
+        config.profiles.insert(name, profile);
+        self.state.save_config()?;
+        // Last: had saving failed, the old address would still need its key.
+        if !self.state.config.uses_key_ref(&old) {
+            let removed = self.secrets.delete_secret(&old);
+            removed.map_err(|error| format!("The old key could not be removed: {error}"))?;
+        }
+        Ok("Saved. The key for the old address was removed.".to_owned())
     }
 
     fn store_api_key(&mut self, key: &str) -> Result<String, String> {
@@ -748,6 +831,58 @@ mod tests {
             .state
             .workspace_files
             .contains(&"docs/git.md".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_new_address_asks_for_its_own_key_and_never_gets_the_old_one() {
+        let (mut app, _dir) = test_app().await;
+        let profile = ModelProfile {
+            base_url: "https://a.test".into(),
+            ..ModelProfile::default()
+        };
+        app.state.config.profiles.insert("team".into(), profile);
+        app.state.config.active_profile = "team".into();
+        app.secrets
+            .set_secret("profile:team", "old-key-0123")
+            .unwrap();
+        app.run_command("/config").await;
+        let retype = |address: &'static str, old: usize| {
+            let mut keys = vec![KeyCode::Enter];
+            keys.extend(vec![KeyCode::Backspace; old]);
+            keys.extend(address.chars().map(KeyCode::Char));
+            keys.push(KeyCode::Enter);
+            keys
+        };
+        press(&mut app, &[KeyCode::Down]).await;
+
+        press(&mut app, &retype("https://a.test/v1", 14)).await;
+        assert!(open(&app).editing.is_none(), "the same place needs no key");
+        assert_eq!(app.api_key().as_deref(), Some("old-key-0123"));
+
+        press(&mut app, &retype("https://b.test/v1", 17)).await;
+        assert_eq!(open(&app).editing.as_ref().unwrap().field, Field::ApiKey);
+        let url = |app: &App| app.state.config.profiles["team"].base_url.clone();
+        assert_eq!(
+            url(&app),
+            "https://a.test/v1",
+            "not before the key is there"
+        );
+        press(&mut app, &[KeyCode::Esc]).await;
+        assert_eq!(url(&app), "https://a.test/v1");
+        assert_eq!(app.api_key().as_deref(), Some("old-key-0123"));
+
+        press(&mut app, &retype("https://b.test/v1", 17)).await;
+        type_text(&mut app, "new-key-0123").await;
+        press(&mut app, &[KeyCode::Enter]).await;
+        assert_eq!(url(&app), "https://b.test/v1");
+        assert_eq!(app.api_key().as_deref(), Some("new-key-0123"));
+        assert_eq!(app.secrets.get_secret("profile:team").unwrap(), None);
+
+        press(&mut app, &retype("https://c.test/v1", 17)).await;
+        press(&mut app, &[KeyCode::Enter]).await;
+        assert_eq!(url(&app), "https://c.test/v1");
+        assert_eq!(app.api_key(), None);
+        assert_eq!(app.secrets.get_secret("profile:team#2").unwrap(), None);
     }
 
     #[tokio::test]

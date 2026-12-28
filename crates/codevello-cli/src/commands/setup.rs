@@ -4,7 +4,9 @@ use crate::cli::SetupArgs;
 use crate::commands::auth::read_secret;
 use crate::context::Context;
 use anyhow::{bail, ensure, Result};
-use codevello_core::{boundary_of, is_exposed, AuthType, ModelProfile, DEMO_PROFILE};
+use codevello_core::{
+    boundary_of, is_exposed, same_origin, AppConfig, AuthType, ModelProfile, DEMO_PROFILE,
+};
 use codevello_llm::ModelInfo;
 use std::io::{self, Write};
 
@@ -37,23 +39,15 @@ pub async fn run(args: SetupArgs, ctx: &Context) -> Result<()> {
         profile.data_boundary = boundary_of(&profile.base_url);
     }
 
-    let typed = read_key(ctx, &name, &mut profile)?;
-    let key = match &typed {
-        Some(key) => Some(key.clone()),
-        None => ctx.stored_key(&name, &profile)?,
-    };
+    let stored = usable_key(ctx, &name, config.profiles.get(&name), &profile)?;
+    let typed = read_key(&mut profile, stored.is_some())?;
+    let key = typed.clone().or(stored);
     choose_model(ctx, &mut profile, key.clone(), args.model).await?;
     verify(ctx, &profile, key).await?;
 
     // Only now: a key that failed the test must not have replaced one that worked.
-    if let Some(key) = typed {
-        ctx.secrets
-            .set_secret(&profile.effective_key_ref(&name), &key)?;
-    }
     let boundary = profile.data_boundary.label();
-    config.profiles.insert(name.clone(), profile);
-    config.active_profile.clone_from(&name);
-    config.save_user_config(&ctx.paths)?;
+    save(ctx, &mut config, &name, profile, typed)?;
     let bin = &ctx.brand.app_id;
     println!(
         "\nSaved connection '{name}' to {}, labelled \"{boundary}\" (change it in `/config`).\n\
@@ -84,10 +78,80 @@ fn read_base_url(given: Option<String>, configured: &str) -> Result<String> {
     Ok(url)
 }
 
+/// The stored key, if the connection still leads where the key was given for. It never goes to
+/// another address, nor do the values of extra headers.
+fn usable_key(
+    ctx: &Context,
+    name: &str,
+    configured: Option<&ModelProfile>,
+    profile: &ModelProfile,
+) -> Result<Option<String>> {
+    let Some(known) = moved_from(configured, profile) else {
+        return ctx.stored_key(name, profile);
+    };
+    let headers: Vec<&str> = known.extra_headers.keys().map(String::as_str).collect();
+    ensure!(
+        headers.is_empty(),
+        "'{name}' has values for {} that were given for {}. Set up the new address under another \
+         name with `--profile`, or remove them from {} first",
+        headers.join(", "),
+        known.base_url,
+        ctx.paths.user_config_file.display()
+    );
+    if ctx.stored_key(name, known)?.is_some() {
+        println!(
+            "The stored key was given for {} and is not sent to the new address. It is removed \
+             once the new one is saved.",
+            known.base_url
+        );
+    }
+    Ok(None)
+}
+
+/// The connection as it was, if `profile` leads to another place.
+fn moved_from<'a>(
+    configured: Option<&'a ModelProfile>,
+    profile: &ModelProfile,
+) -> Option<&'a ModelProfile> {
+    configured.filter(|known| !same_origin(&known.base_url, &profile.base_url))
+}
+
+/// Stores the typed key and the connection, which becomes the active one. A key for an address
+/// the connection no longer has is removed last, when nothing needs it any more.
+fn save(
+    ctx: &Context,
+    config: &mut AppConfig,
+    name: &str,
+    mut profile: ModelProfile,
+    typed: Option<String>,
+) -> Result<()> {
+    let mut left_behind = None;
+    if let Some(known) = moved_from(config.profiles.get(name), &profile) {
+        if ctx.stored_key(name, known)?.is_some() {
+            left_behind = Some(known.effective_key_ref(name));
+            profile.key_ref = config.fresh_key_ref(name);
+        }
+    }
+    if let Some(key) = typed {
+        ctx.secrets
+            .set_secret(&profile.effective_key_ref(name), &key)?;
+    } else if left_behind.is_some() {
+        // Whatever a forgotten connection of this name left there is for another address.
+        ctx.secrets
+            .delete_secret(&profile.effective_key_ref(name))?;
+    }
+    config.profiles.insert(name.to_owned(), profile);
+    name.clone_into(&mut config.active_profile);
+    config.save_user_config(&ctx.paths)?;
+    if let Some(entry) = left_behind.filter(|entry| !config.uses_key_ref(entry)) {
+        ctx.secrets.delete_secret(&entry)?;
+    }
+    Ok(())
+}
+
 /// Asks for the key and derives from the answer whether the endpoint needs one at all.
 /// Returns a newly typed key, which is stored only once the connection is saved.
-fn read_key(ctx: &Context, name: &str, profile: &mut ModelProfile) -> Result<Option<String>> {
-    let stored = ctx.stored_key(name, profile)?.is_some();
+fn read_key(profile: &mut ModelProfile, stored: bool) -> Result<Option<String>> {
     let key = read_secret(if stored {
         "API key (hidden, Enter keeps the stored one): "
     } else {
@@ -188,6 +252,7 @@ fn confirm(question: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::testing::context;
 
     fn models(ids: &[&str]) -> Vec<ModelInfo> {
         ids.iter()
@@ -196,6 +261,77 @@ mod tests {
                 ..ModelInfo::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_stored_key_stays_with_the_address_it_was_given_for() {
+        let (_dir, ctx) = context();
+        let at = |base_url: &str| ModelProfile {
+            base_url: base_url.into(),
+            ..ModelProfile::default()
+        };
+        let mut config = ctx.load_config().unwrap();
+        let known = at("https://ai.example/v1");
+        save(
+            &ctx,
+            &mut config,
+            "team",
+            known.clone(),
+            Some("old-key-0123".into()),
+        )
+        .unwrap();
+        let usable = |base_url: &str| {
+            let key = usable_key(&ctx, "team", Some(&known), &at(base_url));
+            key.unwrap().is_some()
+        };
+        assert!(usable("https://AI.example:443/v2"), "the same place");
+        for other in [
+            "http://ai.example/v1",
+            "https://ai.example:8443/v1",
+            "https://ai.example.org/v1",
+        ] {
+            assert!(!usable(other), "{other}");
+        }
+
+        let moved = at("https://ai.example.org/v1");
+        let shared = ModelProfile {
+            key_ref: Some("profile:team".into()),
+            ..known.clone()
+        };
+        save(
+            &ctx,
+            &mut config,
+            "team",
+            moved,
+            Some("new-key-0123".into()),
+        )
+        .unwrap();
+        let key = |entry: &str| ctx.secrets.get_secret(entry).unwrap();
+        assert_eq!(key("profile:team"), None, "nothing needs the old key");
+        assert_eq!(key("profile:team#2").as_deref(), Some("new-key-0123"));
+        let profile = &config.profiles["team"];
+        let stored = ctx.stored_key("team", profile).unwrap();
+        assert_eq!(stored.as_deref(), Some("new-key-0123"));
+
+        ctx.secrets
+            .set_secret("profile:team", "shared-key-01")
+            .unwrap();
+        config.profiles.insert("other".into(), shared.clone());
+        config.profiles.insert("team".into(), shared);
+        save(&ctx, &mut config, "team", at("https://x.example/v1"), None).unwrap();
+        assert!(key("profile:team").is_some(), "another connection needs it");
+        assert_eq!(
+            config.profiles["other"].key_ref.as_deref(),
+            Some("profile:team")
+        );
+
+        let with_header = ModelProfile {
+            extra_headers: [("X-Team".to_owned(), "header-secret".to_owned())].into(),
+            ..known
+        };
+        let refused = usable_key(&ctx, "team", Some(&with_header), &at("https://x.example"));
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("X-Team") && !refused.contains("header-secret"));
     }
 
     #[test]

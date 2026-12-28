@@ -24,7 +24,7 @@ pub use config::{
     DEMO_PROFILE,
 };
 pub use context::{ContextBundle, ContextSource, ContextSourceKind, DEFAULT_INSTRUCTIONS};
-pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback};
+pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback, same_origin};
 pub use knowledge::KnowledgeIndex;
 pub use policy::{
     PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk, AUTO_MODE_WARNING,

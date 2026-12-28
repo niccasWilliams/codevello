@@ -60,7 +60,7 @@ know in an answer.
 | `changed_elsewhere` | Somebody else changed the same server meanwhile. Load it again. |
 | `unknown_server`, `name_taken`, `invalid_name`, `duplicate_name` | About a name. |
 | `missing_command`, `missing_value`, `missing_client_id`, `invalid_value`, `invalid_address`, `hidden_value` | About a field of a form. |
-| `address_changed` | A stored credential would go to another address: `names` to enter again. |
+| `address_changed` | A stored credential would go to another address: `names` to enter again and, for a connection, `apiKey`. |
 | `no_oauth`, `sign_in_failed`, `cancelled` | About a sign-in. |
 | `invalid_json`, `unsupported` | About an import; `invalid_json` may have `line` and `column`. |
 | `folder_not_found`, `file` | About a path. |
@@ -188,6 +188,18 @@ is the complete set; `null` as a value keeps the one that is stored.
 | `thinking`, `thinkingDisplay` | `adaptive`, `extended`; `summarized`, `omitted` (Anthropic only) |
 | `contextWindow`, `maxTokens` | from 1,000; from 16 |
 | `temperature`, `idleTimeoutSecs` | 0 to 2; 5 to 86,400 |
+
+**Another address.** The stored key and the stored values of `extraHeaders` were given for one
+scheme, host and port. If `baseUrl` leads elsewhere, `save` and `test` send nothing there and answer:
+
+```json
+{ "code": -32602,
+  "message": "The address changed. Enter the API key, the value of X-Team again to send it there, or remove it.",
+  "data": { "reason": "address_changed", "apiKey": true, "names": ["X-Team"] } }
+```
+
+`apiKey: true` needs a typed `apiKey` or `"removeKey": true`. Each of `names` needs a value in
+`extraHeaders` or has to be left out of it. Another path on the same host needs neither.
 
 The key goes to the credential store. The answer is that of `connections/list`, as it is for the
 next three methods, and every open chat is told its options with `config_option_update`.

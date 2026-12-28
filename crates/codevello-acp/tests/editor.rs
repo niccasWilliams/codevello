@@ -29,6 +29,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+#[path = "editor/address.rs"]
+mod address;
 #[path = "editor/mcp.rs"]
 mod mcp;
 #[path = "editor/settings.rs"]
@@ -45,12 +47,16 @@ enum Reply {
     Hang,
 }
 
+/// How a connection was opened: its address, key and header values.
+type Opened = (String, Option<String>, Vec<String>);
+
 /// Plays its replies in order and records every request. Once they are used up it answers
 /// `done`.
 #[derive(Default)]
 struct Scripted {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<ChatRequest>>,
+    opened: Mutex<Vec<Opened>>,
 }
 
 #[async_trait]
@@ -209,7 +215,10 @@ impl Editor {
             paths: ConfigPaths::new(dir.path().join("config"), Some(dir.path().join("org"))),
             secrets: Arc::new(secrets.clone()),
             redactor,
-            connect: Arc::new(move |profile, _key, _redactor| {
+            connect: Arc::new(move |profile, key, _redactor| {
+                let headers = profile.extra_headers.values().cloned().collect();
+                let opened = (profile.base_url.clone(), key, headers);
+                scripted.opened.lock().unwrap().push(opened);
                 Ok(Connection::with_provider(scripted.clone(), profile))
             }),
             version: "0.0.0-test",
