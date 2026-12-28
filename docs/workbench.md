@@ -33,7 +33,29 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
 |---|---|
 | Rules of a folder or repository, for this user | `workbench.json` in the user's configuration directory |
 | The same, shared by the team | `.codevello/repository.json` in the repository, written only by `repo.shareProfile` |
+| How a repository works (`git.saveStrategy`), for this user | `strategies.json` in the user's configuration directory, by repository; all worktrees share it |
+| Commits and files kept before something was replaced | `refs/codevello/backup/` in the repository; no normal push sends it and Git does not tidy it away |
 | Token of a GitLab server | The credential store of the system, by host, sent to that host only |
 
 Nearer wins, value by value: outer folder, inner folder, shared file, the user's own rules for the
 repository.
+
+## What the actions on branches take
+
+Everything is optional unless it says otherwise. No preview asks a server: it says how old its
+knowledge is, and `actions/run` fetches first where it matters.
+
+| Action | Fields |
+|---|---|
+| `git.fetch` | `prune` |
+| `git.newBranch` | `text` (needed), `template`, `from`: a branch, or `HEAD` for where one stands, which needs no server; `takeChanges`: `false` puts uncommitted work into the stash; `values` for fields of the template other than `{text}` and `{user}` |
+| `git.switchBranch`, `git.deleteBranch` | `name` (needed) |
+| `git.updateBranch` | `how`: `merge` or `rebase`; `from`: `base` or `upstream`, by default the upstream for a long-lived branch and the base for any other |
+| `git.takeRemote`, `git.abort` | none |
+| `git.push` | `force` |
+| `git.openMergeRequest` | `to`, `title`, `description`, `draft`, `removeBranch`, `squash`; what is missing comes from the strategy and the last commit |
+| `git.newTag` | `name`, by default the next version; `on`: a branch or a full commit id; `message` |
+| `git.saveStrategy` | `strategy` (`null` forgets the choice), `origin` (needed) |
+
+Besides the reasons above, an error can name `no_git`, `no_repository`, `untrusted`, `too_slow`,
+`blocked` or `failed`. Its message is for the user.
