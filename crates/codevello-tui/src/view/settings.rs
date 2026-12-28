@@ -8,7 +8,7 @@ use crate::settings::{model_list, Field, Settings, Tab};
 use crate::state::AppState;
 use crate::style::Palette;
 use crate::text::fit;
-use codevello_core::{AuthType, Effort, WireApi};
+use codevello_core::{AuthType, Effort, ImageInput, WireApi};
 use codevello_mcp::McpServerHealth;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
@@ -212,6 +212,12 @@ fn value(field: &Field, state: &AppState, has_api_key: bool, p: &Palette) -> Spa
             WireApi::Auto => "auto",
             WireApi::Chat => "/chat/completions",
             WireApi::Responses => "/responses",
+        }
+        .fg(p.accent),
+        Field::Images => match profile.images {
+            ImageInput::Auto => "auto",
+            ImageInput::Yes => "yes",
+            ImageInput::No => "no",
         }
         .fg(p.accent),
         Field::Effort => profile

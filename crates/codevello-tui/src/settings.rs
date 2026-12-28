@@ -4,12 +4,13 @@ use crate::app::{add_missing, App};
 use crate::modal::{digit_index, navigate, Modal};
 use codevello_agent::facts_by_name;
 use codevello_core::{
-    knowledge, same_origin, AppConfig, AuthType, ModelProfile, SecurityFloor, ThemeRegistry,
-    WireApi, DEFAULT_PROFILE,
+    knowledge, same_origin, AppConfig, AuthType, ImageInput, ModelProfile, SecurityFloor,
+    ThemeRegistry, WireApi, DEFAULT_PROFILE,
 };
 use crossterm::event::KeyCode;
 
 const MAX_IMPORTED_MODELS: usize = 20;
+const IMAGE_INPUTS: [ImageInput; 3] = [ImageInput::Auto, ImageInput::Yes, ImageInput::No];
 const WIRE_APIS: [WireApi; 3] = [WireApi::Auto, WireApi::Chat, WireApi::Responses];
 const TOKEN_PARAMETERS: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
@@ -64,6 +65,7 @@ pub(crate) enum Field {
     AuthHeader,
     TokenParameter,
     Route,
+    Images,
     Effort,
     Boundary,
     Theme(String),
@@ -95,6 +97,7 @@ impl Field {
             Self::AuthScheme => ("Auth scheme", "How the key is sent: bearer token, api-key header or a custom header."),
             Self::AuthHeader => ("Auth header", "Header name for the api-key and custom schemes. Defaults to api-key."),
             Self::TokenParameter => ("Token parameter", "Auto detects models that need max_completion_tokens and recovers from HTTP 400."),
+            Self::Images => ("Images", "Whether the model sees images. Auto goes by the endpoint, the name of the model and earlier refusals."),
             Self::Route => ("Request format", "Auto finds out whether a model needs /responses or /chat/completions and remembers it."),
             Self::Effort => ("Reasoning effort", "How long the model thinks before it answers. The default leaves it to the model."),
             Self::Boundary => ("Data boundary", "Label in the header that shows where prompts are sent: local, internal or cloud."),
@@ -129,6 +132,7 @@ impl Field {
             Self::Provider => profile.provider = profile.provider.next(),
             Self::AuthScheme => profile.auth_type = profile.auth_type.next(),
             Self::Boundary => profile.data_boundary = profile.data_boundary.next(),
+            Self::Images => profile.images = next_in(&IMAGE_INPUTS, &profile.images),
             Self::Route => {
                 profile.wire_api = next_in(&WIRE_APIS, &profile.wire_api);
             }
@@ -245,6 +249,7 @@ impl Settings {
                         Field::AuthHeader,
                         Field::TokenParameter,
                         Field::Route,
+                        Field::Images,
                         Field::Effort,
                         Field::Boundary,
                     ]);
@@ -461,6 +466,7 @@ impl App {
             | Field::Boundary
             | Field::TokenParameter
             | Field::Route
+            | Field::Images
             | Field::Effort => {
                 field.cycle(config.editable_profile());
             }

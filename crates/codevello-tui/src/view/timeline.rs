@@ -138,7 +138,11 @@ fn prompt(
     if !attachments.is_empty() {
         let mut chips = vec![Span::raw(INDENT)];
         for file in attachments {
-            let chip = format!(" @{} ({} lines) ", printable(&file.path), file.lines);
+            let size = match &file.image {
+                Some(Ok(image)) => format!("{} {}x{}", image.format, image.width, image.height),
+                _ => format!("{} lines", file.lines),
+            };
+            let chip = format!(" @{} ({size}) ", printable(&file.path));
             chips.extend([chip.fg(p.accent).bg(p.surface), " ".into()]);
         }
         lines.push(fit(Line::from(chips), width));
