@@ -229,7 +229,7 @@ async function aMessageSentMeanwhileIsNotAnAnswer(api: TestApi): Promise<void> {
   assert.equal(tools(api)[1]?.approval?.outcome, undefined, 'the approval still waits');
   assert.equal(guide().includes(BEFORE), true);
   assert.equal(edit.status, 'waiting');
-  assert.equal(await inView<string>("doc.querySelector('.queued-text').textContent"), 'allow-once\n\nYes, go ahead.');
+  await until('the message that waits', async () => (await inView<string>("doc.querySelector('.queued-text').textContent")) === 'allow-once\n\nYes, go ahead.');
   await shot('dark-queued');
 
   await press('.queued button');
@@ -406,8 +406,8 @@ async function aProblemIsHandedOverAtTheLightBulbAndNothingIsSent(api: TestApi):
   await until('the problems above the prompt', () => api.controller.frame().context.problems?.label === '2 problems');
   assert.equal(api.controller.frame().context.problems?.detail, `1 error, 1 warning in ${GUIDE}`);
   await until('the request in the prompt', async () => (await prompt()) === 'Mind the tests.\n\nExplain these problems.');
-  assert.equal(await inView<boolean>("doc.activeElement === doc.querySelector('textarea')"), true, 'the cursor is in the prompt');
-  assert.equal(await inView<string>("doc.querySelector('.chip .count').textContent"), '2 problems');
+  await until('the cursor is in the prompt', () => inView<boolean>("doc.activeElement === doc.querySelector('textarea')"));
+  await until('the count on the mark', async () => (await inView<string>("doc.querySelector('.chip .count').textContent")) === '2 problems');
   await pause(300);
   assert.equal(api.controller.items().length, before, 'nothing is sent');
   assert.equal(api.controller.frame().running, false);
@@ -1101,7 +1101,7 @@ async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Pro
   await until('the list to close', async () => (await listRows()) === null);
   assert.equal(api.controller.chatTitle, PROMPTS.plain);
   assert.equal(lastText(api), ANSWERS.plain);
-  assert.equal(await inView<boolean>("doc.activeElement === doc.querySelector('textarea')"), true, 'the cursor is in the prompt');
+  await until('the cursor is in the prompt', () => inView<boolean>("doc.activeElement === doc.querySelector('textarea')"));
   return second;
 }
 
@@ -1175,7 +1175,7 @@ async function aChatThatIsOpenElsewhereIsNotTaken(api: TestApi, first: string, s
   assert.deepEqual(api.controller.items().map((item) => (item.kind === 'notice' ? [item.severity, item.title] : item.kind)), [
     ['info', 'The last chat is open elsewhere'],
   ]);
-  assert.equal(await inView<number>("doc.querySelectorAll('.welcome, .notice').length"), 2, 'a way to begin, and the reason below it');
+  await until('a way to begin, and the reason below it', async () => (await inView<number>("doc.querySelectorAll('.welcome, .notice').length")) === 2);
   await asked(api, PROMPTS.plain);
   await idle(api);
   const third = api.controller.chat;
@@ -1208,11 +1208,11 @@ async function aChatIsDeletedAfterAQuestion(api: TestApi, first: string, second:
   void vscode.commands.executeCommand('codevello.previousChats');
   await until('the list', async () => (await listRows())?.length === 2);
   const trash = `[...document.querySelectorAll('.quick-input-list .monaco-list-row')].find((row) => row.textContent.includes(${JSON.stringify(PROMPTS.slow)})).querySelector('.action-label[class*="trash"]')`;
-  assert.equal(await inWindow<string>(`${trash}.getAttribute('aria-label') ?? ${trash}.title`), 'Delete This Chat');
+  await until('the name of the button to delete', async () => (await inWindow<string>(`${trash}.getAttribute('aria-label') ?? ${trash}.title`)) === 'Delete This Chat');
   // With the keyboard alone: from the search to the list, and on to the button of its row.
   await page('press', 'Tab');
   await page('press', 'Tab');
-  assert.equal(await inWindow<boolean>(`document.activeElement === ${trash}`), true, 'the button to delete is reached with the keyboard');
+  await until('the button to delete is reached with the keyboard', () => inWindow<boolean>(`document.activeElement === ${trash}`));
   const kept = await asking(undefined, async () => {
     await page('press', 'Enter');
     await until('the question', () => questions.length > 0);

@@ -73,6 +73,9 @@ function freePort(): Promise<number> {
   });
 }
 
+/** More than any scenario takes on a slow machine. On macOS an editor may stay open after a failure. */
+const EDITOR_TIMEOUT_MS = 8 * 60_000;
+
 /**
  * Starts the editor and waits for its end. The usual test launcher always switches
  * workspace trust off, which is the very thing one scenario is about.
@@ -82,10 +85,18 @@ async function launch(editor: string, args: string[], env: Record<string, string
   // Set inside an editor's own terminal, it would make the editor start as plain Node.
   delete inherited['ELECTRON_RUN_AS_NODE'];
   const child = spawn(editor, args, { env: { ...inherited, ...env }, stdio: 'inherit' });
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    child.kill('SIGKILL');
+  }, EDITOR_TIMEOUT_MS);
   const code = await new Promise<number | null>((done, failed) => {
     child.on('error', failed);
     child.on('exit', done);
-  });
+  }).finally(() => clearTimeout(timer));
+  if (late) {
+    throw new Error(`the editor was still open after ${EDITOR_TIMEOUT_MS / 60_000} minutes; what failed is above`);
+  }
   if (code !== 0) {
     throw new Error(`the run in the editor failed (exit code ${String(code)})`);
   }
