@@ -33,6 +33,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: node scripts/check-version.mjs
       - run: shellcheck install.sh scripts/*.sh
+      - run: node --test scripts/*.test.mjs
       - name: install.ps1 parses
         shell: pwsh
         run: $null = [scriptblock]::Create((Get-Content -Raw install.ps1))

@@ -220,7 +220,8 @@ jobs:
     # never goes there: the Marketplace takes versions of the form X.Y.Z only.
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The Marketplace checks a version for minutes before it offers it; see the script.
+    timeout-minutes: 75
     # Lets the repository settings restrict who and which tags may publish.
     environment: vscode-marketplace
     permissions:
@@ -249,10 +250,8 @@ jobs:
           if [[ $(node -p "require('./package.json').preview === true") == true ]]; then
             pre_release=(--pre-release)
           fi
-          # One call: vsce asks for a fresh credential for each package, and with
-          # --skip-duplicate a re-run after a partial failure picks up where it stopped.
-          npx --no-install vsce publish --oidc --skip-duplicate "${pre_release[@]}" \
-            --packagePath ../../vscode-dist/*.vsix
+          # Not one plain `vsce publish`: that says "Published" for packages the Marketplace loses.
+          node ../../scripts/publish-vscode-packages.mjs ../../vscode-dist "${pre_release[@]}"
 
   open-vsx:
     needs: [release, vscode-package]

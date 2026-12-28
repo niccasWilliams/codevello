@@ -460,10 +460,14 @@ fn the_extension_is_published_apart_from_the_release_and_npm() {
     assert!(marketplace.contains("!contains(github.ref_name, '-')"));
     assert!(marketplace.contains("environment: vscode-marketplace"));
     assert!(marketplace.contains("id-token: write"));
-    assert!(marketplace.contains("vsce publish --oidc"));
+    // `vsce` alone reports packages as published that the Marketplace loses.
+    assert!(marketplace.contains("scripts/publish-vscode-packages.mjs ../../vscode-dist"));
+    let script = read("scripts/publish-vscode-packages.mjs");
+    assert!(script.contains("'vsce', 'publish', '--oidc', '--skip-duplicate'"));
     assert!(marketplace.contains("require('./package.json').preview"));
     for secret in ["secrets.", "--pat", "VSCE_PAT"] {
         assert!(!marketplace.contains(secret), "no stored token: {secret}");
+        assert!(!script.contains(secret), "no stored token: {secret}");
     }
 
     let open_vsx = publish_job("open-vsx");

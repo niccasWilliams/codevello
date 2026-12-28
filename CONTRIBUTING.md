@@ -108,6 +108,11 @@ The publisher is named in `editors/vscode/package.json` and nowhere else. While 
 `true` there, the packages go to the Marketplace's pre-release channel. A tag with a suffix
 publishes no extension: both registries take versions of the form `X.Y.Z` only.
 
+The Marketplace can lose packages that arrive while it still checks the first one of a version,
+although `vsce` reports them as published. `scripts/publish-vscode-packages.mjs` therefore uploads
+one package first, the others once it is offered, and ends only when every platform is. If it
+names missing platforms, run the job again.
+
 GitHub Actions are pinned to a commit, with the version as a comment; Dependabot proposes the
 updates.
 
