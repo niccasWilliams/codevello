@@ -881,16 +881,19 @@ export class TranscriptView {
     const view =
       item.files.some((file) => file.canOpen) &&
       button('View Changes', { class: 'quiet small', 'data-focus': 'view', title: 'Open all changes of this answer in one view' }, () => send({ type: 'viewChanges', id: item.id }));
+    const undo =
+      item.files.some((file) => file.canUndo === true) &&
+      button('Undo', { class: 'quiet small', 'data-focus': 'undo', title: 'Take back the changes of this answer. You are shown first what that does.' }, () => send({ type: 'undoChanges', id: item.id }));
     const head = h(
       'div',
       { class: 'changes-head' },
       h('span', { class: 'changes-sum' }, h('strong', {}, plural(item.files.length, 'file'), h('span', { class: 'changes-word' }, ' changed')), stats({ ...(additions === undefined ? {} : { additions }), ...(deletions === undefined ? {} : { deletions }) })),
-      view,
+      h('span', { class: 'changes-actions' }, undo, view),
     );
     const files = h('ul', { class: 'changes-files' });
     for (const file of all ? item.files : item.files.slice(0, FILES_SHOWN)) {
-      const line = [h('span', { class: 'path', title: file.label }, ...pathParts(file.label)), stats(file)];
-      const row = file.canOpen ? h('button', { type: 'button', class: 'changed', title: `Open the diff of ${file.label}` }) : h('div', { class: 'changed' });
+      const line = [h('span', { class: 'path', title: file.label }, ...pathParts(file.label)), file.undone === true && h('span', { class: 'undone' }, 'Undone'), stats(file)];
+      const row = file.canOpen ? h('button', { type: 'button', class: file.undone === true ? 'changed was-undone' : 'changed', title: `Open the diff of ${file.label}` }) : h('div', { class: file.undone === true ? 'changed was-undone' : 'changed' });
       add(row, line);
       row.addEventListener('click', () => file.canOpen && send({ type: 'openDiff', id: file.itemId }));
       files.appendChild(h('li', {}, row));

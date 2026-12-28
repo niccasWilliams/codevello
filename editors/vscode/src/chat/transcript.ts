@@ -79,6 +79,12 @@ function role(kind: string): ApprovalChoice['role'] {
   return kind === 'allow_always' ? 'session' : 'deny';
 }
 
+/** The steps that changed one file in one answer, in order. */
+interface FileSteps {
+  readonly label: string;
+  readonly items: string[];
+}
+
 /** Both texts of a file an answer changed: before its first change and after its last. */
 export interface ChangeTexts {
   readonly label: string;
@@ -101,8 +107,8 @@ function approvalKind(call: Record<string, unknown>, isChange: boolean): Approva
 
 export class Transcript {
   private items: Item[] = [];
-  /** The texts of the changes each `changes` item lists, by its id. */
-  private readonly changeSets = new Map<string, ChangeTexts[]>();
+  /** What each `changes` item lists, by its id. */
+  private readonly changeSets = new Map<string, readonly FileSteps[]>();
   private nextId = 1;
   /** Item ids by the program's tool call ids. */
   private readonly tools = new Map<string, string>();
@@ -140,9 +146,70 @@ export class Transcript {
     return [{ type: 'patch', id, patch }];
   }
 
+  private step(itemId: string): Tool | undefined {
+    const item = this.items.find((candidate) => candidate.id === itemId);
+    return item?.kind === 'tool' ? item : undefined;
+  }
+
+  /**
+   * The changes behind an item whose texts are still with the program, with its name for
+   * each: of a step its own, of a list of changes all of those that can be compared.
+   */
+  missing(itemId: string): { item: string; change: string }[] {
+    const steps = this.changeSets.get(itemId)?.flatMap((file) => file.items) ?? [itemId];
+    return steps.flatMap((item) => {
+      const change = this.step(item)?.diff?.changeId;
+      return change === undefined || this.diffs.has(item) ? [] : [{ item, change }];
+    });
+  }
+
+  /** Takes in the texts of a change the program kept. `undefined` where they are gone. */
+  loaded(itemId: string, diff: FileDiff | undefined): Change[] {
+    if (diff !== undefined) {
+      this.diffs.set(itemId, diff);
+      return [];
+    }
+    const known = this.step(itemId)?.diff;
+    return known === undefined ? [] : this.patch(itemId, { diff: { ...known, canOpen: false } });
+  }
+
   /** The texts behind a list of changes, for the editor's comparison of all of them. */
   changes(itemId: string): readonly ChangeTexts[] {
-    return this.changeSets.get(itemId) ?? [];
+    return (this.changeSets.get(itemId) ?? []).flatMap(({ label, items }) => {
+      const texts = items.map((item) => this.diffs.get(item));
+      const [first, last] = [texts[0], texts[texts.length - 1]];
+      // A comparison of all of it needs every change to the file: one whose texts are gone leaves none.
+      return first === undefined || last === undefined || texts.includes(undefined) ? [] : [{ label, path: last.path, before: first.before, after: last.after }];
+    });
+  }
+
+  /**
+   * What the program calls the changes of an answer that can be taken back. A file with a
+   * change it kept no texts of is left out whole: half of it would be worse than none.
+   */
+  undoable(itemId: string): string[] {
+    const list = this.items.find((item) => item.id === itemId);
+    const whole = new Set(list?.kind === 'changes' ? list.files.filter((file) => file.canUndo === true).map((file) => file.label) : []);
+    const steps = (this.changeSets.get(itemId) ?? []).filter((file) => whole.has(file.label)).flatMap((file) => file.items);
+    return steps.flatMap((item) => {
+      const diff = this.step(item)?.diff;
+      return diff?.changeId === undefined || diff.undone === true ? [] : [diff.changeId];
+    });
+  }
+
+  /** Marks the files of an answer whose changes were taken back. */
+  undone(itemId: string, labels: ReadonlySet<string>): Change[] {
+    const list = this.items.find((item) => item.id === itemId);
+    if (list?.kind !== 'changes') {
+      return [];
+    }
+    const steps = (this.changeSets.get(itemId) ?? []).filter((file) => labels.has(file.label)).flatMap((file) => file.items);
+    const marked = steps.flatMap((item) => {
+      const diff = this.step(item)?.diff;
+      return diff === undefined ? [] : this.patch(item, { diff: { ...diff, undone: true } });
+    });
+    const files = list.files.map((file) => (labels.has(file.label) ? { ...file, undone: true, canUndo: false } : file));
+    return [...marked, ...this.patch(itemId, { files })];
   }
 
   private remove(id: string): Change {
@@ -186,7 +253,7 @@ export class Transcript {
   private closeTurn(): Change[] {
     const from = this.items.findLastIndex((item) => item.kind === 'user' || item.kind === 'changes');
     const files = new Map<string, ChangedFile>();
-    const sets = new Map<string, ChangeTexts>();
+    const sets = new Map<string, FileSteps>();
     for (const item of this.items.slice(from + 1)) {
       if (item.kind !== 'tool' || item.diff === undefined || item.status !== 'done') {
         continue;
@@ -197,19 +264,17 @@ export class Transcript {
         a === undefined && b === undefined ? {} : { n: (a ?? 0) + (b ?? 0) };
       const additions = sum(known?.additions, diff.additions).n;
       const deletions = sum(known?.deletions, diff.deletions).n;
-      const texts = this.diffs.get(item.id);
-      const earlier = sets.get(diff.label);
-      // A comparison of all of it needs every change to the file: one whose texts are gone leaves none.
-      const whole = texts !== undefined && diff.canOpen && (known === undefined || earlier !== undefined);
-      if (whole) {
-        sets.set(diff.label, { label: diff.label, path: texts.path, before: earlier === undefined ? texts.before : earlier.before, after: texts.after });
-      } else {
-        sets.delete(diff.label);
-      }
+      const steps = sets.get(diff.label) ?? { label: diff.label, items: [] };
+      steps.items.push(item.id);
+      sets.set(diff.label, steps);
+      const undone = diff.undone === true;
+      const canUndo = diff.changeId !== undefined && !undone && (known === undefined || known.canUndo === true || known.undone === true);
       files.set(diff.label, {
         label: diff.label,
         itemId: item.id,
-        canOpen: whole,
+        canOpen: diff.canOpen && known?.canOpen !== false,
+        ...(canUndo ? { canUndo } : {}),
+        ...(undone ? { undone } : {}),
         ...(additions === undefined ? {} : { additions }),
         ...(deletions === undefined ? {} : { deletions }),
       });
@@ -296,8 +361,9 @@ export class Transcript {
    * `known` is what an earlier message said of the same change. The one that ends a call
    * carries the texts again but not the counts, which must not go for that.
    */
-  private summary(diff: FileDiff, input: unknown, known?: DiffSummary): DiffSummary {
+  private summary(diff: FileDiff, input: unknown, known?: DiffSummary, change?: unknown): DiffSummary {
     const stats = record(input);
+    const changeId = text(record(change)['id']);
     const additions = count(stats['additions']) ?? known?.additions;
     const deletions = count(stats['deletions']) ?? known?.deletions;
     return {
@@ -305,26 +371,30 @@ export class Transcript {
       // name to show; the absolute path is only for an agent that names nothing else.
       label: text(stats['path']) ?? known?.label ?? this.label(diff.path),
       canOpen: true,
+      ...(changeId === undefined ? {} : { changeId }),
       ...(additions === undefined ? {} : { additions }),
       ...(deletions === undefined ? {} : { deletions }),
     };
   }
 
   /**
-   * What a saved chat kept of a change: where it was and how many lines. Its texts are not
-   * kept, so there is no comparison to open.
+   * What a saved chat kept of a change: where it was and how many lines, and a name to ask
+   * for its texts by, if those were kept.
    */
   private kept(change: unknown): DiffSummary | undefined {
     const saved = record(change);
     const label = text(saved['path']);
     const additions = count(saved['additions']);
     const deletions = count(saved['deletions']);
+    const changeId = text(saved['id']);
     if (label === undefined) {
       return undefined;
     }
     return {
       label,
-      canOpen: false,
+      canOpen: changeId !== undefined,
+      ...(changeId === undefined ? {} : { changeId }),
+      ...(saved['undone'] === true ? { undone: true } : {}),
       ...(additions === undefined ? {} : { additions }),
       ...(deletions === undefined ? {} : { deletions }),
     };
@@ -353,7 +423,7 @@ export class Transcript {
     const note = cancelled ? 'cancelled' : ended;
     const before = this.items.find((candidate) => candidate.id === itemId);
     const known = before?.kind === 'tool' ? before.diff : undefined;
-    const diff = content.diff === undefined ? this.kept(meta(update, 'change')) : this.summary(content.diff, update['rawInput'], known);
+    const diff = content.diff === undefined ? this.kept(meta(update, 'change')) : this.summary(content.diff, update['rawInput'], known, meta(update, 'change'));
     return {
       ...(status === undefined ? {} : { status }),
       ...(title === undefined ? {} : { title }),

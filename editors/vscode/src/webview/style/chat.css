@@ -603,7 +603,7 @@ button.row-head:hover {
 }
 
 /* In the narrowest side bar the count and the lines say it; the word gives way to the button. */
-@container (max-width: 290px) {
+@container (max-width: 340px) {
   .changes-word {
     display: none;
   }
@@ -632,6 +632,16 @@ button.row-head:hover {
 
 .changes-sum .stats {
   font-size: var(--small);
+}
+
+.changes-actions {
+  display: flex;
+  gap: var(--s2);
+}
+
+/* Both fit beside the count in a narrow side bar. */
+.changes-actions button {
+  padding: 0 6px;
 }
 
 .changes-head button .icon {
@@ -693,6 +703,16 @@ button.changed:hover {
 .changed .stats {
   flex: none;
   font-variant-numeric: tabular-nums;
+}
+
+.changed .undone {
+  flex: none;
+  color: var(--muted);
+}
+
+.was-undone .path,
+.was-undone .stats {
+  opacity: 0.6;
 }
 
 /* ----- what waits for the user: the one place the accent goes ----- */

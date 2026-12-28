@@ -379,6 +379,69 @@ test('a piece of a prompt without an id, or of a kind this view does not show, s
 const CHANGE = (id: string | null, more: object = {}): object => ({ 'codevello/change': { path: 'guide.md', additions: 1, deletions: 1, id, undone: false, ...more } });
 /** One change of a chat that is told again. */
 const again = (call: string, id: string | null, more: object = {}): unknown => ({ sessionUpdate: 'tool_call', toolCallId: call, title: 'Change guide.md', kind: 'edit', status: 'completed', _meta: CHANGE(id, more) });
+const list = (log: Transcript): Extract<Item, { kind: 'changes' }> => {
+  const found = log.snapshot().findLast((item) => item.kind === 'changes');
+  assert.ok(found?.kind === 'changes');
+  return found;
+};
+
+test('a change of a saved chat opens where the program kept its texts, from the first to the last of a file', () => {
+  const log = transcript();
+  log.user('change it twice', []);
+  log.update(again('call-1', 'c1'));
+  log.update(again('call-2', 'c2'));
+  log.settle();
+  const { id, files } = list(log);
+  assert.deepEqual(files.map((file) => [file.label, file.canOpen, file.canUndo]), [['guide.md', true, true]]);
+
+  const missing = log.missing(id);
+  assert.deepEqual(missing.map((entry) => entry.change), ['c1', 'c2']);
+  assert.deepEqual(log.changes(id), [], 'nothing to compare before the texts are here');
+  const [first, second] = missing;
+  assert.ok(first && second);
+  assert.deepEqual(log.loaded(first.item, { path: '/w/guide.md', before: 'one\n', after: 'two\n' }), []);
+  assert.deepEqual(log.missing(id).map((entry) => entry.change), ['c2'], 'no text is asked for twice');
+  log.loaded(second.item, { path: '/w/guide.md', before: 'two\n', after: 'three\n' });
+  assert.deepEqual(log.changes(id), [{ label: 'guide.md', path: '/w/guide.md', before: 'one\n', after: 'three\n' }]);
+});
+
+test('texts that are gone leave the size of a change and nothing to open', () => {
+  const log = transcript();
+  log.user('change it', []);
+  log.update(again('call-1', 'c1'));
+  log.settle();
+  const change = tool(log.snapshot());
+  log.loaded(change.id, undefined);
+  assert.equal(tool(log.snapshot()).diff?.canOpen, false);
+  assert.deepEqual(log.changes(list(log).id), []);
+});
+
+test('what an answer changed is taken back once, and only for files the program kept whole', () => {
+  const log = transcript();
+  log.user('change both', []);
+  log.update(again('call-1', 'c1'));
+  log.update(again('call-2', 'c2', { path: 'other.md' }));
+  // One change of this file was not kept: taking back the other alone would leave it half done.
+  log.update(again('call-3', null, { path: 'other.md' }));
+  log.settle();
+  const { id } = list(log);
+  assert.deepEqual(log.undoable(id), ['c1']);
+
+  const changed = log.undone(id, new Set(['guide.md']));
+  assert.deepEqual(changed.map((entry) => entry.type), ['patch', 'patch']);
+  assert.deepEqual(list(log).files.map((file) => [file.label, file.undone, file.canUndo]), [['guide.md', true, false], ['other.md', undefined, undefined]]);
+  assert.equal(tool(log.snapshot()).diff?.undone, true);
+  assert.deepEqual(log.undoable(id), []);
+});
+
+test('a change that was taken back is told again as such', () => {
+  const log = transcript();
+  log.user('change it', []);
+  log.update(again('call-1', 'c1', { undone: true }));
+  log.settle();
+  assert.deepEqual(list(log).files.map((file) => [file.undone, file.canUndo]), [[true, undefined]]);
+  assert.deepEqual(log.undoable(list(log).id), []);
+});
 
 test('a request that failed is repeated without what it had said, and keeps the steps that were done', () => {
   const log = transcript();
@@ -394,6 +457,7 @@ test('a request that failed is repeated without what it had said, and keeps the 
   log.update(chunk('agent_message_chunk', 'Done.'));
   log.settle();
   assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool', 'assistant', 'changes']);
+  assert.deepEqual(log.undoable(list(log).id), ['c1'], 'the change is listed once, at the end of the whole answer');
 });
 
 test('a failed request is not offered again once the conversation went on, or where it cannot be repeated', () => {

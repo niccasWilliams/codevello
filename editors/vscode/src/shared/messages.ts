@@ -38,6 +38,8 @@ export type FromView =
   | { readonly type: 'openDiff'; readonly id: string }
   /** Opens all changes of an answer at once; `id` names the item that lists them. */
   | { readonly type: 'viewChanges'; readonly id: string }
+  /** Takes the changes of an answer back, after the user was shown what that means. */
+  | { readonly type: 'undoChanges'; readonly id: string }
   | { readonly type: 'retry' }
   | { readonly type: 'setMode'; readonly value: string }
   | { readonly type: 'setModel'; readonly value: string }
@@ -123,6 +125,7 @@ export function fromView(value: unknown): FromView | undefined {
       return short(value['requestId']) ? { type: 'decline', requestId: value['requestId'] } : undefined;
     case 'openDiff':
     case 'viewChanges':
+    case 'undoChanges':
     case 'openChat':
       return short(value['id']) && value['id'] !== '' ? { type: value['type'], id: value['id'] } : undefined;
     case 'setMode':

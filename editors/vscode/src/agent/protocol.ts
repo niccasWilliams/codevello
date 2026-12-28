@@ -405,3 +405,22 @@ export interface Failure {
   readonly reason?: string;
   readonly data?: Record<string, unknown>;
 }
+
+/** What taking changes back does, or did, to the files of an answer. */
+export interface UndoReport {
+  readonly files: readonly { readonly path: string; readonly action: 'restore' | 'delete' | 'keep'; readonly reason: string }[];
+  /** The same answer also ran commands or tools, whose effects stay. */
+  readonly commands: boolean;
+}
+
+export function undoReport(value: unknown): UndoReport {
+  const report = record(value);
+  const files = list(report['files']).flatMap((entry): UndoReport['files'][number][] => {
+    const file = record(entry);
+    const path = text(file['path']);
+    const action = file['action'];
+    // What this version does not know is nothing it could promise.
+    return path === undefined ? [] : [{ path, action: action === 'restore' || action === 'delete' ? action : 'keep', reason: text(file['reason']) ?? '' }];
+  });
+  return { files, commands: report['commands'] === true };
+}

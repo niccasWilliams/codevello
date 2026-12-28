@@ -46,16 +46,21 @@ export interface DiffSummary {
   readonly additions?: number;
   readonly deletions?: number;
   /**
-   * Both texts are known, so the editor's diff view can be opened. Of a change in a chat
-   * that was opened again only the counts were kept.
+   * Both texts are here or can be asked for, so the editor's diff view can be opened. Of a
+   * change in a chat that was opened again the program may have kept only the counts.
    */
   readonly canOpen: boolean;
+  /** What the program calls the change, where it kept the texts. */
+  readonly changeId?: string;
+  readonly undone?: boolean;
 }
 
 /** One file among the changes of an answer. */
 export interface ChangedFile extends DiffSummary {
   /** The item of the last change to it, whose comparison can be opened. */
   readonly itemId: string;
+  /** The program can take back all that this answer changed in it. */
+  readonly canUndo?: boolean;
 }
 
 export type Item =
@@ -104,6 +109,7 @@ export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'ki
   /** Of a prompt that is told again in pieces. */
   readonly text?: string;
   readonly attached?: readonly string[];
+  readonly files?: readonly ChangedFile[];
   readonly retry?: boolean;
 };
 

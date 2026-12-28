@@ -14,6 +14,7 @@ import {
   commandNames,
   contextReport,
   EXTENSION_PREFIX,
+  type FileDiff,
   filePaths,
   PROTOCOL_VERSION,
   type QuestionForm,
@@ -25,6 +26,7 @@ import {
   selectOptions,
   sessionPage,
   text,
+  undoReport,
   type UsageReport,
   usageReport,
 } from '../agent/protocol';
@@ -33,6 +35,7 @@ import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, SettingsSection } from '../shared/model';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
+import { kept, undoDetail } from '../shared/undo';
 import { visible } from '../shared/untrusted';
 import { insertInTerminal } from '../terminal';
 import type { DiffDocuments } from './diffs';
@@ -1017,6 +1020,8 @@ export class ChatController {
         return this.openDiff(message.id);
       case 'viewChanges':
         return this.viewChanges(message.id);
+      case 'undoChanges':
+        return this.undoChanges(message.id);
       case 'retry':
         return this.retry();
       case 'setMode':
@@ -1281,7 +1286,65 @@ export class ChatController {
     this.apply(this.transcript.questionResolved(requestId, given ?? null));
   }
 
+  /** Asks for the texts behind an item that are not here, as in a chat that was opened again. */
+  private async loadTexts(itemId: string): Promise<void> {
+    const { peer, sessionId: session, transcript } = this;
+    if (peer === undefined || session === undefined) {
+      return;
+    }
+    for (const { item, change } of transcript.missing(itemId)) {
+      let diff: FileDiff | undefined;
+      try {
+        const texts = record(await peer.request(`${EXTENSION_PREFIX}changes/get`, { sessionId: session, id: change }));
+        const [file, after] = [text(texts['path']), text(texts['after'])];
+        diff = file === undefined || after === undefined ? undefined : { path: this.inProject(file), before: text(texts['before']), after };
+      } catch (error) {
+        if (error instanceof ConnectionClosed) {
+          return;
+        }
+        this.host.warn(describe(error));
+      }
+      if (transcript === this.transcript) {
+        this.apply(transcript.loaded(item, diff));
+      }
+    }
+  }
+
+  /**
+   * Takes back what an answer changed. The program says what it can do and why it leaves a
+   * file alone, the user is shown that and agrees, and only then is anything done.
+   */
+  private async undoChanges(itemId: string): Promise<void> {
+    const { peer, sessionId: session, transcript } = this;
+    const changes = transcript.undoable(itemId);
+    if (peer === undefined || session === undefined || changes.length === 0) {
+      return;
+    }
+    const method = `${EXTENSION_PREFIX}changes/undo`;
+    try {
+      const plan = undoReport(await peer.request(method, { sessionId: session, changes, check: true }));
+      if (!plan.files.some((file) => file.action !== 'keep')) {
+        this.host.warn(`Nothing was undone. ${plan.files.map(kept).join(' ')}`);
+        return;
+      }
+      if (!(await this.host.confirm('Undo the changes of this answer?', undoDetail(plan), 'Undo Changes')) || !this.isChat(session)) {
+        return;
+      }
+      const done = undoReport(await peer.request(method, { sessionId: session, changes }));
+      this.apply(transcript.undone(itemId, new Set(done.files.filter((file) => file.action !== 'keep').map((file) => file.path))));
+      const surprises = done.files.filter((file) => file.action === 'keep' && plan.files.some((was) => was.path === file.path && was.action !== 'keep'));
+      if (surprises.length > 0) {
+        this.host.warn(`Not undone: ${surprises.map(kept).join(' ')}`);
+      }
+    } catch (error) {
+      if (!(error instanceof ConnectionClosed)) {
+        this.host.warn(describe(error));
+      }
+    }
+  }
+
   private async openDiff(itemId: string): Promise<void> {
+    await this.loadTexts(itemId);
     const diff = this.transcript.diff(itemId);
     const item = this.transcript.snapshot().find((candidate) => candidate.id === itemId);
     if (diff !== undefined && item?.kind === 'tool') {
@@ -1291,6 +1354,7 @@ export class ChatController {
 
   /** All changes of an answer in one editor, file below file. */
   private async viewChanges(itemId: string): Promise<void> {
+    await this.loadTexts(itemId);
     const changes = this.transcript.changes(itemId);
     if (changes.length === 0) {
       return;
