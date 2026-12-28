@@ -8,6 +8,7 @@ mod gitlab;
 mod repo;
 
 pub(crate) use actions::Actions;
+pub(crate) use gitlab::Gitlab;
 
 use crate::protocol::params;
 use crate::rpc::RpcError;

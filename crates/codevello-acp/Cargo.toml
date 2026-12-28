@@ -24,6 +24,7 @@ codevello-auth.workspace = true
 codevello-core.workspace = true
 codevello-forge.workspace = true
 codevello-git.workspace = true
+codevello-gitlab.workspace = true
 codevello-llm.workspace = true
 codevello-mcp.workspace = true
 codevello-repo.workspace = true

@@ -100,6 +100,8 @@ pub(crate) struct Server {
     work: Mutex<JoinSet<()>>,
     /// Changes to a repository that were shown and wait for a yes.
     pub prepared: workbench::Actions,
+    /// The GitLab servers the user is signed in to.
+    pub gitlab: workbench::Gitlab,
 }
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,6 +127,7 @@ where
         asides: Mutex::default(),
         work: Mutex::default(),
         prepared: workbench::Actions::default(),
+        gitlab: workbench::Gitlab::default(),
     });
     let mut frames = FrameReader::new(input);
     let read = loop {
