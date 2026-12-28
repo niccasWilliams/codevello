@@ -82,6 +82,9 @@ Notable changes are listed here. The format follows
   state of its own (`chooseModel`) and no longer as a failure.
 - The built-in demo is no longer listed among the models once there is a real connection, unless it
   is in use.
+- A local MCP server named by its command alone, such as `npx`, `uvx` or `docker`, is also found where
+  nvm, Volta, fnm, asdf, mise, Homebrew and the usual installers put programs. An editor started from
+  the Dock or a menu often does not know them. What is confirmed is what is started.
 
 ### Fixed
 

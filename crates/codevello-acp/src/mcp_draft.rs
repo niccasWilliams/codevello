@@ -5,12 +5,11 @@
 use crate::rpc::RpcError;
 use crate::server::Host;
 use codevello_core::{is_exposed, McpServerConfig, McpTransportConfig, OAuthConfig};
-use codevello_mcp::{secret_names, secret_reference};
+use codevello_mcp::{find_program, secret_names, secret_reference};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::{env, iter};
+use std::iter;
 use url::Url;
 
 const MAX_NAME_CHARS: usize = 64;
@@ -475,8 +474,8 @@ fn oauth_config(draft: DraftOAuth) -> Result<OAuthConfig, RpcError> {
 fn warnings(config: &McpServerConfig) -> Vec<String> {
     let mut warnings = Vec::new();
     match &config.transport {
-        McpTransportConfig::Stdio { command, args, .. } => {
-            if resolved(command).is_none() {
+        McpTransportConfig::Stdio { command, args, env } => {
+            if find_program(command, env).is_none() {
                 warnings.push(format!("`{command}` was not found on this machine."));
             }
             if args.iter().any(|arg| refers(arg)) {
@@ -516,30 +515,6 @@ fn warnings(config: &McpServerConfig) -> Vec<String> {
     warnings
 }
 
-/// The file a command starts, as far as that can be told without starting it.
-fn resolved(command: &str) -> Option<PathBuf> {
-    let named = PathBuf::from(command);
-    let suffixes: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    let with_suffix = |base: PathBuf| {
-        suffixes.iter().find_map(|suffix| {
-            let mut file = base.clone().into_os_string();
-            file.push(suffix);
-            Some(PathBuf::from(file)).filter(|file| file.is_file())
-        })
-    };
-    if named.components().count() > 1 || named.is_absolute() {
-        return with_suffix(named);
-    }
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .find_map(|dir| with_suffix(dir.join(command)))
-}
-
 /// Everything that happens when a local server is started, complete, for the user to confirm.
 /// A credential is named, not shown. `None` for a remote server.
 pub(crate) fn launch(config: &McpServerConfig) -> Option<Value> {
@@ -549,12 +524,17 @@ pub(crate) fn launch(config: &McpServerConfig) -> Option<Value> {
     Some(json!({ "command": command, "args": args, "env": env }))
 }
 
-/// The file behind the command of a launch.
+/// The file behind the command of a launch, found the way the start finds it.
 pub(crate) fn program(config: &McpServerConfig) -> Option<String> {
-    let McpTransportConfig::Stdio { command, .. } = &config.transport else {
+    let McpTransportConfig::Stdio { command, env, .. } = &config.transport else {
         return None;
     };
-    Some(resolved(command)?.to_string_lossy().into_owned())
+    Some(
+        find_program(command, env)?
+            .file
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 #[cfg(test)]

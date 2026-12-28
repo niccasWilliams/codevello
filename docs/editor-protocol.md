@@ -505,7 +505,7 @@ still starting.
 ```json
 { "code": "programNotFound", "message": "The program was not found.",
   "detail": "cannot start 'npx': No such file or directory",
-  "nextStep": "Install the program, or enter its full path. …", "action": "edit" }
+  "nextStep": "Install the program, or enter its full path, …", "action": "edit" }
 ```
 
   `code` is `signInRequired`, `programNotFound`, `notStarted`, `ended`, `missingSecret`,
@@ -582,7 +582,9 @@ starts exactly this, the answer saves nothing and asks:
 
 Show `launch` completely, then send the same request again with `"confirmed": <launch>` as it was
 received. If anything in the draft changed in between, the question comes again. `program` is the
-file behind the command, `null` if it was not found.
+file behind the command, `null` if it was not found. A command without a path is searched for in
+`PATH`, then where version managers (nvm, Volta, fnm, asdf, mise), Homebrew and the usual installers
+put programs, and never in the project. The same file is started later.
 
 ```json
 { "code": -32602, "message": "The address changed. Enter the value of Authorization again to send it there.",

@@ -79,36 +79,30 @@ async fn unknown_programs_fail_to_spawn_with_a_clear_error() {
     assert_eq!(program, "definitely-not-an-installed-mcp-server");
 }
 
-#[test]
-fn windows_launchers_are_found_by_extension_in_path_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let (first, second) = (dir.path().join("first"), dir.path().join("second"));
-    for (folder, file) in [
-        (&first, "npx.cmd"),
-        (&second, "npx.exe"),
-        (&second, "uvx.bat"),
-    ] {
-        fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join(file), "").unwrap();
-    }
-    let find = |command| windows_launcher(command, [first.clone(), second.clone()].into_iter());
-
-    assert_eq!(find("npx"), Some(first.join("npx.cmd")));
-    assert_eq!(find("uvx"), Some(second.join("uvx.bat")));
-    assert_eq!(find("node"), None);
-}
-
+/// As in an editor started from the desktop, whose search path knows nothing of nvm.
 #[cfg(unix)]
-#[test]
-fn launchers_in_relative_path_entries_are_ignored() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("npx.cmd"), "").unwrap();
-    let depth = env::current_dir().unwrap().components().count() - 1;
-    let up: PathBuf = std::iter::repeat_n("..", depth).collect();
-    let relative = up.join(dir.path().strip_prefix("/").unwrap());
-    assert!(relative.join("npx.cmd").is_file());
-
-    assert_eq!(windows_launcher("npx", [relative].into_iter()), None);
+#[tokio::test]
+async fn a_launcher_of_a_version_manager_starts_with_the_programs_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join(".nvm/versions/node/v22.4.0/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"node":"beside"}}"#;
+    let node = format!("#!/bin/sh\nread -r request\necho '{answer}'\nread -r request\n");
+    for (name, source) in [("npx", "#!/usr/bin/env node\n"), ("node", node.as_str())] {
+        fs::write(bin.join(name), source).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let home = root.path().to_str().unwrap().to_owned();
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.clone()),
+        ("NVM_DIR".to_owned(), format!("{home}/.nvm")),
+        ("PATH".to_owned(), "${workspace}/bin:/nowhere".to_owned()),
+    ]);
+    let redactor = SecretRedactor::new();
+    let client = StdioMcpClient::spawn("npx", &[], &env, &dirs(&root), redactor).unwrap();
+    let result = client.request("ping", json!({}), &[]).await.unwrap();
+    assert_eq!(result, json!({ "node": "beside" }));
 }
 
 #[test]

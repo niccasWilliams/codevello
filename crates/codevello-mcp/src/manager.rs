@@ -91,8 +91,9 @@ impl McpProblem {
     pub fn next_step(self) -> &'static str {
         match self {
             Self::ProgramNotFound => {
-                "Install the program, or enter its full path. An editor started from the desktop \
-                 may search fewer directories than your terminal."
+                "Install the program, or enter its full path, which `which` or `where` tells you in \
+                 a terminal. The search path of the program and the usual places of installers \
+                 were searched."
             }
             Self::NotStarted => "Check that the command names a program you may run.",
             Self::Ended => {

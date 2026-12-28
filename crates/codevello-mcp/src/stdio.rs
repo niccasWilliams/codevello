@@ -1,6 +1,7 @@
 //! A local MCP server: a child process that speaks over its standard input and output.
 
 use crate::lines::LineBuffer;
+use crate::program::find_program;
 use crate::protocol::{response_to, JsonRpcError, JsonRpcRequest};
 use crate::transport::{Headers, McpError, McpTransport, RESPONSE_TIMEOUT};
 use async_trait::async_trait;
@@ -39,6 +40,8 @@ const INHERITED_ENV: &[&str] = &[
     "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
     "PROGRAMDATA", "PROGRAMFILES", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
     "PATHEXT", "TEMP", "TMP",
+    // Where the launchers of version managers find their own files
+    "VOLTA_HOME", "ASDF_DATA_DIR", "MISE_DATA_DIR",
     // Proxies and private certificate authorities
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
@@ -71,6 +74,12 @@ impl StdioDirs {
 
     fn expand(&self, value: &str) -> String {
         value.replace(WORKSPACE_PLACEHOLDER, &self.workspace.to_string_lossy())
+    }
+
+    fn expand_path(&self, path: OsString) -> OsString {
+        path.to_str()
+            .map(|text| self.expand(text).into())
+            .unwrap_or(path)
     }
 }
 
@@ -233,11 +242,20 @@ impl StdioMcpClient {
         let configured = extra_env
             .iter()
             .map(|(name, value)| (name.into(), dirs.expand(value).into()));
+        let mut env: Vec<(OsString, OsString)> = inherited.chain(configured).collect();
+        // Without one, the error of the start says best what is wrong with the command.
+        let program = match find_program(command, extra_env) {
+            Some(found) => {
+                env.push(("PATH".into(), dirs.expand_path(found.search_path)));
+                found.file
+            }
+            None => command.into(),
+        };
         let launch = Launch {
             name: command.to_owned(),
-            program: resolve_program(command),
+            program,
             args: args.iter().map(|arg| dirs.expand(arg)).collect(),
-            env: inherited.chain(configured).collect(),
+            env,
             dir: dirs.prepared_start()?.to_owned(),
             errors: ErrorOutput::default(),
         };
@@ -308,24 +326,6 @@ impl McpTransport for StdioMcpClient {
         let words = self.redactor.redact(whole.trim());
         (!words.is_empty()).then_some(words)
     }
-}
-
-/// `CreateProcess` only tries `.exe`, so on Windows a bare `npx` would not find
-/// `npx.cmd`. Elsewhere the command is used as given.
-fn resolve_program(command: &str) -> PathBuf {
-    let bare = Path::new(command);
-    if !cfg!(windows) || bare.extension().is_some() || bare.components().count() != 1 {
-        return bare.into();
-    }
-    let search_path = env::var_os("PATH").unwrap_or_default();
-    windows_launcher(command, env::split_paths(&search_path)).unwrap_or_else(|| bare.into())
-}
-
-fn windows_launcher(command: &str, dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
-    // A relative entry would find a launcher in the repository the client was started in.
-    dirs.filter(|dir| dir.is_absolute())
-        .flat_map(|dir| ["exe", "cmd", "bat"].map(|ext| dir.join(format!("{command}.{ext}"))))
-        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(test)]
