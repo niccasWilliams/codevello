@@ -278,7 +278,11 @@ export class SettingsPanel implements vscode.Disposable {
         throw new Error('There is no such file for this chat.');
       }
       const at = line === undefined ? {} : { selection: new vscode.Range(line - 1, 0, line - 1, 0) };
-      await vscode.window.showTextDocument(vscode.Uri.file(path), { ...at, preview: false });
+      // A file the program does not make itself, as the rules of a project, is begun in the
+      // editor: it is on disk once it is saved there, and not before.
+      const begun = entry?.['exists'] === false && entry['canPrepare'] !== true;
+      const uri = begun ? vscode.Uri.file(path).with({ scheme: 'untitled' }) : vscode.Uri.file(path);
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { ...at, preview: false });
     } catch (error) {
       void vscode.window.showWarningMessage(`Codevello: the file could not be opened. ${failure(error).message}`);
     }

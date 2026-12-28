@@ -279,7 +279,12 @@ body {
   height: 12px;
 }
 
+/* The sign carries the colour, the word stays as readable as the text around it. */
 .in-use .tag:first-of-type {
+  color: var(--fg);
+}
+
+.in-use .tag:first-of-type .icon {
   color: var(--ok);
 }
 
@@ -736,6 +741,8 @@ button.busy {
 
 code.path {
   display: block;
+  width: fit-content;
+  max-width: 100%;
   color: var(--muted);
   overflow-wrap: anywhere;
 }

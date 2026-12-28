@@ -163,3 +163,28 @@ test('the picture in the README is sharp where it is shown at half its size', ()
   assert.ok(width >= 1800 && width <= 2400, `width ${width}`);
   assert.ok(height / width > 0.5 && height / width < 0.75, `${width}x${height}`);
 });
+
+/** Every source a page is built from: its entry and all it imports, directly or not. */
+function pageSources(entry: string): string[] {
+  const seen = new Set<string>();
+  const walk = (path: string): void => {
+    const source = SOURCES.find((candidate) => candidate.path === path);
+    if (source === undefined || seen.has(path)) {
+      return;
+    }
+    seen.add(path);
+    for (const [, from] of source.text.matchAll(/^import (?!type )[^;]*? from '(\.[^']+)';/gm)) {
+      walk(join(path, '..', from ?? '').replace(/\\/g, '/') + '.ts');
+    }
+  };
+  walk(entry);
+  return [...seen];
+}
+
+test('each page asks the editor for its channel once: a second time the editor refuses, and the page stays empty', () => {
+  for (const entry of ['src/webview/main.ts', 'src/settings/page/main.ts']) {
+    const asking = pageSources(entry).filter((path) => /= acquireVsCodeApi\(\)/.test(SOURCES.find((source) => source.path === path)?.text ?? ''));
+    assert.equal(asking.length, 1, `${entry} is built from ${asking.join(' and ')}`);
+  }
+});
+

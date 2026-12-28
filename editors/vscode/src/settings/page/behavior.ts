@@ -185,7 +185,8 @@ export class Behavior {
           }
           const [title, help] = FILES[id];
           const exists = file['exists'] === true;
-          const can = exists || file['canPrepare'] === true;
+          // A file the program does not make is begun in the editor, and is there once saved.
+          const can = text(file['path']) !== undefined;
           return h(
             'div',
             { class: 'setting' },

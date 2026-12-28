@@ -3,9 +3,8 @@
 
 import { plural, tokens } from '../../shared/format';
 import { count, isRecord, list, record, text, texts } from '../../shared/read';
-import { exact } from '../../webview/render';
 import { call, Refused, said } from './host';
-import { button, during, Feedback, field, fold, h, heading, icon, input, locked, reading, segmented, set, status, toggle, type Tone, unread, worded } from './ui';
+import { button, during, exact, Feedback, field, fold, h, heading, icon, input, locked, reading, segmented, set, status, toggle, type Tone, unread, worded } from './ui';
 
 type Server = Record<string, unknown>;
 

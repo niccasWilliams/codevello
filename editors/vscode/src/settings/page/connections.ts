@@ -1,7 +1,7 @@
 // Model connections: the list of them, and the form for one. The form asks first for the
 // provider and then only for what that provider needs; what is rare is folded away.
 
-import { tokens } from '../../shared/format';
+import { plural, tokens } from '../../shared/format';
 import { count, isRecord, list, record, text, texts } from '../../shared/read';
 import type { MenuGroup } from '../../webview/menu';
 import { browse, call, Refused, said } from './host';
@@ -255,6 +255,8 @@ export class Connections {
     };
     /** What a test found out, which the model field and the thinking level then offer. */
     let tested: Record<string, unknown> | undefined;
+    /** The last test was made before a model was chosen: it could only ask for the list. */
+    let listedOnly = false;
     /** What the program asked for again because the address changed. */
     const again = { apiKey: false, headers: new Set<string>() };
     const result = new Feedback();
@@ -336,9 +338,14 @@ export class Connections {
       result.clear();
       try {
         tested = record(await during(target, () => call('connections/test', { connection: draft, ...credentials() })));
+        listedOnly = draft['model'] === '';
         again.apiKey = false;
         again.headers.clear();
         draw();
+        if (listedOnly && details().length > 0) {
+          // The next step is in the field for the model, so that is where the cursor goes.
+          document.getElementById('connection-model')?.focus();
+        }
       } catch (error) {
         checks.replaceChildren();
         refused(error);
@@ -558,8 +565,14 @@ export class Connections {
         const rows = list(tested['checks']).map(record).map((check) => status(check['status'] === 'ok' ? 'ok' : check['status'] === 'warning' ? 'warn' : 'err', text(check['message']) ?? ''));
         const [suggestion, warning] = [text(tested['suggestion']), text(tested['warning'])];
         const plain = status(tested['ok'] === true ? 'ok' : 'err', tested['ok'] === true ? 'The endpoint answers.' : (text(tested['error']) ?? 'The endpoint did not answer.'));
+        // Without a model there was nobody to ask for an answer. That is a step on the way, not a failure.
+        const found = details().length;
+        const listing = [
+          found > 0 ? status('ok', `The endpoint answers and lists ${plural(found, 'model')}.`) : status('warn', 'The endpoint named no models.'),
+          status('info', found > 0 ? 'Choose one of them above and test again: then the model is asked for a short answer, too.' : 'Type the name of a model above and test again.'),
+        ];
         checks.replaceChildren(
-          ...(rows.length > 0 ? rows : [plain]),
+          ...(listedOnly && tested['ok'] !== true ? listing : rows.length > 0 ? rows : [plain]),
           ...(warning !== undefined && warning !== '' ? [status('warn', warning)] : []),
           ...(suggestion !== undefined && suggestion !== '' ? [h('p', { class: 'suggestion' }, h('strong', {}, 'Next step: '), ...worded(suggestion))] : []),
         );

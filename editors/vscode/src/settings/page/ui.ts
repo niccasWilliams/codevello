@@ -1,7 +1,7 @@
 // The parts the sections of the settings are built from: a field with its help, a switch,
 // a line that says what happened. Text only ever becomes a text node.
 
-import { add, button, h, icon, type IconName, set } from '../../webview/dom';
+import { add, button, exact, h, icon, type IconName, set, worded } from '../../webview/dom';
 import { openMenu, type MenuGroup, picker } from '../../webview/menu';
 import { post, Refused, said } from './host';
 
@@ -132,14 +132,6 @@ export type Tone = 'ok' | 'warn' | 'err' | 'info' | 'busy';
 const TONE_SIGN: Readonly<Record<Exclude<Tone, 'busy'>, IconName>> = { ok: 'check', warn: 'problem', err: 'cross', info: 'info' };
 
 /** A line that says how something went, with a sign besides its colour. */
-/**
- * What the program said, with the names it set between backticks shown as code. Nothing
- * else in it is read as markup.
- */
-export function worded(text: string): Child[] {
-  return text.split('`').map((part, index) => (index % 2 === 1 && part !== '' ? h('code', {}, part) : part));
-}
-
 export function status(tone: Tone, ...text: Child[]): HTMLElement {
   const line = h('div', { class: `state ${tone} status-line`, role: tone === 'err' ? 'alert' : 'status' }, tone === 'busy' ? h('span', { class: 'spin' }) : icon(TONE_SIGN[tone]));
   const words = h('span', {});
@@ -201,7 +193,7 @@ export function locked(reason: string): HTMLElement {
   return h('p', { class: 'locked' }, icon('lock'), h('span', {}, reason));
 }
 
-export { add, button, h, icon, set };
+export { add, button, exact, h, icon, set, worded };
 
 /** A part of the page that is being read. Said only once it takes long enough to be noticed. */
 export function reading(into: HTMLElement, title: HTMLElement, what: string): void {
