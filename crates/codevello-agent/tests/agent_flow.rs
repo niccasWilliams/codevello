@@ -443,7 +443,8 @@ async fn long_work_that_gets_somewhere_is_not_cut_off() {
     };
     let replies = (1..=STEPS).map(read).chain([Reply::Say(text("done"))]);
     let mut session = Session::new(PermissionMode::ReadOnly, replies);
-    let lines: String = (0..STEPS).map(|line| format!("line {line}\n")).collect();
+    let lines = (0..STEPS).map(|line| format!("line {line}"));
+    let lines = lines.collect::<Vec<_>>().join("\n");
     fs::write(session.dir.path().join("long.md"), lines).unwrap();
 
     session.turn("go").await;
