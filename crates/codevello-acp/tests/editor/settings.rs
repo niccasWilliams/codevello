@@ -287,3 +287,29 @@ async fn compact_shortens_the_conversation_without_becoming_part_of_it() {
         .iter()
         .all(|message| message.content.trim() != "/compact"));
 }
+
+#[tokio::test]
+async fn the_description_of_the_protocol_names_methods_that_exist() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/editor-protocol.md");
+    let page = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let examples: Vec<&str> = page.split("```json\n").skip(1).collect();
+    assert!(examples.len() > 40);
+    for example in examples {
+        let example = example.split("```").next().unwrap();
+        serde_json::from_str::<Value>(example).expect(example);
+    }
+
+    let mut editor = Editor::greeted([]).await;
+    let headings = page
+        .lines()
+        .filter(|line| line.starts_with("### `_codevello/"));
+    let methods: Vec<&str> = headings
+        .flat_map(|line| line.split('`').skip(1).step_by(2))
+        .collect();
+    assert_eq!(methods.len(), 23);
+    for method in methods {
+        let answer = editor.call(method, json!({})).await;
+        let code = answer.outcome.err().map(|error| error["code"].clone());
+        assert_ne!(code, Some(json!(-32601)), "{method}");
+    }
+}

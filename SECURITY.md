@@ -24,8 +24,8 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   written, atomically, only after you approve it, and not at all if the file changed in the
   meantime. Shell commands and writing MCP calls ask as well. The permission mode decides what
   may be approved once for the whole session.
-- **Credentials.** API keys and OAuth tokens are stored in the operating system's credential
-  store, never in configuration files. Known secrets and common credential formats are removed
+- **Credentials.** API keys, OAuth tokens and what an MCP server needs to know are stored in the
+  operating system's credential store; the configuration only names them. Known secrets and common credential formats are removed
   from logs, saved sessions, error messages and tool output.
 - **Saved conversations.** What you wrote, the answers, the tool calls with their outcome and what
   the model was sent, file contents included, are kept in your configuration directory, in files
@@ -65,6 +65,13 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   been told to trust, and it shows characters that hide or reorder text written out before you
   approve anything.
 
+- **Settings from an editor.** An editor can change connections, MCP servers and settings through
+  methods the model cannot reach and no project file triggers. A credential goes in once and is in
+  no answer, error or log. A local MCP server is saved or tested only after the user has seen the
+  complete command. Its approvals end when a server is replaced by another of the same name, and a
+  stored credential is not sent to a new address without being entered again. What the
+  organisation pinned cannot be loosened there either.
+
 ## Known limits
 
 - An approved shell command runs with your user's permissions. Codevello does not sandbox it;
@@ -86,8 +93,11 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 - On a Linux machine without a Secret Service (GNOME Keyring, KWallet), or if you do not unlock
   it, a key goes to the kernel keyring instead, which lasts until the next restart at most.
 - An MCP server marked `read_only = true` is trusted to describe its tools honestly.
-- A token for an MCP server written into `headers` or `env` sits in the configuration file in
-  plain text. OAuth tokens are kept in the credential store.
+- A token for an MCP server written directly into the configuration file sits there in plain
+  text. Refer to one in the credential store with `${secret:NAME}` instead; servers saved from an
+  editor do.
+- A credential in the arguments of a local MCP server can be read by other programs of the same
+  machine while it runs. In `env` it cannot be read by other users.
 - The organisation configuration is read from `%PROGRAMDATA%\codevello` on Windows and
   `/etc/codevello` elsewhere. On Windows that directory should be created by an administrator
   with restricted write access; any local user can create it otherwise.

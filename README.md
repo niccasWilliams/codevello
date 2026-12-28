@@ -132,9 +132,11 @@ instructions and MCP servers are the ones described below, shared with the termi
 The extension speaks to the program through `codevello acp`, the
 [Agent Client Protocol](https://agentclientprotocol.com) over standard input and output. Any
 editor with a client for that protocol can start the program the same way. What the protocol
-has no message for (listing, testing and changing connections, refreshing the model list,
-searching files) is offered as `_codevello/…` methods and announced in the capabilities of
+has no message for (connections, MCP servers and their sign-in, settings, what fills the context
+window, searching files) is offered as `_codevello/…` methods and announced in the capabilities of
 `initialize`; an editor that does not know them loses nothing else.
+[docs/editor-protocol.md](docs/editor-protocol.md) describes them. `/compact` works there as in
+the terminal.
 
 Conversations are saved while they run and outlive the editor window, by the protocol's own
 `session/list`, `session/load`, `session/resume` and `session/delete`. One opens only in the
@@ -271,8 +273,16 @@ and `env` stands for the project directory; a relative path such as `.` does not
 version of a server that a launcher such as `npx` downloads.
 
 `codevello mcp list` connects and shows the tools; `codevello mcp login <server>` signs in with
-OAuth in the browser. Prefer OAuth to a token in `headers` or `env`: those are stored in the
-configuration file as written.
+OAuth in the browser. A server that wants a key or token gets it from the credential store:
+`codevello mcp secret docs TOKEN` asks for the value, and `headers`, `env`, `args` or `url` refer
+to it.
+
+```toml
+[mcp_servers.docs.headers]
+Authorization = "Bearer ${secret:TOKEN}"
+```
+
+A value written there directly works too, but stays in the file in plain text.
 
 ```toml
 [mcp_servers.docs.oauth]

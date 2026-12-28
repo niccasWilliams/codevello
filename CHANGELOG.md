@@ -27,9 +27,27 @@ Notable changes are listed here. The format follows
 - Editors can change every setting of a connection, and rename, delete and choose connections.
   Connections of the organisation are marked and stay as they are.
 - `<think>` text in an answer is shown as the model's reasoning.
+- Editors can manage MCP servers: add, change, test, switch off, reconnect and delete them, sign in
+  and out, and take over the servers of another program from its JSON. Each shows its state, its
+  tools with whether they write, about how many tokens they take, and what helps when it fails.
+- Editors can read and change the general settings one by one, with where each value comes from and
+  whether the organisation pinned it. Open chats follow, most of them at once.
+- Editors can show what fills the context window, part by part, and compact a conversation with
+  `/compact`.
+- `${secret:NAME}` in the headers, variables, arguments or address of an MCP server stands for a
+  value in the credential store. `codevello mcp secret` stores one.
+- [docs/editor-protocol.md](docs/editor-protocol.md) describes everything Codevello adds to the
+  Agent Client Protocol.
 
 ### Changed
 
+- In an editor, a chat opens at once: MCP servers connect in the background, and a slow or broken
+  one no longer holds it up.
+- Saving a setting changes only that setting in the configuration file. Comments, unknown entries
+  and what another window or the terminal changed meanwhile stay.
+- An MCP server that ends right after its start is reported with what it wrote.
+- Instructions, project rules and personal notes changed while a chat is open in an editor apply
+  from the next message on.
 - At most 200 conversations are kept, those of the terminal included. Saving another one removes
   the one that was not written to for the longest time.
 - The directory of saved conversations can be opened by its owner only.
@@ -42,6 +60,10 @@ Notable changes are listed here. The format follows
   the turn.
 - Requests are also repeated after 408, 500 and connections that break before an answer begins,
   and wait as long as `Retry-After` asks, up to 20 seconds. An answer that has begun is never requested again.
+- An approval for the session no longer carries over when an MCP server is replaced by another one
+  of the same name.
+- A mistake in the configuration file is reported to an editor with its line, not with its text,
+  which can hold a key.
 - What a command printed before it ran into its timeout or was stopped is kept, and the model is
   told that the command did not get to its end.
 - On Windows, a command that times out or is stopped takes the processes it started with it.

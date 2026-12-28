@@ -66,6 +66,8 @@
 # read_only = true   # calls run without approval; leave out to be asked each time
 # type = "streamable_http"
 # url = "https://mcp.example.internal/mcp"
+# A token instead of OAuth: store it with `{bin} mcp secret docs TOKEN` and name it here.
+# headers = { Authorization = "Bearer ${secret:TOKEN}" }
 # [mcp_servers.docs.oauth]
 # client_id = "00000000-0000-0000-0000-000000000000"
 # scopes = ["api://example-mcp/Mcp.Read", "offline_access"]

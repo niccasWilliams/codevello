@@ -1,0 +1,740 @@
+# Editor protocol
+
+`codevello acp` is the [Agent Client Protocol](https://agentclientprotocol.com), version 1, over
+standard input and output: one JSON-RPC 2.0 message per line. This page describes what Codevello
+adds to it. An editor that knows none of it can still hold a conversation.
+
+Only the editor's own surface should call these methods, on behalf of the user. The model has no
+way to reach them, and no file of a project changes what they do.
+
+- [Conventions](#conventions)
+- [Connections and models](#connections-and-models)
+- [Options and usage of a session](#options-and-usage-of-a-session)
+- [MCP servers](#mcp-servers)
+- [Import of MCP servers](#import-of-mcp-servers)
+- [Settings](#settings)
+- [Context](#context)
+- [Compacting](#compacting)
+- [Files](#files)
+
+## Conventions
+
+`initialize` announces what is there. A number is a version; it rises when a method changes in a
+way an editor has to know about.
+
+```json
+{ "agentCapabilities": { "_meta": { "codevello/extensions": {
+  "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1, "mcp": 1, "mcpImport": 1,
+  "modelRefresh": 1, "settings": 1
+} } } }
+```
+
+An editor that shows MCP servers says so in its own capabilities. Only then does it get
+`_codevello/mcp/changed`:
+
+```json
+{ "clientCapabilities": { "_meta": { "codevello/extensions": { "mcp": 1 } } } }
+```
+
+**Sessions.** `sessionId` is optional unless noted. With it, a request is about the project of
+that chat, and the answer includes the live state there. Without it, it is about the user's own
+settings. A change is saved once and handed to every open chat of the program, whether the request
+names one or not.
+
+**Errors** have a `message` for the user and `data.reason` for the editor. Neither contains a
+credential. Unknown fields in a request are ignored, and an editor should ignore those it does not
+know in an answer.
+
+```json
+{ "code": -32602, "message": "There is an MCP server `docs` already.",
+  "data": { "reason": "name_taken", "name": "docs" } }
+```
+
+| `reason` | Meaning |
+|---|---|
+| `organization` | The organisation requires this; it cannot be changed here. |
+| `config_invalid` | The configuration file has a mistake: `path`, `line`. Offer to open it. |
+| `config` | The configuration file cannot be read, locked or written. |
+| `credential_store` | The credential store of the system refused. Nothing was saved. |
+| `changed_elsewhere` | Somebody else changed the same server meanwhile. Load it again. |
+| `unknown_server`, `name_taken`, `invalid_name`, `duplicate_name` | About a name. |
+| `missing_command`, `missing_value`, `missing_client_id`, `invalid_value`, `invalid_address`, `hidden_value` | About a field of a form. |
+| `address_changed` | A stored credential would go to another address: `names` to enter again. |
+| `no_oauth`, `sign_in_failed`, `cancelled` | About a sign-in. |
+| `invalid_json`, `unsupported` | About an import; `invalid_json` may have `line` and `column`. |
+| `folder_not_found`, `file` | About a path. |
+
+An error without a `reason` is one of the protocol, such as an unknown session (`-32002`), or about
+a field of a connection (`-32602`), where the message says which.
+
+**Credentials** go in once and never come out, in no answer, error or log. An answer says that a
+value is stored, not what it is.
+
+## Connections and models
+
+`connections` stands for listing, testing and saving, `connectionEditing` for everything else here:
+the fields below `builtIn`, `rename`, `delete` and `activate`, and the `checks` of a test.
+
+### `_codevello/connections/list`
+
+```json
+{ "sessionId": "sess_1" }
+```
+```json
+{ "active": "team",
+  "configFile": "/home/me/.config/codevello/config.toml",
+  "connections": [{
+    "name": "team", "label": "Team profile",
+    "provider": "openai_compatible", "providerLabel": "OpenAI-compatible",
+    "baseUrl": "https://ai.example.internal/v1", "apiVersion": null,
+    "model": "gpt-5", "models": ["gpt-5", "our-model"],
+    "dataBoundary": "internal", "dataBoundaryLabel": "Company network",
+    "needsKey": true, "hasKey": true, "builtIn": false,
+    "managed": false,
+    "modelDetails": [
+      { "id": "gpt-5", "contextWindow": 400000, "contextWindowSource": "known_model",
+        "efforts": ["minimal", "low", "medium", "high"] },
+      { "id": "our-model", "contextWindow": null, "contextWindowSource": "unknown", "efforts": null }],
+    "authType": "bearer", "authHeaderName": null,
+    "contextWindow": null, "maxTokens": 8192, "temperature": null,
+    "wireApi": "auto", "reasoningEffort": null,
+    "thinking": null, "thinkingDisplay": "summarized",
+    "idleTimeoutSecs": null, "effectiveIdleTimeoutSecs": 300,
+    "caCertPath": null, "allowInsecureHttp": false,
+    "extraHeaders": ["X-Team"] }] }
+```
+
+- `active` is the connection of the session, or the one a new chat starts with.
+- `managed`: provided by the organisation. Only the key, the model and the reasoning effort can be
+  changed; it can be neither renamed nor deleted. `builtIn` is the offline demo, which stays as it is.
+- `modelDetails` says what is known: `contextWindowSource` is `server`, `configured`, `known_model`
+  or `unknown`. `efforts` is `null` where nobody knows, and empty for a model that has none.
+- `null` in `contextWindow`, `temperature`, `reasoningEffort`, `thinking` and `idleTimeoutSecs`
+  means nothing is set. `effectiveIdleTimeoutSecs` is what then applies.
+- `extraHeaders` has names only, since a value can be a credential.
+
+### `_codevello/connections/test`
+
+Asks the endpoint for its models and, if `model` is set, for one short answer with a harmless tool
+call. Saves nothing. Takes up to a minute, or five for a local model that has to be loaded first.
+
+```json
+{ "connection": { "name": "team", "provider": "openai_compatible",
+    "baseUrl": "https://ai.example.internal/v1", "model": "gpt-5" },
+  "apiKey": "…" }
+```
+```json
+{ "ok": true, "error": null, "warning": null, "suggestion": null,
+  "models": ["gpt-5"],
+  "modelDetails": [{ "id": "gpt-5", "contextWindow": 400000, "efforts": null, "tools": null }],
+  "model": { "contextWindow": 400000, "contextWindowSource": "server",
+             "efforts": ["minimal", "low", "medium", "high"] },
+  "api": "responses",
+  "checks": [
+    { "id": "answer", "status": "ok", "message": "gpt-5 answers." },
+    { "id": "api", "status": "ok", "message": "The endpoint is spoken to at `/responses`." },
+    { "id": "tools", "status": "ok", "message": "The model calls tools." }] }
+```
+
+- Of a connection that exists, `connection` needs only `name` and what is to be different.
+- `apiKey` is a newly typed key. Without it the stored one is used, unless `"removeKey": true`.
+- `checks` come in this order; one that could not be made is missing. `status` is `ok`, `warning`
+  (the model answers but does not call tools) or `failed`.
+- `ok` is about the answer alone. `suggestion` is the next step for whatever is wrong.
+- `modelDetails` here is what the endpoint itself says about each model it lists. `api` and `model`
+  are only there once they are known.
+
+`ok: false` is an answer, not an error:
+
+```json
+{ "ok": false, "error": "HTTP 401: invalid key", "warning": null,
+  "suggestion": "Check the API key and the way it is sent (`authType`).",
+  "models": [], "modelDetails": [],
+  "checks": [{ "id": "answer", "status": "failed", "message": "HTTP 401: invalid key" }] }
+```
+
+An error is a form that cannot be tried:
+
+```json
+{ "code": -32602, "message": "Invalid params: the base URL must start with http:// or https://" }
+```
+
+### `_codevello/connections/save`
+
+The request of `test`, and optionally `models` (names to remember) and `activate` (default `true`):
+whether the connection becomes the one in use, also in the open chats.
+
+```json
+{ "sessionId": "sess_1", "activate": false,
+  "connection": { "name": "team", "reasoningEffort": "high", "contextWindow": null,
+                  "extraHeaders": { "X-Team": null, "X-Env": "test" } } }
+```
+
+A field left out stays as it is, except `authType`: without it, a connection that has no key is
+saved with `none`, and one that has a key with a way to send it. `null` goes back to the default, for `authHeaderName`,
+`contextWindow`, `maxTokens`, `temperature`, `wireApi`, `reasoningEffort`, `thinking`,
+`thinkingDisplay`, `idleTimeoutSecs` and `caCertPath`. The other fields are `provider`, `baseUrl`,
+`model`, `label`, `apiVersion`, `authType`, `dataBoundary` and `allowInsecureHttp`. `extraHeaders`
+is the complete set; `null` as a value keeps the one that is stored.
+
+| Field | Values |
+|---|---|
+| `provider` | `openai_compatible`, `azure_openai`, `anthropic`, `ollama` |
+| `authType` | `none`, `bearer`, `api_key_header`, `custom_header` |
+| `dataBoundary` | `local`, `internal`, `external` |
+| `wireApi` | `auto`, `chat`, `responses` |
+| `reasoningEffort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `thinking`, `thinkingDisplay` | `adaptive`, `extended`; `summarized`, `omitted` (Anthropic only) |
+| `contextWindow`, `maxTokens` | from 1,000; from 16 |
+| `temperature`, `idleTimeoutSecs` | 0 to 2; 5 to 86,400 |
+
+The key goes to the credential store. The answer is that of `connections/list`, as it is for the
+next three methods, and every open chat is told its options with `config_option_update`.
+
+```json
+{ "code": -32602, "message": "Invalid params: this connection is provided by your organisation; only its key, model and reasoning effort can be changed. Save it under another name to change more" }
+```
+
+### `_codevello/connections/rename`
+
+The key moves along, and chats that use the connection go on using it.
+
+```json
+{ "name": "team", "newName": "work" }
+```
+```json
+{ "code": -32602, "message": "Invalid params: there already is a connection `work`" }
+```
+
+### `_codevello/connections/delete`
+
+Removes the connection and its key. A chat that used it goes on with the one now active.
+
+```json
+{ "name": "team" }
+```
+```json
+{ "code": -32602, "message": "Invalid params: this connection is provided by your organisation and cannot be renamed or deleted" }
+```
+
+### `_codevello/connections/activate`
+
+Makes it the one in use, in all open chats and for new ones. To change a single chat, set its
+`model` option.
+
+```json
+{ "name": "team" }
+```
+```json
+{ "code": -32602, "message": "Invalid params: there is no connection `team`" }
+```
+
+### `_codevello/models/refresh`
+
+Asks the connection in use which models it serves and remembers them. `sessionId` is required.
+Answers with all options of the session, as described next.
+
+```json
+{ "sessionId": "sess_1" }
+```
+```json
+{ "configOptions": [] }
+```
+```json
+{ "code": -32603, "message": "no answer after 8 s" }
+```
+
+## Options and usage of a session
+
+These use the protocol's own messages; only what is in `_meta` is an addition.
+
+`configOptions`, in the answers to `session/new` and `session/set_config_option` and in
+`config_option_update`, has the options `mode`, `model` and, where the model in use can be asked for
+it, `thought_level` (its category has the same name):
+
+```json
+{ "configOptions": [
+  { "id": "model", "category": "model", "type": "select", "name": "Model",
+    "currentValue": "team::gpt-5",
+    "options": [{ "group": "team", "name": "Team profile · Company network", "options": [
+      { "value": "team::gpt-5", "name": "gpt-5",
+        "_meta": { "codevello/model": { "contextWindow": 400000, "contextWindowSource": "known_model",
+                                         "efforts": ["minimal", "low", "medium", "high"] } } }] }] },
+  { "id": "thought_level", "category": "thought_level", "type": "select", "name": "Reasoning effort",
+    "currentValue": "default",
+    "options": [{ "value": "default", "name": "Model default", "description": "The model decides" },
+                { "value": "high", "name": "High", "description": "For difficult problems" }] }] }
+```
+
+The option comes and goes with the model, and its levels can change after a turn, when the endpoint
+has said what the model takes. So always draw what the last message lists.
+
+```json
+{ "sessionId": "sess_1", "configId": "thought_level", "value": "high" }
+```
+```json
+{ "code": -32602, "message": "Invalid params: unknown reasoning effort `max`" }
+```
+
+`usage_update` says in `_meta` where its numbers come from:
+
+```json
+{ "sessionId": "sess_1", "update": { "sessionUpdate": "usage_update", "used": 4210, "size": 400000,
+  "_meta": { "codevello/usage": { "used": "measured", "window": "known_model",
+    "inputTokens": 4100, "cachedTokens": 3000, "outputTokens": 110, "reasoningTokens": 64 } } } }
+```
+
+- `used` in `_meta` is `measured` (counted by the provider) or `estimated`; mark the latter, for
+  example with `~`.
+- `size` is `0` when nobody knows the window (`window` is then `unknown`): show the tokens without a
+  percentage.
+- `cachedTokens` are part of `inputTokens`, `reasoningTokens` of `outputTokens`. All four are missing
+  right after a conversation was opened again and after compacting.
+
+## MCP servers
+
+Servers connect in the background: `session/new` answers at once, and each server reports its own
+state. The first message of a chat waits up to 8 seconds, counted from a server's start, for those
+still starting.
+
+### A server
+
+```json
+{ "name": "docs", "description": "Team handbook",
+  "enabled": true, "canToggle": true,
+  "readOnly": true,
+  "source": "user", "editable": true, "lockedReason": null,
+  "revision": "bf8c6af317afa2be",
+  "transport": "http",
+  "url": "https://mcp.example.com/mcp",
+  "headers": [
+    { "name": "Authorization", "value": null, "secret": true, "stored": true },
+    { "name": "X-Team", "value": "web", "secret": false }],
+  "allowInsecureHttp": false,
+  "oauth": null, "signedIn": null,
+  "state": "connected", "problem": null,
+  "tools": [{ "name": "find", "description": "Finds pages", "access": "read", "tokens": 20 }],
+  "toolTokens": 20,
+  "missingSecrets": [], "warnings": [] }
+```
+
+- `transport` is `http` as above, or `stdio` with `command`, `args` and `env` (pairs like
+  `headers`).
+- `source` is `user`, `organization` or `editor` (passed along in `session/new`). Only the first
+  can be edited; `lockedReason` says why. `canToggle` tells whether the switch works.
+- `readOnly` is the user's statement that tools of this server may run without asking. A tool's
+  `access` is what counts in the end: `write` asks.
+- `state` is one of
+
+| `state` | Meaning |
+|---|---|
+| `disabled` | Switched off |
+| `idle` | Saved, but not in use in this chat: no `sessionId` was given, or the file was changed elsewhere. `reconnect` takes it over. |
+| `starting` | Being connected |
+| `connected` | Ready |
+| `signInRequired` | `problem.action` is `signIn`, or `edit` where no OAuth client is set |
+| `error` | See `problem` |
+
+- `problem` explains the last two states. `detail` is the technical part, such as the end of what
+  a local server wrote to its error output; show it folded away.
+
+```json
+{ "code": "programNotFound", "message": "The program was not found.",
+  "detail": "cannot start 'npx': No such file or directory",
+  "nextStep": "Install the program, or enter its full path. …", "action": "edit" }
+```
+
+  `code` is `signInRequired`, `programNotFound`, `notStarted`, `ended`, `missingSecret`,
+  `insecureAddress`, `unreachable`, `timedOut`, `refused`, `wrongAddress` or `server`. `action` is
+  the button to offer: `signIn`, `edit` or `reconnect`.
+- `tokens` and `toolTokens` estimate what the tools take in every request.
+- A pair with `"inPlainText": true` is a credential somebody wrote into the file. It is not shown.
+  Saving the server moves it to the credential store.
+- `missingSecrets` names credentials the configuration refers to and nobody has entered.
+- `[REDACTED]` in `args` or `url` stands for a credential in the file. Sent back unchanged, it
+  keeps its value.
+
+### `_codevello/mcp/list`
+
+```json
+{ "sessionId": "sess_1" }
+```
+```json
+{ "servers": [], "toolsAreSearched": false,
+  "configFile": "/home/me/.config/codevello/config.toml" }
+```
+
+`toolsAreSearched`: the tools of all servers together are too many, so the model gets a search
+over them instead of the full list, and `toolTokens` is not spent on every request.
+
+```json
+{ "code": -32603,
+  "message": "There is a mistake in the configuration file /home/me/.config/codevello/config.toml, line 12.",
+  "data": { "reason": "config_invalid", "line": 12, "path": "/home/me/.config/codevello/config.toml" } }
+```
+
+### `_codevello/mcp/save`
+
+Adds a server, or changes `originalName`, which may also rename it.
+
+```json
+{ "sessionId": "sess_1",
+  "originalName": "docs", "revision": "bf8c6af317afa2be",
+  "server": {
+    "name": "docs", "description": "", "enabled": true, "readOnly": false,
+    "transport": "http", "url": "https://mcp.example.com/mcp",
+    "headers": [{ "name": "Authorization", "value": "Bearer …", "secret": true },
+                { "name": "X-Team", "value": "web" }],
+    "allowInsecureHttp": false,
+    "oauth": { "clientId": "codevello", "scopes": [], "authorizationUrl": null,
+               "tokenUrl": null, "redirectPort": 0, "resource": null } } }
+```
+```json
+{ "saved": true, "server": { "name": "docs", "state": "starting" }, "warnings": [] }
+```
+
+- A pair without `value` keeps the value it has. So a form sends a stored credential back as
+  `{ "name": "Authorization" }`.
+- `secret` puts the value into the credential store. Left out, it is recognised by the name
+  (`…TOKEN`, `…KEY`, `Authorization`) or the format. A value in a format only credentials have is
+  stored there in any case, and so are credentials in arguments and in the query of an address.
+- `values` (name to value) fills references of the form `${secret:NAME}` used in the draft.
+- `${workspace}` in `args` and `env` stands for the project directory.
+- `revision` is the one the form was filled from. It makes a change from another window an error
+  instead of losing it.
+- `oauth.resource`: `""` leaves the parameter out, which some providers need.
+
+**A local server starts a program**, so the user has to see it first. Unless the server already
+starts exactly this, the answer saves nothing and asks:
+
+```json
+{ "saved": false,
+  "confirm": {
+    "launch": { "command": "npx", "args": ["-y", "some-server@1.2.0", "${workspace}"],
+                "env": { "SOME_TOKEN": "${secret:SOME_TOKEN}" } },
+    "program": "/usr/bin/npx" },
+  "warnings": [] }
+```
+
+Show `launch` completely, then send the same request again with `"confirmed": <launch>` as it was
+received. If anything in the draft changed in between, the question comes again. `program` is the
+file behind the command, `null` if it was not found.
+
+```json
+{ "code": -32602, "message": "The address changed. Enter the value of Authorization again to send it there.",
+  "data": { "reason": "address_changed", "names": ["Authorization"] } }
+```
+
+### `_codevello/mcp/test`
+
+The request of `save`. Connects, lists the tools, and keeps nothing. May answer with `confirm` like
+`save`, with `ok` in place of `saved`. Takes up to two minutes for a server that is downloaded first.
+
+```json
+{ "ok": true, "state": "connected", "problem": null, "warnings": [],
+  "tools": [{ "name": "find", "description": "Finds pages", "access": "read", "tokens": 20 }],
+  "toolTokens": 20 }
+```
+
+A server that cannot be reached is `ok: false` with `state` and `problem` as above. A draft that
+cannot be tried is an error:
+
+```json
+{ "code": -32602, "message": "Enter a command.", "data": { "reason": "missing_command" } }
+```
+
+### `_codevello/mcp/set_enabled`
+
+```json
+{ "sessionId": "sess_1", "name": "docs", "enabled": false }
+```
+```json
+{ "server": { "name": "docs", "state": "disabled" } }
+```
+```json
+{ "code": -32602, "message": "Your organisation switched this server off.",
+  "data": { "reason": "organization", "name": "docs" } }
+```
+
+### `_codevello/mcp/delete`
+
+Removes the server with its credentials and its sign-in. `warnings` says so if the credential
+store could not be reached.
+
+```json
+{ "name": "docs" }
+```
+```json
+{ "warnings": [] }
+```
+```json
+{ "code": -32602, "message": "There is no MCP server `docs`.",
+  "data": { "reason": "unknown_server", "name": "docs" } }
+```
+
+### `_codevello/mcp/reconnect`
+
+Needs `sessionId`. Reads the server from the file again, so it also takes over what was changed by
+hand. Answers at once, usually with `starting`; the errors are those of `delete`.
+
+```json
+{ "sessionId": "sess_1", "name": "docs" }
+```
+```json
+{ "server": { "name": "docs", "state": "starting" } }
+```
+
+### `_codevello/mcp/login`, `_codevello/mcp/cancel_login`, `_codevello/mcp/logout`
+
+The program listens for the browser's return; the editor opens the page.
+
+```json
+{ "name": "docs" }
+```
+```json
+{ "authorizationUrl": "https://login.example.com/authorize?…",
+  "callbackPort": 49152, "expiresInSeconds": 180 }
+```
+```json
+{ "code": -32602, "message": "This server has no OAuth client ID to sign in with.",
+  "data": { "reason": "no_oauth", "name": "docs" } }
+```
+
+The browser returns to `127.0.0.1:<callbackPort>` on the machine the program runs on. If the
+editor is on another one, forward that port first. How it ends comes as a notification; signed in,
+the server connects again in every chat. A second `login` for a server replaces the first.
+
+`cancel_login` takes `{ "name": "docs" }` and answers `{ "cancelled": true }`, or `false` if none
+was waiting. `logout` takes `{ "name": "docs" }`, removes the tokens stored here and answers
+`{ "server": … }`. It does not revoke them at the provider.
+
+### Notification `_codevello/mcp/changed`
+
+```json
+{ "sessionId": "sess_1", "name": "docs", "server": { "name": "docs", "state": "connected" } }
+```
+
+`server` is complete, or `null` once it was removed. The first ones may arrive before the answer to
+`session/new`: call `mcp/list` once the session is open, then follow the notifications.
+
+### Notification `_codevello/mcp/login_finished`
+
+```json
+{ "name": "docs", "outcome": "failed", "message": "sign-in was cancelled or failed: timed out waiting for the browser" }
+```
+
+`outcome` is `signedIn`, `cancelled` or `failed`; only the last has a `message`.
+
+## Import of MCP servers
+
+Reads what other programs use: `{"mcpServers": {…}}`, the `{"servers": {…}, "inputs": […]}` of
+VS Code, also inside `"mcp"`, and a bare object of servers. Comments and trailing commas are fine.
+
+### `_codevello/mcp/preview_import`
+
+```json
+{ "text": "{ \"servers\": { \"gh\": { … } } }" }
+```
+```json
+{ "servers": [{
+    "name": "gh", "as": "gh", "status": "needsValues", "replaceable": false,
+    "enabled": true, "description": "", "transport": "stdio",
+    "confirm": { "launch": { "command": "npx", "args": ["-y", "gh-server"],
+                             "env": { "GITHUB_TOKEN": "${secret:t}", "A_KEY": "${secret:A_KEY}" } },
+                 "program": "/usr/bin/npx" },
+    "toCredentialStore": ["A_KEY"],
+    "missing": [{ "name": "t", "prompt": "GitHub token" }],
+    "notes": ["Its approvals are not taken over: a tool that writes asks before it runs."],
+    "warnings": [] },
+  { "name": "old", "status": "unsupported", "notes": [],
+    "problem": "It uses the SSE transport, which MCP has retired. …" }] }
+```
+
+- `status`: `ready`, `needsValues` (ask for `missing`), `exists` (needs another name, or `replace`
+  where `replaceable`) or `unsupported` (see `problem`). An `exists` entry can have `missing` too.
+- `toCredentialStore` names the credentials found in the text. They are not repeated.
+- `http` servers have `url` and `headers` (name to text) instead of `confirm`.
+
+```json
+{ "code": -32602, "message": "This is not valid JSON; see line 3, column 7.",
+  "data": { "reason": "invalid_json", "line": 3, "column": 7 } }
+```
+
+### `_codevello/mcp/save_import`
+
+Sends the same text again with what the user chose. `name` is the one in the text; everything else
+is optional except `confirmed` for a local server.
+
+```json
+{ "sessionId": "sess_1", "text": "…",
+  "servers": [{ "name": "gh", "as": "github", "replace": false, "enabled": true,
+                "values": { "t": "ghp_…" },
+                "confirmed": { "command": "npx", "args": ["-y", "gh-server"],
+                               "env": { "GITHUB_TOKEN": "${secret:t}", "A_KEY": "${secret:A_KEY}" } } }] }
+```
+
+Each server is saved on its own. A result is the answer of `mcp/save` with `name`, or has `error`:
+
+```json
+{ "results": [
+  { "name": "gh", "saved": true, "server": { "name": "github", "state": "starting" }, "warnings": [] },
+  { "name": "docs", "saved": false,
+    "error": { "reason": "name_taken", "message": "There is an MCP server `docs` already." } }] }
+```
+
+A `missing` value that is not given does not prevent saving: the server then has the problem
+`missingSecret`.
+
+## Settings
+
+### `_codevello/settings/get`
+
+```json
+{ "sessionId": "sess_1" }
+```
+```json
+{ "settings": [
+    { "key": "language", "value": "auto", "source": "default", "default": "auto",
+      "editable": true, "lockedReason": null, "applies": "nextMessage" },
+    { "key": "knowledgeFolder", "value": "~/handbook", "source": "user", "default": null,
+      "editable": true, "lockedReason": null, "applies": "nextMessage",
+      "folder": { "path": "/home/me/handbook", "exists": true, "documents": 12, "more": false } },
+    { "key": "allowShellCommands", "value": false, "source": "organization", "default": false,
+      "editable": false, "lockedReason": "Set by your organisation.", "applies": "now" }],
+  "files": [
+    { "id": "instructions", "path": "/home/me/.config/codevello/instructions.md",
+      "exists": false, "canPrepare": true }] }
+```
+
+| `key` | Value | `applies` |
+|---|---|---|
+| `language` | text up to 40 characters; `auto` follows the user | `nextMessage` |
+| `responseStyle` | text up to 500 characters | `nextMessage` |
+| `knowledgeFolder` | path or `null`; `~` and variables are expanded, a relative one is looked for in each project | `nextMessage` |
+| `defaultMode` | an `id` of `options`; the mode a new chat starts in | `newChat` |
+| `allowShellCommands` | whether commands may be proposed at all | `now` |
+| `requireDiffConfirmation` | whether the mode `auto-edit`, too, asks before the first change of each edit tool | `now` |
+| `auditMcpCalls` | whether MCP calls are logged | `now` |
+
+- `source`: `default`, `organization`, `user` or, for the knowledge folder, `project`.
+- `default`: what a reset leads to.
+- `folder`: `null` when none is set. `exists: false` when it is missing. `perProject: true` with
+  `exists: null` for a relative path without a `sessionId`. `more`: there are more documents than
+  counted.
+- `files`: `instructions` (the user's own), `configuration` and, with a session, `projectRules`
+  (`AGENTS.md`) and `personalNotes`. All are read again before the next message when they changed.
+
+### `_codevello/settings/set`
+
+One setting at a time. `null` goes back to the default. `"check": true` saves nothing and answers
+`{ "folder": … }` for the knowledge folder and `{ "value": … }` for the others.
+
+```json
+{ "sessionId": "sess_1", "key": "language", "value": "Finnish" }
+```
+```json
+{ "setting": { "key": "language", "value": "Finnish", "source": "user" }, "applies": "nextMessage" }
+```
+```json
+{ "code": -32602, "message": "Set by your organisation.",
+  "data": { "reason": "organization", "key": "allowShellCommands" } }
+```
+
+`applies` is when open chats follow: `now`, `nextMessage`, or `newChat`, where the user should be
+told that this chat stays as it is.
+
+### `_codevello/settings/prepare_file`
+
+Creates the file if it is not there, so that the editor can open it. `id` is `instructions` or
+`configuration`. New instructions hold the built-in text, since such a file replaces it.
+
+```json
+{ "id": "instructions" }
+```
+```json
+{ "path": "/home/me/.config/codevello/instructions.md", "created": true }
+```
+```json
+{ "code": -32603, "message": "/home/me/.config/codevello/instructions.md cannot be created: …",
+  "data": { "reason": "file" } }
+```
+
+## Context
+
+### `_codevello/context/get`
+
+What the next request carries besides the new message. Works while a turn runs, then as of the last
+step. `sessionId` is required.
+
+```json
+{ "sessionId": "sess_1" }
+```
+```json
+{ "connection": "team", "model": "gpt-4.1",
+  "contextWindow": 128000, "contextWindowSource": "server", "maxOutputTokens": 8192,
+  "reportedTokens": 4210, "estimatedTokens": 3987,
+  "parts": [
+    { "kind": "projectRules", "group": "fixed", "label": "Project rules (AGENTS.md)",
+      "path": "/work/AGENTS.md", "count": 1, "tokens": 410 },
+    { "kind": "mcpTools", "group": "fixed", "label": "docs", "path": null, "count": 2, "tokens": 37 },
+    { "kind": "toolResults", "group": "conversation", "label": "Tool results", "path": null,
+      "count": 6, "tokens": 1890 }] }
+```
+```json
+{ "code": -32002, "message": "Resource not found: no such session", "data": { "sessionId": "sess_1" } }
+```
+
+- `reportedTokens` is what the provider counted for the last request and answer; `null` before the
+  first one, after compacting and where the provider does not count. `contextWindow` is `null` when
+  nobody knows it. `tokens` are estimates (four characters each), so show the parts
+  as shares, not as exact numbers.
+- `fixed` parts go out with every request, `conversation` grows. `kind` is `systemPrompt`,
+  `defaultInstructions`, `organizationInstructions`, `userInstructions`, `preferences`,
+  `teamInstructions`, `environment`, `knowledgeIndex`, `projectRules`, `personalNotes`,
+  `mcpServers` (the list of servers), `builtinTools`, `mcpTools` (one per server, or one for the
+  search), `userMessages`, `attachedFiles`, `answers` or `toolResults`.
+
+## Compacting
+
+Uses the protocol's own commands. After every session is opened, the editor gets
+
+```json
+{ "sessionId": "sess_1", "update": { "sessionUpdate": "available_commands_update",
+  "availableCommands": [{ "name": "compact",
+    "description": "Summarise the older part of the conversation to free room in the context window" }] } }
+```
+
+and runs it with a prompt of just that:
+
+```json
+{ "sessionId": "sess_1", "prompt": [{ "type": "text", "text": "/compact" }] }
+```
+```json
+{ "stopReason": "end_turn" }
+```
+
+Before the answer come a `compaction_update` (a `notice` for an editor without that capability)
+with what was done in `_meta["codevello/detail"]`, and a `usage_update` with an estimate. If the
+conversation is too short, there is a notice "Nothing to compact". It can be cancelled like any
+turn and then changes nothing. While another turn runs, it is refused like any prompt:
+
+```json
+{ "code": -32600, "message": "Invalid request: this session is still answering a prompt" }
+```
+
+## Files
+
+### `_codevello/files/search`
+
+Files to mention with `@`, best match first, without those the agent may not read. `sessionId` is
+required. `limit` defaults to 30, at most 200.
+
+```json
+{ "sessionId": "sess_1", "query": "guide", "limit": 30 }
+```
+```json
+{ "files": [{ "path": "guide.md" }, { "path": "@docs/style-guide.md" }] }
+```
+```json
+{ "code": -32002, "message": "Resource not found: no such session", "data": { "sessionId": "sess_1" } }
+```
