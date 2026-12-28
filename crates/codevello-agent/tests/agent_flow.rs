@@ -473,6 +473,11 @@ async fn the_model_learns_what_a_command_printed_before_the_user_stopped_it() {
         () = session.engine.run_turn("go".into(), &session.connection, tx) => panic!("finished"),
         () = printed => {}
     }
+    // Saved right after the stop, before another turn has put it into the history.
+    let saved = session.engine.saved_history();
+    let last = saved.messages.last().expect("a saved message");
+    assert_eq!(last.role, MessageRole::Tool);
+    assert!(last.content.ends_with("Its output until then:\nhalf\n"));
 
     session.turn("go on").await;
     session.turn("and on").await;
