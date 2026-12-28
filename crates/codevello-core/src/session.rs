@@ -2,6 +2,7 @@
 
 use crate::clock::UtcTime;
 use crate::fsutil;
+use crate::image::Image;
 use crate::policy::PermissionMode;
 use crate::redact::SecretRedactor;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use std::{fs, io};
 use uuid::Uuid;
 
 mod changes;
+mod images;
 
 pub use changes::{ChangeTexts, MAX_CHANGE_BYTES};
 
@@ -60,6 +62,10 @@ pub struct SavedMessage {
     /// Addresses of what the user attached to the message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Images attached to the message, kept beside the conversation by
+    /// [`SessionStore::keep_image`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
 }
 
 impl SavedMessage {
@@ -70,6 +76,7 @@ impl SavedMessage {
             timestamp: UtcTime::now(),
             tool: None,
             attachments: Vec::new(),
+            images: Vec::new(),
         }
     }
 }
@@ -274,6 +281,10 @@ impl SessionStore {
         for message in &mut record.messages {
             scrub(&mut message.content);
             message.attachments.iter_mut().for_each(scrub);
+            let names = message.images.iter_mut();
+            names
+                .filter_map(|image| image.name.as_mut())
+                .for_each(scrub);
             if let Some(tool) = &mut message.tool {
                 scrub(&mut tool.title);
                 tool.change
@@ -347,6 +358,7 @@ impl SessionStore {
         let _claim = self.claim(id)?;
         // First, so that a failure leaves a conversation that can be deleted once more.
         self.delete_changes(id)?;
+        self.delete_images(id)?;
         match fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(SessionError::Write { path, error })
