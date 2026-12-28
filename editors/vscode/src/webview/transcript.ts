@@ -3,7 +3,7 @@
 import { type Approval, APPROVAL_GUARD_MS, type Change, type Item } from '../shared/model';
 import { send } from './api';
 import { add, button, h, icon } from './dom';
-import { duration, exact, Prose } from './render';
+import { duration, exact, grown, Prose } from './render';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 type Question = Extract<Item, { kind: 'question' }>;
@@ -106,8 +106,11 @@ export class TranscriptView {
           this.redrawSoon(item.id);
         }
       } else {
-        this.items.set(item.id, { ...item, ...change.patch });
-        this.redraw(item.id);
+        const next = { ...item, ...change.patch } as Item;
+        this.items.set(item.id, next);
+        if (!this.outputGrew(item, next, Object.keys(change.patch))) {
+          this.redraw(item.id);
+        }
       }
     }
     if (atEnd) {
@@ -144,6 +147,33 @@ export class TranscriptView {
         this.scroller.scrollTop = this.scroller.scrollHeight;
       }
     });
+  }
+
+  /**
+   * A running command reports its output several times a second, each time all of it.
+   * Then only the output is brought up to date, in place: the row with its buttons stays,
+   * and so do a selection in what was already there and the place scrolled to.
+   */
+  private outputGrew(before: Item, after: Item, changed: readonly string[]): boolean {
+    if (before.kind !== 'tool' || after.kind !== 'tool' || changed.some((field) => field !== 'detail')) {
+      return false;
+    }
+    const [old, now] = [before.detail.trim(), after.detail.trim()];
+    if (old === '' || now === '') {
+      // The row gains or loses the part that opens, so it is drawn as a whole.
+      return false;
+    }
+    const body = this.expanded.has(after.id) ? this.nodes.get(after.id)?.querySelector<HTMLElement>(':scope > pre.row-body') : undefined;
+    if (body === undefined || body === null || old === now) {
+      return true;
+    }
+    const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 8;
+    const place = body.scrollTop;
+    const fresh = body.cloneNode(false);
+    fresh.appendChild(exact(now));
+    grown(body, fresh);
+    body.scrollTop = atEnd ? body.scrollHeight : place;
+    return true;
   }
 
   private text(id: string): string {
@@ -277,6 +307,7 @@ export class TranscriptView {
       outcome !== undefined &&
         OUTCOME[outcome] !== undefined &&
         h('span', { class: `outcome ${outcome}` }, OUTCOME[outcome]),
+      item.note !== undefined && h('span', { class: 'note' }, exact(item.note)),
       item.durationMs !== undefined && item.status !== 'running' && h('span', {}, duration(item.durationMs)),
     );
     const head = [h('span', { class: 'sign' }, sign), h('span', { class: 'row-title' }, item.title), meta];

@@ -53,7 +53,10 @@ export type Item =
       /** The protocol's category: read, search, edit, execute or other. */
       readonly toolKind: string;
       readonly status: ToolStatus;
+      /** What the tool wrote, or how it ended if it wrote nothing. */
       readonly detail: string;
+      /** How it ended, such as `exit code 3`, where `detail` is its output. */
+      readonly note?: string;
       readonly diff?: DiffSummary;
       readonly approval?: Approval;
       readonly durationMs?: number;

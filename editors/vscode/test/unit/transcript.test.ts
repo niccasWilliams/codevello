@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Transcript } from '../../src/chat/transcript';
+import { MAX_DETAIL_CHARS, Transcript } from '../../src/chat/transcript';
 import type { Item } from '../../src/shared/model';
 
 const transcript = (): Transcript => new Transcript((path) => path.replace('/w/', ''));
@@ -127,4 +127,62 @@ test('notices and unknown updates', () => {
     log.snapshot().map((item) => (item.kind === 'notice' ? [item.severity, item.title, item.text] : [])),
     [['warning', 'Answer cut off', 'Raise max_tokens.'], ['info', 'History compacted', '40 to 6 messages.']],
   );
+});
+
+const FENCED = [{ type: 'content', content: { type: 'text', text: '```\none\n```' } }];
+const running = (output: string): unknown => ({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', rawOutput: { output }, content: FENCED });
+
+test('the output of a running command replaces what was shown, as plain text', () => {
+  const log = transcript();
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Run npm test', kind: 'execute', status: 'in_progress' });
+
+  // Nothing but the output changes, which is what lets the view leave the row alone.
+  assert.deepEqual(log.update(running('one\r\n')), [{ type: 'patch', id: 'i1', patch: { detail: 'one\n' } }]);
+  assert.equal(tool(log.snapshot()).status, 'running');
+
+  // Colour codes and the line ends of Windows draw nothing; any other control character stays to be spelled out.
+  log.update(running('one\r\n\u001b[1;31mtwo\u001b[0m\rthree\u0007\u001b[2K'));
+  assert.equal(tool(log.snapshot()).detail, 'one\ntwo\rthree\u0007\u001b[2K');
+
+  log.update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'call-1',
+    status: 'failed',
+    rawOutput: { summary: 'exit code 3', output: 'one\ntwo\n[stderr]\nboom' },
+    content: FENCED,
+    _meta: { 'codevello/durationMs': 2400 },
+  });
+  const done = tool(log.snapshot());
+  assert.deepEqual([done.status, done.detail, done.note, done.durationMs], ['failed', 'one\ntwo\n[stderr]\nboom', 'exit code 3', 2400]);
+});
+
+test('a command that wrote nothing shows how it ended, not the fence meant for other editors', () => {
+  const log = transcript();
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Run true', kind: 'execute', status: 'in_progress' });
+  log.update(running(''));
+  assert.equal(tool(log.snapshot()).detail, '');
+  log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: { summary: 'exit code 0' }, content: FENCED });
+  const done = tool(log.snapshot());
+  assert.deepEqual([done.detail, done.note], ['exit code 0', undefined]);
+});
+
+test('long output is cut: its start while the command runs, start and end once it is done', () => {
+  const log = transcript();
+  const output = `${'a'.repeat(MAX_DETAIL_CHARS)}${'b'.repeat(5_000)}END`;
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Run', kind: 'execute', status: 'in_progress' });
+
+  log.update(running(output.slice(0, MAX_DETAIL_CHARS + 10)));
+  const early = tool(log.snapshot()).detail;
+  log.update(running(output));
+  const later = tool(log.snapshot()).detail;
+  // What is shown of it does not move while more arrives.
+  assert.equal(early.slice(0, MAX_DETAIL_CHARS), later.slice(0, MAX_DETAIL_CHARS));
+  assert.match(early, /\n\u2026 10 characters more so far, not shown\.$/);
+  assert.match(later, /\n\u2026 5,003 characters more so far, not shown\.$/);
+
+  log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: { summary: 'exit code 0', output } });
+  const done = tool(log.snapshot()).detail;
+  assert.ok(done.startsWith('aaaa') && done.endsWith('bbbEND'));
+  assert.match(done, /\n\u2026 5,003 characters are not shown \u2026\n/);
+  assert.ok(done.length < MAX_DETAIL_CHARS + 100);
 });

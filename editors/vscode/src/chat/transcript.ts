@@ -27,6 +27,40 @@ type Tool = Extract<Item, { kind: 'tool' }>;
 /** Turns an absolute path into the label the user knows the file by. */
 export type Labeller = (path: string) => string;
 
+/** What a tool wrote is shown up to this length; the program has the rest. */
+export const MAX_DETAIL_CHARS = 20_000;
+/** Of output that is longer, this much of the end is shown once the tool is done. */
+const KEPT_END_CHARS = 14_000;
+const MAX_NOTE_CHARS = 80;
+
+/**
+ * Output as text to read. A line end of Windows and the codes that only colour a terminal
+ * draw nothing here and are left out; any other control character stays, for the view to
+ * spell out.
+ */
+function plain(output: string): string {
+  return output.replace(/\r\n/g, '\n').replace(/\u001b\[[0-9;]*m/g, '');
+}
+
+/**
+ * Cuts long output. While a tool runs, the start is shown and never changes, so that
+ * reading or selecting it is not disturbed by what follows. Once it is done, the end is
+ * shown as well, which is where a failure says why.
+ */
+function shortened(output: string, done: boolean): string {
+  const chars = Array.from(output);
+  const rest = chars.length - MAX_DETAIL_CHARS;
+  if (rest <= 0) {
+    return output;
+  }
+  const left = (count: number): string => `${count.toLocaleString('en-US')} characters`;
+  if (!done) {
+    return `${chars.slice(0, MAX_DETAIL_CHARS).join('')}\n\u2026 ${left(rest)} more so far, not shown.`;
+  }
+  const start = chars.slice(0, MAX_DETAIL_CHARS - KEPT_END_CHARS).join('');
+  return `${start}\n\u2026 ${left(rest)} are not shown \u2026\n${chars.slice(-KEPT_END_CHARS).join('')}`;
+}
+
 const STATUS: Readonly<Record<string, ToolStatus>> = {
   pending: 'waiting',
   in_progress: 'running',
@@ -128,12 +162,20 @@ export class Transcript {
     if (content.diff !== undefined) {
       this.diffs.set(itemId, content.diff);
     }
-    const summary = text(record(update['rawOutput'])['summary']);
-    const detail = content.texts.join('\n') || summary;
+    // What the program wrote as plain text comes first. `content` holds the same for
+    // editors that draw Markdown, with a fence around it, and is only the fallback.
+    const raw = record(update['rawOutput']);
+    const output = text(raw['output']);
+    const summary = text(raw['summary']);
+    // A program that names its output never has it read from `content`, empty or not.
+    const written = [output, summary, output === undefined ? content.texts.join('\n') : ''].find((said) => said !== undefined && said !== '') ?? '';
+    const detail = shortened(plain(written), status === 'done' || status === 'failed');
+    const note = written !== output || summary === undefined ? undefined : Array.from(summary).slice(0, MAX_NOTE_CHARS).join('');
     return {
       ...(status === undefined ? {} : { status }),
       ...(title === undefined ? {} : { title }),
-      ...(detail === undefined || detail === '' ? {} : { detail }),
+      ...(detail === '' ? {} : { detail }),
+      ...(note === undefined ? {} : { note }),
       ...(content.diff === undefined ? {} : { diff: this.summary(content.diff, update['rawInput']) }),
       ...(duration === undefined ? {} : { durationMs: duration }),
     };
