@@ -1,5 +1,7 @@
 // Element building without markup strings: text only ever becomes a text node.
 
+import { segments } from '../shared/untrusted';
+
 type Attributes = Readonly<Record<string, string | boolean | undefined>>;
 type Child = Node | string | undefined | false;
 
@@ -165,4 +167,36 @@ export function button(
   }
   element.addEventListener('click', onClick);
   return element;
+}
+
+/**
+ * Text the user is about to decide on, drawn exactly: characters that would hide or
+ * reorder it are spelled out and marked.
+ */
+export function exact(text: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  for (const segment of segments(text)) {
+    fragment.appendChild(
+      segment.hidden
+        ? h('span', { class: 'hidden-char', title: 'A character that would not be visible' }, segment.text)
+        : document.createTextNode(segment.text),
+    );
+  }
+  return fragment;
+}
+
+/**
+ * What the program said, with the names it set between backticks shown as code: a command,
+ * a file, a setting. Nothing else in it is read as markup, and what would hide in it is
+ * spelled out as everywhere.
+ */
+export function worded(text: string): Node[] {
+  return text.split('`').map((part, index) => {
+    if (index % 2 === 0 || part === '') {
+      return exact(part);
+    }
+    const code = h('code', {});
+    code.appendChild(exact(part));
+    return code;
+  });
 }

@@ -3,7 +3,7 @@
 import { plural, took } from '../shared/format';
 import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item } from '../shared/model';
 import { send } from './api';
-import { add, button, copyText, h, icon, iconButton, type IconName } from './dom';
+import { add, button, copyText, h, icon, iconButton, type IconName, worded } from './dom';
 import { exact, grown, pathParts, Prose } from './render';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
@@ -222,7 +222,13 @@ export class TranscriptView {
     for (const item of items) {
       this.append(item, false);
     }
+    this.count();
     this.toEnd();
+  }
+
+  /** How many items the view holds, for whoever checks that all of a chat arrived. */
+  private count(): void {
+    this.element.dataset['items'] = String(this.items.size);
   }
 
   apply(changes: readonly Change[]): void {
@@ -252,6 +258,7 @@ export class TranscriptView {
         }
       }
     }
+    this.count();
     this.settleScroll(follow);
   }
 
@@ -544,7 +551,7 @@ export class TranscriptView {
             'div',
             { class: 'notice-body' },
             h('strong', {}, item.title),
-            item.text !== '' && h('span', { class: 'notice-text' }, item.text),
+            item.text !== '' && h('span', { class: 'notice-text' }, ...worded(item.text)),
             item.severity === 'error' && button('Show log', { class: 'link' }, () => send({ type: 'command', name: 'showLog' })),
           ),
         );
@@ -692,7 +699,7 @@ export class TranscriptView {
     }
     if (approval.reason !== '') {
       const reason = h('span', {});
-      reason.appendChild(exact(approval.reason));
+      reason.append(...worded(approval.reason));
       card.appendChild(h('div', { class: 'approval-reason' }, h('span', { class: 'eyebrow' }, 'Why it asks'), reason));
     }
     const choose = (id: string): void => send({ type: 'approve', requestId: approval.requestId, choice: id });
@@ -715,7 +722,7 @@ export class TranscriptView {
       // a press on one never arms the other.
       const armed = Date.now() < (state.armed.get(choice.id) ?? 0);
       const label = h('span', { class: 'choice-label' });
-      label.appendChild(exact(choice.label));
+      label.append(...worded(choice.label));
       const entry = h(
         'button',
         { type: 'button', class: armed ? 'quiet armed' : 'quiet', disabled: !ready, 'data-focus': choice.id, 'data-choice': choice.id, 'aria-live': 'polite' },

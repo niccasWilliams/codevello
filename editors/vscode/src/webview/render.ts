@@ -2,9 +2,10 @@
 
 import { type Block, type Inline, parse } from '../shared/markdown';
 import { highlight, isShell, languageLabel } from '../shared/highlight';
-import { segments } from '../shared/untrusted';
 import { send } from './api';
-import { add, confirmDone, copyText, h, icon, iconButton } from './dom';
+import { add, confirmDone, copyText, exact, h, icon, iconButton } from './dom';
+
+export { exact };
 
 function inlines(children: readonly Inline[]): Node[] {
   return children.map((node): Node => {
@@ -186,22 +187,6 @@ export class Prose {
     add(this.element, blocks.slice(same).map(block));
     this.drawn = read;
   }
-}
-
-/**
- * Text the user is about to decide on, drawn exactly: characters that would hide or
- * reorder it are spelled out and marked.
- */
-export function exact(text: string): DocumentFragment {
-  const fragment = document.createDocumentFragment();
-  for (const segment of segments(text)) {
-    fragment.appendChild(
-      segment.hidden
-        ? h('span', { class: 'hidden-char', title: 'A character that would not be visible' }, segment.text)
-        : document.createTextNode(segment.text),
-    );
-  }
-  return fragment;
 }
 
 /**

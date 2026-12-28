@@ -129,7 +129,7 @@ export function contextBody(frame: Frame, answer: ContextAnswer | 'loading' | un
       : h(
           'div',
           { class: 'context-parts', role: 'group', 'aria-label': 'What takes the room, as shares of what is sent' },
-          ...group('Sent with every message', parts.filter((part) => part.group === 'fixed'), sent),
+          ...group('With every message', parts.filter((part) => part.group === 'fixed'), sent),
           ...group('Conversation', parts.filter((part) => part.group === 'conversation'), sent),
         );
   const action =

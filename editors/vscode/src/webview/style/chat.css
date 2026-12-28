@@ -254,7 +254,11 @@ body {
   margin: var(--s5) 0;
 }
 
-.prose :not(pre) > code {
+/* A name the program set in code: in an answer, and where an approval names a command. */
+.prose :not(pre) > code,
+.approval-reason code,
+.choice-label code,
+.notice-text code {
   padding: 1px 4px;
   border-radius: 3px;
   color: var(--vscode-textPreformat-foreground, inherit);

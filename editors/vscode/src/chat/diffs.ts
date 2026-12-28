@@ -10,6 +10,11 @@ export const REVIEW_SCHEME = 'codevello-review';
 /** Comparisons kept in memory; older ones can be opened again from the chat. */
 const KEPT = 200;
 
+/** What a document is kept under: its path, and what tells the two sides of one file apart. */
+function key(uri: vscode.Uri): string {
+  return uri.query === '' ? uri.path : `${uri.path}?${uri.query}`;
+}
+
 export class DiffDocuments implements vscode.TextDocumentContentProvider {
   private readonly contents = new Map<string, string>();
   /** The item of the chat a diff under review shows, by the path of its new side. */
@@ -17,7 +22,7 @@ export class DiffDocuments implements vscode.TextDocumentContentProvider {
   private serial = 0;
 
   provideTextDocumentContent(uri: vscode.Uri): string {
-    return this.contents.get(uri.path) ?? '';
+    return this.contents.get(key(uri)) ?? '';
   }
 
   /** The item whose waiting change `uri` shows, if it is the new side of a diff under review. */
@@ -61,17 +66,25 @@ export class DiffDocuments implements vscode.TextDocumentContentProvider {
   }
 
   /**
-   * Opens every change of an answer in one editor, file below file. Each row is named by
-   * the file on disk, so the editor shows its icon and leads to it.
+   * Opens every change of an answer in one editor, file below file. The editor names each
+   * row by the path of its two sides, and calls it renamed where they differ. So both
+   * sides carry the path of the file in the project, and are told apart by what follows it.
+   * A file that was not there before has no old side, and is shown as added.
    */
-  async openAll(title: string, changes: readonly { path: string; before: string | undefined; after: string }[]): Promise<void> {
+  async openAll(title: string, project: string, changes: readonly { label: string; path: string; before: string | undefined; after: string }[]): Promise<void> {
     this.serial += 1;
-    const rows = changes.map((change, index) => {
-      const fileName = change.path.split(/[\\/]/).pop() ?? 'file';
-      const before = this.document(DIFF_SCHEME, 'before', `${index}/${fileName}`, change.before ?? '');
-      const after = this.document(DIFF_SCHEME, 'after', `${index}/${fileName}`, change.after);
-      return [vscode.Uri.file(change.path), before, after];
-    });
+    const side = (label: string, index: number, which: 'before' | 'after', content: string): vscode.Uri => {
+      // Below the name of the project, which is what the editor then shows as the folder.
+      const inProject = label.replace(/\\/g, '/').replace(/^[a-zA-Z]:/, '').replace(/^\/+/, '');
+      const uri = vscode.Uri.from({ scheme: DIFF_SCHEME, path: `/${project}/${inProject}`, query: `${this.serial}.${index}.${which}` });
+      this.contents.set(key(uri), content);
+      return uri;
+    };
+    const rows = changes.map((change, index) => [
+      vscode.Uri.file(change.path),
+      change.before === undefined ? undefined : side(change.label, index, 'before', change.before),
+      side(change.label, index, 'after', change.after),
+    ]);
     this.trim();
     await vscode.commands.executeCommand('vscode.changes', title, rows);
   }

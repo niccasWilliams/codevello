@@ -278,6 +278,7 @@ button.send.stop .icon path {
   display: flex;
   flex-direction: column;
   gap: var(--s2);
+  container: strips / inline-size;
 }
 
 .strip {
@@ -322,6 +323,13 @@ button.send.stop .icon path {
 .strip-more {
   margin-left: var(--s4);
   color: var(--muted);
+}
+
+/* Where it would be cut off in the middle of a word, it is left to the tooltip. */
+@container strips (max-width: 440px) {
+  .strip-more {
+    display: none;
+  }
 }
 
 .strip button {

@@ -131,6 +131,8 @@ export class ChatController {
   /** The commands the session offers, such as `compact`. */
   private commands: string[] = [];
   private compacting = false;
+  /** The commands of a session that were named before its opening was taken up here. */
+  private early: { readonly session: string; readonly commands: string[] } | undefined;
   private readonly told = new vscode.EventEmitter<Told>();
   /** Fires for what the program says about its settings: a server that changed, a sign-in that ended. */
   readonly onDidTell = this.told.event;
@@ -537,6 +539,10 @@ export class ChatController {
     }
     this.sessionId = sessionId;
     this.options = selectOptions(opened['configOptions']);
+    if (this.early?.session === sessionId) {
+      this.commands = this.early.commands;
+    }
+    this.early = undefined;
     this.blocked = undefined;
     this.reset();
     void this.findRecent();
@@ -909,6 +915,12 @@ export class ChatController {
       return;
     }
     const update = record(message['update']);
+    if (session !== this.sessionId && session !== this.loading?.id && update['sessionUpdate'] === 'available_commands_update') {
+      // The program names the commands of a session right behind the answer that opened
+      // it. Both may arrive together, and then this is read before the answer is taken up.
+      this.early = { session, commands: commandNames(update) };
+      return;
+    }
     if (session === this.loading?.id) {
       return this.retold(this.loading, update);
     }
@@ -1222,8 +1234,8 @@ export class ChatController {
     if (changes.length === 0) {
       return;
     }
-    const files = changes.length === 1 ? (changes[0]?.label ?? '1 file') : `${changes.length} files`;
-    await this.diffs.openAll(`Changes of this answer (${files})`, changes);
+    // The editor adds how many files there are to the name itself.
+    await this.diffs.openAll('Changes of this answer', this.folder?.name ?? 'project', changes);
   }
 
   /**
