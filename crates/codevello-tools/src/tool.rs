@@ -1,6 +1,9 @@
 //! The built-in tools as the model sees them (specs) and as the agent runs them (typed calls).
 
-use crate::files::{grep_search, list_files, prepare_edit, prepare_write, read_file};
+use crate::arguments;
+use crate::files::{
+    grep_search, list_files, prepare_edit, prepare_write, read_file, MAX_READ_LINES,
+};
 use crate::{PendingFileWrite, ToolError, ToolOutput};
 use codevello_core::{PolicyEngine, ToolRisk};
 use serde::Deserialize;
@@ -8,7 +11,6 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const DEFAULT_LISTED_FILES: usize = 200;
-const DEFAULT_READ_LINES: usize = 250;
 const DEFAULT_MATCHES: usize = 60;
 const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 120;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 600;
@@ -89,22 +91,22 @@ pub enum Staged {
 
 impl BuiltinTool {
     pub fn parse(name: &str, arguments: &Value) -> Result<Self, ToolError> {
-        // Models send `null` instead of `{}` for tools without required arguments.
-        let arguments = if arguments.is_null() {
-            json!({})
-        } else {
-            arguments.clone()
+        let specs = Self::specs();
+        let Some(spec) = specs.iter().find(|spec| spec.name == name) else {
+            let known: Vec<&str> = specs.iter().map(|spec| spec.name).collect();
+            return Err(ToolError::UnknownTool {
+                name: name.to_owned(),
+                known: known.join(", "),
+            });
         };
-        serde_json::from_value(json!({ "name": name, "arguments": arguments })).map_err(|source| {
-            if Self::specs().iter().any(|spec| spec.name == name) {
-                ToolError::InvalidArguments {
-                    tool: name.to_string(),
-                    source,
-                }
-            } else {
-                ToolError::UnknownTool(name.to_string())
-            }
-        })
+        let invalid = |problem: String| ToolError::InvalidArguments {
+            tool: name.to_owned(),
+            problem,
+            usage: arguments::usage(&spec.parameters),
+        };
+        let arguments = arguments::tidied(&spec.parameters, arguments).map_err(invalid)?;
+        serde_json::from_value(json!({ "name": name, "arguments": arguments }))
+            .map_err(|error| invalid(error.to_string()))
     }
 
     pub fn risk(&self) -> ToolRisk {
@@ -129,6 +131,14 @@ impl BuiltinTool {
             | Self::EditFile { path, .. }
             | Self::WriteFile { path, .. } => Some(path),
             Self::RunShell { .. } | Self::AskUser { .. } => None,
+        }
+    }
+
+    /// The command line the call would run, if it is one.
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            Self::RunShell { command, .. } => Some(command),
+            _ => None,
         }
     }
 
@@ -167,7 +177,7 @@ impl BuiltinTool {
                     policy,
                     &path,
                     start_line.unwrap_or(1),
-                    max_lines.unwrap_or(DEFAULT_READ_LINES),
+                    max_lines.unwrap_or(MAX_READ_LINES),
                 )?
                 .output,
             ),
@@ -253,35 +263,35 @@ fn reading_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "list_files",
-            "List the files in the workspace, or below `subpath`, honouring .gitignore. \
-             Use it to get oriented before reading.",
+            "List the files in the workspace, or below `subpath`, honouring .gitignore.",
             &[],
             json!({
                 "subpath": string("Directory relative to the workspace root."),
-                "max_results": integer("Maximum number of files (default 200, at most 500)."),
+                "max_results": integer("Default 200, at most 500."),
             }),
         ),
         spec(
             "read_file",
-            "Read a text file with line numbers. Returns up to `max_lines` lines from \
-             `start_line`; page through large files rather than guessing their content.",
+            "Read a text file, each line with its number and a tab in front. Returns up to 600 \
+             lines; leave `max_lines` out unless you need only a few, and go on with \
+             `start_line` where a page ends.",
             &["path"],
             json!({
-                "path": string("File path relative to the workspace root."),
-                "start_line": integer("First line to return, 1-based (default 1)."),
-                "max_lines": integer("Number of lines to return (default 250, at most 600)."),
+                "path": string("Path relative to the workspace root."),
+                "start_line": integer("First line, from 1 (default 1)."),
+                "max_lines": integer("Default and maximum 600."),
             }),
         ),
         spec(
             "grep_search",
-            "Search file contents with a regular expression (Rust `regex` syntax). \
-             Returns matches as `path:line: text`.",
+            "Search file contents with a regular expression (Rust `regex` syntax), honouring \
+             .gitignore. Returns `path:line: text`.",
             &["pattern"],
             json!({
                 "pattern": string("Regular expression; escape literal metacharacters."),
                 "subpath": string("Directory or file to search, relative to the workspace root."),
-                "case_insensitive": { "type": "boolean", "description": "Ignore case (default false)." },
-                "max_matches": integer("Maximum number of matches (default 60, at most 200)."),
+                "case_insensitive": { "type": "boolean", "description": "Default false." },
+                "max_matches": integer("Default 60, at most 200."),
             }),
         ),
     ]
@@ -291,37 +301,36 @@ fn changing_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "edit_file",
-            "Replace one exact occurrence of `old_text` with `new_text` in an existing file. \
-             `old_text` must match the file character for character and occur exactly once; \
-             include surrounding lines to make it unique. The user reviews the diff before \
-             anything is written.",
+            "Replace `old_text` with `new_text` in an existing file. `old_text` must match the \
+             file character for character and occur exactly once; include surrounding lines to \
+             make it unique.",
             &["path", "old_text", "new_text"],
             json!({
-                "path": string("File path relative to the workspace root."),
+                "path": string("Path relative to the workspace root."),
                 "old_text": string("Exact text to replace."),
                 "new_text": string("Replacement text."),
             }),
         ),
         spec(
             "write_file",
-            "Create a file or replace its whole content. Prefer `edit_file` for changes to \
-             existing files. The user reviews the diff before anything is written.",
+            "Create a file or replace its whole content. Use `edit_file` to change an existing \
+             file.",
             &["path", "content"],
             json!({
-                "path": string("File path relative to the workspace root."),
+                "path": string("Path relative to the workspace root."),
                 "content": string("Complete new content of the file."),
             }),
         ),
         spec(
             "run_shell",
             "Run a non-interactive command in the workspace root (`sh -c` on Unix, PowerShell \
-             on Windows) and return its exit code and output. Requires user approval. To leave a \
+             on Windows) and return its exit code and output. To leave a \
              server running, start it in the background with its output sent to a file: it is \
              not stopped for you, and nothing it prints after the command ended is returned.",
             &["command"],
             json!({
                 "command": string("Command line to run."),
-                "timeout_secs": integer("Seconds before the command is stopped (default 120, at most 600)."),
+                "timeout_secs": integer("Seconds until it is stopped (default 120, at most 600)."),
             }),
         ),
     ]
@@ -394,7 +403,8 @@ mod tests {
     fn parse_errors_tell_unknown_tools_from_bad_arguments() {
         assert!(matches!(
             BuiltinTool::parse("launch_rocket", &json!({})),
-            Err(ToolError::UnknownTool(name)) if name == "launch_rocket"
+            Err(ToolError::UnknownTool { name, known })
+                if name == "launch_rocket" && known.contains("read_file")
         ));
         let missing_path = BuiltinTool::parse("read_file", &json!({ "start_line": 3 }));
         assert!(matches!(

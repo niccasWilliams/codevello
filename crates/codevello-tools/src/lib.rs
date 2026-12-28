@@ -1,8 +1,10 @@
 //! Built-in workspace tools: typed calls, policy-confined file access and shell execution.
 
+mod arguments;
 mod diff;
 mod error;
 mod files;
+mod locate;
 mod output;
 mod process;
 mod shell;

@@ -5,13 +5,14 @@ use std::io;
 /// The messages are written for the model: each one says what to do differently.
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
-    #[error("unknown tool `{0}`")]
-    UnknownTool(String),
-    #[error("invalid arguments for `{tool}`: {source}")]
+    #[error("there is no tool `{name}`; the built-in ones are {known}")]
+    UnknownTool { name: String, known: String },
+    #[error("invalid arguments for `{tool}`: {problem}. It takes {usage}")]
     InvalidArguments {
         tool: String,
-        #[source]
-        source: serde_json::Error,
+        problem: String,
+        /// Every argument with its type.
+        usage: String,
     },
     /// The policy engine refused the path; the message is its reason.
     #[error("{0}")]
@@ -24,6 +25,8 @@ pub enum ToolError {
         #[source]
         source: io::Error,
     },
+    #[error("there is no `{path}`{similar}")]
+    NotFound { path: String, similar: String },
     #[error("cannot write `{path}`: {source}")]
     Write {
         path: String,
@@ -32,14 +35,18 @@ pub enum ToolError {
     },
     #[error("`{0}` changed after the diff was shown; read it again and repeat the change")]
     Stale(String),
-    #[error(
-        "`old_text` was not found in `{0}`; it must match the file exactly, including whitespace"
-    )]
-    NoMatch(String),
-    #[error("`old_text` matches {count} places in `{path}`; include more surrounding lines to make it unique")]
-    AmbiguousMatch { path: String, count: usize },
+    #[error("`old_text` was not found in `{path}`. {hint}")]
+    NoMatch { path: String, hint: String },
+    #[error("`old_text` is in `{path}` {count} times, in lines {lines}; include more surrounding lines to name one place")]
+    AmbiguousMatch {
+        path: String,
+        count: usize,
+        lines: String,
+    },
+    #[error("nothing to change in `{0}`: the new text is the same as the old one")]
+    Unchanged(String),
     #[error("`ask_user` needs a question and two to four options, but got {0} options")]
     Question(usize),
-    #[error("invalid search pattern: {0}")]
+    #[error("invalid search pattern: {0}. Escape characters meant literally, such as \\( or \\[")]
     Pattern(#[from] regex::Error),
 }

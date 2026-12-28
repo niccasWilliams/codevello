@@ -1,5 +1,6 @@
 //! File tools. Every path goes through the policy engine before it is touched.
 
+use crate::locate::{Found, Lines};
 use crate::{ToolError, UnifiedDiff};
 use codevello_core::PolicyEngine;
 use ignore::WalkBuilder;
@@ -13,12 +14,22 @@ use tempfile::NamedTempFile;
 
 const MAX_WALK_DEPTH: usize = 12;
 const MAX_LISTED_FILES: usize = 500;
-const MAX_READ_LINES: usize = 600;
+/// Lines of a page. A full one costs fewer tokens than two halves: every request between them
+/// sends the whole conversation again.
+pub(crate) const MAX_READ_LINES: usize = 600;
+/// Characters of a page and of a line in it, so that generated files do not fill the context.
+const MAX_PAGE_CHARS: usize = 48_000;
+const MAX_LINE_CHARS: usize = 2_000;
+/// Files looked at for one of the same name when a path is wrong, and how many are named.
+const MAX_SEARCHED_NAMES: usize = 20_000;
+const MAX_SIMILAR_PATHS: usize = 3;
 const MAX_MATCHES: usize = 200;
 const MAX_SEARCHED_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Largest file the tools load into memory.
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SNIPPET_CHARS: usize = 180;
+/// Characters shown before a match that is too far to the right to be seen otherwise.
+const SNIPPET_LEAD_CHARS: usize = 60;
 
 /// Result of a side-effect-free tool: `content` goes to the model, `summary` to the UI.
 #[derive(Debug, Clone)]
@@ -141,6 +152,28 @@ fn resolve(policy: &PolicyEngine, raw: &str) -> Result<PathBuf, ToolError> {
     Ok(path)
 }
 
+/// Why a file could not be read, with files of the same name where there is none.
+fn unreadable(policy: &PolicyEngine, raw_path: &str, source: io::Error) -> ToolError {
+    let path = raw_path.to_owned();
+    if source.kind() != io::ErrorKind::NotFound {
+        return ToolError::Read { path, source };
+    }
+    let name = Path::new(raw_path).file_name();
+    let files = walk(policy, None).into_iter().flatten();
+    let same_name = files
+        .take(MAX_SEARCHED_NAMES)
+        .map(|(_, displayed)| displayed)
+        .filter(|displayed| Path::new(displayed).file_name() == name)
+        .map(|displayed| format!("`{displayed}`"));
+    let similar: Vec<String> = same_name.take(MAX_SIMILAR_PATHS).collect();
+    let similar = if similar.is_empty() {
+        "; `list_files` shows what is there".to_owned()
+    } else {
+        format!("; did you mean {}?", similar.join(" or "))
+    };
+    ToolError::NotFound { path, similar }
+}
+
 /// Yields `(absolute, displayed)` for every visible, unprotected file below `subpath`.
 fn walk<'a>(
     policy: &'a PolicyEngine,
@@ -150,6 +183,12 @@ fn walk<'a>(
         Some(sub) => resolve(policy, sub)?,
         None => policy.workspace_root().to_path_buf(),
     };
+    if let (Some(sub), false) = (subpath, root.exists()) {
+        return Err(ToolError::NotFound {
+            path: sub.to_owned(),
+            similar: "; leave `subpath` out to see everything".to_owned(),
+        });
+    }
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .max_depth(Some(MAX_WALK_DEPTH))
@@ -202,10 +241,8 @@ pub fn read_file(
     start_line: usize,
     max_lines: usize,
 ) -> Result<FileExcerpt, ToolError> {
-    let text = load(&resolve(policy, raw_path)?).map_err(|source| ToolError::Read {
-        path: raw_path.to_string(),
-        source,
-    })?;
+    let text =
+        load(&resolve(policy, raw_path)?).map_err(|source| unreadable(policy, raw_path, source))?;
     let total = text.lines().count();
     let first = start_line.max(1);
     if first > total {
@@ -217,12 +254,18 @@ pub fn read_file(
             },
         });
     }
-    let last = (first - 1 + max_lines.clamp(1, MAX_READ_LINES)).min(total);
-
-    let mut content = format!("{raw_path} (lines {first}-{last} of {total})\n");
-    for (number, line) in (first..=last).zip(text.lines().skip(first - 1)) {
-        let _ = writeln!(content, "{number:>5} | {line}");
+    let wanted = max_lines.clamp(1, MAX_READ_LINES);
+    let (mut body, mut length, mut last) = (String::new(), 0, first - 1);
+    for line in text.lines().skip(first - 1).take(wanted) {
+        let line = page_line(line);
+        length += line.chars().count();
+        if length > MAX_PAGE_CHARS && last >= first {
+            break;
+        }
+        last += 1;
+        let _ = writeln!(body, "{last}\t{line}");
     }
+    let mut content = format!("{raw_path} (lines {first}-{last} of {total})\n{body}");
     if last < total {
         let _ = writeln!(content, "… continue with start_line={}", last + 1);
     }
@@ -233,6 +276,19 @@ pub fn read_file(
             summary: format!("{raw_path}:{first}-{last}"),
         },
     })
+}
+
+/// A line as a page shows it: whole, unless it is as long as only generated ones are.
+fn page_line(line: &str) -> Cow<'_, str> {
+    match line.char_indices().nth(MAX_LINE_CHARS) {
+        None => line.into(),
+        Some((end, _)) => format!(
+            "{}… [cut here, the line has {} characters]",
+            &line[..end],
+            line.chars().count()
+        )
+        .into(),
+    }
 }
 
 pub(crate) fn grep_search(
@@ -254,10 +310,9 @@ pub(crate) fn grep_search(
         .flat_map(|(text, relative)| {
             text.lines()
                 .enumerate()
-                .filter(|(_, line)| regex.is_match(line))
-                .map(|(index, line)| {
-                    let snippet: String = line.chars().take(MAX_SNIPPET_CHARS).collect();
-                    format!("{relative}:{}: {snippet}", index + 1)
+                .filter_map(|(index, line)| {
+                    let snippet = snippet(line, regex.find(line)?.start());
+                    Some(format!("{relative}:{}: {snippet}", index + 1))
                 })
                 .collect::<Vec<_>>()
         })
@@ -282,6 +337,19 @@ pub(crate) fn grep_search(
     Ok(ToolOutput { content, summary })
 }
 
+/// The start of a line, or the part around the match at byte `at` where that is further on.
+fn snippet(line: &str, at: usize) -> String {
+    let before = line[..at].chars().count();
+    if before + SNIPPET_LEAD_CHARS < MAX_SNIPPET_CHARS {
+        return line.chars().take(MAX_SNIPPET_CHARS).collect();
+    }
+    let part = line.chars().skip(before.saturating_sub(SNIPPET_LEAD_CHARS));
+    ['…']
+        .into_iter()
+        .chain(part.take(MAX_SNIPPET_CHARS))
+        .collect()
+}
+
 pub(crate) fn prepare_edit(
     policy: &PolicyEngine,
     raw_path: &str,
@@ -289,34 +357,40 @@ pub(crate) fn prepare_edit(
     new_text: &str,
 ) -> Result<PendingFileWrite, ToolError> {
     let absolute_path = resolve(policy, raw_path)?;
-    let current = load(&absolute_path).map_err(|source| ToolError::Read {
-        path: raw_path.to_string(),
-        source,
-    })?;
-
-    // Models emit `\n`; a CRLF file would otherwise never match a multi-line `old_text`.
-    let (mut needle, mut replacement) = (Cow::Borrowed(old_text), Cow::Borrowed(new_text));
-    if !current.contains(old_text) && current.contains("\r\n") {
-        needle = Cow::Owned(to_crlf(old_text));
-        replacement = Cow::Owned(to_crlf(new_text));
-    }
-
-    let occurrences = if needle.is_empty() {
-        0
-    } else {
-        current.matches(needle.as_ref()).count()
-    };
-    match occurrences {
-        0 => Err(ToolError::NoMatch(raw_path.to_string())),
-        1 => {
-            let new_content = current.replacen(needle.as_ref(), &replacement, 1);
-            Ok(pending(policy, absolute_path, Some(current), new_content))
+    let current = load(&absolute_path).map_err(|source| unreadable(policy, raw_path, source))?;
+    let lines = Lines::of(&current);
+    let path = raw_path.to_owned();
+    let place = match lines.find(old_text) {
+        Found::Once(place) => place,
+        Found::Never => {
+            let hint = lines.explain_missing(old_text, new_text);
+            return Err(ToolError::NoMatch { path, hint });
         }
-        count => Err(ToolError::AmbiguousMatch {
-            path: raw_path.to_string(),
-            count,
-        }),
+        Found::Often(first, count) => {
+            let more = if first.len() < count { " and more" } else { "" };
+            let first: Vec<String> = first.iter().map(ToString::to_string).collect();
+            let lines = format!("{}{more}", first.join(", "));
+            return Err(ToolError::AmbiguousMatch { path, count, lines });
+        }
+    };
+    let replaced = &current[place.clone()];
+    let crlf = if replaced.contains('\n') {
+        replaced.contains("\r\n")
+    } else {
+        lines.mostly_crlf()
+    };
+    let replacement = if crlf {
+        to_crlf(new_text)
+    } else if old_text.contains("\r\n") {
+        new_text.replace("\r\n", "\n")
+    } else {
+        new_text.to_owned()
+    };
+    if replaced == replacement {
+        return Err(ToolError::Unchanged(path));
     }
+    let new_content = [&current[..place.start], &replacement, &current[place.end..]].concat();
+    Ok(pending(policy, absolute_path, Some(current), new_content))
 }
 
 pub(crate) fn prepare_write(
@@ -336,6 +410,9 @@ pub(crate) fn prepare_write(
             })
         }
     };
+    if current.as_deref() == Some(new_content) {
+        return Err(ToolError::Unchanged(raw_path.to_owned()));
+    }
     Ok(pending(
         policy,
         absolute_path,
@@ -484,12 +561,12 @@ mod tests {
 
         assert!(matches!(
             prepare_edit(&policy, "a.txt", "x = 1", "x = 2"),
-            Err(ToolError::AmbiguousMatch { count: 2, .. })
+            Err(ToolError::AmbiguousMatch { count: 2, lines, .. }) if lines == "1, 2"
         ));
         for missing in ["y = 1", ""] {
             assert!(matches!(
                 prepare_edit(&policy, "a.txt", missing, "z"),
-                Err(ToolError::NoMatch(_))
+                Err(ToolError::NoMatch { .. })
             ));
         }
     }
@@ -505,6 +582,82 @@ mod tests {
 
         let written = fs::read_to_string(dir.path().join("win.txt")).unwrap();
         assert_eq!(written, "1\r\n2\r\nthree\r\n");
+    }
+
+    #[test]
+    fn a_replacement_ends_its_lines_like_the_text_around_it() {
+        // (file, old, new, written)
+        let cases = [
+            ("a\r\nb\r\n", "b", "b\nc", "a\r\nb\r\nc\r\n"),
+            ("a\nb\r\nc\r\n", "b\nc", "x\ny", "a\nx\r\ny\r\n"),
+            ("a\nb\n", "a\r\nb", "x\r\ny", "x\ny\n"),
+            ("a\nb\n", "b", "b\nc", "a\nb\nc\n"),
+        ];
+        for (before, old, new, after) in cases {
+            let (_dir, policy) = workspace(&[("a.txt", before)]);
+            let edit = prepare_edit(&policy, "a.txt", old, new).unwrap();
+            assert_eq!(edit.new_content, after, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_is_refused() {
+        let (_dir, policy) = workspace(&[("a.txt", "one\r\ntwo\r\n")]);
+        for same in [
+            prepare_edit(&policy, "a.txt", "one\ntwo", "one\ntwo"),
+            prepare_write(&policy, "a.txt", "one\r\ntwo\r\n"),
+        ] {
+            assert!(matches!(same, Err(ToolError::Unchanged(_))), "{same:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_path_is_answered_with_files_of_that_name() {
+        let (_dir, policy) = workspace(&[("src/app/main.rs", "x\n"), (".env", "A=1\n")]);
+
+        let wrong = read_file(&policy, "src/main.rs", 1, 10).unwrap_err();
+        assert_eq!(
+            wrong.to_string(),
+            "there is no `src/main.rs`; did you mean `src/app/main.rs`?"
+        );
+        let unknown = prepare_edit(&policy, "nowhere.rs", "a", "b").unwrap_err();
+        assert!(unknown.to_string().contains("`list_files` shows"));
+        let hidden = read_file(&policy, "config/.env", 1, 10).unwrap_err();
+        assert!(!hidden.to_string().contains("did you mean"), "{hidden}");
+        let folder = list_files(&policy, Some("lib"), 10).unwrap_err();
+        assert!(folder.to_string().starts_with("there is no `lib`"));
+    }
+
+    #[test]
+    fn a_generated_file_does_not_fill_the_context() {
+        let bundle = "x".repeat(500_000);
+        let wide = format!("{}\n", "y".repeat(1_000)).repeat(200);
+        let (_dir, policy) = workspace(&[("bundle.js", &bundle), ("wide.csv", &wide)]);
+
+        let page = read_file(&policy, "bundle.js", 1, 600).unwrap();
+        assert!(page.output.content.len() < 3_000);
+        assert!(page
+            .output
+            .content
+            .contains("the line has 500000 characters"));
+
+        let page = read_file(&policy, "wide.csv", 1, 600).unwrap();
+        assert_eq!(page.lines, 48);
+        assert!(page
+            .output
+            .content
+            .ends_with("… continue with start_line=49\n"));
+        let rest = read_file(&policy, "wide.csv", 49, 600).unwrap();
+        assert!(rest.output.content.contains("\n49\ty"));
+    }
+
+    #[test]
+    fn a_match_far_to_the_right_is_shown() {
+        let line = format!("{}needle{}", "ä".repeat(400), "z".repeat(400));
+        let (_dir, policy) = workspace(&[("a.js", &line)]);
+        let hits = grep_search(&policy, "needle", None, false, 10).unwrap();
+        assert!(hits.content.contains("needle"), "{}", hits.content);
+        assert!(hits.content.chars().count() < 200);
     }
 
     #[test]
@@ -607,7 +760,7 @@ mod tests {
         assert_eq!((page.lines, page.output.summary.as_str()), (2, "a.txt:2-3"));
         assert_eq!(
             page.output.content,
-            "a.txt (lines 2-3 of 4)\n    2 | two\n    3 | three\n… continue with start_line=4\n"
+            "a.txt (lines 2-3 of 4)\n2\ttwo\n3\tthree\n… continue with start_line=4\n"
         );
     }
 

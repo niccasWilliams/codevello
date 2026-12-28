@@ -273,6 +273,8 @@ fn parse_arguments(arguments: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_str(arguments) {
         Ok(Value::Object(arguments)) => Ok(arguments),
         Ok(Value::Null) => Ok(Map::new()),
+        // Some models encode the object twice.
+        Ok(Value::String(inner)) if inner.trim_start().starts_with('{') => parse_arguments(&inner),
         Ok(_) => Err("the arguments are not a JSON object".to_owned()),
         Err(error) => Err(format!("the arguments are not valid JSON: {error}")),
     }
@@ -352,6 +354,11 @@ mod tests {
                     (2, "c", "three", "null"),
                 ],
                 &[("a", "one", "{}"), ("b", "two", "{}"), ("c", "three", "{}")],
+            ),
+            (
+                "arguments encoded twice are read as the object they hold",
+                &[(0, "a", "one", r#""{\"k\":1}""#)],
+                &[("a", "one", r#"{"k":1}"#)],
             ),
             (
                 "fragments that never get a name are dropped",
