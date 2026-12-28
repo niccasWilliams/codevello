@@ -3,9 +3,9 @@
 use super::actions::{Care, Prepared, Preview, Step};
 use super::{actions, say, unknown};
 use crate::rpc::RpcError;
-use crate::server::Server;
+use crate::server::{Host, Server};
 use codevello_core::SecretRedactor;
-use codevello_git::{Desk, GitError, Store};
+use codevello_git::{Desk, GitError, Origin, Store, Strategy};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -26,6 +26,11 @@ pub(super) async fn handle(
         _ => desk.strategy().await.map(|strategy| json!(strategy)),
     };
     answer.map_err(|error| refused(&server.host.redactor, &error))
+}
+
+/// The strategy somebody wrote down.
+pub(super) async fn written(host: &Host, root: &Path) -> Option<(Strategy, Origin)> {
+    codevello_git::written(root, &Store::new(&host.paths.user_dir)).await
 }
 
 /// Where the branch stands, for the model.

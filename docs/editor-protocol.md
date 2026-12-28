@@ -977,6 +977,7 @@ step. `sessionId` is required.
 - `fixed` parts go out with every request, `conversation` grows. `kind` is `systemPrompt`,
   `defaultInstructions`, `organizationInstructions`, `userInstructions`, `preferences`,
   `teamInstructions`, `environment`, `knowledgeIndex`, `projectRules`, `personalNotes`,
+  `repository`,
   `mcpServers` (the list of servers), `builtinTools`, `mcpTools` (one per server, or one for the
   search), `userMessages`, `attachedFiles`, `answers` or `toolResults`.
 

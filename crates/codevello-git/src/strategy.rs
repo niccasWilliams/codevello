@@ -393,6 +393,15 @@ impl Store {
     }
 }
 
+/// The strategy somebody wrote down for the repository at `folder`, if there is one that can be
+/// used. Unlike [`crate::Desk::strategy`] it looks at no history, so it is quick.
+pub async fn written(folder: &Path, store: &Store) -> Option<(Strategy, Origin)> {
+    let repo = Repo::open(folder).await.ok()?;
+    let own = store.load(&repo).ok().flatten();
+    let own = own.map(|own| (own, Origin::Private));
+    own.or_else(|| Some((shared(&repo).ok()??, Origin::Shared)))
+}
+
 /// Held until it is dropped. The lock is on a file of its own, because the file itself is
 /// replaced with every save.
 fn lock(path: &Path) -> io::Result<Option<File>> {

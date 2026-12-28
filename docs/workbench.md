@@ -70,6 +70,12 @@ nothing. Their answers are text of at most one page; what is left out is counted
 the project. What `gitlab` answers is wrapped in `<server_text>`, which the model is told is data.
 More about that is in [SECURITY.md](../SECURITY.md).
 
+The system prompt has a section `<repository>` of a few lines with what always matters: whether jobs
+have internet, where images may come from, and in one sentence how changes travel and where new
+branches start. It is there only if the user or a file of the repository says so, never from a
+guess, and each line says who. It is read again before every message and stays the same to the
+letter while nothing changes, so that a provider keeps the prompt in its cache.
+
 ## Where repositories are looked for
 
 In the outermost folder with rules, and in the folder the checkouts of the repository's groups lie

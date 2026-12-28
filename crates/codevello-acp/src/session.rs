@@ -9,12 +9,13 @@ use crate::rpc::{Id, Outbox, RpcError};
 use crate::server::{locked, Host};
 use crate::transcript::{self, Transcript};
 use crate::turn::Channel;
+use crate::workbench;
 use async_trait::async_trait;
 use codevello_agent::{facts_by_name, AgentEngine, Connection, OpenFiles, SavedHistory};
 use codevello_core::{
-    knowledge, AppConfig, AuthType, ConfigError, ContextBundle, Effort, McpServerConfig,
-    McpTransportConfig, ModelCatalog, ModelProfile, PermissionMode, PolicyEngine, SessionClaim,
-    SessionError, SessionRecord, SessionStore,
+    knowledge, AppConfig, AuthType, ConfigError, ContextBundle, ContextSourceKind, Effort,
+    McpServerConfig, McpTransportConfig, ModelCatalog, ModelProfile, PermissionMode, PolicyEngine,
+    SessionClaim, SessionError, SessionRecord, SessionStore,
 };
 use codevello_llm::{ContextWindow, LlmError, ModelFacts};
 use serde_json::{json, Value};
@@ -295,12 +296,12 @@ impl Session {
     pub(crate) async fn refresh_context(&self, host: &Host, engine: &mut AgentEngine) {
         let (config, root) = (self.config(), self.root.clone());
         let known = locked(&self.context_files).clone();
-        let host = host.clone();
+        let from = host.clone();
         let read = tokio::task::spawn_blocking(move || {
-            let files = context_files(&host, &root, &config);
+            let files = context_files(&from, &root, &config);
             let changed = files != known;
             changed.then(|| {
-                let context = ContextBundle::load(&root, &host.paths, &config.preferences);
+                let context = ContextBundle::load(&root, &from.paths, &config.preferences);
                 (files, context)
             })
         });
@@ -308,6 +309,8 @@ impl Session {
             engine.update_context(context);
             *locked(&self.context_files) = files;
         }
+        let known = workbench::standing(host, &self.root).await;
+        engine.set_context_source(ContextSourceKind::Repository, known.as_deref());
         // Together with the system prompt, which tells the model what is in the folder.
         let docs = self.config().preferences.docs_dir;
         let docs = knowledge::locate(docs.as_deref(), &self.root);

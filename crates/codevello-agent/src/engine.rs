@@ -15,8 +15,8 @@ use crate::saved::{well_formed, SavedHistory};
 use crate::thrift;
 use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
-    BrandIdentity, ContextBundle, PolicyDecision, PolicyEngine, SecretRedactor, ToolAction,
-    ToolRisk,
+    BrandIdentity, ContextBundle, ContextSource, ContextSourceKind, PolicyDecision, PolicyEngine,
+    SecretRedactor, ToolAction, ToolRisk,
 };
 use codevello_llm::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, MessageRole, StreamEvent, TokenUsage,
@@ -221,6 +221,14 @@ impl AgentEngine {
 
     pub fn update_context(&mut self, context: ContextBundle) {
         self.context = context;
+    }
+
+    /// Puts `source` in the place of the one of its kind, or removes that one. What stays the same
+    /// is not touched, so a provider still finds the prompt in its cache.
+    pub fn set_context_source(&mut self, kind: ContextSourceKind, content: Option<&str>) {
+        let sources = &mut self.context.sources;
+        sources.retain(|source| source.kind != kind);
+        sources.extend(content.map(|content| ContextSource::new(kind, None, content)));
     }
 
     /// Inlines the files the user referenced as `@path` and reports what was attached.

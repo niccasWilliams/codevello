@@ -4,11 +4,11 @@ use super::actions::{Care, Prepared, Preview, Step};
 use super::{say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
-use crate::server::Server;
+use crate::server::{Host, Server};
 use codevello_repo::{
     change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
-    share_profile, versions, Error, Index, Look, NewVersion, Plan, PrivateRules, Scope, Snapshot,
-    To,
+    share_profile, versions, Environment, Error, Index, Look, NewVersion, Plan, PrivateRules,
+    Scope, Snapshot, To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -138,6 +138,13 @@ pub(super) async fn handle(
         }
     })
     .await
+}
+
+/// The rules for the jobs of the repository at `root`.
+pub(super) async fn rules(host: &Host, root: &Path) -> Option<Environment> {
+    let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
+    let rules = blocking(move || Ok(environment(&private_rules(&config), &INDEX.own(&cwd))));
+    rules.await.ok()
 }
 
 /// One of the views, for the model.
