@@ -1769,8 +1769,10 @@ async function aLocalMcpServerStartsOnlyAfterItsProgramWasShown(api: TestApi): P
     await until('the question', () => questions.length > 0);
   });
   assert.equal(question.message, 'Let the MCP server "handbook" start this program?');
-  assert.ok(question.detail.includes(`Command:  ${NODE} ${script}`), question.detail);
-  assert.match(question.detail, /^Program file: {2}\/.*node/m, 'the file behind the command, found on this machine');
+  // The backslashes of a Windows path are shown in quotes.
+  const command = [NODE, script].map((part) => (part.includes('\\') ? `'${part}'` : part)).join(' ');
+  assert.ok(question.detail.includes(`Command:  ${command}`), question.detail);
+  assert.match(question.detail, /^Program file: {2}(\/|[A-Za-z]:\\).*node/m, 'the file behind the command, found on this machine');
   assert.deepEqual(question.buttons, ['Allow This Program']);
   await pause(500);
   assert.deepEqual(await servers(), []);
