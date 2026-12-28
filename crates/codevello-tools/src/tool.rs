@@ -2,7 +2,7 @@
 
 use crate::arguments;
 use crate::files::{
-    grep_search, list_files, prepare_edit, prepare_write, read_file, MAX_READ_LINES,
+    grep_search, list_files, prepare_edit, prepare_write, read_file, read_unsaved, MAX_READ_LINES,
 };
 use crate::{PendingFileWrite, ToolError, ToolOutput};
 use codevello_core::{PolicyEngine, ToolRisk};
@@ -155,6 +155,21 @@ impl BuiltinTool {
             Self::RunShell { command, .. } => format!("$ {}", shortened(command)),
             Self::AskUser { question, .. } => format!("Ask: {}", shortened(question)),
         }
+    }
+
+    /// The page of `text` the call asks for, where `text` is what an editor shows of the file and
+    /// has not saved. `None` for anything but a call that reads a file.
+    pub fn read_unsaved(&self, text: &str) -> Option<ToolOutput> {
+        let Self::ReadFile {
+            path,
+            start_line,
+            max_lines,
+        } = self
+        else {
+            return None;
+        };
+        let (start, lines) = (start_line.unwrap_or(1), max_lines.unwrap_or(MAX_READ_LINES));
+        Some(read_unsaved(path, text, start, lines).output)
     }
 
     /// Runs everything that has no side effect and returns what is left to approve and apply.

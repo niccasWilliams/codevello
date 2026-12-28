@@ -57,6 +57,8 @@ Notable changes are listed here. The format follows
 - What a file held before and after a change is kept with the conversation, so that an editor can
   compare it after the chat was opened again. Deleted with the conversation, limited in size, and
   never written for texts that hold what looks like a credential.
+- In an editor, the agent reads files as they are open there, with what is not saved yet, and
+  changes no file with unsaved changes: it asks to save or discard them first, in every mode.
 - An editor can repeat a request that failed. The message is not sent twice and no tool runs again.
 
 ### Changed

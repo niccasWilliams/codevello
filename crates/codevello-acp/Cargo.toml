@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 dunce.workspace = true
 futures-util.workspace = true
 ignore.workspace = true
@@ -26,7 +27,6 @@ codevello-mcp.workspace = true
 codevello-tools.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -366,7 +366,8 @@ impl AppState {
                 self.notify(NoticeLevel::Error, "Request failed", error);
             }
             // The terminal keeps what was said, not what the model was sent.
-            AgentEvent::HistoryChanged(_) => {}
+            // The terminal has no files open, so it is never asked about unsaved changes.
+            AgentEvent::HistoryChanged(_) | AgentEvent::UnsavedChanges(_) => {}
             AgentEvent::TurnCompleted => {
                 self.record_reply();
                 self.finish_turn();

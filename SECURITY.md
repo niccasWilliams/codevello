@@ -25,6 +25,9 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   meantime. Shell commands and writing MCP calls ask as well. The permission mode decides what
   may be approved once for the whole session. Of commands that is one command word for word, or
   the everyday ones with the same beginning, such as `npm test`; never all of them.
+- **Unsaved changes.** In an editor that shares them, a file with changes that are not saved is
+  read as it is open there and never written: the agent waits until they are saved or discarded,
+  also in the auto mode. The rules for files are asked before the editor is.
 - **Auto mode.** In this mode changes in the project and everyday commands run without asking. A
   user has to choose it for each session: no configuration file can make it the default, a
   repository cannot switch it on, and a conversation opened again does not return to it. Commands
@@ -58,7 +61,8 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   as marked data. They cannot close their own block to pose as organisation or user
   instructions, and whatever a tool returns is cut to a fixed size and stripped of known
   secrets before the model sees it.
-- **MCP servers.** A local server starts in an empty directory outside the project, with a
+- **MCP servers.** The program of a local server is looked for in `PATH`, then in the directories
+  of version managers and installers, never in the project, and what you confirm is what starts. It starts in an empty directory outside the project, with a
   minimal environment, and learns the project path only where its configuration says
   `${workspace}`. Requests to a remote server never follow a redirect, so its credentials cannot
   be sent to another host. Replies are limited in size and time, and every call is written to

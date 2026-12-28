@@ -398,7 +398,7 @@ async fn the_context_shows_results_as_short_as_the_running_turn_sent_them() {
     let mut editor = reads_long_files(false, Reply::Hang).await;
     let session = editor.session().await;
     let turn = editor.prompt(&session, "read them all").await;
-    editor.model_asked(14).await;
+    editor.files_read_until_asked(14).await;
 
     let sent = editor.results_sent();
     assert!(

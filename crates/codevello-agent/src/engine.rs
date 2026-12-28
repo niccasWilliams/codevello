@@ -4,10 +4,11 @@ use crate::compaction::{self, AutoCompaction};
 use crate::connection::Connection;
 use crate::events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
-    Question,
+    Question, UnsavedFile,
 };
 use crate::loops::{self, Attempts, Effect};
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
+use crate::open_files::{self, OpenFiles};
 use crate::prompt::{attached_file, build_system_prompt, prompt_parts};
 use crate::saved::{well_formed, SavedHistory};
 use crate::thrift;
@@ -22,8 +23,8 @@ use codevello_llm::{
 };
 use codevello_mcp::{McpError, McpManager};
 use codevello_tools::{
-    read_file, run_shell_command, truncate_middle, AnswerOption, BuiltinTool, CommandOutput,
-    FileChange, PendingFileWrite, ShellResult, Staged, UnifiedDiff,
+    read_file, read_unsaved, run_shell_command, truncate_middle, AnswerOption, BuiltinTool,
+    CommandOutput, FileChange, PendingFileWrite, ShellResult, Staged, UnifiedDiff,
 };
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -76,6 +77,7 @@ pub struct AgentEngine {
     usage_covers: usize,
     /// The command that is running, or was when the turn was interrupted.
     running: Mutex<Option<RunningCommand>>,
+    open_files: Option<Arc<dyn OpenFiles>>,
 }
 
 struct RunningCommand {
@@ -163,7 +165,14 @@ impl AgentEngine {
             last_usage: TokenUsage::default(),
             usage_covers: 0,
             running: Mutex::new(None),
+            open_files: None,
         }
+    }
+
+    /// Has the engine mind the files that are open in an editor: it reads what is shown there,
+    /// and changes no file with unsaved changes.
+    pub fn set_open_files(&mut self, open: Arc<dyn OpenFiles>) {
+        self.open_files = Some(open);
     }
 
     pub fn history(&self) -> &[ChatMessage] {
@@ -205,7 +214,7 @@ impl AgentEngine {
 
     /// Inlines the files the user referenced as `@path` and reports what was attached.
     pub async fn resolve_mentions(&self, input: &str) -> (String, Vec<AttachedFileInfo>) {
-        let policy = self.policy.read().await;
+        let policy = self.policy.read().await.clone();
         let mut attachments: Vec<AttachedFileInfo> = Vec::new();
         let mut prompt = input.to_string();
 
@@ -219,10 +228,14 @@ impl AgentEngine {
             }
             // `@docs/…` is a workspace file first and a knowledge document second. A mention
             // that cannot be read stays plain text; the model can still ask for it.
-            let excerpt = read_file(&policy, path, 1, MENTION_MAX_LINES)
-                .or_else(|_| read_file(&policy, &format!("@{path}"), 1, MENTION_MAX_LINES));
-            let Ok(excerpt) = excerpt else {
-                continue;
+            let excerpt = if let Some(text) = self.unsaved_text(path).await {
+                read_unsaved(path, &text, 1, MENTION_MAX_LINES)
+            } else {
+                let read = |path: &str| read_file(&policy, path, 1, MENTION_MAX_LINES);
+                match read(path).or_else(|_| read(&format!("@{path}"))) {
+                    Ok(excerpt) => excerpt,
+                    Err(_) => continue,
+                }
             };
             let text = self.releasable(&excerpt.output.content);
             attachments.push(AttachedFileInfo {
@@ -234,6 +247,34 @@ impl AgentEngine {
             prompt.push_str(&attached_file(path, &text));
         }
         (prompt, attachments)
+    }
+
+    /// What the editor shows of a file the agent may read, if that is not what is saved.
+    pub async fn unsaved_text(&self, path: &str) -> Option<String> {
+        let open = self.open_files.as_ref()?;
+        let resolved = {
+            let policy = self.policy.read().await;
+            let resolved = policy.resolve_path(std::path::Path::new(path)).ok()?;
+            (!policy.is_protected_file(&resolved)).then_some(resolved)?
+        };
+        open_files::unsaved(open.as_ref(), &resolved).await
+    }
+
+    /// Waits until a file the policy lets the agent change has no unsaved changes. `false` if
+    /// the user would rather keep them.
+    async fn settled(&self, path: &str, events: &Events) -> bool {
+        while self.unsaved_text(path).await.is_some() {
+            let (responder, answer) = oneshot::channel();
+            let file = UnsavedFile {
+                path: path.to_owned(),
+                responder,
+            };
+            let _ = events.send(AgentEvent::UnsavedChanges(file)).await;
+            if !answer.await.unwrap_or(false) {
+                return false;
+            }
+        }
+        true
     }
 
     /// A block for text the front end read itself, such as the selection in an editor, which
@@ -636,6 +677,16 @@ impl AgentEngine {
         truncate_middle(&self.redactor.redact(text), MAX_RESULT_CHARS).into_owned()
     }
 
+    /// What the policy says to a call: that it may run, the reason to ask first, or as an error
+    /// why it is blocked.
+    async fn decide(&self, action: &ToolAction) -> Result<Option<String>, String> {
+        match self.policy.read().await.evaluate(action) {
+            PolicyDecision::Allow => Ok(None),
+            PolicyDecision::RequireApproval { reason } => Ok(Some(reason)),
+            PolicyDecision::Deny { reason } => Err(reason),
+        }
+    }
+
     async fn run_builtin(
         &self,
         tool: BuiltinTool,
@@ -650,15 +701,37 @@ impl AgentEngine {
             command: tool.command().map(str::to_owned),
             summary: tool.summary(),
         };
-        let (approval, staged) = {
+        let mut approval = match self.decide(&action).await {
+            Ok(approval) => approval,
+            Err(reason) => return ToolOutcome::blocked(&reason),
+        };
+        let target = tool.target_path().unwrap_or_default().to_owned();
+        if let BuiltinTool::ReadFile { .. } = tool {
+            let shown = self.unsaved_text(&target).await;
+            if let Some(output) = shown.and_then(|text| tool.read_unsaved(&text)) {
+                return ToolOutcome::ok(output.content, output.summary);
+            }
+        }
+        // Before the change is computed: what the user has typed may be what it is about.
+        if action.risk == ToolRisk::Write && self.unsaved_text(&target).await.is_some() {
+            if self.settled(&target, events).await {
+                // The mode may be another one by now.
+                approval = match self.decide(&action).await {
+                    Ok(approval) => approval,
+                    Err(reason) => return ToolOutcome::blocked(&reason),
+                };
+            } else {
+                let content = format!(
+                "`{target}` has changes in the editor that are not saved, and the user did not \
+                 let you change it. The file is unchanged."
+            );
+                return ToolOutcome::failed(content, "Unsaved changes");
+            }
+        }
+        let staged = {
             let policy = self.policy.read().await;
-            let approval = match policy.evaluate(&action) {
-                PolicyDecision::Allow => None,
-                PolicyDecision::RequireApproval { reason } => Some(reason),
-                PolicyDecision::Deny { reason } => return ToolOutcome::blocked(&reason),
-            };
             match tool.stage(&policy) {
-                Ok(staged) => (approval, staged),
+                Ok(staged) => staged,
                 Err(error) => return ToolOutcome::failed(error.to_string(), "Failed"),
             }
         };
@@ -675,6 +748,14 @@ impl AgentEngine {
                 };
                 let change = Some(pending.change());
                 let approved = self.approved(approval, name, kind, change, events).await;
+                // Typed while the question was open.
+                if approved && self.unsaved_text(&target).await.is_some() {
+                    let content = format!(
+                        "`{target}` was edited meanwhile and is not saved, so the change was not \
+                         made. Read it again and repeat the change."
+                    );
+                    return ToolOutcome::failed(content, "Unsaved changes").with_change(pending);
+                }
                 write_outcome(&pending, approved).with_change(pending)
             }
             Staged::Shell { command, timeout } => {
@@ -764,10 +845,9 @@ impl AgentEngine {
             command: None,
             summary: label.clone(),
         };
-        let approval = match self.policy.read().await.evaluate(&action) {
-            PolicyDecision::Allow => None,
-            PolicyDecision::RequireApproval { reason } => Some(reason),
-            PolicyDecision::Deny { reason } => return ToolOutcome::blocked(&reason),
+        let approval = match self.decide(&action).await {
+            Ok(approval) => approval,
+            Err(reason) => return ToolOutcome::blocked(&reason),
         };
         let kind = ApprovalKind::McpWrite {
             server: tool.server_name.clone(),

@@ -6,6 +6,7 @@ mod engine;
 mod events;
 mod loops;
 mod mcp_tools;
+mod open_files;
 mod prompt;
 mod saved;
 mod thrift;
@@ -15,8 +16,9 @@ pub use connection::{facts_by_name, Connection};
 pub use engine::AgentEngine;
 pub use events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
-    Question,
+    Question, UnsavedFile,
 };
 pub use mcp_tools::{tool_tokens, tools_are_searched};
+pub use open_files::OpenFiles;
 pub use saved::SavedHistory;
 pub use usage::{conversation_parts, ContextPart, ContextPartKind};

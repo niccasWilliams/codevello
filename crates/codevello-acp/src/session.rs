@@ -5,23 +5,27 @@ use crate::discovery::with_listed;
 use crate::hub::McpHub;
 use crate::options::{choose_again, config_options, offered_efforts, Modes};
 use crate::protocol::{ContentBlock, NewSession};
-use crate::rpc::{Id, RpcError};
+use crate::rpc::{Id, Outbox, RpcError};
 use crate::server::{locked, Host};
 use crate::transcript::{self, Transcript};
 use crate::turn::Channel;
-use codevello_agent::{facts_by_name, AgentEngine, Connection, SavedHistory};
+use async_trait::async_trait;
+use codevello_agent::{facts_by_name, AgentEngine, Connection, OpenFiles, SavedHistory};
 use codevello_core::{
     knowledge, AppConfig, AuthType, ConfigError, ContextBundle, Effort, McpServerConfig,
     McpTransportConfig, ModelCatalog, ModelProfile, PermissionMode, PolicyEngine, SessionClaim,
     SessionError, SessionRecord, SessionStore,
 };
 use codevello_llm::{ContextWindow, LlmError, ModelFacts};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::{Notify, RwLock};
+
+/// How long the editor may take to say what a file holds. It has the text at hand.
+const EDITOR_PATIENCE: Duration = Duration::from_secs(5);
 
 pub(crate) struct Session {
     pub id: String,
@@ -81,6 +85,27 @@ pub(crate) enum Work {
 struct RunningTurn {
     request: Id,
     stop: Arc<Notify>,
+}
+
+/// The files of the editor behind a session.
+struct EditorFiles {
+    out: Outbox,
+    session: String,
+}
+
+#[async_trait]
+impl OpenFiles for EditorFiles {
+    async fn text(&self, path: &Path) -> Option<String> {
+        let params = json!({ "sessionId": self.session, "path": path.to_string_lossy() });
+        let asked = self.out.request("fs/read_text_file", params);
+        let answer = tokio::time::timeout(EDITOR_PATIENCE, asked).await;
+        let text = answer.ok().and_then(Result::ok);
+        let text = text.and_then(|answer| Some(answer["content"].as_str()?.to_owned()));
+        if text.is_none() {
+            tracing::warn!("the editor did not say what a file holds, so the saved one counts");
+        }
+        text
+    }
 }
 
 /// A saved conversation this process may go on with.
@@ -194,6 +219,7 @@ impl Session {
         ));
         let policy = Arc::new(RwLock::new(policy));
         let servers = with_editor_servers(&config.mcp_servers, mcp_servers);
+        let open_files = channel.features.open_files.then(|| channel.out.clone());
         let audits = security.audit_mcp_calls;
         let mcp = McpHub::open(
             host,
@@ -210,7 +236,7 @@ impl Session {
             |name| name.to_string_lossy().into_owned(),
         );
         let context_files = context_files(host, &root, &config);
-        let engine = AgentEngine::new(
+        let mut engine = AgentEngine::new(
             config.effective_brand(&host.brand),
             name,
             ContextBundle::load(&root, &host.paths, &config.preferences),
@@ -218,6 +244,12 @@ impl Session {
             mcp.manager(),
             host.redactor.clone(),
         );
+        if let Some(out) = open_files {
+            engine.set_open_files(Arc::new(EditorFiles {
+                out,
+                session: record.id.clone(),
+            }));
+        }
         Self {
             id: record.id.clone(),
             root,

@@ -510,6 +510,29 @@ What the file held before and after the change; `before` is `null` for a file it
 
 `reason` is `blocked` for a file the agent may not read any more.
 
+### Unsaved files
+
+An editor that sets `clientCapabilities.fs.readTextFile` is asked with `fs/read_text_file` for each
+file the agent reads, is given as `@file` or is about to change, after the rules for files allowed
+it. Answer with the text as it is in the editor. Searching and listing go by what is saved.
+
+If the text is not the saved one, the agent reads the text in the editor, and does not change the
+file: it asks first, in every mode, also in `auto`.
+
+```json
+{ "sessionId": "sess_1",
+  "toolCall": { "toolCallId": "call_1", "status": "pending",
+    "title": "Change src/app.ts, which is not saved",
+    "_meta": { "codevello/reason": "…", "codevello/unsaved": { "path": "src/app.ts" } } },
+  "options": [
+    { "optionId": "continue", "name": "It is saved or discarded", "kind": "allow_once" },
+    { "optionId": "deny", "name": "Leave the file alone", "kind": "reject_once" }] }
+```
+
+`continue` approves nothing: the agent looks again, asks once more if the file is still not saved,
+and then asks for the change itself where the mode does. What is typed while that question is open
+stops the change. `fs/write_text_file` is not used; changes are written to the disk.
+
 ## MCP servers
 
 Servers connect in the background: `session/new` answers at once, and each server reports its own

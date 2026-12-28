@@ -48,6 +48,8 @@ pub(crate) struct ClientFeatures {
     pub forms: bool,
     /// `_codevello/mcp/changed`, for an editor that shows the MCP servers of a chat.
     pub mcp: bool,
+    /// `fs/read_text_file`: files as they are open in the editor, saved or not.
+    pub open_files: bool,
 }
 
 impl ClientFeatures {
@@ -65,6 +67,9 @@ impl ClientFeatures {
             mcp: initialize
                 .pointer("/clientCapabilities/_meta/codevello~1extensions/mcp")
                 .is_some_and(Value::is_number),
+            open_files: initialize
+                .pointer("/clientCapabilities/fs/readTextFile")
+                .is_some_and(|reads| *reads == true),
         }
     }
 }
@@ -104,7 +109,8 @@ pub(crate) struct ListSessions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Prompt {
     pub session_id: String,
-    pub prompt: Vec<ContentBlock>,
+    #[serde(rename = "prompt")]
+    pub blocks: Vec<ContentBlock>,
     #[serde(rename = "_meta", default)]
     meta: Option<Value>,
 }
@@ -119,7 +125,7 @@ impl Prompt {
     /// The command the prompt consists of, without its slash. What the editor attached on its
     /// own, such as the open file, does not count.
     pub(crate) fn command(&self) -> Option<&str> {
-        let mut texts = self.prompt.iter().filter_map(|block| match block {
+        let mut texts = self.blocks.iter().filter_map(|block| match block {
             ContentBlock::Text { text } => Some(text.trim()).filter(|text| !text.is_empty()),
             _ => None,
         });
@@ -336,6 +342,40 @@ pub(crate) fn approval_decision(
     }
 }
 
+const CONTINUE: &str = "continue";
+
+/// Asks the user to save or discard what was typed into a file the agent is about to change.
+/// Not an approval of the change: that is asked for afterwards, as the mode has it.
+pub(crate) fn unsaved_request(session: &str, call_id: &str, path: &str) -> Value {
+    let why = format!(
+        "`{path}` has changes that are not saved. Save or discard them, so that the agent does \
+         not pass over them."
+    );
+    json!({
+        "sessionId": session,
+        "toolCall": {
+            "toolCallId": call_id,
+            "status": "pending",
+            "title": format!("Change {path}, which is not saved"),
+            "content": [{ "type": "content", "content": text(&why) }],
+            "_meta": {
+                format!("{META_PREFIX}reason"): why,
+                format!("{META_PREFIX}unsaved"): { "path": path },
+            },
+        },
+        "options": [
+            { "optionId": CONTINUE, "name": "It is saved or discarded", "kind": "allow_once" },
+            { "optionId": DENY, "name": "Leave the file alone", "kind": "reject_once" },
+        ],
+    })
+}
+
+/// Whether the user answered [`unsaved_request`] with going on.
+pub(crate) fn goes_on(answer: &Result<Value, RpcError>) -> bool {
+    let outcome = answer.as_ref().ok().map(|answer| &answer["outcome"]);
+    outcome.is_some_and(|it| it["outcome"] == "selected" && it["optionId"] == CONTINUE)
+}
+
 const CHOICE: &str = "choice";
 const OWN_ANSWER: &str = "answer";
 
@@ -409,6 +449,7 @@ mod tests {
         let all = json!({ "clientCapabilities": {
             "session": { "notices": {}, "compaction": {} },
             "elicitation": { "form": {}, "url": null },
+            "fs": { "readTextFile": true, "writeTextFile": false },
         }});
         let none = json!({ "clientCapabilities": {
             "session": { "notices": null, "compaction": true },
@@ -422,6 +463,7 @@ mod tests {
                 compaction: true,
                 forms: true,
                 mcp: false,
+                open_files: true,
             }
         );
         assert_eq!(ClientFeatures::of(&none), ClientFeatures::default());
@@ -442,9 +484,9 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(prompt.prompt.len(), 5);
-        assert!(matches!(prompt.prompt[3], ContentBlock::Unsupported));
-        assert!(matches!(prompt.prompt[4], ContentBlock::Unsupported));
+        assert_eq!(prompt.blocks.len(), 5);
+        assert!(matches!(prompt.blocks[3], ContentBlock::Unsupported));
+        assert!(matches!(prompt.blocks[4], ContentBlock::Unsupported));
         assert!(params::<Prompt>(json!({ "prompt": [] })).is_err());
     }
 

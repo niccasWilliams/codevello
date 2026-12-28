@@ -3,8 +3,8 @@
 use crate::context;
 use crate::prompt::assemble;
 use crate::protocol::{
-    approval_call, approval_decision, approval_options, diff_content, output_content,
-    question_answer, question_form, text, tool_kind, update, ClientFeatures,
+    approval_call, approval_decision, approval_options, diff_content, goes_on, output_content,
+    question_answer, question_form, text, tool_kind, unsaved_request, update, ClientFeatures,
 };
 use crate::rpc::Outbox;
 use crate::server::locked;
@@ -238,64 +238,18 @@ impl Reporter<'_> {
             AgentEvent::ToolOutput { call_id, output } => {
                 self.tool_output(&call_id, &output).await;
             }
-            AgentEvent::ToolFinished {
-                call_id,
-                summary,
-                is_error,
-                duration_ms,
-                output,
-                change,
-                diff,
-                ..
-            } => {
-                let duration_ms = u64::try_from(duration_ms).ok();
-                let mut changed = diff.map(|diff| SavedChange {
-                    path: diff.path,
-                    additions: diff.additions,
-                    deletions: diff.deletions,
-                    id: None,
-                    undone: false,
-                });
-                if let (Some(changed), Some(change), false) = (&mut changed, &change, is_error) {
-                    let texts = ChangeTexts {
-                        before: change.before.clone(),
-                        after: change.after.clone(),
-                    };
-                    changed.id = self.session.transcript.keep_change(texts).await;
-                }
-                let mut meta = json!({ format!("{META_PREFIX}durationMs"): duration_ms });
-                if let Some(changed) = &changed {
-                    meta[format!("{META_PREFIX}change")] = transcript::change_meta(changed);
-                }
-                self.session.transcript.note(|record| {
-                    transcript::tool_finished(record, is_error, &summary, duration_ms, changed);
-                });
-                let result = match &change {
-                    Some(change) => diff_content(change, &summary),
-                    None => json!({ "type": "content", "content": text(&summary) }),
-                };
-                let printed = output.as_deref().map(output_content);
-                let content: Vec<Value> = printed.into_iter().chain([result]).collect();
-                let mut raw = json!({ "summary": summary });
-                if let Some(output) = output {
-                    raw["output"] = output.into();
-                }
-                let known = self
-                    .open
-                    .remove(&call_id)
-                    .unwrap_or_else(call_id_for_editor);
-                let fields = json!({
-                    "toolCallId": known,
-                    "status": if is_error { "failed" } else { "completed" },
-                    "content": content,
-                    "rawOutput": raw,
-                    "_meta": meta,
-                });
-                self.update("tool_call_update", fields).await;
-                self.call = None;
-            }
+            AgentEvent::ToolFinished { .. } => self.tool_finished(event).await,
             AgentEvent::ApprovalRequested(request) => self.ask_approval(request).await,
             AgentEvent::QuestionAsked(question) => self.ask_question(question).await,
+            AgentEvent::UnsavedChanges(file) => {
+                let call = self.call.as_deref().unwrap_or_default();
+                let params = unsaved_request(&self.session.id, call, &file.path);
+                let answer = self
+                    .channel
+                    .out
+                    .request("session/request_permission", params);
+                let _ = file.responder.send(goes_on(&answer.await));
+            }
             AgentEvent::OutputTruncated { max_tokens } => {
                 let body = format!(
                     "The model reached its output limit of {max_tokens} tokens, so the answer is \
@@ -369,6 +323,68 @@ impl Reporter<'_> {
         self.call = Some(known);
         // Should the program be killed during the call, the user still finds it.
         self.channel.save(self.session).await;
+    }
+
+    /// Reports how a call ended, and keeps what it changed. Takes no other event.
+    async fn tool_finished(&mut self, event: AgentEvent) {
+        let AgentEvent::ToolFinished {
+            call_id,
+            summary,
+            is_error,
+            duration_ms,
+            output,
+            change,
+            diff,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let duration_ms = u64::try_from(duration_ms).ok();
+        let mut changed = diff.map(|diff| SavedChange {
+            path: diff.path,
+            additions: diff.additions,
+            deletions: diff.deletions,
+            id: None,
+            undone: false,
+        });
+        if let (Some(changed), Some(change), false) = (&mut changed, &change, is_error) {
+            let texts = ChangeTexts {
+                before: change.before.clone(),
+                after: change.after.clone(),
+            };
+            changed.id = self.session.transcript.keep_change(texts).await;
+        }
+        let mut meta = json!({ format!("{META_PREFIX}durationMs"): duration_ms });
+        if let Some(changed) = &changed {
+            meta[format!("{META_PREFIX}change")] = transcript::change_meta(changed);
+        }
+        self.session.transcript.note(|record| {
+            transcript::tool_finished(record, is_error, &summary, duration_ms, changed);
+        });
+        let result = match &change {
+            Some(change) => diff_content(change, &summary),
+            None => json!({ "type": "content", "content": text(&summary) }),
+        };
+        let printed = output.as_deref().map(output_content);
+        let content: Vec<Value> = printed.into_iter().chain([result]).collect();
+        let mut raw = json!({ "summary": summary });
+        if let Some(output) = output {
+            raw["output"] = output.into();
+        }
+        let known = self
+            .open
+            .remove(&call_id)
+            .unwrap_or_else(call_id_for_editor);
+        let fields = json!({
+            "toolCallId": known,
+            "status": if is_error { "failed" } else { "completed" },
+            "content": content,
+            "rawOutput": raw,
+            "_meta": meta,
+        });
+        self.update("tool_call_update", fields).await;
+        self.call = None;
     }
 
     /// What a running command has printed so far. The protocol has an update replace the

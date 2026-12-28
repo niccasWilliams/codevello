@@ -19,9 +19,9 @@ use codevello_llm::{
     TokenUsage, ToolCall,
 };
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -193,6 +193,8 @@ struct Editor {
     /// The agent's own notifications, those under `_codevello/`.
     told: Vec<Value>,
     answer: Answer,
+    /// Files with unsaved changes, by name.
+    open: BTreeMap<String, String>,
     /// No connection can be opened, as with a key that is missing.
     refuse_connection: Arc<AtomicBool>,
 }
@@ -287,6 +289,7 @@ impl Editor {
             lines: Vec::new(),
             told: Vec::new(),
             answer: Some(deny),
+            open: BTreeMap::new(),
             refuse_connection,
         }
     }
@@ -306,6 +309,7 @@ impl Editor {
         let capabilities = json!({
             "session": { "notices": {}, "compaction": {} },
             "elicitation": { "form": {} },
+            "fs": { "readTextFile": true },
             "_meta": { "codevello/extensions": { "mcp": 1 } },
         });
         self.greet(capabilities).await;
@@ -393,12 +397,54 @@ impl Editor {
                 updates.push(message["params"]["update"].clone());
                 continue;
             }
+            if self.shows(&message).await {
+                continue;
+            }
             if let Some(result) = self.answer {
                 let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result() });
                 self.send(answer).await;
             }
             asked.push(message);
         }
+    }
+
+    /// Answers `message` if it asks what a file holds: with the text in the editor, or the one
+    /// that is saved.
+    async fn shows(&mut self, message: &Value) -> bool {
+        if message["method"] != "fs/read_text_file" {
+            return false;
+        }
+        let path = message["params"]["path"].as_str().unwrap();
+        let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+        assert_ne!(name, ".env", "a protected file was asked for");
+        let text = self.open.get(name).cloned();
+        let answer = match text.or_else(|| fs::read_to_string(path).ok()) {
+            Some(text) => {
+                json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "content": text } })
+            }
+            None => {
+                json!({ "jsonrpc": "2.0", "id": message["id"], "error": { "code": -32002, "message": "none" } })
+            }
+        };
+        self.send(answer).await;
+        true
+    }
+
+    /// Reads until the agent asks for something, and returns the question.
+    async fn question(&mut self) -> Value {
+        loop {
+            let message = self.read().await;
+            if message.get("id").is_some() && !self.shows(&message).await {
+                assert!(message.get("method").is_some(), "it ended: {message}");
+                return message;
+            }
+        }
+    }
+
+    async fn choose(&mut self, question: &Value, option: &str) {
+        let outcome = json!({ "outcome": { "outcome": "selected", "optionId": option } });
+        let answer = json!({ "jsonrpc": "2.0", "id": question["id"], "result": outcome });
+        self.send(answer).await;
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Finished {
@@ -420,6 +466,20 @@ impl Editor {
         assert_eq!(update["sessionUpdate"], "available_commands_update");
         assert_eq!(update["availableCommands"][0]["name"], "compact");
         opened.result()["sessionId"].as_str().unwrap().to_owned()
+    }
+
+    /// [`Self::model_asked`] for a turn that reads files on the way.
+    async fn files_read_until_asked(&mut self, count: usize) {
+        let asked = async {
+            while self.provider.requests.lock().unwrap().len() < count {
+                let message = tokio::time::timeout(Duration::from_millis(5), self.read()).await;
+                if let Ok(message) = message {
+                    self.shows(&message).await;
+                }
+            }
+        };
+        let asked = tokio::time::timeout(PATIENCE, asked).await;
+        asked.expect("the model was not asked");
     }
 
     /// Waits until the model was asked for the `count`th time.
@@ -550,6 +610,100 @@ async fn a_change_can_be_compared_again_in_a_reopened_chat() {
         .await
         .result();
     assert!(!kept.exists());
+}
+
+#[tokio::test]
+async fn unsaved_text_is_read_and_never_passed_over() {
+    let read = |path: &str| call("read_file", json!({ "path": path }));
+    let replies = [
+        read("guide.md"),
+        read(".env"),
+        edit_guide(),
+        edit_guide(),
+        edit_guide(),
+        Reply::Say(say("Done.")),
+    ];
+    let mut editor = Editor::greeted(replies).await;
+    let session = editor.session().await;
+    let auto = json!({ "sessionId": session, "modeId": "auto" });
+    editor.call("session/set_mode", auto).await.result();
+    let typed = "timeout = 30 # typed\n";
+    editor.open.insert("guide.md".into(), typed.into());
+
+    let turn = editor.prompt(&session, "Look at @guide.md").await;
+    // Refused: the file stays as it is.
+    let question = editor.question().await;
+    let call = &question["params"]["toolCall"];
+    assert_eq!(question["method"], "session/request_permission");
+    assert_eq!(call["_meta"]["codevello/unsaved"]["path"], "guide.md");
+    assert!(editor.told(0).contains("30 # typed"));
+    assert!(
+        editor.told(1).contains("not saved yet"),
+        "{}",
+        editor.told(1)
+    );
+    assert!(editor.told(1).contains("30 # typed"));
+    assert!(editor.told(2).contains("protected"), "{}", editor.told(2));
+    editor.choose(&question, "deny").await;
+
+    // Said to be saved while it is not: asked once more, then saved indeed.
+    let question = editor.question().await;
+    assert!(
+        editor.told(3).contains("did not let you"),
+        "{}",
+        editor.told(3)
+    );
+    editor.choose(&question, "continue").await;
+    let question = editor.question().await;
+    assert_eq!(editor.guide(), "timeout = 30\n");
+    fs::write(
+        editor.work().join("guide.md"),
+        editor.open.remove("guide.md").unwrap(),
+    )
+    .unwrap();
+    editor.choose(&question, "continue").await;
+
+    // The third edit no longer finds its text, which only goes to the model.
+    editor.finish(turn).await.result();
+    assert_eq!(editor.guide(), "timeout = 60 # typed\n");
+}
+
+#[tokio::test]
+async fn what_is_typed_during_an_approval_stops_the_change() {
+    let mut editor = Editor::greeted([edit_guide(), Reply::Say(say("Done."))]).await;
+    let session = editor.session().await;
+    let turn = editor.prompt(&session, "go").await;
+    let question = editor.question().await;
+    assert_eq!(question["params"]["options"][0]["optionId"], "allow-once");
+    editor
+        .open
+        .insert("guide.md".into(), "timeout = 31\n".into());
+    editor.choose(&question, "allow-once").await;
+    editor.finish(turn).await.result();
+
+    assert_eq!(editor.guide(), "timeout = 30\n");
+    assert!(
+        editor.told(1).contains("edited meanwhile"),
+        "{}",
+        editor.told(1)
+    );
+}
+
+#[tokio::test]
+async fn an_editor_that_cannot_show_files_is_not_asked_for_them() {
+    let mut editor = Editor::start([edit_guide()]);
+    editor
+        .greet(json!({ "fs": { "readTextFile": false } }))
+        .await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let done = editor.turn(&session, "go").await;
+    assert_eq!(done.asked.len(), 1);
+    assert_eq!(editor.guide(), "timeout = 60\n");
+    assert!(!editor
+        .lines
+        .iter()
+        .any(|line| line.contains("fs/read_text_file")));
 }
 
 #[tokio::test]

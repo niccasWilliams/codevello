@@ -126,6 +126,12 @@ fn on_disk(path: &Path) -> Option<String> {
     load(path).ok()
 }
 
+/// The text of a file as it is saved, under the limits of the tools. The caller has asked the
+/// policy about `path`.
+pub fn text_on_disk(path: &Path) -> io::Result<String> {
+    load(path)
+}
+
 /// Reads a text file. Only regular files of bounded size: a FIFO or device would block
 /// the read forever, and a huge file would exhaust memory.
 fn load(path: &Path) -> io::Result<String> {
@@ -243,16 +249,38 @@ pub fn read_file(
 ) -> Result<FileExcerpt, ToolError> {
     let text =
         load(&resolve(policy, raw_path)?).map_err(|source| unreadable(policy, raw_path, source))?;
+    Ok(excerpt(raw_path, "", &text, start_line, max_lines))
+}
+
+/// [`read_file`] for a text an editor shows and has not saved. The caller has asked the policy
+/// about the file.
+pub fn read_unsaved(
+    raw_path: &str,
+    text: &str,
+    start_line: usize,
+    max_lines: usize,
+) -> FileExcerpt {
+    let note = "; with changes in the editor that are not saved yet";
+    excerpt(raw_path, note, text, start_line, max_lines)
+}
+
+fn excerpt(
+    raw_path: &str,
+    note: &str,
+    text: &str,
+    start_line: usize,
+    max_lines: usize,
+) -> FileExcerpt {
     let total = text.lines().count();
     let first = start_line.max(1);
     if first > total {
-        return Ok(FileExcerpt {
+        return FileExcerpt {
             lines: 0,
             output: ToolOutput {
                 content: format!("{raw_path} has {total} lines; there is no line {first}."),
                 summary: format!("{raw_path} ({total} lines)"),
             },
-        });
+        };
     }
     let wanted = max_lines.clamp(1, MAX_READ_LINES);
     let (mut body, mut length, mut last) = (String::new(), 0, first - 1);
@@ -265,17 +293,17 @@ pub fn read_file(
         last += 1;
         let _ = writeln!(body, "{last}\t{line}");
     }
-    let mut content = format!("{raw_path} (lines {first}-{last} of {total})\n{body}");
+    let mut content = format!("{raw_path} (lines {first}-{last} of {total}{note})\n{body}");
     if last < total {
         let _ = writeln!(content, "… continue with start_line={}", last + 1);
     }
-    Ok(FileExcerpt {
+    FileExcerpt {
         lines: last + 1 - first,
         output: ToolOutput {
             content,
             summary: format!("{raw_path}:{first}-{last}"),
         },
-    })
+    }
 }
 
 /// A line as a page shows it: whole, unless it is as long as only generated ones are.

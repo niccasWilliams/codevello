@@ -85,6 +85,13 @@ pub struct Question {
     pub responder: oneshot::Sender<Option<String>>,
 }
 
+/// A file the agent is about to change that has unsaved changes in the editor. `true` once the
+/// user has saved or discarded them; a dropped responder means the change is not wanted.
+pub struct UnsavedFile {
+    pub path: String,
+    pub responder: oneshot::Sender<bool>,
+}
+
 /// What compacting did to the history, counted in messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Compaction {
@@ -132,6 +139,8 @@ pub enum AgentEvent {
     },
     ApprovalRequested(ApprovalRequest),
     QuestionAsked(Question),
+    /// Only from an engine that was given [`crate::OpenFiles`].
+    UnsavedChanges(UnsavedFile),
     /// The model stopped at the output limit of `max_tokens`; its answer is incomplete.
     OutputTruncated {
         max_tokens: u32,

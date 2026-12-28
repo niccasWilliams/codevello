@@ -528,7 +528,7 @@ impl Server {
             } else if prompt.command() == Some(COMPACT) {
                 Work::Compact
             } else {
-                Work::Prompt(prompt.prompt)
+                Work::Prompt(prompt.blocks)
             };
             Ok((session, work, stop))
         });
