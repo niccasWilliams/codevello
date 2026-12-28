@@ -1,0 +1,163 @@
+{
+  "scopeName": "codevello.gitlab.shell.injection",
+  "comment": "Colours the commands under script, before_script and after_script as shell. The grammar for YAML has eaten the indentation of the job when a line arrives here, so what is left of a line that belongs to the script starts with a blank or a dash.",
+  "injectionSelector": "L:meta.mapping.yaml -comment -string -meta.embedded",
+  "patterns": [
+    {
+      "include": "#block"
+    },
+    {
+      "include": "#line"
+    }
+  ],
+  "repository": {
+    "block": {
+      "begin": "(?:(?<=^|[ \\t{,])|(?<=\\G))(before_script|after_script|script|pre_get_sources_script)[ \\t]*(:)(?=[ \\t]*(?:[|>][-+0-9]*[ \\t]*)?(?:#.*)?$)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.tag.yaml"
+        },
+        "2": {
+          "name": "punctuation.separator.map.value.yaml"
+        }
+      },
+      "while": "\\G(?=[ \\t]+\\S|-[ \\t]|[ \\t]*$)",
+      "patterns": [
+        {
+          "match": "(?<=:)[ \\t]*([|>][-+0-9]*)[ \\t]*$",
+          "captures": {
+            "1": {
+              "name": "keyword.control.flow.block-scalar.literal.yaml"
+            }
+          }
+        },
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#reference"
+        },
+        {
+          "include": "#scalar"
+        },
+        {
+          "include": "#quoted"
+        },
+        {
+          "include": "#item"
+        },
+        {
+          "begin": "\\G(?=[ \\t]*(?!-[ \\t])[^\\s#])",
+          "end": "$",
+          "contentName": "meta.embedded.block.shell.gitlab",
+          "patterns": [
+            {
+              "include": "source.shell"
+            }
+          ]
+        }
+      ]
+    },
+    "line": {
+      "match": "(?:(?<=^|[ \\t{,])|(?<=\\G))(before_script|after_script|script|pre_get_sources_script)[ \\t]*(:)[ \\t]+(?![\\[{!&*\"\\'|>#])(.+)$",
+      "captures": {
+        "1": {
+          "name": "entity.name.tag.yaml"
+        },
+        "2": {
+          "name": "punctuation.separator.map.value.yaml"
+        },
+        "3": {
+          "name": "meta.embedded.block.shell.gitlab",
+          "patterns": [
+            {
+              "include": "source.shell"
+            }
+          ]
+        }
+      }
+    },
+    "comment": {
+      "match": "\\G[ \\t]*(#.*)$",
+      "captures": {
+        "1": {
+          "name": "comment.line.number-sign.yaml"
+        }
+      }
+    },
+    "reference": {
+      "begin": "\\G[ \\t]*(-)[ \\t]+(!reference)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.block.sequence.item.yaml"
+        },
+        "2": {
+          "name": "storage.type.tag.yaml"
+        }
+      },
+      "end": "\\]|$",
+      "patterns": [
+        {
+          "match": "[^\\[\\], \\t]+",
+          "name": "string.unquoted.plain.in.yaml"
+        }
+      ]
+    },
+    "scalar": {
+      "begin": "\\G([ \\t]*)(-)[ \\t]+([|>][-+0-9]*)[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.block.sequence.item.yaml"
+        },
+        "3": {
+          "name": "keyword.control.flow.block-scalar.literal.yaml"
+        }
+      },
+      "while": "\\G(?=\\1[ \\t]+\\S|[ \\t]*$)",
+      "contentName": "meta.embedded.block.shell.gitlab",
+      "patterns": [
+        {
+          "include": "source.shell"
+        }
+      ]
+    },
+    "quoted": {
+      "begin": "\\G[ \\t]*(-)[ \\t]+([\"'])",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.definition.block.sequence.item.yaml"
+        },
+        "2": {
+          "name": "punctuation.definition.string.begin.yaml"
+        }
+      },
+      "end": "(\\2)[ \\t]*$|$",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.yaml"
+        }
+      },
+      "contentName": "meta.embedded.block.shell.gitlab",
+      "patterns": [
+        {
+          "include": "source.shell"
+        }
+      ]
+    },
+    "item": {
+      "begin": "\\G([ \\t]*)(-)[ \\t]+(?=\\S)",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.block.sequence.item.yaml"
+        }
+      },
+      "while": "\\G(?=\\1[ \\t]+\\S)",
+      "contentName": "meta.embedded.block.shell.gitlab",
+      "patterns": [
+        {
+          "include": "source.shell"
+        }
+      ]
+    }
+  }
+}
