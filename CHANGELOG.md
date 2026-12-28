@@ -4,6 +4,21 @@ Notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `codevello acp` saves every conversation while it runs. An editor can list the conversations of
+  a project (`session/list`), open one again with its messages and tool calls (`session/load`) or
+  without them (`session/resume`), and delete one (`session/delete`). The title is the first line
+  you wrote.
+
+### Changed
+
+- At most 200 conversations are kept, those of the terminal included. Saving another one removes
+  the one that was not written to for the longest time.
+- The directory of saved conversations can be opened by its owner only.
+
 ## [0.1.0] - 2026-12-28
 
 First public version.

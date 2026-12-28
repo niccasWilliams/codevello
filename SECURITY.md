@@ -27,6 +27,12 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 - **Credentials.** API keys and OAuth tokens are stored in the operating system's credential
   store, never in configuration files. Known secrets and common credential formats are removed
   from logs, saved sessions, error messages and tool output.
+- **Saved conversations.** What you wrote, the answers, the tool calls with their outcome and what
+  the model was sent, file contents included, are kept in your configuration directory, in files
+  only you can read, until you delete them or 200 newer ones exist. Known secrets are removed
+  first. A conversation opens only in the project it belongs to. No approval is saved: opened
+  again, a conversation starts with nothing approved, and its permission mode can be stricter than
+  the configured one but never looser.
 - **Shell environment.** Commands do not inherit environment variables whose name marks them as
   credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, …).
 - **Model endpoint.** Requests to the model never follow a redirect, so neither the API key nor

@@ -131,6 +131,12 @@ has no message for (listing, testing and saving connections, refreshing the mode
 searching files) is offered as `_codevello/…` methods and announced in the capabilities of
 `initialize`; an editor that does not know them loses nothing else.
 
+Conversations are saved while they run and outlive the editor window, by the protocol's own
+`session/list`, `session/load`, `session/resume` and `session/delete`. One opens only in the
+project it was held in and in one window at a time. Approvals are not saved: a conversation that
+is opened again asks again. The newest 200 are kept, across all projects and together with those
+of the terminal; `codevello config path` names the directory.
+
 ## Configuration
 
 `codevello config path` prints where everything lives. Settings are layered:
