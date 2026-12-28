@@ -1,7 +1,10 @@
 // JSON-RPC 2.0 between the extension and the program: requests in both directions,
 // notifications in both directions, nothing else.
 
+import { isRecord } from '../shared/read';
 import { encodeLine } from './framing';
+
+export { isRecord };
 
 export const enum ErrorCode {
   ParseError = -32700,
@@ -44,10 +47,6 @@ type Id = number | string;
 interface Pending {
   resolve(value: unknown): void;
   reject(error: Error): void;
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isId(value: unknown): value is Id {
