@@ -65,6 +65,21 @@ impl RpcError {
         Self::new(INTERNAL_ERROR, message)
     }
 
+    /// Something the user asked for that cannot be done as asked. `reason` in the data tells an
+    /// editor the cases apart; the message is for the user.
+    pub(crate) fn refused(reason: &str, message: impl Into<String>) -> Self {
+        Self {
+            data: Some(json!({ "reason": reason })),
+            ..Self::new(INVALID_PARAMS, message)
+        }
+    }
+
+    /// Adds a field to the data of the error.
+    pub(crate) fn with(mut self, field: &str, value: Value) -> Self {
+        self.data.get_or_insert_with(|| json!({}))[field] = value;
+        self
+    }
+
     pub(crate) fn unknown_session(session: &str) -> Self {
         Self {
             data: Some(json!({ "sessionId": session })),

@@ -1,0 +1,289 @@
+//! General settings, the context and compacting, from the editor.
+
+use super::*;
+
+impl Editor {
+    async fn setting(&mut self, session: &str, key: &str) -> Value {
+        let request = json!({ "sessionId": session });
+        let all = self.own("settings/get", request).await;
+        let settings = all.result()["settings"].as_array().unwrap();
+        settings.iter().find(|s| s["key"] == key).unwrap().clone()
+    }
+
+    async fn set(&mut self, session: &str, key: &str, value: Value) -> Finished {
+        let request = json!({ "sessionId": session, "key": key, "value": value });
+        self.own("settings/set", request).await
+    }
+
+    fn system_prompt(&self) -> String {
+        let requests = self.provider.requests.lock().unwrap();
+        let messages = &requests.last().unwrap().messages;
+        messages[0].content.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_setting_changes_the_running_chat_and_keeps_the_file_as_it_was() {
+    let mut editor = Editor::greeted([]).await;
+    editor.write_config("config", "# mine\n[preferences]\nfuture = 1 # stays\n");
+    let session = editor.session().await;
+    editor.turn(&session, "hi").await;
+    assert!(!editor
+        .system_prompt()
+        .contains("Talk to the user in Finnish"));
+
+    let set = editor.set(&session, "language", "Finnish".into()).await;
+    assert_eq!(set.result()["applies"], "nextMessage");
+    let setting = &set.result()["setting"];
+    assert_eq!(setting["value"], "Finnish");
+    assert_eq!(
+        (&setting["source"], &setting["default"]),
+        (&json!("user"), &json!("auto"))
+    );
+    editor.turn(&session, "again").await;
+    assert!(editor
+        .system_prompt()
+        .contains("Talk to the user in Finnish"));
+    let config = editor.config_text();
+    assert!(
+        config.contains("# mine") && config.contains("future = 1 # stays"),
+        "{config}"
+    );
+
+    let reset = editor.set(&session, "language", Value::Null).await;
+    assert_eq!(reset.result()["setting"]["value"], "auto");
+    assert_eq!(reset.result()["setting"]["source"], "default");
+    assert!(!editor.config_text().contains("Finnish"));
+
+    for (key, value) in [
+        ("language", json!("two\nlines")),
+        ("responseStyle", json!("")),
+        ("defaultMode", json!("anything-goes")),
+        ("allowShellCommands", json!("yes")),
+    ] {
+        let error = editor.set(&session, key, value).await.outcome.unwrap_err();
+        assert_eq!(error["data"]["reason"], "invalid_value", "{key}");
+    }
+}
+
+#[tokio::test]
+async fn what_the_organisation_requires_cannot_be_loosened() {
+    let editor = Editor::start([]);
+    editor.write_config(
+        "org",
+        "[security]\nallow_shell_commands = false\n[preferences]\nlanguage = \"English\"\n",
+    );
+    let mut editor = Editor::beside(&editor.dir, []).await;
+    let session = editor.session().await;
+
+    let shell = editor.setting(&session, "allowShellCommands").await;
+    assert_eq!(
+        (&shell["value"], &shell["editable"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(shell["source"], "organization");
+    assert!(shell["lockedReason"].is_string());
+    let refused = editor
+        .set(&session, "allowShellCommands", true.into())
+        .await;
+    assert_eq!(
+        refused.outcome.unwrap_err()["data"]["reason"],
+        "organization"
+    );
+    let audit = editor.set(&session, "auditMcpCalls", false.into()).await;
+    assert_eq!(
+        audit.result()["setting"]["value"],
+        false,
+        "not required, so free"
+    );
+
+    let language = editor.setting(&session, "language").await;
+    assert_eq!(
+        (&language["source"], &language["editable"]),
+        (&json!("organization"), &json!(true))
+    );
+}
+
+#[tokio::test]
+async fn the_knowledge_folder_is_checked_before_it_is_saved() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    let docs = editor.dir.path().join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("release.md"), "# How we release\n").unwrap();
+    let missing = editor.dir.path().join("missing");
+
+    let check = json!({
+        "sessionId": session, "key": "knowledgeFolder", "value": docs, "check": true,
+    });
+    let checked = editor.own("settings/set", check).await;
+    assert_eq!(checked.result()["folder"]["documents"], 1);
+    assert_eq!(editor.config_text(), "", "a check saves nothing");
+    let refused = editor
+        .set(&session, "knowledgeFolder", json!(missing))
+        .await;
+    assert_eq!(
+        refused.outcome.unwrap_err()["data"]["reason"],
+        "folder_not_found"
+    );
+
+    let set = editor.set(&session, "knowledgeFolder", json!(docs)).await;
+    assert_eq!(set.result()["setting"]["folder"]["exists"], true);
+    editor.turn(&session, "hi").await;
+    assert!(editor.system_prompt().contains("How we release"));
+}
+
+#[tokio::test]
+async fn instructions_are_created_to_be_opened_and_read_again_when_changed() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    let request = json!({ "id": "instructions" });
+
+    let prepared = editor.own("settings/prepare_file", request.clone()).await;
+    assert_eq!(prepared.result()["created"], true);
+    let path = PathBuf::from(prepared.result()["path"].as_str().unwrap());
+    assert_ne!(fs::read_to_string(&path).unwrap(), "");
+    fs::write(&path, "Always mention the tide.").unwrap();
+    let again = editor.own("settings/prepare_file", request).await;
+    assert_eq!(again.result()["created"], false);
+    editor.turn(&session, "hi").await;
+
+    assert!(editor.system_prompt().contains("Always mention the tide."));
+}
+
+#[tokio::test]
+async fn a_chat_that_read_the_file_earlier_undoes_nothing_when_it_saves() {
+    let team = "[profiles.team]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"small\"\n";
+    let mut editor = Editor::greeted([]).await;
+    editor.write_config("config", &format!("active_profile = \"team\"\n{team}"));
+    let session = editor.session().await;
+    let theirs = "max_tokens = 777 # theirs\n[profiles.other]\nmodel = \"theirs\"\n";
+    editor.write_config(
+        "config",
+        &format!("active_profile = \"team\"\n{team}{theirs}"),
+    );
+
+    let refreshed = json!({ "sessionId": session });
+    let refreshed = editor.own("models/refresh", refreshed).await;
+    assert!(refreshed.outcome.is_ok());
+    let chosen = json!({ "sessionId": session, "configId": "model", "value": "team::large" });
+    let chosen = editor.call("session/set_config_option", chosen).await;
+    assert!(chosen.outcome.is_ok());
+    let connection = json!({ "name": "team", "label": "Ours" });
+    let saved = json!({ "sessionId": session, "connection": connection });
+    let saved = editor.own("connections/save", saved).await;
+
+    assert!(saved.outcome.is_ok(), "{:?}", saved.outcome);
+    let config = editor.config_text();
+    for kept in [
+        "max_tokens = 777 # theirs",
+        "[profiles.other]",
+        "\"large\"",
+        "\"Ours\"",
+    ] {
+        assert!(config.contains(kept), "{kept} in {config}");
+    }
+}
+
+#[tokio::test]
+async fn a_mistake_in_the_file_is_located_without_quoting_it() {
+    let mut editor = Editor::greeted([]).await;
+    editor.write_config(
+        "config",
+        "theme = \"ember\"\nkey = \"plain-secret-7\" oops\n",
+    );
+
+    for method in ["settings/get", "mcp/list", "connections/list"] {
+        let error = editor.own(method, json!({})).await.outcome.unwrap_err();
+        assert_eq!(error["data"]["reason"], "config_invalid", "{method}");
+        assert_eq!(error["data"]["line"], 2, "{method}");
+    }
+    let set = editor.own(
+        "settings/set",
+        json!({ "key": "language", "value": "Finnish" }),
+    );
+    assert!(set.await.outcome.is_err());
+    assert!(
+        editor.config_text().contains("oops"),
+        "left for the user to repair"
+    );
+    assert!(!editor.lines.join("\n").contains("plain-secret-7"));
+}
+
+#[tokio::test]
+async fn the_context_is_broken_down_also_while_a_turn_runs() {
+    let mut editor = Editor::greeted([Reply::Say(say("Hello there.")), Reply::Hang]).await;
+    fs::write(editor.work().join("AGENTS.md"), "Use tabs.\n").unwrap();
+    let session = editor.session().await;
+    let request = json!({ "sessionId": session });
+    let kinds = |context: &Value| -> Vec<String> {
+        let parts = context["parts"].as_array().unwrap().iter();
+        parts
+            .map(|part| part["kind"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let empty = editor.own("context/get", request.clone()).await;
+    let empty = empty.result();
+    assert_eq!(empty["reportedTokens"], Value::Null);
+    let fixed = kinds(empty);
+    for expected in ["systemPrompt", "projectRules", "builtinTools"] {
+        assert!(fixed.iter().any(|kind| kind == expected), "{fixed:?}");
+    }
+    let parts = empty["parts"].as_array().unwrap().iter();
+    let sum: u64 = parts.map(|part| part["tokens"].as_u64().unwrap()).sum();
+    assert_eq!(empty["estimatedTokens"], sum);
+
+    editor.turn(&session, "hi @guide.md").await;
+    let turn = editor.prompt(&session, "and now a second question").await;
+    editor.model_asked(2).await;
+    let running = editor.own("context/get", request).await;
+    let running = running.result();
+    assert_eq!(running["reportedTokens"], 42);
+    let of = |kind: &str| {
+        let parts = running["parts"].as_array().unwrap();
+        parts
+            .iter()
+            .find(|part| part["kind"] == kind)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of("userMessages")["count"], 2);
+    assert_eq!(of("attachedFiles")["count"], 1);
+    assert_eq!(of("answers")["group"], "conversation");
+    editor
+        .notify("session/cancel", json!({ "sessionId": session }))
+        .await;
+    editor.finish(turn).await;
+}
+
+#[tokio::test]
+async fn compact_shortens_the_conversation_without_becoming_part_of_it() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+
+    let nothing = editor.turn(&session, "/compact").await;
+    assert_eq!(nothing.result()["stopReason"], "end_turn");
+    assert_eq!(nothing.updates("notice")[0]["title"], "Nothing to compact");
+    assert!(editor.provider.requests.lock().unwrap().is_empty());
+
+    for _ in 0..6 {
+        editor.turn(&session, "tell me more").await;
+    }
+    let done = editor.turn(&session, " /compact ").await;
+    assert_eq!(done.result()["stopReason"], "end_turn");
+    let [compacted] = done.updates("compaction_update")[..] else {
+        panic!("expected one entry: {:?}", done.updates);
+    };
+    let detail = compacted["_meta"]["codevello/detail"].as_str().unwrap();
+    assert!(detail.starts_with("As you asked"), "{detail}");
+    assert!(done.updates("usage_update")[0]["used"].as_u64().unwrap() > 0);
+
+    editor.turn(&session, "go on").await;
+    let requests = editor.provider.requests.lock().unwrap();
+    let last = &requests.last().unwrap().messages;
+    assert!(last.len() < 12, "{} messages", last.len());
+    assert!(last
+        .iter()
+        .all(|message| message.content.trim() != "/compact"));
+}

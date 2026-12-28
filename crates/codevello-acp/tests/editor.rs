@@ -29,6 +29,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+#[path = "editor/mcp.rs"]
+mod mcp;
+#[path = "editor/settings.rs"]
+mod settings;
+
 /// Long enough for a loaded machine, short enough that a hanging test fails.
 const PATIENCE: Duration = Duration::from_secs(20);
 const PIPE_BYTES: usize = 64 * 1024;
@@ -144,6 +149,8 @@ struct Editor {
     next_id: i64,
     /// Every line the agent wrote, as it wrote it.
     lines: Vec<String>,
+    /// The agent's own notifications, those under `_codevello/`.
+    told: Vec<Value>,
     answer: Answer,
 }
 
@@ -218,6 +225,7 @@ impl Editor {
             secrets,
             next_id: 0,
             lines: Vec::new(),
+            told: Vec::new(),
             answer: Some(deny),
         }
     }
@@ -237,6 +245,7 @@ impl Editor {
         let capabilities = json!({
             "session": { "notices": {}, "compaction": {} },
             "elicitation": { "form": {} },
+            "_meta": { "codevello/extensions": { "mcp": 1 } },
         });
         self.greet(capabilities).await;
         self
@@ -290,6 +299,16 @@ impl Editor {
         message
     }
 
+    /// Whether `message` is one of the agent's own notifications, which is then kept.
+    fn keep_own(&mut self, message: &Value) -> bool {
+        let method = message["method"].as_str().unwrap_or_default();
+        let own = method.starts_with("_codevello/");
+        if own {
+            self.told.push(message.clone());
+        }
+        own
+    }
+
     /// Reads until `id` is answered, answering what the agent asks meanwhile.
     async fn finish(&mut self, id: i64) -> Finished {
         let (mut updates, mut asked) = (Vec::new(), Vec::new());
@@ -304,6 +323,9 @@ impl Editor {
                     updates,
                     asked,
                 };
+            }
+            if message.get("id").is_none() && self.keep_own(&message) {
+                continue;
             }
             if message.get("id").is_none() {
                 assert_eq!(message["method"], "session/update", "{message}");
@@ -327,7 +349,27 @@ impl Editor {
     async fn session(&mut self) -> String {
         let params = json!({ "cwd": self.work(), "mcpServers": [] });
         let opened = self.call("session/new", params).await;
+        let commands = loop {
+            let message = self.read().await;
+            if !self.keep_own(&message) {
+                break message;
+            }
+        };
+        let update = &commands["params"]["update"];
+        assert_eq!(update["sessionUpdate"], "available_commands_update");
+        assert_eq!(update["availableCommands"][0]["name"], "compact");
         opened.result()["sessionId"].as_str().unwrap().to_owned()
+    }
+
+    /// Waits until the model was asked for the `count`th time.
+    async fn model_asked(&self, count: usize) {
+        let asked = async {
+            while self.provider.requests.lock().unwrap().len() < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let asked = tokio::time::timeout(PATIENCE, asked).await;
+        asked.expect("the model was not asked");
     }
 
     /// `session/load` or `session/resume` in the workspace.
@@ -564,6 +606,7 @@ async fn a_cancelled_turn_says_so_and_the_session_goes_on() {
     let stalled = editor.prompt(&session, "hi").await;
     let second = editor.turn(&session, "and this").await;
     assert_eq!(second.error_code(), -32600, "one prompt at a time");
+    editor.model_asked(1).await;
     editor
         .notify("session/cancel", json!({ "sessionId": session }))
         .await;

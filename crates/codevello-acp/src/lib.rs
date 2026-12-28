@@ -13,16 +13,23 @@
 //! The protocol is version 1 as published at <https://agentclientprotocol.com> (schema
 //! 1.39). What it has no word for, such as setting up a model connection, is offered as
 //! methods under [`EXTENSION_PREFIX`] and advertised at `initialize`, so an editor that does
-//! not know them never has to.
+//! not know them never has to. `docs/editor-protocol.md` describes them.
 
 mod connections;
+mod context;
 mod files;
+mod hub;
+mod mcp;
+mod mcp_draft;
+mod mcp_import;
+mod mcp_view;
 mod options;
 mod prompt;
 mod protocol;
 mod rpc;
 mod server;
 mod session;
+mod settings;
 mod transcript;
 mod turn;
 mod wire;

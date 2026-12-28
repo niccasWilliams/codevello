@@ -11,6 +11,7 @@ mod report;
 use crate::options::model_details;
 use crate::rpc::RpcError;
 use crate::server::Host;
+use crate::session::config_error;
 use codevello_agent::facts_by_name;
 use codevello_core::{AppConfig, AuthType, ModelProfile, DEMO_PROFILE};
 use codevello_llm::{check, idle_timeout};
@@ -73,7 +74,7 @@ impl Submitted {
 /// The connections the organisation provides. Without knowing them none could be told from
 /// the user's own, so a file that cannot be read is an error.
 fn managed(host: &Host) -> Result<BTreeSet<String>, RpcError> {
-    AppConfig::managed_profiles(&host.paths).map_err(|error| RpcError::failed(error.to_string()))
+    AppConfig::managed_profiles(&host.paths).map_err(|error| config_error(host, &error))
 }
 
 /// Every connection with what a form needs to show it. Keys are named as present or
@@ -218,8 +219,8 @@ where
 }
 
 fn store(host: &Host, config: &mut AppConfig) -> Result<(), RpcError> {
-    let failed = |error| RpcError::failed(format!("The connection could not be saved: {error}"));
-    config.save_user_config(&host.paths).map_err(failed)
+    let saved = config.save_user_config(&host.paths);
+    saved.map_err(|error| config_error(host, &error))
 }
 
 /// Stores the key, if one was typed, and writes the connection to the user's configuration.
@@ -395,12 +396,11 @@ pub(crate) fn remember_models(profile: &mut ModelProfile, models: impl Iterator<
     }
 }
 
-/// Asks the connection in use which models it serves and remembers them with it.
-pub(crate) async fn refresh_models(
+/// Asks an endpoint which models it serves.
+pub(crate) async fn served_models(
     host: &Host,
-    config: &mut AppConfig,
     provider: &dyn codevello_llm::LlmProvider,
-) -> Result<(), RpcError> {
+) -> Result<Vec<String>, RpcError> {
     let listed = tokio::time::timeout(MODEL_LIST_TIMEOUT, provider.list_models()).await;
     let unanswered = |_| {
         RpcError::failed(format!(
@@ -411,16 +411,7 @@ pub(crate) async fn refresh_models(
     let models = listed.map_err(unanswered)?;
     let models =
         models.map_err(|error| RpcError::failed(host.redactor.redact(&error.to_string())))?;
-    let name = config.active_model_profile().0.to_owned();
-    if name == DEMO_PROFILE {
-        return Ok(());
-    }
-    if let Some(profile) = config.profiles.get_mut(&name) {
-        remember_models(profile, models.into_iter().map(|model| model.id));
-    }
-    config
-        .save_user_config(&host.paths)
-        .map_err(|error| RpcError::failed(format!("The models could not be saved: {error}")))
+    Ok(models.into_iter().map(|model| model.id).collect())
 }
 
 #[cfg(test)]

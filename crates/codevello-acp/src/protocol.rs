@@ -17,13 +17,26 @@ pub(crate) const ALLOW_ONCE: &str = "allow-once";
 pub(crate) const ALLOW_SESSION: &str = "allow-session";
 pub(crate) const DENY: &str = "deny";
 
-/// Reads the parameters of a request; what does not fit is the editor's mistake.
+/// Reads the parameters of a request; what does not fit is the editor's mistake. The text it
+/// sent is not repeated: in the wrong place, it may be a key.
 pub(crate) fn params<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(RpcError::invalid_params)
+    let unfit = |error: serde_json::Error| {
+        let message = error.to_string();
+        let text = message.split_once("string \"").and_then(|(before, rest)| {
+            let (_, expected) = rest.rsplit_once("\", expected")?;
+            Some(format!("{before}string, expected{expected}"))
+        });
+        RpcError::invalid_params(text.unwrap_or(message))
+    };
+    serde_json::from_value(params).map_err(unfit)
 }
 
 /// What the editor said it can show. Whatever it did not name is not sent to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a capability of its own, as the protocol has them"
+)]
 pub(crate) struct ClientFeatures {
     /// `notice` updates: warnings that are not part of the conversation.
     pub notices: bool,
@@ -31,6 +44,8 @@ pub(crate) struct ClientFeatures {
     pub compaction: bool,
     /// `elicitation/create` with a form, which carries the model's questions.
     pub forms: bool,
+    /// `_codevello/mcp/changed`, for an editor that shows the MCP servers of a chat.
+    pub mcp: bool,
 }
 
 impl ClientFeatures {
@@ -45,6 +60,9 @@ impl ClientFeatures {
             notices: has("/session/notices"),
             compaction: has("/session/compaction"),
             forms: has("/elicitation/form"),
+            mcp: initialize
+                .pointer("/clientCapabilities/_meta/codevello~1extensions/mcp")
+                .is_some_and(Value::is_number),
         }
     }
 }
@@ -85,6 +103,19 @@ pub(crate) struct ListSessions {
 pub(crate) struct Prompt {
     pub session_id: String,
     pub prompt: Vec<ContentBlock>,
+}
+
+impl Prompt {
+    /// The command the prompt consists of, without its slash. What the editor attached on its
+    /// own, such as the open file, does not count.
+    pub(crate) fn command(&self) -> Option<&str> {
+        let mut texts = self.prompt.iter().filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.trim()).filter(|text| !text.is_empty()),
+            _ => None,
+        });
+        let text = texts.next().filter(|_| texts.next().is_none())?;
+        text.strip_prefix('/')
+    }
 }
 
 /// The parts of a prompt this agent reads. Images and audio are not advertised, so an
@@ -358,7 +389,8 @@ mod tests {
             ClientFeatures {
                 notices: true,
                 compaction: true,
-                forms: true
+                forms: true,
+                mcp: false,
             }
         );
         assert_eq!(ClientFeatures::of(&none), ClientFeatures::default());

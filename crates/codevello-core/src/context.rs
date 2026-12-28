@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_INSTRUCTIONS: &str = include_str!("instructions.md");
 /// Longest text a single source contributes; whatever follows is cut and the model is told so.
 const MAX_SOURCE_BYTES: usize = 16 * 1024;
+const NOTES_FILE: &str = "notes.local.md";
 
 /// Listed in the order the sources appear in the prompt: general before specific.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +111,7 @@ impl ContextBundle {
         let notes = ContextSource::file_inside(
             Kind::PersonalNotes,
             workspace_root,
-            project_dir.join("notes.local.md"),
+            project_dir.join(NOTES_FILE),
         );
 
         let sources = instructions(paths)
@@ -123,6 +124,27 @@ impl ContextBundle {
             .chain(notes)
             .collect();
         Self { sources }
+    }
+
+    /// Every file [`Self::load`] may read a text from, whether it exists or not.
+    pub fn files(
+        workspace_root: &Path,
+        paths: &ConfigPaths,
+        prefs: &UserPreferences,
+    ) -> Vec<PathBuf> {
+        let project_dir = workspace_root.join(brand::PROJECT_DIR);
+        let org = paths.org_dir.as_ref();
+        let docs = knowledge::locate(prefs.docs_dir.as_deref(), workspace_root);
+        org.map(|dir| dir.join(INSTRUCTIONS_FILE))
+            .into_iter()
+            .chain([paths.user_instructions_file.clone()])
+            .chain(docs.map(|dir| dir.join(knowledge::TEAM_FILE)))
+            .chain([
+                workspace_root.join("AGENTS.md"),
+                project_dir.join("AGENTS.md"),
+                project_dir.join(NOTES_FILE),
+            ])
+            .collect()
     }
 
     pub fn has_project_rules(&self) -> bool {

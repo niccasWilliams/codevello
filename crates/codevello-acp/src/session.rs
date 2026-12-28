@@ -1,26 +1,26 @@
 //! One conversation: its workspace, its policy, its engine and the turn that may be running.
 
+use crate::context::Usage;
+use crate::hub::McpHub;
 use crate::options::{choose_again, config_options, offered_efforts};
 use crate::protocol::NewSession;
 use crate::rpc::{Id, RpcError};
-use crate::server::Host;
+use crate::server::{locked, Host};
 use crate::transcript::{self, Transcript};
+use crate::turn::Channel;
 use codevello_agent::{facts_by_name, AgentEngine, Connection, SavedHistory};
 use codevello_core::{
-    knowledge, AppConfig, AuthType, ContextBundle, Effort, McpServerConfig, McpTransportConfig,
-    ModelProfile, PermissionMode, PolicyEngine, SessionClaim, SessionError, SessionRecord,
-    SessionStore,
+    knowledge, AppConfig, AuthType, ConfigError, ContextBundle, Effort, McpServerConfig,
+    McpTransportConfig, ModelProfile, PermissionMode, PolicyEngine, SessionClaim, SessionError,
+    SessionRecord, SessionStore,
 };
 use codevello_llm::{ContextWindow, LlmError, ModelFacts};
-use codevello_mcp::{AuditLogger, McpManager, StdioDirs};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 use tokio::sync::{Notify, RwLock};
-
-/// Where local MCP servers start, below the user's configuration directory.
-const MCP_START_DIR: &str = "mcp";
 
 pub(crate) struct Session {
     pub id: String,
@@ -28,6 +28,11 @@ pub(crate) struct Session {
     pub engine: Arc<tokio::sync::Mutex<AgentEngine>>,
     pub policy: Arc<RwLock<PolicyEngine>>,
     pub transcript: Arc<Transcript>,
+    pub mcp: McpHub,
+    /// What the next request carries, as far as it was counted last.
+    pub usage: Mutex<Usage>,
+    /// The files the system prompt was made from.
+    context_files: Mutex<Vec<FileState>>,
     settings: Mutex<Settings>,
     turn: Mutex<Option<RunningTurn>>,
 }
@@ -93,7 +98,11 @@ impl Saved {
 impl Session {
     /// Opens a new session in the directory the editor names. The directory decides what the
     /// file tools can reach, so one that cannot be resolved is refused instead of replaced.
-    pub(crate) async fn open(host: &Host, request: NewSession) -> Result<Self, RpcError> {
+    pub(crate) async fn open(
+        host: &Host,
+        channel: Channel,
+        request: NewSession,
+    ) -> Result<Self, RpcError> {
         let root = workspace_root(&request.cwd)?;
         let config = load_config(host, &root)?;
         let (profile, connection) = config.active_model_profile();
@@ -105,7 +114,8 @@ impl Session {
                 connection.model.clone(),
             )
         };
-        let session = Self::assemble(host, root, config, &request.mcp_servers, record, None);
+        let servers = &request.mcp_servers;
+        let session = Self::assemble(host, channel, root, config, servers, record, None);
         Ok(session.await)
     }
 
@@ -114,6 +124,7 @@ impl Session {
     /// connection it used still exists.
     pub(crate) async fn reopen(
         host: &Host,
+        channel: Channel,
         root: PathBuf,
         mcp_servers: &[Value],
         saved: Saved,
@@ -125,13 +136,23 @@ impl Session {
             history,
         } = saved;
         let connected = choose_again(&mut config, &record.profile, &record.model);
-        let session = Self::assemble(host, root, config, mcp_servers, record, Some(claim)).await;
+        let session = Self::assemble(
+            host,
+            channel,
+            root,
+            config,
+            mcp_servers,
+            record,
+            Some(claim),
+        )
+        .await;
         session.engine.lock().await.restore(history);
         Ok((session, connected))
     }
 
     async fn assemble(
         host: &Host,
+        channel: Channel,
         root: PathBuf,
         config: AppConfig,
         mcp_servers: &[Value],
@@ -150,17 +171,29 @@ impl Session {
             &root,
         ));
         let policy = Arc::new(RwLock::new(policy));
-        let mcp = connect_mcp(host, &config, mcp_servers, &root).await;
+        let servers = with_editor_servers(&config.mcp_servers, mcp_servers);
+        let audits = security.audit_mcp_calls;
+        let mcp = McpHub::open(
+            host,
+            channel,
+            &record.id,
+            &root,
+            audits,
+            policy.clone(),
+            servers,
+        );
+        let mcp = mcp.await;
         let name = root.file_name().map_or_else(
             || "workspace".into(),
             |name| name.to_string_lossy().into_owned(),
         );
+        let context_files = context_files(host, &root, &config);
         let engine = AgentEngine::new(
             config.effective_brand(&host.brand),
             name,
             ContextBundle::load(&root, &host.paths, &config.preferences),
             policy.clone(),
-            Arc::new(RwLock::new(mcp)),
+            mcp.manager(),
             host.redactor.clone(),
         );
         Self {
@@ -169,6 +202,9 @@ impl Session {
             engine: Arc::new(tokio::sync::Mutex::new(engine)),
             policy,
             transcript: Transcript::new(host.sessions(), record, claim),
+            mcp,
+            usage: Mutex::default(),
+            context_files: Mutex::new(context_files),
             settings: Mutex::new(Settings {
                 config,
                 opened: None,
@@ -178,11 +214,11 @@ impl Session {
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.settings)
     }
 
     fn turn(&self) -> MutexGuard<'_, Option<RunningTurn>> {
-        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.turn)
     }
 
     pub(crate) fn config(&self) -> AppConfig {
@@ -195,6 +231,35 @@ impl Session {
         let mut settings = self.settings();
         change(&mut settings.config);
         settings.config.clone()
+    }
+
+    /// Makes the engine read the instructions and rules again, if one of their files or a
+    /// setting they depend on has changed since.
+    pub(crate) async fn refresh_context(&self, host: &Host, engine: &mut AgentEngine) {
+        let (config, root) = (self.config(), self.root.clone());
+        let known = locked(&self.context_files).clone();
+        let host = host.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let files = context_files(&host, &root, &config);
+            let changed = files != known;
+            changed.then(|| {
+                let context = ContextBundle::load(&root, &host.paths, &config.preferences);
+                (files, context)
+            })
+        });
+        if let Ok(Some((files, context))) = read.await {
+            engine.update_context(context);
+            *locked(&self.context_files) = files;
+        }
+        // Together with the system prompt, which tells the model what is in the folder.
+        let docs = self.config().preferences.docs_dir;
+        let docs = knowledge::locate(docs.as_deref(), &self.root);
+        self.policy.write().await.set_docs_dir(docs);
+    }
+
+    /// Has the next turn read the instructions and rules again.
+    pub(crate) fn outdate_context(&self) {
+        locked(&self.context_files).clear();
     }
 
     pub(crate) async fn mode(&self) -> PermissionMode {
@@ -319,41 +384,53 @@ pub(crate) fn workspace_root(cwd: &str) -> Result<PathBuf, RpcError> {
 }
 
 pub(crate) fn load_config(host: &Host, root: &Path) -> Result<AppConfig, RpcError> {
-    AppConfig::load(&host.paths, root)
-        .map_err(|error| RpcError::failed(format!("The configuration cannot be loaded: {error}")))
+    AppConfig::load(&host.paths, root).map_err(|error| config_error(host, &error))
 }
 
-async fn connect_mcp(host: &Host, config: &AppConfig, editor: &[Value], root: &Path) -> McpManager {
-    let audit = AuditLogger::new(
-        config.security.audit_mcp_calls,
-        host.paths.audit_log_file.clone(),
-    );
-    // An empty directory of the user's own: launchers such as `npx` prefer code they find
-    // where they start, and whatever a server may read there, there is nothing.
-    let dirs = StdioDirs {
-        start: host.paths.user_dir.join(MCP_START_DIR),
-        workspace: root.to_path_buf(),
+/// Why the configuration cannot be read or written, for the user. The offending line is not
+/// quoted, as the parser would: it may hold a key.
+pub(crate) fn config_error(host: &Host, error: &ConfigError) -> RpcError {
+    let ConfigError::Parse { path, error } = error else {
+        let why = host.redactor.redact(&error.to_string());
+        return RpcError::failed(format!("The configuration cannot be used: {why}"))
+            .with("reason", "config".into());
     };
-    let servers = with_editor_servers(&config.mcp_servers, editor);
-    McpManager::connect_all(
-        &dirs,
-        &servers,
-        (&host.brand.app_id, host.version),
-        host.secrets.clone(),
-        host.redactor.clone(),
-        audit,
-    )
-    .await
+    let written = std::fs::read_to_string(path).unwrap_or_default();
+    let start = error.span().map_or(0, |span| span.start);
+    let before = written.bytes().take(start);
+    let line = before.filter(|byte| *byte == b'\n').count() + 1;
+    RpcError::failed(format!(
+        "There is a mistake in the configuration file {}, line {line}.",
+        path.display()
+    ))
+    .with("reason", "config_invalid".into())
+    .with("path", path.to_string_lossy().into())
+    .with("line", line.into())
+}
+
+/// A file as it was when it was last read: when it was written and how long it is.
+type FileState = (PathBuf, Option<(SystemTime, u64)>);
+
+fn context_files(host: &Host, root: &Path, config: &AppConfig) -> Vec<FileState> {
+    let files = ContextBundle::files(root, &host.paths, &config.preferences).into_iter();
+    let state = |path: &Path| {
+        let found = std::fs::metadata(path).ok()?;
+        Some((found.modified().ok()?, found.len()))
+    };
+    files.map(|path| (path.clone(), state(&path))).collect()
 }
 
 /// The configured servers and those the editor passes along. A configured server keeps its
 /// name: the editor cannot replace one, and none of its own counts as read-only, so every
-/// writing call of theirs asks.
+/// writing call of theirs asks. The flag tells which are the editor's.
 fn with_editor_servers(
     configured: &BTreeMap<String, McpServerConfig>,
     editor: &[Value],
-) -> BTreeMap<String, McpServerConfig> {
-    let mut servers = configured.clone();
+) -> BTreeMap<String, (McpServerConfig, bool)> {
+    let own = configured.iter();
+    let mut servers: BTreeMap<_, _> = own
+        .map(|(name, config)| (name.clone(), (config.clone(), false)))
+        .collect();
     for server in editor {
         let Some((name, transport)) = editor_server(server) else {
             tracing::warn!("an MCP server passed by the editor is not one this agent can use");
@@ -372,7 +449,7 @@ fn with_editor_servers(
             read_only: false,
             transport,
         };
-        servers.insert(name, server);
+        servers.insert(name, (server, true));
     }
     servers
 }
@@ -457,8 +534,9 @@ mod tests {
 
         let names: Vec<&str> = servers.keys().map(String::as_str).collect();
         assert_eq!(names, ["docs", "files", "web"]);
-        assert!(servers["docs"].read_only && !servers["files"].read_only);
-        let McpTransportConfig::Stdio { command, args, env } = &servers["files"].transport else {
+        assert!(servers["docs"].0.read_only && !servers["files"].0.read_only);
+        assert!(!servers["docs"].1 && servers["files"].1);
+        let McpTransportConfig::Stdio { command, args, env } = &servers["files"].0.transport else {
             panic!("expected a stdio server");
         };
         assert_eq!(
@@ -466,7 +544,7 @@ mod tests {
             ("/bin/server", ["--stdio".to_owned()].as_slice())
         );
         assert_eq!(env["MODE"], "ro");
-        let McpTransportConfig::StreamableHttp { url, headers, .. } = &servers["web"].transport
+        let McpTransportConfig::StreamableHttp { url, headers, .. } = &servers["web"].0.transport
         else {
             panic!("expected an HTTP server");
         };

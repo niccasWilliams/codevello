@@ -1,11 +1,13 @@
 //! One turn of the agent, told to the editor as it happens.
 
+use crate::context;
 use crate::prompt::assemble;
 use crate::protocol::{
     approval_call, approval_decision, approval_options, diff_content, output_content,
     question_answer, question_form, text, tool_kind, update, ClientFeatures, ContentBlock,
 };
 use crate::rpc::Outbox;
+use crate::server::locked;
 use crate::session::Session;
 use crate::transcript::{self, ROLE_COMPACTION, ROLE_THOUGHT};
 use crate::META_PREFIX;
@@ -21,6 +23,7 @@ use tokio::sync::mpsc;
 const AGENT_EVENT_BUFFER: usize = 256;
 
 /// What the reporter of a turn needs besides the session it reports on.
+#[derive(Clone)]
 pub(crate) struct Channel {
     pub out: Outbox,
     pub features: ClientFeatures,
@@ -74,6 +77,7 @@ pub(crate) async fn run(
     connection: Connection,
 ) -> Option<String> {
     let mut engine = session.engine.lock().await;
+    context::count(session, &engine).await;
     let prompt = assemble(&engine, &session.root, blocks).await;
     let mut reporter = Reporter {
         channel,
@@ -95,6 +99,34 @@ pub(crate) async fn run(
     };
     tokio::join!(turn, report);
     reporter.error
+}
+
+/// Compacts the conversation because the user asked for it, and says what came of it. Dropped
+/// half-way, it leaves the conversation as it was.
+pub(crate) async fn compact(channel: &Channel, session: &Session, connection: Connection) {
+    let mut engine = session.engine.lock().await;
+    let done = engine.compact(&connection).await;
+    let reporter = Reporter {
+        channel,
+        session,
+        open: HashMap::new(),
+        call: None,
+        error: None,
+    };
+    if done.after == done.before {
+        let body = "The conversation is still too short to gain anything from it.";
+        return reporter.notice("info", "Nothing to compact", body).await;
+    }
+    reporter.compacted(done).await;
+    context::count(session, &engine).await;
+    // The provider has not counted the shorter conversation yet.
+    let usage = TokenUsage {
+        total_tokens: locked(&session.usage).estimate(),
+        estimated: true,
+        ..TokenUsage::default()
+    };
+    let fields = usage_fields(&usage, session.window());
+    reporter.update("usage_update", fields).await;
 }
 
 /// The id an editor knows a tool call by. The protocol asks for one that is unique in the
@@ -250,21 +282,18 @@ impl Reporter<'_> {
                 self.notice("warning", "History not compacted", &why).await;
             }
             AgentEvent::McpAuthRequired { server, detail } => {
-                let app = &self.channel.brand.app_id;
-                let body = format!(
-                    "{detail}\nRun `{app} mcp login {server}` in a terminal to sign in again."
-                );
-                let title = format!("MCP sign-in required ({server})");
-                self.notice("warning", &title, &body).await;
+                self.sign_in_required(&server, &detail).await;
             }
             AgentEvent::UsageUpdated { usage, window } => {
                 self.update("usage_update", usage_fields(&usage, window))
                     .await;
+                locked(&self.session.usage).last = usage;
             }
             AgentEvent::Error(message) => {
                 self.error.get_or_insert(message);
             }
             AgentEvent::HistoryChanged(history) => {
+                locked(&self.session.usage).history_changed(&history);
                 let history = serde_json::to_value(history).ok();
                 self.session
                     .transcript
@@ -273,6 +302,19 @@ impl Reporter<'_> {
             }
             AgentEvent::TurnCompleted => {}
         }
+    }
+
+    async fn sign_in_required(&self, server: &str, detail: &str) {
+        self.session.mcp.sign_in_required(server, detail).await;
+        let how = if self.channel.features.mcp {
+            "Sign in again in the settings of the MCP servers.".to_owned()
+        } else {
+            let app = &self.channel.brand.app_id;
+            format!("Run `{app} mcp login {server}` in a terminal to sign in again.")
+        };
+        let title = format!("MCP sign-in required ({server})");
+        let body = format!("{detail}\n{how}");
+        self.notice("warning", &title, &body).await;
     }
 
     fn said(&self, role: &str, delta: &str) {
@@ -362,15 +404,20 @@ impl Reporter<'_> {
     }
 
     async fn compacted(&self, done: Compaction) {
+        // What was counted described the conversation as it was.
+        locked(&self.session.usage).last = TokenUsage::default();
         let how = if done.summarised {
             "summarised by the model"
         } else {
             "kept as one-line previews because the summary request failed"
         };
-        let body = format!(
-            "The context window was almost full: {} → {} messages, {how}.",
-            done.before, done.after
-        );
+        let why = if done.automatic {
+            "The context window was almost full"
+        } else {
+            "As you asked"
+        };
+        let (before, after) = (done.before, done.after);
+        let body = format!("{why}: {before} → {after} messages, {how}.");
         self.session.transcript.note(|record| {
             let entry = SavedMessage::new(ROLE_COMPACTION, body.as_str());
             record.messages.push(entry);

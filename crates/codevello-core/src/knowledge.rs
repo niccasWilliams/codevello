@@ -40,6 +40,11 @@ pub fn resolve(raw: &str, base: &Path) -> Option<PathBuf> {
     existing_dir(&base.join(written(raw)?))
 }
 
+/// Whether a folder as a person writes it is the same one in every project.
+pub fn is_absolute(raw: &str) -> bool {
+    written(raw).is_some_and(|path| path.is_absolute())
+}
+
 /// One line on the folder in effect; one that is configured but missing has to stand out.
 pub fn describe(configured: Option<&str>, workspace_root: &Path) -> String {
     match (locate(configured, workspace_root), configured) {
