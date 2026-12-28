@@ -19,6 +19,7 @@ way to reach them, and no file of a project changes what they do.
 - [Context](#context)
 - [Compacting](#compacting)
 - [Files](#files)
+- [Repository, branches and pipelines](workbench.md)
 
 ## Conventions
 

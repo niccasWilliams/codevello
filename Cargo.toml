@@ -7,6 +7,9 @@ members = [
     "crates/codevello-mcp",
     "crates/codevello-tools",
     "crates/codevello-gitlab",
+    "crates/codevello-repo",
+    "crates/codevello-git",
+    "crates/codevello-forge",
     "crates/codevello-agent",
     "crates/codevello-acp",
     "crates/codevello-tui",
@@ -86,6 +89,9 @@ codevello-auth = { path = "crates/codevello-auth" }
 codevello-llm = { path = "crates/codevello-llm" }
 codevello-mcp = { path = "crates/codevello-mcp" }
 codevello-gitlab = { path = "crates/codevello-gitlab" }
+codevello-repo = { path = "crates/codevello-repo" }
+codevello-git = { path = "crates/codevello-git" }
+codevello-forge = { path = "crates/codevello-forge" }
 codevello-tools = { path = "crates/codevello-tools" }
 codevello-agent = { path = "crates/codevello-agent" }
 codevello-acp = { path = "crates/codevello-acp" }

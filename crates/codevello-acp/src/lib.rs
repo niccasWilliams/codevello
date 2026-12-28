@@ -35,6 +35,7 @@ mod settings;
 mod transcript;
 mod turn;
 mod wire;
+mod workbench;
 
 pub use server::{serve, Connect, Host};
 pub use wire::MAX_MESSAGE_BYTES;

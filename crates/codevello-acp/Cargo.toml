@@ -22,8 +22,11 @@ uuid.workspace = true
 codevello-agent.workspace = true
 codevello-auth.workspace = true
 codevello-core.workspace = true
+codevello-forge.workspace = true
+codevello-git.workspace = true
 codevello-llm.workspace = true
 codevello-mcp.workspace = true
+codevello-repo.workspace = true
 codevello-tools.workspace = true
 
 [dev-dependencies]

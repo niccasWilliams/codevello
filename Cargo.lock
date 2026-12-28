@@ -472,8 +472,11 @@ dependencies = [
  "codevello-agent",
  "codevello-auth",
  "codevello-core",
+ "codevello-forge",
+ "codevello-git",
  "codevello-llm",
  "codevello-mcp",
+ "codevello-repo",
  "codevello-tools",
  "dunce",
  "futures-util",
@@ -561,8 +564,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "codevello-forge"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "codevello-git"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "codevello-gitlab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "codevello-core",
  "dunce",
@@ -608,6 +637,18 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "codevello-repo"
+version = "0.2.0"
+dependencies = [
+ "codevello-core",
+ "codevello-gitlab",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

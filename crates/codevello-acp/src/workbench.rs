@@ -1,0 +1,44 @@
+//! The repository behind a chat, for the editor to show and to change: `docs/workbench.md`.
+//!
+//! Only the editor calls these methods, for its user. The model has no way to them.
+
+mod actions;
+mod git;
+mod gitlab;
+mod repo;
+
+pub(crate) use actions::Actions;
+
+use crate::protocol::params;
+use crate::rpc::RpcError;
+use crate::server::Server;
+use crate::session::workspace_root;
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+struct At {
+    cwd: String,
+}
+
+/// Answers `<area>/<action>` for the repository at `cwd`.
+pub(crate) async fn handle(
+    server: &Arc<Server>,
+    area: &str,
+    action: &str,
+    request: Value,
+) -> Result<Value, RpcError> {
+    let at: At = params(request.clone())?;
+    let root = workspace_root(&at.cwd)?;
+    match area {
+        "repo" => repo::handle(server, &root, action, request).await,
+        "git" => git::handle(server, &root, action, request).await,
+        "gitlab" => gitlab::handle(server, &root, action, request).await,
+        _ => actions::handle(server, &root, action, request).await,
+    }
+}
+
+fn unknown(area: &str, action: &str) -> RpcError {
+    RpcError::method_not_found(&format!("{}{area}/{action}", crate::EXTENSION_PREFIX))
+}

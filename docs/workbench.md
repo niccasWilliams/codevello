@@ -1,0 +1,39 @@
+# The workbench
+
+What Codevello knows and does about a repository besides the chat: where it stands, what it hangs
+on, its branches, pipelines and versions. The program finds out and acts, an editor draws. This
+page is the part of the [editor protocol](editor-protocol.md) under `_codevello/repo/`, `git/`,
+`gitlab/` and `actions/`. The shapes of all answers are in `editors/vscode/src/shared/workbench.ts`.
+
+## Rules
+
+- **Look first, then act.** `actions/preview` says in words what would happen, who is affected and
+  how to take it back. `actions/run` takes the `id` of that answer and nothing else, once, for ten
+  minutes. Before it acts it looks again, and refuses with the reason `changed` if anything is not
+  as it was shown.
+- **Three grades of care.** `safe` is easily undone and seen by nobody else. `shared` is seen by
+  others. `danger` replaces or removes something others use: the user types its name.
+- **Only for the user.** The editor calls these methods when somebody clicks. The model cannot
+  reach them. What it may read comes through tools of its own, under the policy engine.
+- **A repository is not trusted.** What a file of it says can narrow what is allowed, never widen
+  it: a shared profile cannot name a registry as reachable that the user's own rules exclude, add
+  folders to read, or start anything. No hook, filter or alias of a repository runs because
+  somebody looked at it.
+- **Say how sure it is.** `stated` was confirmed by a person, `read` is written in a file, `guessed`
+  is a conclusion. A guess never leads to an error, and never to an action.
+- **Without a server it still works.** Everything under `repo/` and `git/status` is local. A method
+  that needs the server says so with the reason `signed_out`, `offline` or `forbidden`, and names
+  the scope that is missing.
+- **Never overwrite the work of others.** The only forced push is `--force-with-lease` with the
+  commit that was shown, never to a branch of the strategy or one that is protected.
+
+## Where things are kept
+
+| What | Where |
+|---|---|
+| Rules of a folder or repository, for this user | `workbench.json` in the user's configuration directory |
+| The same, shared by the team | `.codevello/repository.json` in the repository, written only by `repo.shareProfile` |
+| Token of a GitLab server | The credential store of the system, by host, sent to that host only |
+
+Nearer wins, value by value: outer folder, inner folder, shared file, the user's own rules for the
+repository.
