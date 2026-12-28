@@ -14,6 +14,13 @@ Notable changes are listed here. The format follows
   you wrote.
 - The output of a command is shown while it runs and with its result, in the terminal and in
   editors. Before, only the exit code was.
+- Permission mode `auto`: changes and everyday commands in the project run without asking, risky
+  ones still ask. It is chosen for one session at a time with `/mode` or `--mode auto`;
+  `allow_auto_mode = false` turns it off. It is no sandbox, see [SECURITY.md](SECURITY.md).
+- Everyday commands that begin alike, such as `npm test`, can be allowed for the session.
+- When the model repeats a call that brings nothing new, it is told so, and the third time you are
+  asked how to go on. The same happens after six steps in which nothing worked.
+- Requests to the Anthropic API mark what the next one repeats, so that it is read from the cache.
 - OpenAI's Responses API for `openai_compatible` and `azure_openai`. A model that refuses tools on
   `/chat/completions` is asked on `/responses` instead, once, and the program remembers it.
   `wire_api` of a connection fixes the route. Conversations are not stored at the provider.
@@ -48,6 +55,15 @@ Notable changes are listed here. The format follows
 - An MCP server that ends right after its start is reported with what it wrote.
 - Instructions, project rules and personal notes changed while a chat is open in an editor apply
   from the next message on.
+- Allowing a shell command for the session covers that exact command. Before, it covered every
+  later command.
+- Long conversations send less: older long tool results are shortened once that saves enough, the
+  same text is not sent twice, `read_file` returns up to 600 lines or 48,000 characters at a time
+  and cuts very long lines.
+- An edit whose text is not found is answered with the closest lines and what differs; one that
+  matches several places names them. Line endings no longer have to match. A tool call with a
+  slightly wrong form, such as a number as text, is understood; others are answered with what is
+  missing.
 - At most 200 conversations are kept, those of the terminal included. Saving another one removes
   the one that was not written to for the longest time.
 - The directory of saved conversations can be opened by its owner only.
@@ -56,6 +72,7 @@ Notable changes are listed here. The format follows
 
 ### Fixed
 
+- Tokens the Anthropic API read from its cache count towards the size of the conversation.
 - A request the endpoint refuses as too long is summarised and sent once more instead of ending
   the turn.
 - Requests are also repeated after 408, 500 and connections that break before an answer begins,

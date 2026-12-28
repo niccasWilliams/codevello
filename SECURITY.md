@@ -23,7 +23,13 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 - **Approval before effect.** A file change is computed in memory and shown as a diff; it is
   written, atomically, only after you approve it, and not at all if the file changed in the
   meantime. Shell commands and writing MCP calls ask as well. The permission mode decides what
-  may be approved once for the whole session.
+  may be approved once for the whole session. Of commands that is one command word for word, or
+  the everyday ones with the same beginning, such as `npm test`; never all of them.
+- **Auto mode.** In this mode changes in the project and everyday commands run without asking. A
+  user has to choose it for each session: no configuration file can make it the default, a
+  repository cannot switch it on, and a conversation opened again does not return to it. Commands
+  are checked against a list of known uses of known tools. What is not on it, leads outside the
+  project, discards work, sends something away or cannot be taken apart for certain asks.
 - **Credentials.** API keys, OAuth tokens and what an MCP server needs to know are stored in the
   operating system's credential store; the configuration only names them. Known secrets and common credential formats are removed
   from logs, saved sessions, error messages and tool output.
@@ -52,8 +58,9 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   the audit log, a cancelled one included. An OAuth token is used only for the server, client and
   issuer it was requested for; a server cannot describe itself as another one to obtain a token
   for that one, and an answer in the name of another issuer ends the sign-in.
-- **Configuration layers.** An organisation file can pin three switches to their safe value:
-  shell commands off, diff confirmation on, MCP audit log on. A project file can choose a theme
+- **Configuration layers.** An organisation file can pin four switches to their safe value:
+  shell commands off, auto mode off, diff confirmation on (which also turns the auto mode off) and
+  MCP audit log on. A project file can choose a theme
   and switch between connections you already configured, except to one labelled `external`. It
   cannot define a connection, change a security setting or name a knowledge folder outside the
   repository.
@@ -77,8 +84,14 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 ## Known limits
 
 - An approved shell command runs with your user's permissions. Codevello does not sandbox it;
-  read a command before you approve it. Approving shell commands for the session approves every
-  later command, not only similar ones.
+  read a command before you approve it.
+- The auto mode judges a command by its text and is no sandbox. `npm test`, `cargo build` or
+  `make` run whatever code the project contains, and in this mode the agent can have written that
+  code a moment ago without you seeing it first. Such code can do all that you can: read files
+  outside the project, delete them or send them away. Use the mode only for projects you trust and
+  can restore, and inside a container or virtual machine where that is not enough.
+- The terminal has no list of trusted projects: whoever switches the auto mode on vouches for the
+  directory. Only the editor extension refuses to start in a workspace that is not trusted.
 - A command that runs into the timeout or is interrupted is stopped together with the processes
   it started: its process group on Linux and macOS, its job object on Windows. On Linux and macOS
   a process that moved to a session of its own (`setsid`, a daemon) escapes.

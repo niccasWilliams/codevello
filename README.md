@@ -89,15 +89,39 @@ it needs no approval and works in every permission mode.
 | `read-only` | Read and search. File and MCP writes are refused; each shell command asks. |
 | `ask` (default) | Every file change is shown as a diff and needs your approval. |
 | `auto-edit` | An edit tool you approved for the session applies its changes without asking again. |
+| `auto` | Changes and everyday commands in the project run at once; everything risky asks. |
 
-Outside `read-only`, a shell command or a writing MCP call asks every time until you approve its
-tool for the session. That approval covers every later call of the tool, not only the one on
-screen. Start in a mode with `--mode read-only`, `--mode ask` or `--mode auto-edit`.
+In `ask` and `auto-edit`, every shell command asks. You can allow it for the session: that exact
+command (`A`), or, for everyday commands, all that begin like it, such as `npm test` (`P`). There
+is no answer that allows every command. A writing MCP call asks until you approve its tool for the
+session. Start in a mode with `--mode read-only`, `--mode ask`, `--mode auto-edit` or
+`--mode auto`.
+
+#### Auto mode
+
+`/mode` or `--mode auto` switches it on for one session. It cannot be the default, `Shift+Tab`
+skips it, and a conversation you open again starts in `auto-edit` at most. Changes stay visible as
+diffs. These still ask:
+
+- deleting directories or by pattern, replacing a file from the command line, and anything outside
+  the project
+- `git push`, `reset`, `clean`, `rebase`, `commit --amend` and other ways to discard or rewrite work
+- installing, downloading, publishing, deploying, and tools that talk to other machines
+- `sudo`, permissions, services and processes
+- scripts, other shells, `eval`, variables, substitutions and whatever cannot be read for certain
+- files that editors, shells or git run on their own, such as `.vscode` and `.husky`, the
+  knowledge folder, and writing MCP calls
+
+It works from a list of known tools, so an unknown one asks as well. This is **no sandbox**:
+`npm test` runs whatever code the project contains, also what the agent has just written. Use it
+with code you trust and can restore, for example from git. `allow_auto_mode = false` under
+`[security]` turns it off, for a whole organisation in the organisation file. It is not available
+in a folder that holds your home directory.
 
 An approval names the file or the tool in full and shows the whole change or command; text that
 would steer the terminal or hide in it is spelled out as an escape. The sheet answers only after
 it has been on screen for a moment and its last row was shown, so a key meant for the prompt
-cannot approve anything. Allowing a tool for the whole session takes the key twice.
+cannot approve anything. Allowing something for the whole session takes the key twice.
 
 ### Long conversations
 
