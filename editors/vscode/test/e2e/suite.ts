@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
+import { handOver } from './handOver';
 import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, SAMPLE, STATUS, STREAM_OPENING } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
@@ -56,7 +57,7 @@ async function page<T = null>(kind: 'picture' | 'click' | 'clickSettings' | 'pre
   const done = join(ASKED, `${name}.done`);
   // In the next editor of a scenario the count starts again, and an answer of before is not this one.
   rmSync(done, { force: true });
-  writeFileSync(join(ASKED, `${name}.${kind}`), what);
+  handOver(join(ASKED, `${name}.${kind}`), what);
   await until(`the launcher to ${kind} ${what.slice(0, 60)}`, () => existsSync(done), 20_000);
   const answer = JSON.parse(readFileSync(done, 'utf8')) as { value?: T; error?: string };
   assert.equal(answer.error, undefined, `${kind} ${what.slice(0, 60)}`);
@@ -841,7 +842,7 @@ async function theProgramRunsInATerminalOfTheProject(): Promise<void> {
     shellArgs: ['-e', "require('node:fs').writeFileSync(process.env.CODEVELLO_E2E_OUT, process.env.PATH ?? '')"],
     env: { ELECTRON_RUN_AS_NODE: '1', CODEVELLO_E2E_OUT: out },
   });
-  await until('the search path of a terminal', () => existsSync(out));
+  await until('the search path of a terminal', () => existsSync(out) && readFileSync(out, 'utf8') !== '');
   probe.dispose();
   const entries = readFileSync(out, 'utf8').split(process.platform === 'win32' ? ';' : ':');
   const bin = dirname(options.shellPath ?? '');
@@ -2170,8 +2171,8 @@ export async function run(): Promise<void> {
   try {
     await scenario(await extension());
   } catch (error) {
-    writeFileSync(result, 'failed');
+    handOver(result, 'failed');
     throw error;
   }
-  writeFileSync(result, 'passed');
+  handOver(result, 'passed');
 }

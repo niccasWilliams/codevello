@@ -5,6 +5,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { handOver } from './handOver';
 
 interface Target {
   readonly type: string;
@@ -312,7 +313,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
       .then((value) => ({ value: value ?? null }))
       .catch((error: unknown) => ({ error: String(error) }))
       .then((result) => {
-        writeFileSync(join(dir, `${name}.done`), JSON.stringify(result));
+        handOver(join(dir, `${name}.done`), JSON.stringify(result));
         if (existsSync(join(dir, request))) {
           rmSync(join(dir, request));
         }
