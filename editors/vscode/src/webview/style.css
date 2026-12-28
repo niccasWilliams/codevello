@@ -688,6 +688,8 @@ button.row-head:hover {
 .welcome p,
 .panel p {
   margin: 0 0 10px;
+  /* A Windows path has no place to break by itself. */
+  overflow-wrap: anywhere;
 }
 
 .hint {
