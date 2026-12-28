@@ -538,3 +538,149 @@ async fn a_proposal_that_makes_no_sense_never_reaches_the_user() {
         assert_eq!(chat.proposal(), None, "{told}");
     }
 }
+
+/// A repository of its own beside the one of the chat.
+fn neighbour(chat: &Chat, name: &str, remote: &str, pipeline: &str) -> PathBuf {
+    let folder = chat.dir.path().join(name);
+    fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-q", "-b", "main"]);
+    git(&folder, &["remote", "add", "origin", remote]);
+    fs::write(folder.join(".gitlab-ci.yml"), pipeline).unwrap();
+    git(&folder, &["add", "--all"]);
+    git(&folder, &["commit", "-q", "-m", "Start"]);
+    folder
+}
+
+fn step<'a>(plan: &'a Value, id: &str) -> &'a Value {
+    let mut steps = plan["steps"].as_array().unwrap().iter();
+    let found = steps.find(|step| step["id"].as_str().unwrap().starts_with(id));
+    found.unwrap_or_else(|| panic!("no {id} in {plan:#}"))
+}
+
+#[tokio::test]
+async fn a_plan_begins_with_those_who_follow_main_and_can_be_gone_on_with() {
+    let fake = Fake::start(project);
+    let at = |path: &str| format!("{}/{path}.git", fake.url());
+    let part = "spec:\n  inputs:\n    stage: { default: build }\n---\n\
+                build:\n  stage: $[[ inputs.stage ]]\n  script: [make]\n";
+    let files = [("templates/build.yml", part)];
+    let mut chat = Chat::start(&at("platform/app"), &files, "").await;
+    chat.sign_in(&fake).await;
+    let include = |reference: &str| {
+        format!("include:\n  - project: platform/app\n    file: /templates/build.yml\n{reference}")
+    };
+    let shop = neighbour(&chat, "shop", &at("shop/web"), &include("    ref: main\n"));
+    neighbour(&chat, "docs", &at("shop/docs"), &include(""));
+    neighbour(
+        &chat,
+        "site",
+        &at("shop/site"),
+        &include("    ref: 1.0.0\n"),
+    );
+    git(&chat.work(), &["tag", "1.0.0"]);
+
+    let roots = json!([chat.dir.path()]);
+    let request = json!({ "roots": roots });
+    let plan = chat
+        .ask("git/strategy/plan", request.clone())
+        .await
+        .unwrap();
+    let following = plan["now"].as_array().unwrap().iter();
+    let following = following.clone().find(|fact| fact["id"] == "following");
+    let who = &following.unwrap_or_else(|| panic!("{plan:#}"))["evidence"];
+    assert_eq!(*who, json!(["shop/docs", "shop/web"]));
+    assert_eq!(plan["choice"], "versions");
+    assert_eq!(step(&plan, "version")["state"], "done");
+    // The user is a Maintainer here, and still does it by hand.
+    let last = plan["steps"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["id"], &last["state"]),
+        (&json!("protectMain"), &json!("todo"))
+    );
+    assert!(last["action"].is_null());
+    let page = "https://git.example.com/platform/app/-/settings/repository#";
+    assert!(last["url"].as_str().unwrap().starts_with(page), "{last}");
+    let changed = fake.changes();
+    assert!(changed.is_empty(), "{changed:?}");
+
+    // Saved, then one of them moves.
+    let save = json!({ "kind": "git.savePlan", "roots": roots, "done": ["ask"] });
+    let seen = chat.ask("actions/preview", save).await.unwrap();
+    let run = json!({ "id": seen["id"] });
+    chat.ask("actions/run", run).await.unwrap();
+    let moving = step(&plan, "move:shop/web");
+    assert_eq!(
+        fs::canonicalize(moving["in"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&shop).unwrap()
+    );
+    let mut there = moving["action"].clone();
+    there["cwd"] = moving["in"].clone();
+    there["roots"] = roots.clone();
+    let seen = chat
+        .send("_codevello/actions/preview", there)
+        .await
+        .unwrap();
+    let run = json!({ "id": seen["id"], "cwd": moving["in"] });
+    chat.send("_codevello/actions/run", run).await.unwrap();
+    let written = fs::read_to_string(shop.join(".gitlab-ci.yml")).unwrap();
+    assert!(written.contains("1.0.0"), "{written}");
+
+    let later = chat.ask("git/strategy/plan", request).await.unwrap();
+    assert!(later["savedAt"].is_string());
+    assert_eq!(step(&later, "ask")["certainty"], "stated");
+    let since = later["since"].as_array().unwrap();
+    assert_eq!(since.len(), 1, "{since:?}");
+    assert!(since[0]
+        .as_str()
+        .unwrap()
+        .contains("No longer needed: Move shop/web"));
+
+    let asked = fake.requests().len();
+    let text = chat.call("repository", json!({ "view": "plan" })).await;
+    assert_eq!(fake.requests().len(), asked, "this tool asks no server");
+    assert!(
+        text.contains("[shop/docs]") && text.contains("Protect the branch `main`"),
+        "{text}"
+    );
+    println!("{} tokens:\n{text}", text.chars().count() / 4);
+
+    let forget = json!({ "kind": "git.savePlan", "forget": true });
+    let seen = chat.ask("actions/preview", forget).await.unwrap();
+    let run = json!({ "id": seen["id"] });
+    chat.ask("actions/run", run).await.unwrap();
+    let plan = chat.ask("git/strategy/plan", json!({})).await.unwrap();
+    assert!(plan["savedAt"].is_null());
+}
+
+#[tokio::test]
+async fn a_plan_works_without_a_server_and_refuses_answers_it_does_not_know() {
+    let remote = "https://git.example.com/platform/app.git";
+    let mut chat = Chat::start(remote, &[("Dockerfile", "FROM scratch\n")], "").await;
+    let answers = json!({ "role": "application", "tryOut": "two" });
+    let request = json!({ "answers": answers });
+    let plan = chat.ask("git/strategy/plan", request).await.unwrap();
+    assert_eq!(plan["choice"], "stages");
+    assert!(
+        plan["unseen"][0]
+            .as_str()
+            .unwrap()
+            .contains("not signed in"),
+        "{plan}"
+    );
+    assert_eq!(step(&plan, "protectMain")["ask"], true);
+    // What a step offers can be looked at as it is.
+    let action = step(&plan, "branch:dev")["action"].clone();
+    let seen = chat.ask("actions/preview", action).await.unwrap();
+    assert_eq!(seen["preview"]["blocked"], Value::Null, "{seen}");
+    assert!(
+        seen["preview"]["steps"].to_string().contains("`dev`"),
+        "{seen}"
+    );
+    let action = step(&plan, "save")["action"].clone();
+    let seen = chat.ask("actions/preview", action).await.unwrap();
+    assert_eq!(seen["preview"]["blocked"], Value::Null, "{seen}");
+
+    let odd = json!({ "answers": { "role": "boss" } });
+    let refused = chat.ask("git/strategy/plan", odd).await.unwrap_err();
+    assert_eq!(refused["code"], -32602);
+}

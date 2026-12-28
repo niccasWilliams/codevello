@@ -5,15 +5,14 @@
 use crate::error::GitError;
 use crate::names::{fill, is_ref_name};
 use crate::repo::Repo;
-use codevello_core::fsutil::write_private;
+use codevello_core::fsutil::{lock, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const SHARED_FILE: &str = ".codevello/repository.json";
 const MAX_FILE: u64 = 1024 * 1024;
@@ -323,7 +322,7 @@ impl Store {
     }
 
     /// All worktrees of a repository share one choice.
-    fn key(repo: &Repo) -> String {
+    pub(crate) fn key(repo: &Repo) -> String {
         repo.common.to_string_lossy().into_owned()
     }
 
@@ -371,7 +370,7 @@ impl Store {
         if let Some(dir) = self.file.parent() {
             fs::create_dir_all(dir).map_err(failed)?;
         }
-        let _lock = lock(&self.file.with_extension("json.lock")).map_err(failed)?;
+        let _lock = lock(&self.file.with_extension("json.lock"), LOCK_PATIENCE).map_err(failed)?;
         // Read again under the lock: another window may have saved in between. A file that
         // cannot be read is left as it is.
         let mut all = self.all()?;
@@ -400,37 +399,6 @@ pub async fn written(folder: &Path, store: &Store) -> Option<(Strategy, Origin)>
     let own = store.load(&repo).ok().flatten();
     let own = own.map(|own| (own, Origin::Private));
     own.or_else(|| Some((shared(&repo).ok()??, Origin::Shared)))
-}
-
-/// Held until it is dropped. The lock is on a file of its own, because the file itself is
-/// replaced with every save.
-fn lock(path: &Path) -> io::Result<Option<File>> {
-    let mut options = OpenOptions::new();
-    let file = options
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
-    let started = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_PATIENCE => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "another program has been changing it for too long",
-                ));
-            }
-            // Some network file systems have no locks. Saving there is still atomic.
-            Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
-                return Ok(None);
-            }
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
 }
 
 #[cfg(test)]

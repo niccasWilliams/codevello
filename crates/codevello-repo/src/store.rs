@@ -8,21 +8,19 @@
 //! save reads the file again under a lock, changes one entry and leaves the rest as it is.
 
 use crate::Error;
-use codevello_core::fsutil::{private_dir, write_private};
+use codevello_core::fsutil::{self, private_dir, write_private};
 use codevello_gitlab::source::read_text;
 use serde_json::{json, Map, Value};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const PRIVATE_FILE: &str = "workbench.json";
 /// The form of the file this program writes. A larger number was written by a newer one.
 pub(crate) const FORM: u64 = 1;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
-const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// Why the file does not count, or cannot be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +118,11 @@ pub(crate) fn update(
         move |error| Error::File { doing, path, error }
     };
     private_dir(config_dir).map_err(failed("write"))?;
-    let _lock = lock(&path).map_err(failed("lock"))?;
+    let _lock = fsutil::lock(
+        &path.with_file_name(format!("{PRIVATE_FILE}.lock")),
+        LOCK_PATIENCE,
+    )
+    .map_err(failed("lock"))?;
     let private = Private::read(config_dir);
     if let Some(why) = private.blocked() {
         return Err(Error::Blocked(why));
@@ -162,35 +164,6 @@ fn keep(path: &Path) -> io::Result<PathBuf> {
         return Ok(copy);
     }
     Err(io::Error::other("there are too many broken copies already"))
-}
-
-/// Holds other processes off until it is dropped. On a file of its own, because the file itself
-/// is replaced with every save; named as the lock of `config.toml` is.
-fn lock(path: &Path) -> io::Result<File> {
-    let path = path.with_file_name(format!("{PRIVATE_FILE}.lock"));
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path)?;
-    let started = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_PATIENCE => {
-                thread::sleep(LOCK_RETRY);
-            }
-            Err(TryLockError::WouldBlock) => {
-                let why = "another program has been changing it for too long";
-                return Err(io::Error::new(io::ErrorKind::TimedOut, why));
-            }
-            // Some network file systems have no locks. Saving there is still atomic.
-            Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
-                return Ok(file);
-            }
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -237,7 +210,7 @@ mod tests {
     #[test]
     fn many_writers_lose_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        thread::scope(|scope| {
+        std::thread::scope(|scope| {
             for writer in 0..8 {
                 let dir = dir.path();
                 scope.spawn(move || {

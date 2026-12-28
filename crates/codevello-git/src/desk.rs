@@ -3,8 +3,10 @@
 
 use crate::detect::{detect, offers, tip};
 use crate::error::GitError;
+use crate::guide::GitFacts;
 use crate::repo::{Refs, Repo, Stand, Upstream};
 use crate::strategy::{shared, Origin, Store, Strategy, StrategyAnswer};
+use crate::version::{series, tags};
 use codevello_core::UtcTime;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -74,6 +76,42 @@ impl Desk {
             presets: offers(&detected.strategy),
             detected: detected.strategy,
         })
+    }
+
+    /// What a plan for another way of working has to know. Asks no server.
+    pub async fn facts(&self) -> Result<GitFacts, GitError> {
+        let main = self.strategy.last_stage().to_owned();
+        let usual = ["dev", "test"].map(str::to_owned);
+        let mut branches = self.strategy.stages.clone();
+        branches.extend(usual);
+        branches.retain(|branch| self.tip(branch).is_some());
+        branches.dedup();
+        let tags = tags(&self.repo).await?;
+        let newest = series(&tags).and_then(|(_, all)| {
+            let mut finished = all.into_iter().filter(|(version, _)| version.is_final);
+            finished.next().map(|(_, tag)| tag)
+        });
+        let unreleased = match (newest, self.tip(&main)) {
+            (Some(tag), Some(tip)) => {
+                let not = format!("^{}", tag.commit);
+                self.repo.count(&[tip, &not]).await?
+            }
+            _ => 0,
+        };
+        Ok(GitFacts {
+            newest: newest.map(|tag| tag.name.clone()),
+            strategy: self.strategy.clone(),
+            origin: self.origin,
+            main,
+            branches,
+            unreleased,
+        })
+    }
+
+    /// What tells this repository from others in the files of the user: the same for all its
+    /// worktrees.
+    pub fn key(&self) -> String {
+        Store::key(&self.repo)
     }
 
     /// Whether others build on `branch`, so that its history is never replaced.

@@ -1,10 +1,11 @@
 //! Its branches: `codevello_git` finds out and acts, this passes it on.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::{actions, say, unknown};
+use super::{actions, guide, say, unknown};
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
 use codevello_core::SecretRedactor;
+use codevello_git::guide::GitFacts;
 use codevello_git::{Desk, GitError, Origin, Store, Strategy};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -14,8 +15,11 @@ pub(super) async fn handle(
     server: &Arc<Server>,
     root: &Path,
     action: &str,
-    _request: Value,
+    request: Value,
 ) -> Result<Value, RpcError> {
+    if action == "strategy/plan" {
+        return guide::answer(server, root, request).await;
+    }
     if !["status", "branches", "strategy"].contains(&action) {
         return Err(unknown("git", action));
     }
@@ -26,6 +30,14 @@ pub(super) async fn handle(
         _ => desk.strategy().await.map(|strategy| json!(strategy)),
     };
     answer.map_err(|error| refused(&server.host.redactor, &error))
+}
+
+/// What Git says for a plan, and the name the repository has in the user's files.
+pub(super) async fn facts(server: &Server, root: &Path) -> Result<(String, GitFacts), RpcError> {
+    let desk = open(server, root).await?;
+    let facts = desk.facts().await;
+    let facts = facts.map_err(|error| refused(&server.host.redactor, &error))?;
+    Ok((desk.key(), facts))
 }
 
 /// The strategy somebody wrote down.
@@ -57,6 +69,9 @@ pub(super) async fn prepare(
     kind: &str,
     request: Value,
 ) -> Result<Prepared, RpcError> {
+    if kind == "savePlan" {
+        return guide::prepare_save(server, root, request).await;
+    }
     let redactor = server.host.redactor.clone();
     let plan = open(server, root).await?.prepare(kind, request).await;
     let plan = plan.map_err(|error| refused(&redactor, &error))?;

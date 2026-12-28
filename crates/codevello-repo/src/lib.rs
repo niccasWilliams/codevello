@@ -33,7 +33,9 @@ pub use overview::{overview, Overview};
 pub use pipeline::{pipeline, WrittenPipeline};
 pub use plan::{Plan, Step};
 pub use store::{Private, Trouble, PRIVATE_FILE};
-pub use uses::{versions, Pin, State, UseKind, User, VersionUse, Versions};
+pub use uses::{
+    consumers, versions, Consumer, Pin, State, Takes, UseKind, User, VersionUse, Versions,
+};
 
 use std::path::PathBuf;
 

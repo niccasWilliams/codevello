@@ -83,6 +83,10 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   `allow_gitlab_reads = false` takes the tool away. No tool of the agent changes anything in Git,
   in GitLab or in the rules of the workbench. It can hand the user a proposal for such a rule; the
   program checks it, and it takes effect only when the user looks at the change and confirms it.
+- **Other repositories in a chat.** To say who uses a repository, the program looks at others on
+  this machine, in the folders the user named or around it. The agent learns their names, the
+  versions they take and the file and line these stand in, not what else is in their files, and
+  its file tools still end at the project.
 - **Configuration layers.** An organisation file can pin five switches to their safe value:
   shell commands off, auto mode off, diff confirmation on (which also turns the auto mode off),
   MCP audit log on and reading GitLab off. A project file can choose a theme

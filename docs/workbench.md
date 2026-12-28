@@ -35,6 +35,7 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
 | Rules of a folder or repository, for this user | `workbench.json` in the user's configuration directory |
 | The same, shared by the team | `.codevello/repository.json` in the repository, written only by `repo.shareProfile` |
 | How a repository works (`git.saveStrategy`), for this user | `strategies.json` in the user's configuration directory, by repository; all worktrees share it |
+| Plans for another way of working (`git.savePlan`), for this user | `strategy-plans.json` in the same place |
 | Commits and files kept before something was replaced | `refs/codevello/backup/` in the repository; no normal push sends it and Git does not tidy it away |
 | Token of a GitLab server | The credential store of the system, by host, sent to that host only |
 | Addresses of the GitLab servers one is signed in to | `gitlab.json` in the user's configuration directory |
@@ -63,7 +64,7 @@ to hand the user a [proposal](#proposals). None changes anything. Their answers 
 
 | Tool | Offered | Views |
 |---|---|---|
-| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`; `name` narrows them |
+| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`, `plan`; `name` narrows them |
 | `gitlab` | if the user is signed in to the server of a remote, unless `allow_gitlab_reads = false` | `pipelines`, `pipeline`, `log`, `refs`, `merge_requests`; `ref`, `id`, and for a log `from` and `lines` |
 
 `repository` sees the repositories the user sees: it looks in the `roots` the editor named last for
@@ -101,6 +102,38 @@ in: for `work/platform/ci-modules`, a checkout of `platform/ci-modules`, that is
 directory is never searched as a whole. An editor can name other folders in `roots`. What was read is
 kept while the program runs, and read again when the time stamp of a file or folder changes.
 
+## A plan for another way of working
+
+`git/strategy/plan` helps somebody who is not sure how to protect the main branch. It answers from
+facts and never asks a model, so the same facts give the same plan. Nothing in it is urgent: one of
+the options is to change nothing.
+
+Two questions are kept apart, because they are often taken for one: **who may change main**, and
+**what others get from it**. Protecting main does nothing for a repository that takes something
+`@main`, with `ref: main` or without a ref: every merge reaches it at once, whoever merged. One that
+names a tag, a full version or a commit gets nothing until somebody changes it. `~latest` and
+partial versions such as `1.2` move with releases, not with merges.
+
+So for a component, a library or an SDK the order is always the same:
+
+1. See who follows a branch, and ask who else does: only repositories on this machine are looked at.
+2. Publish a version of what is on main now. Moving there then changes nothing for anybody.
+3. Write down how changes travel.
+4. Move those who follow a branch to that version, one merge request at a time.
+5. Protect the version tags.
+6. Protect main, last.
+
+A long-lived branch for development is not part of it; a tag such as `1.5.0-rc.1` lets somebody try
+a change first. An application gets the branches of its systems, their protection, and main last.
+
+Each step says who notices it, how to take it back and what it is: `done`, `todo`, or `others` if it
+takes the role Maintainer and the user has not got it. A step with an `action` is run like any
+other action, in the folder `in` if that is there. **The program changes no setting in GitLab.** Such
+a step has the values to enter and the `url` of the page. Where nothing shows whether a step is
+done, `ask` is true, and the user can say so with `done`; what is known wins over what was said.
+
+A plan can be saved and gone on with later. `since` then says what has happened meanwhile.
+
 ## What the actions on branches take
 
 Everything is optional unless it says otherwise. No preview asks a server: it says how old its
@@ -117,6 +150,7 @@ knowledge is, and `actions/run` fetches first where it matters.
 | `git.openMergeRequest` | `to`, `title`, `description`, `draft`, `removeBranch`, `squash`; what is missing comes from the strategy and the last commit |
 | `git.newTag` | `name`, by default the next version; `on`: a branch or a full commit id; `message` |
 | `git.saveStrategy` | `strategy` (`null` forgets the choice), `origin` (needed) |
+| `git.savePlan` | `answers`, `choice`, `done`, or `forget`: `true` |
 
 Besides the reasons above, an error can name `no_git`, `no_repository`, `untrusted`, `too_slow`,
 `blocked` or `failed`. Its message is for the user.

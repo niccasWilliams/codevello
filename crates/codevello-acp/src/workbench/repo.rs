@@ -5,10 +5,11 @@ use super::{say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
+use codevello_git::guide;
 use codevello_repo::{
-    change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
-    share_profile, versions, Environment, Error, Index, Layer, Look, NewVersion, Origin, Plan,
-    PrivateRules, Scope, Snapshot, To,
+    change_version, consumers, environment, map, overview, pipeline, private_rules, rules_from,
+    save_rules, share_profile, versions, Certainty, Consumer, Environment, Error, Index, Layer,
+    Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot, Takes, To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -138,6 +139,73 @@ pub(super) async fn handle(
         }
     })
     .await
+}
+
+/// Who takes something from a repository, and whether it is made for that.
+pub(super) struct Around {
+    pub shared: Option<bool>,
+    pub looks_shared: bool,
+    pub consumers: Vec<Taker>,
+}
+
+/// A consumer whose branch may still be called "the default one".
+pub(super) struct Taker(pub guide::Consumer, bool);
+
+impl Taker {
+    pub fn name_default(&mut self, main: &str) {
+        if self.1 {
+            self.0.takes = guide::Takes::Branch(main.to_owned());
+        }
+    }
+}
+
+pub(super) async fn around(
+    host: &Host,
+    root: &Path,
+    roots: Vec<PathBuf>,
+) -> Result<Around, RpcError> {
+    let (config, cwd) = (host.paths.user_dir.clone(), root.to_owned());
+    blocking(move || {
+        let snapshot = look(&cwd, roots, &private_rules(&config));
+        let consumers: Vec<Taker> = consumers(&snapshot).into_iter().map(taker).collect();
+        let (kind, certainty) = snapshot.own().kind();
+        let is_made_for_others = match kind {
+            RepositoryKind::Library | RepositoryKind::Component => Some(true),
+            RepositoryKind::Application | RepositoryKind::Infrastructure => Some(false),
+            RepositoryKind::Unknown => None,
+        };
+        let shared = if consumers.is_empty() {
+            is_made_for_others.filter(|_| certainty != Certainty::Guessed)
+        } else {
+            Some(true)
+        };
+        Ok(Around {
+            shared,
+            looks_shared: shared.or(is_made_for_others).unwrap_or(false),
+            consumers,
+        })
+    })
+    .await
+}
+
+fn taker(one: Consumer) -> Taker {
+    let Consumer { user, takes } = one;
+    let is_default = takes == Takes::DefaultBranch;
+    let takes = match takes {
+        Takes::Branch(name) => guide::Takes::Branch(name),
+        Takes::DefaultBranch => guide::Takes::Branch(String::new()),
+        Takes::Releases => guide::Takes::Releases,
+        Takes::Fixed => guide::Takes::Fixed,
+        Takes::Unknown => guide::Takes::Unknown,
+    };
+    let consumer = guide::Consumer {
+        project: user.project,
+        folder: user.folder,
+        what: format!("{} {}", user.usage.kind.word(), user.usage.name),
+        takes,
+        usage: user.usage.id,
+    };
+    Taker(consumer, is_default)
 }
 
 /// The rules for the jobs of the repository at `root`.

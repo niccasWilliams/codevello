@@ -1,7 +1,7 @@
 //! What the model may read of all this, and the one thing it may hand to the user. Two tools with
 //! a view each instead of one tool per question: every request carries their descriptions.
 
-use super::{git, gitlab, proposal, repo};
+use super::{git, gitlab, guide, proposal, repo, say};
 use crate::rpc::RpcError;
 use crate::server::{locked, Server};
 use crate::session::Session;
@@ -70,7 +70,8 @@ fn repository() -> HostTool {
         internet, allowed registries, what needs attention), `pipeline` (stages and jobs with \
         all includes resolved), `map` (what it takes from other repositories and registries), \
         `versions` (what it uses with the newest version, and who uses it), `branch` (where the \
-        current branch stands and how changes travel to the main branch).";
+        current branch stands and how changes travel to the main branch), `plan` (how to protect \
+        the main branch and those who use this repository, step by step).";
     HostTool {
         definition: definition(
             REPOSITORY,
@@ -79,7 +80,7 @@ fn repository() -> HostTool {
             &json!({
                 "view": {
                     "type": "string",
-                    "enum": ["overview", "pipeline", "map", "versions", "branch"],
+                    "enum": ["overview", "pipeline", "map", "versions", "branch", "plan"],
                 },
                 "name": {
                     "type": "string",
@@ -210,7 +211,7 @@ impl HostTools for Tools {
         } else {
             format!("{what}: {narrowed}")
         };
-        super::say::one_line(&summary, 120)
+        say::one_line(&summary, 120)
     }
 
     async fn call(&self, name: &str, arguments: &Value) -> Result<HostAnswer, String> {
@@ -226,6 +227,10 @@ impl HostTools for Tools {
             let filter = arguments["name"].as_str().filter(|name| !name.is_empty());
             match view {
                 "branch" => git::tell(&server, &self.root).await,
+                "plan" => {
+                    let plan = guide::for_model(&server, &self.root).await;
+                    plan.map(|plan| say::plan(&plan))
+                }
                 _ => repo::tell(&server, &self.root, view, filter).await,
             }
         };

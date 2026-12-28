@@ -439,6 +439,57 @@ pub(crate) fn users(snapshot: &Snapshot) -> Vec<User> {
     users
 }
 
+/// What somebody gets from what they use, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Takes {
+    /// Every commit on this branch, at once.
+    Branch(String),
+    /// The same of the default branch, whichever that is.
+    DefaultBranch,
+    /// New versions by themselves.
+    Releases,
+    /// The same until somebody changes it.
+    Fixed,
+    /// A variable decides, or it leads nowhere as far as is known here.
+    Unknown,
+}
+
+impl Takes {
+    fn of(usage: &VersionUse) -> Self {
+        let written = usage.written.as_deref();
+        if usage.state == State::Missing || written.is_some_and(|text| text.contains('$')) {
+            return Self::Unknown;
+        }
+        match (usage.pin, written) {
+            (Pin::Tag | Pin::Commit, _) => Self::Fixed,
+            (Pin::Latest | Pin::Range, _) => Self::Releases,
+            // A package comes from a registry, which holds versions and no branches.
+            (Pin::None, _) if usage.kind == UseKind::Package => Self::Releases,
+            (Pin::Branch, Some(branch)) if usage.state == State::Moving => {
+                Self::Branch(branch.to_owned())
+            }
+            (Pin::None, None) => Self::DefaultBranch,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Consumer {
+    pub user: User,
+    pub takes: Takes,
+}
+
+/// The repositories on this machine that use this one, with what reaches them by itself.
+pub fn consumers(snapshot: &Snapshot) -> Vec<Consumer> {
+    let users = users(snapshot).into_iter();
+    let one = |user: User| Consumer {
+        takes: Takes::of(&user.usage),
+        user,
+    };
+    users.map(one).collect()
+}
+
 pub fn versions(snapshot: &Snapshot) -> Versions {
     Versions {
         uses: own_uses(snapshot),

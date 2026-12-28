@@ -13,8 +13,9 @@ use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::Server;
 use codevello_forge::{
-    features_without_token, Address, Client, Feature, ForgeError, Project, READ, WRITE,
+    features_without_token, Address, BranchRef, Client, Feature, ForgeError, Project, READ, WRITE,
 };
+use codevello_git::guide;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use servers::Remote;
@@ -23,6 +24,8 @@ use std::sync::Arc;
 
 pub(crate) use servers::Gitlab;
 
+/// The level of the role that may change the settings of a project.
+const MAINTAINER: u64 = 40;
 /// Pipelines the model is told of at once.
 const TOLD_PIPELINES: usize = 10;
 
@@ -221,6 +224,41 @@ pub(super) async fn tell(
         _ => return Err(RpcError::invalid_params("there is no such `view`")),
     };
     text.map_err(|error| refused(&error))
+}
+
+/// Who may change what in the project, for a plan. `newest` is the version to tell the
+/// protection of tags by.
+pub(super) async fn protection(
+    server: &Arc<Server>,
+    root: &Path,
+    newest: Option<&str>,
+) -> guide::Server {
+    let Place { client, project } = match place(server, root).await {
+        Ok(place) => place,
+        Err(error) => return guide::Server::Unseen(error.message),
+    };
+    let refs = match client.refs(project.id).await {
+        Ok(refs) => refs,
+        Err(error) => return guide::Server::Unseen(error.to_string()),
+    };
+    let rule = |branch: BranchRef| guide::BranchRule {
+        name: branch.name,
+        protected: branch.protected,
+        push: branch.push,
+        merge: branch.merge,
+        force_push: branch.force_push,
+    };
+    let version = refs
+        .tags
+        .iter()
+        .find(|tag| Some(tag.name.as_str()) == newest);
+    guide::Server::Seen(guide::Protection {
+        url: project.url,
+        may_set: project.level.map(|level| level >= MAINTAINER),
+        tags: version.map(|tag| tag.protected),
+        branches: refs.branches.into_iter().map(rule).collect(),
+        unknown: refs.unknown,
+    })
 }
 
 /// The page for a new token, if the host of a remote can be a web address.

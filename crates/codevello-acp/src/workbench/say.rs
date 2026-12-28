@@ -2,6 +2,7 @@
 //! read wrongly, otherwise as few tokens as it takes, and never more than one page.
 
 use codevello_forge::{JobLog, MergeRequest, PipelineDetail, PipelineRun, ProtectedRefs};
+use codevello_git::guide::{self, GuidePlan};
 use codevello_git::{
     Conflicts, Origin as From, State as Arrived, Status, Strategy, StrategyAnswer,
 };
@@ -10,6 +11,7 @@ use codevello_repo::{
     RepositoryKind, Severity, State, VersionUse, Versions, WrittenPipeline,
 };
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
@@ -430,6 +432,65 @@ pub(super) fn strategy(page: &mut Page, answer: &StrategyAnswer) {
             page.line(format!("- {why}"));
         }
     }
+}
+
+/// The plan of `codevello_git::guide`, for the model to explain and discuss.
+pub(super) fn plan(plan: &GuidePlan) -> String {
+    let mut page = Page::default();
+    page.line("Made from facts, without a model. Nothing in it is urgent, and the user decides.");
+    page.line("Now:");
+    for fact in &plan.now {
+        let who = if fact.evidence.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", listed(&fact.evidence))
+        };
+        let sure = match fact.certainty {
+            guide::Certainty::Guessed => " (guessed)",
+            _ => "",
+        };
+        page.line(format!("- {}{who}{sure}", fact.text));
+    }
+    page.line("Questions for the user:");
+    for one in &plan.questions {
+        let label = |value: &Value| {
+            let mut options = one.options.iter();
+            let found = options.find(|option| option.value == *value);
+            found.map_or("?", |option| option.label)
+        };
+        let answer = one.answer.as_ref().map(&label);
+        let state = match answer {
+            Some(answer) => format!("answered: {answer}"),
+            None => format!("open, assumed: {}", label(&one.suggested)),
+        };
+        page.line(format!("- {} ({state})", one.text));
+    }
+    page.line("Ways:");
+    for one in &plan.options {
+        let mark = if one.id == plan.choice { "* " } else { "" };
+        page.line(format!("- {mark}{}: {}", one.name, one.why));
+        for cost in &one.costs {
+            page.line(format!("  {}: {}", cost.who, cost.what));
+        }
+    }
+    if !plan.steps.is_empty() {
+        page.line("Steps for the way marked *, in this order:");
+    }
+    for (at, step) in plan.steps.iter().enumerate() {
+        let state = match step.state {
+            guide::StepState::Done => "done".to_owned(),
+            guide::StepState::Todo => "to do".to_owned(),
+            guide::StepState::Others => "for others".to_owned(),
+        };
+        let who = step.who.as_ref();
+        let who = who.map_or_else(String::new, |who| format!(", {who}"));
+        page.line(format!("{}. [{state}{who}] {}", at + 1, step.text));
+    }
+    for one in &plan.unseen {
+        page.line(format!("Not seen: {one}"));
+    }
+    page.line("The user sees and changes the plan in the editor; you cannot.");
+    page.end("")
 }
 
 pub(super) fn branch(status: &Status, answer: &StrategyAnswer) -> String {

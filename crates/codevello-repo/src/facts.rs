@@ -129,6 +129,10 @@ impl Facts {
         }
     }
 
+    pub fn kind(&self) -> (RepositoryKind, Certainty) {
+        (self.kind, self.certainty)
+    }
+
     /// What to call it.
     pub(crate) fn label(&self) -> String {
         let folder = || {

@@ -11,6 +11,7 @@ mod change;
 mod desk;
 mod detect;
 mod error;
+pub mod guide;
 mod names;
 mod process;
 mod repo;
