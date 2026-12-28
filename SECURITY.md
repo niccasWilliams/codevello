@@ -28,6 +28,10 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 - **Unsaved changes.** In an editor that shares them, a file with changes that are not saved is
   read as it is open there and never written: the agent waits until they are saved or discarded,
   also in the auto mode. The rules for files are asked before the editor is.
+- **Taking changes back.** The changes of an answer can be taken back by the user, never by the
+  model. A file is restored, or deleted if the agent created it, only inside the project, only in
+  a mode that allows writing, and only while it holds exactly what the agent wrote. What commands
+  and MCP tools did is not taken back.
 - **Auto mode.** In this mode changes in the project and everyday commands run without asking. A
   user has to choose it for each session: no configuration file can make it the default, a
   repository cannot switch it on, and a conversation opened again does not return to it. Commands

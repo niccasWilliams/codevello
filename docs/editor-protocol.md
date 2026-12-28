@@ -510,6 +510,33 @@ What the file held before and after the change; `before` is `null` for a file it
 
 `reason` is `blocked` for a file the agent may not read any more.
 
+### `_codevello/changes/undo`
+
+Takes changes back, by their `id`. Several of one file are taken back together. With
+`"check": true` nothing happens yet: show the user the answer and ask, then send it without.
+
+```json
+{ "sessionId": "sess_1", "changes": ["8f14e45fceea467a9b1c", "c9f0f895fb98ab9159f5"], "check": true }
+```
+```json
+{ "commands": true,
+  "files": [
+    { "path": "src/app.ts", "action": "restore", "reason": null },
+    { "path": "src/new.ts", "action": "delete", "reason": null },
+    { "path": "src/other.ts", "action": "keep", "reason": "It was changed since." }] }
+```
+
+- A file is only touched while it holds exactly what the agent left in it. `restore` gives it back
+  what it held before, `delete` removes one the agent created, `keep` leaves it alone for the
+  `reason` given. Without `check` the answer says what was done, which can differ from what the
+  check said.
+- The permission mode and the rules for files apply: in `read-only` every file is kept. The user's
+  confirmation stands for the approval of the other modes.
+- `commands` says that the same answer also ran commands or tools of MCP servers. What those did is
+  never taken back; say so.
+- The change is `undone` from then on, and the model is told with the next message.
+- Errors: `busy` while an answer is written, `nothing_to_undo`.
+
 ### Unsaved files
 
 An editor that sets `clientCapabilities.fs.readTextFile` is asked with `fs/read_text_file` for each

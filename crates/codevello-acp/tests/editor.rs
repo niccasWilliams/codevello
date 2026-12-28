@@ -612,6 +612,157 @@ async fn a_change_can_be_compared_again_in_a_reopened_chat() {
     assert!(!kept.exists());
 }
 
+/// `(path, action)` of every file in the answer to an undo.
+fn actions(undone: &Finished) -> Vec<(&str, &str)> {
+    let files = undone.result()["files"].as_array().unwrap().iter();
+    files
+        .map(|file| {
+            (
+                file["path"].as_str().unwrap(),
+                file["action"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn changes_are_taken_back_only_where_nobody_else_touched_the_file() {
+    let write =
+        |path: &str, content: &str| call("write_file", json!({ "path": path, "content": content }));
+    let replies = [
+        edit_guide(),
+        call(
+            "edit_file",
+            json!({ "path": "guide.md", "old_text": "60", "new_text": "90" }),
+        ),
+        write("new.txt", "new\n"),
+        write("touched.txt", "agent\n"),
+        write("typing.txt", "agent\n"),
+        write("src/deep.txt", "deep\n"),
+        Reply::Say(say("Changed.")),
+    ];
+    let mut editor = Editor::greeted(replies).await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let done = editor.turn(&session, "go").await;
+    let calls = done.updates("tool_call_update").into_iter();
+    let ids = calls.map(|update| &update["_meta"]["codevello/change"]["id"]);
+    let ids: Vec<Value> = ids.filter(|id| id.is_string()).cloned().collect();
+    assert_eq!(ids.len(), 6);
+    fs::write(editor.work().join("touched.txt"), "agent and me\n").unwrap();
+    editor
+        .open
+        .insert("typing.txt".into(), "agent\nand me".into());
+
+    let undo = |check: bool| json!({ "sessionId": session, "changes": ids, "check": check });
+    let expected = [
+        ("guide.md", "restore"),
+        ("new.txt", "delete"),
+        ("touched.txt", "keep"),
+        ("typing.txt", "keep"),
+        ("src/deep.txt", "delete"),
+    ];
+    let checked = editor.call("_codevello/changes/undo", undo(true)).await;
+    assert_eq!(actions(&checked), expected);
+    assert_eq!(checked.result()["commands"], false);
+    assert_eq!(
+        checked.result()["files"][2]["reason"],
+        "It was changed since."
+    );
+    assert_eq!(editor.guide(), "timeout = 90\n");
+
+    let read_only = json!({ "sessionId": session, "modeId": "read-only" });
+    editor.call("session/set_mode", read_only).await.result();
+    let refused = editor.call("_codevello/changes/undo", undo(false)).await;
+    assert!(actions(&refused)
+        .iter()
+        .all(|(_, action)| *action == "keep"));
+    let asks = json!({ "sessionId": session, "modeId": "ask" });
+    editor.call("session/set_mode", asks).await.result();
+
+    let undone = editor.call("_codevello/changes/undo", undo(false)).await;
+    assert_eq!(actions(&undone), expected);
+    assert_eq!(editor.guide(), "timeout = 30\n");
+    let text = |name: &str| fs::read_to_string(editor.work().join(name)).ok();
+    assert_eq!(text("new.txt"), None);
+    assert_eq!(text("src/deep.txt"), None);
+    assert_eq!(text("touched.txt").as_deref(), Some("agent and me\n"));
+    assert_eq!(text("typing.txt").as_deref(), Some("agent\n"));
+
+    let asked = editor.provider.requests.lock().unwrap().len();
+    editor.turn(&session, "And now?").await.result();
+    {
+        let requests = editor.provider.requests.lock().unwrap();
+        let messages = &requests[asked].messages;
+        let note = &messages[messages.len() - 2].content;
+        assert!(note.contains("before your changes: `guide.md`."), "{note}");
+        assert!(
+            note.contains("are deleted: `new.txt`, `src/deep.txt`."),
+            "{note}"
+        );
+        assert!(!note.contains("touched.txt"), "{note}");
+    }
+    editor
+        .call("session/close", json!({ "sessionId": session }))
+        .await
+        .result();
+    let reopened = editor.reopen("session/load", &session).await;
+    let calls = reopened.updates("tool_call").into_iter();
+    let undone: Vec<bool> = calls
+        .map(|update| {
+            update["_meta"]["codevello/change"]["undone"]
+                .as_bool()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(undone, [true, true, true, false, false, true]);
+    assert_eq!(reopened.text("user_message_chunk"), "goAnd now?");
+}
+
+#[tokio::test]
+async fn taking_back_names_commands_and_waits_for_the_answer_to_end() {
+    let command = if cfg!(windows) {
+        "Write-Output 1"
+    } else {
+        "echo 1"
+    };
+    let replies = [
+        edit_guide(),
+        call("run_shell", json!({ "command": command })),
+        Reply::Say(say("Done.")),
+        Reply::Hang,
+    ];
+    let mut editor = Editor::greeted(replies).await;
+    editor.answer = Some(allow_once);
+    let session = editor.session().await;
+    let done = editor.turn(&session, "go").await;
+    let calls = done.updates("tool_call_update").into_iter();
+    let ids = calls.map(|update| update["_meta"]["codevello/change"]["id"].clone());
+    let ids: Vec<Value> = ids.filter(Value::is_string).collect();
+    let undo = json!({ "sessionId": session, "changes": ids });
+
+    let running = editor.prompt(&session, "more").await;
+    editor.model_asked(4).await;
+    let busy = editor
+        .request("_codevello/changes/undo", undo.clone())
+        .await;
+    let busy = editor.finish(busy).await.outcome.unwrap_err();
+    assert_eq!(busy["data"]["reason"], "busy");
+    editor
+        .notify("session/cancel", json!({ "sessionId": session }))
+        .await;
+    editor.finish(running).await.result();
+
+    let undone = editor.call("_codevello/changes/undo", undo.clone()).await;
+    assert_eq!(undone.result()["commands"], true);
+    assert_eq!(editor.guide(), "timeout = 30\n");
+    let again = editor.call("_codevello/changes/undo", undo).await;
+    assert_eq!(
+        again.outcome.unwrap_err()["data"]["reason"],
+        "nothing_to_undo"
+    );
+}
+
 #[tokio::test]
 async fn unsaved_text_is_read_and_never_passed_over() {
     let read = |path: &str| call("read_file", json!({ "path": path }));

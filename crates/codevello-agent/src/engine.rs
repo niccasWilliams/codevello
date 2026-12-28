@@ -387,6 +387,12 @@ impl AgentEngine {
             .await;
     }
 
+    /// Adds something that happened outside of a turn, for the model to know with the next one.
+    pub fn tell(&mut self, note: String) {
+        self.tidy_history();
+        self.history.push(ChatMessage::user(note));
+    }
+
     /// Closes the calls an aborted turn left without results, which providers reject outright.
     fn tidy_history(&mut self) {
         self.history.extend(self.interrupted_command());

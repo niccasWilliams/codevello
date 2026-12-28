@@ -201,7 +201,11 @@ impl Server {
             "session/close" => self.out.respond(&id, self.close(params)).await,
             method if method.starts_with(EXTENSION_PREFIX) => {
                 let method = method.to_owned();
-                self.later(id, async move { server.extension(&method, params).await });
+                let at = id.clone();
+                self.later(
+                    id,
+                    async move { server.extension(at, &method, params).await },
+                );
             }
             method => {
                 let error = RpcError::method_not_found(method);
@@ -735,7 +739,12 @@ impl Server {
         self.out.notify("session/update", changed).await;
     }
 
-    async fn extension(self: &Arc<Self>, method: &str, request: Value) -> Result<Value, RpcError> {
+    async fn extension(
+        self: &Arc<Self>,
+        id: Id,
+        method: &str,
+        request: Value,
+    ) -> Result<Value, RpcError> {
         let name = method.strip_prefix(EXTENSION_PREFIX).unwrap_or_default();
         match name.split_once('/') {
             Some(("mcp", action)) => return self.mcp(action, request).await,
@@ -772,6 +781,7 @@ impl Server {
                 let wanted: changes::OneChange = params(request)?;
                 changes::get(&*self.session(&wanted.session_id)?, wanted).await
             }
+            "changes/undo" => self.undo_changes(id, request).await,
             "files/search" => self.search_files(request).await,
             _ => Err(RpcError::method_not_found(method)),
         }
@@ -875,6 +885,22 @@ impl Server {
             }),
             Err(error) => tracing::warn!("{}", error.message),
         }
+    }
+
+    /// Holds the turn meanwhile, so that no prompt starts on files that are being put back.
+    async fn undo_changes(&self, id: Id, request: Value) -> Result<Value, RpcError> {
+        let wanted: changes::Undo = params(request)?;
+        let session = self.session(&wanted.session_id)?;
+        if session.begin_turn(id).is_none() {
+            let why = "Wait until the answer is finished, or stop it.";
+            return Err(RpcError::refused("busy", why));
+        }
+        let outcome = changes::undo(&session, &wanted).await;
+        if !wanted.check && outcome.is_ok() {
+            turn::close(&self.channel(), &session).await;
+        }
+        session.end_turn();
+        outcome
     }
 
     async fn search_files(&self, request: Value) -> Result<Value, RpcError> {

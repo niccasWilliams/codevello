@@ -107,6 +107,62 @@ impl PendingFileWrite {
     }
 }
 
+/// Taking back a change, computed but not done.
+#[derive(Debug)]
+pub enum PendingUndo {
+    Restore(PendingFileWrite),
+    /// The change created the file.
+    Delete {
+        display_path: String,
+        absolute_path: PathBuf,
+        content: String,
+    },
+}
+
+/// Computes how `raw_path` gets back what it held `before` a change. Refuses with
+/// [`ToolError::Stale`] unless it still holds exactly what the change left, `after`.
+pub fn prepare_undo(
+    policy: &PolicyEngine,
+    raw_path: &str,
+    before: Option<String>,
+    after: String,
+) -> Result<PendingUndo, ToolError> {
+    let absolute_path = resolve(policy, raw_path)?;
+    if on_disk(&absolute_path).as_ref() != Some(&after) {
+        return Err(ToolError::Stale(raw_path.to_owned()));
+    }
+    Ok(match before {
+        Some(before) => PendingUndo::Restore(pending(policy, absolute_path, Some(after), before)),
+        None => PendingUndo::Delete {
+            display_path: raw_path.to_owned(),
+            absolute_path,
+            content: after,
+        },
+    })
+}
+
+impl PendingUndo {
+    /// Does it, unless the file has changed since this was computed.
+    pub fn commit(&self) -> Result<(), ToolError> {
+        match self {
+            Self::Restore(write) => write.commit(),
+            Self::Delete {
+                display_path: path,
+                absolute_path,
+                content,
+            } => {
+                if on_disk(absolute_path).as_ref() != Some(content) {
+                    return Err(ToolError::Stale(path.clone()));
+                }
+                fs::remove_file(absolute_path).map_err(|source| ToolError::Write {
+                    path: path.clone(),
+                    source,
+                })
+            }
+        }
+    }
+}
+
 /// Temp files default to 0600; this requests 0666 and lets the umask narrow it like any new file.
 #[cfg(unix)]
 fn new_temp_file(dir: &Path) -> io::Result<NamedTempFile> {
