@@ -33,8 +33,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio::time::MissedTickBehavior;
 
-/// Model round trips per user prompt before the turn is cut off; guards against tool loops.
-const MAX_TOOL_ROUNDS: usize = 40;
+/// Model round trips per user prompt before the turn is cut off. Real work takes hundreds, and
+/// going round in circles is noticed much earlier by [`Attempts`]: this only ends what nobody
+/// watches any more.
+const MAX_TOOL_ROUNDS: usize = 2_000;
 /// Lines of an `@file` mention that are inlined into the prompt.
 const MENTION_MAX_LINES: usize = 250;
 /// Longest text a tool result or an attached file adds to the history, where every later
@@ -458,6 +460,8 @@ impl AgentEngine {
                 }
                 Err(error) => return Some(self.redactor.redact(&error.to_string())),
             };
+            // A long turn may fill the window more than once.
+            made_room = false;
             let cut_off = response.truncated;
             if cut_off && !std::mem::replace(&mut truncation_reported, true) {
                 let _ = events

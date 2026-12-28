@@ -6,6 +6,11 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A turn no longer ends after 40 rounds of tool calls. Repetition without progress still leads to a
+  question.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

@@ -433,6 +433,26 @@ async fn a_failure_that_repeats_is_pointed_out_and_then_put_to_the_user() {
 }
 
 #[tokio::test]
+async fn long_work_that_gets_somewhere_is_not_cut_off() {
+    const STEPS: usize = 150;
+    let read = |last| {
+        Reply::Say(call(
+            "read_file",
+            json!({ "path": "long.md", "max_lines": last }),
+        ))
+    };
+    let replies = (1..=STEPS).map(read).chain([Reply::Say(text("done"))]);
+    let mut session = Session::new(PermissionMode::ReadOnly, replies);
+    let lines: String = (0..STEPS).map(|line| format!("line {line}\n")).collect();
+    fs::write(session.dir.path().join("long.md"), lines).unwrap();
+
+    session.turn("go").await;
+
+    assert_eq!(session.requests().len(), STEPS + 1);
+    assert_eq!(session.history().last().unwrap().1, "done");
+}
+
+#[tokio::test]
 async fn the_same_long_text_is_sent_once() {
     let read = json!({ "path": "long.txt" });
     let mut session = Session::new(PermissionMode::ReadOnly, repeated(2, "read_file", &read));
