@@ -695,7 +695,7 @@ const README_SIZE = { width: 960, height: 620, scale: 2, withoutTitle: true };
 /**
  * Not a test: the picture for the README, of a change in a small project that waits for
  * approval with its diff open. `CODEVELLO_E2E_SHOTS=art npm run test:e2e -- readme`
- * writes `art/review.png`.
+ * writes `art/overview.png`.
  */
 async function readme(api: TestApi): Promise<void> {
   assert.ok(SHOTS, 'name a folder for the picture in CODEVELLO_E2E_SHOTS');
@@ -707,7 +707,7 @@ async function readme(api: TestApi): Promise<void> {
   assert.deepEqual(edit.diff, { label: SAMPLE.file, canOpen: true, additions: 1, deletions: 1 });
   await api.controller.receive({ type: 'openDiff', id: edit.id });
   await until('the diff view', () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff);
-  await shot('review', README_SIZE);
+  await shot('overview', README_SIZE);
   assert.ok(edit.approval);
   await api.controller.receive({ type: 'approve', requestId: edit.approval.requestId, choice: 'allow-once' });
   await idle(api);

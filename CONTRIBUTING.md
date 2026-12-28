@@ -35,7 +35,7 @@ scripted model propose a change: it must wait for approval, write nothing when d
 the file when allowed. Some steps press and select in the view as a user would, through the
 debugging port of the editor, which is open on this machine only for the run. On Linux without
 a display, put `xvfb-run -a` in front. The picture in the extension's README comes from the same
-run: `CODEVELLO_E2E_SHOTS=art npm run test:e2e -- readme` writes `art/review.png`. To try the
+run: `CODEVELLO_E2E_SHOTS=art npm run test:e2e -- readme` writes `art/overview.png`. To try the
 extension by hand, run `npm run bundle`, start `code --extensionDevelopmentPath="$PWD"` and set
 `codevello.executablePath` to the program you built.
 

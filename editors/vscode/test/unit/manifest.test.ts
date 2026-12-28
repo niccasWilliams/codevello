@@ -131,7 +131,7 @@ test('the README shows on the Marketplace: every address in it is absolute and s
 });
 
 test('the picture in the README is sharp where it is shown at half its size', () => {
-  const png = readFileSync(join(ROOT, 'art/review.png'));
+  const png = readFileSync(join(ROOT, 'art/overview.png'));
   assert.equal(png.subarray(1, 4).toString('latin1'), 'PNG');
   const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
   assert.ok(width >= 1800 && width <= 2400, `width ${width}`);

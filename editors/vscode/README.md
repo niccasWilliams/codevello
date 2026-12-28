@@ -9,7 +9,7 @@ command is shown in full before it runs.
 > terminal agent; the editor integration is new. Expect rough edges, and please
 > [report them](https://github.com/niccasWilliams/codevello/issues).
 
-![A proposed change waits in the chat while its diff is open in the editor](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/review.png)
+![A proposed change waits in the chat while its diff is open in the editor](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/overview.png)
 
 ## What you need
 
