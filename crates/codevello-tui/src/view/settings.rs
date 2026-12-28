@@ -274,7 +274,7 @@ fn mcp_and_paths(state: &AppState, p: &Palette) -> Vec<Line<'static>> {
             McpServerHealth::Connected { .. } => ("●", p.success),
             McpServerHealth::AuthRequired { .. } => ("◐", p.warning),
             McpServerHealth::Error { .. } => ("✗", p.error),
-            McpServerHealth::Disabled => ("○", p.border),
+            McpServerHealth::Disabled | McpServerHealth::Starting => ("○", p.border),
         };
         Line::from(vec![
             format!("{SECTION_INDENT}{icon} ").fg(color),

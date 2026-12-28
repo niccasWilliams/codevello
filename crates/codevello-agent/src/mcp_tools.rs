@@ -3,6 +3,7 @@
 //! Every definition goes out with every request and takes room from the conversation, so many
 //! tools are replaced by two: one that searches them and one that calls what was found.
 
+use crate::usage::{definition_tokens, tools_part, ContextPart, ContextPartKind};
 use codevello_llm::{ToolCall, ToolDefinition};
 use codevello_mcp::NamespacedMcpTool;
 use serde_json::{json, Value};
@@ -22,6 +23,35 @@ const CHARS_PER_TOKEN: usize = 4;
 /// Stands in for a connection that does not name its context window.
 const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
 const MAX_MATCHES: usize = 5;
+
+/// About how many tokens the definition of a tool takes in every request that lists it.
+pub fn tool_tokens(tool: &NamespacedMcpTool) -> usize {
+    definition_tokens(&definition(tool))
+}
+
+/// Whether `tools` take so much room that the model searches them instead of seeing them all.
+pub fn tools_are_searched(tools: &[&NamespacedMcpTool], context_window: usize) -> bool {
+    let offered = definitions(tools, context_window);
+    offered.first().is_some_and(|tool| tool.name == SEARCH_TOOL)
+}
+
+/// The room `tools` take: by server, or in one part for the search that stands in for them.
+pub(crate) fn parts(tools: &[&NamespacedMcpTool], context_window: usize) -> Vec<ContextPart> {
+    let offered = definitions(tools, context_window);
+    if tools_are_searched(tools, context_window) {
+        let label = format!("Search over {} MCP tools", tools.len());
+        return vec![tools_part(ContextPartKind::McpTools, label, &offered)];
+    }
+    let mut servers: Vec<&str> = tools.iter().map(|tool| tool.server_name.as_str()).collect();
+    servers.sort_unstable();
+    servers.dedup();
+    let of_server = |server: &str| {
+        let own = tools.iter().filter(|tool| tool.server_name == server);
+        let own: Vec<ToolDefinition> = own.map(|tool| definition(tool)).collect();
+        tools_part(ContextPartKind::McpTools, server, &own)
+    };
+    servers.into_iter().map(of_server).collect()
+}
 
 /// What the model gets to know of `tools` with every request.
 pub(crate) fn definitions(
@@ -197,6 +227,7 @@ mod tests {
             server_name: server.into(),
             raw_tool_name: name.into(),
             read_only: true,
+            connection: 1,
             info: serde_json::from_value(info).unwrap(),
         }
     }

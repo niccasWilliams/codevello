@@ -95,7 +95,7 @@ fn checked(server: HttpServer<'_>) -> Result<(Url, HeaderMap), McpError> {
     };
     if let Some(why) = refusal {
         let origin = url.origin().ascii_serialization();
-        return Err(config(format!("{origin}{}: {why}", url.path())));
+        return Err(McpError::Exposed(format!("{origin}{}: {why}", url.path())));
     }
     let headers = header_map(server.headers.iter())
         .ok_or_else(|| config("a configured header has an invalid name or value".into()))?;

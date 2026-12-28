@@ -20,6 +20,16 @@ pub enum McpError {
     Forbidden { server: String, detail: String },
     #[error("MCP connection failed: {0}")]
     Transport(String),
+    #[error("cannot start '{program}': {error}")]
+    Start {
+        program: String,
+        error: std::io::Error,
+    },
+    #[error("no value is stored for {0}, which the configuration refers to")]
+    MissingSecret(String),
+    /// What the configuration asks for would send credentials over an unencrypted connection.
+    #[error("{0}")]
+    Exposed(String),
     #[error("MCP connection failed: HTTP {0}")]
     HttpStatus(StatusCode),
     #[error("MCP connection failed: timed out waiting for the MCP server")]
@@ -76,6 +86,11 @@ pub(crate) trait McpTransport: Send + Sync {
     /// Forgets what earlier messages left behind, so that a handshake can follow.
     async fn reset(&self) -> Result<(), McpError> {
         Ok(())
+    }
+
+    /// What the server wrote for people to read, which often says why it ended.
+    async fn last_words(&self) -> Option<String> {
+        None
     }
 
     fn has_headers(&self) -> bool {

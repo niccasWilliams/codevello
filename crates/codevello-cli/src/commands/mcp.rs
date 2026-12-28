@@ -1,14 +1,15 @@
 //! `mcp`: list the configured servers and manage their OAuth sign-in.
 
 use crate::cli::McpCommand;
+use crate::commands::auth::read_secret;
 use crate::context::Context;
-use anyhow::{bail, Context as _, Result};
-use codevello_auth::{LoginRequest, OAuthTokenBundle, PkceLogin};
-use codevello_core::{is_exposed, is_loopback, AppConfig, McpTransportConfig, OAuthConfig};
-use codevello_mcp::{http_client, sign_in_challenge, HttpServer, McpServerHealth, McpServerStatus};
-use reqwest::redirect::Policy;
-
-const MAX_REDIRECTS: usize = 5;
+use anyhow::{ensure, Context as _, Result};
+use codevello_auth::OAuthTokenBundle;
+use codevello_core::{AppConfig, McpServerConfig};
+use codevello_mcp::{
+    is_secret_name, secret_account, secret_names, secret_reference, McpServerHealth,
+    McpServerStatus, SignIn,
+};
 
 pub async fn run(action: McpCommand, ctx: &Context) -> Result<()> {
     let config = ctx.load_config()?;
@@ -31,6 +32,7 @@ pub async fn run(action: McpCommand, ctx: &Context) -> Result<()> {
             }
         }
         McpCommand::Login { server } => login(&config, &server, ctx).await?,
+        McpCommand::Secret { server, name } => set_secret(&config, &server, &name, ctx)?,
         McpCommand::Logout { server } => {
             OAuthTokenBundle::delete_from_store(ctx.secrets.as_ref(), &server)?;
             println!("Removed the OAuth token for '{server}'.");
@@ -44,7 +46,8 @@ pub fn describe(status: &McpServerStatus) -> String {
     let health = match &status.health {
         McpServerHealth::Connected { tool_count } => format!("connected, {tool_count} tools"),
         McpServerHealth::AuthRequired { detail } => format!("sign-in required: {detail}"),
-        McpServerHealth::Error { detail } => format!("error: {detail}"),
+        McpServerHealth::Error { detail, .. } => format!("error: {detail}"),
+        McpServerHealth::Starting => "starting".to_owned(),
         McpServerHealth::Disabled => "disabled".to_owned(),
     };
     let line = format!("{} [{}]: {health}", status.name, status.transport_label);
@@ -58,66 +61,50 @@ fn printable(text: &str) -> String {
 }
 
 async fn login(config: &AppConfig, server: &str, ctx: &Context) -> Result<()> {
-    let (server_settings, oauth) = oauth_settings(config, server)?;
-    let request = LoginRequest {
-        mcp_url: server_settings.url,
-        config: oauth,
-        challenge: sign_in_challenge(server_settings, ctx.redactor.clone()).await?,
-        previous: OAuthTokenBundle::load_from_store(ctx.secrets.as_ref(), server),
-    };
-    let login = PkceLogin::begin(&http_client(discovery_redirects())?, request).await?;
+    let entry = configured(config, server)?;
+    let store = ctx.secrets.as_ref();
+    let sign_in = SignIn::begin(server, entry, store, ctx.redactor.clone()).await?;
     println!("Opening the browser to sign in to '{server}'. If it does not open, visit:\n");
-    println!("  {}\n", login.authorize_url());
-
-    // Unlike the public discovery documents, the code must not follow a redirect elsewhere.
-    let tokens = login.complete(&http_client(Policy::none())?).await?;
-    tokens.save_to_store(ctx.secrets.as_ref(), server)?;
+    println!("  {}\n", sign_in.authorize_url());
+    sign_in.in_browser(store).await?;
     println!("Signed in. The token is kept in the OS credential store.");
     Ok(())
 }
 
-/// Follows redirects, but neither from elsewhere to this machine nor out of TLS.
-fn discovery_redirects() -> Policy {
-    Policy::custom(|attempt| {
-        let enters = is_loopback(attempt.url()) && !attempt.previous().iter().all(is_loopback);
-        if enters || is_exposed(attempt.url()) || attempt.previous().len() > MAX_REDIRECTS {
-            attempt.stop()
-        } else {
-            attempt.follow()
-        }
-    })
-}
-
-fn oauth_settings<'a>(
-    config: &'a AppConfig,
-    server: &str,
-) -> Result<(HttpServer<'a>, &'a OAuthConfig)> {
-    let entry = config
+fn configured<'a>(config: &'a AppConfig, server: &str) -> Result<&'a McpServerConfig> {
+    config
         .mcp_servers
         .get(server)
-        .with_context(|| format!("no MCP server named '{server}' is configured"))?;
-    let McpTransportConfig::StreamableHttp {
-        url,
-        headers,
-        oauth: Some(oauth),
-        allow_insecure_http,
-    } = &entry.transport
-    else {
-        bail!("MCP server '{server}' has no [mcp_servers.{server}.oauth] section to sign in with");
-    };
-    let settings = HttpServer {
-        url,
-        headers,
-        oauth: Some(oauth),
-        allow_insecure_http: *allow_insecure_http,
-    };
-    Ok((settings, oauth))
+        .with_context(|| format!("no MCP server named '{server}' is configured"))
+}
+
+/// Stores a value the configuration of `server` refers to as `${secret:<name>}`.
+fn set_secret(config: &AppConfig, server: &str, name: &str, ctx: &Context) -> Result<()> {
+    let entry = configured(config, server)?;
+    ensure!(
+        is_secret_name(name),
+        "a name consists of up to 64 letters, digits, `_`, `.` and `-`"
+    );
+    let value = read_secret(&format!("Value of {name} for '{server}': "))?;
+    ensure!(!value.is_empty(), "no value entered");
+    ctx.secrets
+        .set_secret(&secret_account(server, name), &value)?;
+    println!("Stored in the OS credential store.");
+    if !secret_names(&entry.transport)
+        .iter()
+        .any(|used| used == name)
+    {
+        let reference = secret_reference(name);
+        println!("The configuration of '{server}' does not refer to it yet: write {reference}.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::context::testing::context;
+    use codevello_mcp::McpProblem;
     use std::fs;
 
     const SERVERS: &str = r#"
@@ -143,19 +130,14 @@ mod tests {
         ctx.load_config().unwrap()
     }
 
-    #[test]
-    fn login_needs_a_server_with_oauth_settings() {
+    #[tokio::test]
+    async fn login_needs_a_server_with_oauth_settings() {
         let (_dir, ctx) = context();
         let config = config(&ctx);
 
-        let (settings, oauth) = oauth_settings(&config, "docs").unwrap();
-        assert_eq!(
-            (settings.url, oauth.client_id.as_str()),
-            ("https://mcp.example.com/mcp", "client-1")
-        );
         for server in ["open", "local", "missing"] {
-            let error = oauth_settings(&config, server).err().unwrap().to_string();
-            assert!(error.contains(server), "{error}");
+            let error = login(&config, server, &ctx).await.err().unwrap();
+            assert!(error.to_string().contains(server), "{error}");
         }
     }
 
@@ -167,6 +149,7 @@ mod tests {
             transport_label: "stdio".into(),
             read_only: false,
             health: McpServerHealth::Error {
+                problem: McpProblem::Server,
                 detail: "\u{1b}[2Jgone\r\nfine\u{9b}".into(),
             },
             tools: Vec::new(),

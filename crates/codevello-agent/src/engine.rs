@@ -7,8 +7,9 @@ use crate::events::{
     Question,
 };
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
-use crate::prompt::{attached_file, build_system_prompt};
+use crate::prompt::{attached_file, build_system_prompt, prompt_parts};
 use crate::saved::{well_formed, SavedHistory};
+use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
     BrandIdentity, ContextBundle, PolicyDecision, PolicyEngine, SecretRedactor, ToolAction,
     ToolRisk,
@@ -444,14 +445,23 @@ impl AgentEngine {
     }
 
     async fn tool_definitions(&self, context_window: usize) -> Vec<ToolDefinition> {
-        let builtin = BuiltinTool::specs().into_iter().map(|spec| ToolDefinition {
-            name: spec.name.to_string(),
-            description: spec.description.to_string(),
-            parameters: spec.parameters,
-        });
         let mcp = self.mcp.read().await;
         let remote = mcp_tools::definitions(&mcp.tools(), context_window);
-        builtin.chain(remote).collect()
+        builtin_definitions().chain(remote).collect()
+    }
+
+    /// Everything the next request carries besides what the user is about to write.
+    pub async fn context_parts(&self, context_window: usize) -> Vec<ContextPart> {
+        let mode = self.policy.read().await.mode();
+        let mcp = self.mcp.read().await;
+        let (name, servers) = (&self.workspace_name, mcp.statuses());
+        let mut parts = prompt_parts(&self.brand, name, mode, &self.context, servers);
+        let builtin: Vec<ToolDefinition> = builtin_definitions().collect();
+        let kind = ContextPartKind::BuiltinTools;
+        parts.push(tools_part(kind, "Built-in tools", &builtin));
+        parts.extend(mcp_tools::parts(&mcp.tools(), context_window));
+        parts.extend(conversation_parts(&self.history));
+        parts
     }
 
     /// Runs one tool call and returns the text that goes back to the model. A call
@@ -635,11 +645,18 @@ impl AgentEngine {
     }
 
     async fn run_mcp(&self, call: &ToolCall, events: &Events) -> ToolOutcome {
-        let Some(tool) = self.mcp.read().await.get_tool(&call.name).cloned() else {
-            return ToolOutcome::failed(
-                format!("MCP tool `{}` is not available.", call.name),
-                "Not available",
-            );
+        // The call is fixed before the user is asked: should the server be changed while the
+        // question is open, the approval does not reach the new one. It starts when awaited, and
+        // without the lock, so that a long call does not keep the servers from being managed.
+        let (tool, running) = {
+            let mcp = self.mcp.read().await;
+            let Some(tool) = mcp.get_tool(&call.name).cloned() else {
+                return ToolOutcome::failed(
+                    format!("MCP tool `{}` is not available.", call.name),
+                    "Not available",
+                );
+            };
+            (tool, mcp.call_tool(&call.name, call.arguments.clone()))
         };
         let label = format!("MCP {} · {}", tool.server_name, tool.raw_tool_name);
         let action = ToolAction {
@@ -668,14 +685,17 @@ impl AgentEngine {
         {
             return ToolOutcome::failed(format!("The user rejected the {label} call."), "Rejected");
         }
+        // Given for the session, an approval counts for the server the user was asked about, not
+        // for one that took its name while the question was open.
+        let mcp = self.mcp.read().await;
+        let current = mcp.get_tool(&call.name).map(|tool| tool.connection);
+        drop(mcp);
+        if current != Some(tool.connection) {
+            let mut policy = self.policy.write().await;
+            policy.revoke_for_session(|approved| approved == call.name);
+        }
 
-        let result = self
-            .mcp
-            .read()
-            .await
-            .call_tool(&call.name, call.arguments.clone())
-            .await;
-        match result {
+        match running.await {
             Ok(result) => ToolOutcome {
                 is_error: result.is_error,
                 ..ToolOutcome::ok(self.mcp_text(&result.text_output()), label)
@@ -728,6 +748,15 @@ impl AgentEngine {
             Ok(ApprovalDecision::Deny) | Err(_) => false,
         }
     }
+}
+
+fn builtin_definitions() -> impl Iterator<Item = ToolDefinition> {
+    let specs = BuiltinTool::specs().into_iter();
+    specs.map(|spec| ToolDefinition {
+        name: spec.name.to_string(),
+        description: spec.description.to_string(),
+        parameters: spec.parameters,
+    })
 }
 
 /// Streams one model response, forwarding deltas to the UI while the provider is still writing.

@@ -13,13 +13,18 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
 use std::time::Duration;
 use std::{env, fs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 const READ_CHUNK_BYTES: usize = 4 * 1024;
+/// How much of a server's error output is kept: its end, where the reason stands.
+const MAX_LAST_WORDS_BYTES: usize = 2 * 1024;
+/// A server that has just ended may still have error output on its way.
+const LAST_WORDS_GRACE: Duration = Duration::from_millis(150);
 /// Stands for the workspace path in the arguments and variables of a local server.
 const WORKSPACE_PLACEHOLDER: &str = "${workspace}";
 
@@ -69,6 +74,34 @@ impl StdioDirs {
     }
 }
 
+/// The end of what a server process wrote to its standard error.
+#[derive(Clone, Default)]
+struct ErrorOutput(Arc<SyncMutex<Vec<u8>>>);
+
+impl ErrorOutput {
+    /// Starts anew with the output of a new process. Reading it also keeps a server that
+    /// writes a lot there from blocking.
+    fn follow(&self, mut stderr: ChildStderr) {
+        self.lock().clear();
+        let kept = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            let mut chunk = [0; READ_CHUNK_BYTES];
+            while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+                // The client is gone, and the process with it.
+                let Some(kept) = kept.upgrade() else { return };
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.extend_from_slice(&chunk[..read]);
+                let excess = kept.len().saturating_sub(MAX_LAST_WORDS_BYTES);
+                kept.drain(..excess);
+            }
+        });
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<u8>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// How to start the server process, and to start it again.
 struct Launch {
     name: String,
@@ -76,6 +109,7 @@ struct Launch {
     args: Vec<String>,
     env: Vec<(OsString, OsString)>,
     dir: PathBuf,
+    errors: ErrorOutput,
 }
 
 impl Launch {
@@ -87,10 +121,16 @@ impl Launch {
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|err| McpError::Transport(format!("cannot start '{}': {err}", self.name)))?;
+            .map_err(|error| McpError::Start {
+                program: self.name.clone(),
+                error,
+            })?;
+        if let Some(stderr) = child.stderr.take() {
+            self.errors.follow(stderr);
+        }
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(McpError::Transport("cannot open the server's stdio".into()));
         };
@@ -199,6 +239,7 @@ impl StdioMcpClient {
             args: args.iter().map(|arg| dirs.expand(arg)).collect(),
             env: inherited.chain(configured).collect(),
             dir: dirs.prepared_start()?.to_owned(),
+            errors: ErrorOutput::default(),
         };
         Ok(Self {
             pipes: Mutex::new(launch.start()?),
@@ -254,6 +295,18 @@ impl McpTransport for StdioMcpClient {
             *pipes = self.launch.start()?;
         }
         Ok(())
+    }
+
+    async fn last_words(&self) -> Option<String> {
+        tokio::time::sleep(LAST_WORDS_GRACE).await;
+        let written = String::from_utf8_lossy(&self.launch.errors.lock()).into_owned();
+        // The first line may have lost its beginning, and half a secret is not recognised.
+        let whole = match written.split_once('\n') {
+            Some((_, rest)) if written.len() >= MAX_LAST_WORDS_BYTES => rest,
+            _ => &written,
+        };
+        let words = self.redactor.redact(whole.trim());
+        (!words.is_empty()).then_some(words)
     }
 }
 

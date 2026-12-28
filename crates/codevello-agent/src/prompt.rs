@@ -1,6 +1,7 @@
 //! Assembles the system prompt. Text that never changes comes first and the permission mode
 //! last, so a provider-side prompt cache keeps matching while a session runs.
 
+use crate::usage::{ContextPart, ContextPartKind};
 use codevello_core::{
     BrandIdentity, ContextBundle, ContextSource, ContextSourceKind, PermissionMode,
 };
@@ -46,6 +47,30 @@ pub(crate) fn build_system_prompt(
         .chain(mcp_section(mcp_servers))
         .chain([mode_section(mode)]);
     sections.collect::<Vec<_>>().join("\n\n")
+}
+
+/// The sections of [`build_system_prompt`] one by one, with the room they take.
+pub(crate) fn prompt_parts(
+    brand: &BrandIdentity,
+    workspace_name: &str,
+    mode: PermissionMode,
+    context: &ContextBundle,
+    mcp_servers: &[McpServerStatus],
+) -> Vec<ContextPart> {
+    let fixed = build_system_prompt(brand, workspace_name, mode, &ContextBundle::default(), &[]);
+    let fixed = ContextPart::new(ContextPartKind::SystemPrompt, "System prompt", &fixed);
+    let sources = context.sources.iter().map(|source| ContextPart {
+        path: source.path.clone(),
+        ..ContextPart::new(
+            ContextPartKind::Source(source.kind),
+            source.kind.label(),
+            &context_section(source),
+        )
+    });
+    let servers = mcp_section(mcp_servers);
+    let servers = servers
+        .map(|section| ContextPart::new(ContextPartKind::McpServers, "MCP servers", &section));
+    [fixed].into_iter().chain(sources).chain(servers).collect()
 }
 
 /// Tags rather than headings: a loaded file brings headings of its own.

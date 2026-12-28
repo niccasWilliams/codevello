@@ -147,6 +147,8 @@ pub enum McpCommand {
     List,
     /// Sign in to a remote server with OAuth in the browser
     Login { server: String },
+    /// Store a credential that the configuration of a server names as `${secret:<NAME>}`
+    Secret { server: String, name: String },
     /// Remove the stored OAuth token of a server
     Logout { server: String },
 }

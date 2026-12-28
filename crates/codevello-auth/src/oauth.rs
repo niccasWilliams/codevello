@@ -17,7 +17,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
-const LOGIN_TIMEOUT: StdDuration = StdDuration::from_secs(180);
+/// How long a sign-in waits for the browser.
+pub const LOGIN_TIMEOUT: StdDuration = StdDuration::from_secs(180);
 /// Browsers open speculative connections that never send a request.
 const REQUEST_TIMEOUT: StdDuration = StdDuration::from_secs(2);
 const MAX_REQUEST_LINE: u64 = 8 * 1024;
@@ -233,6 +234,12 @@ impl PkceLogin {
         })
     }
 
+    /// The loopback port the browser is sent back to; an editor on another machine than this
+    /// program has to forward it.
+    pub fn callback_port(&self) -> Option<u16> {
+        Some(self.listener.local_addr().ok()?.port())
+    }
+
     pub fn authorize_url(&self) -> &str {
         self.authorize_url.as_str()
     }
@@ -241,10 +248,12 @@ impl PkceLogin {
     pub async fn complete(self, http: &reqwest::Client) -> Result<OAuthTokenBundle> {
         // Best effort: on a machine without a browser the user opens the URL by hand.
         let _ = open_browser(&self.authorize_url);
-        self.await_redirect(http).await
+        self.finish(http).await
     }
 
-    async fn await_redirect(mut self, http: &reqwest::Client) -> Result<OAuthTokenBundle> {
+    /// Like [`Self::complete`] for a caller that shows [`Self::authorize_url`] itself, as an
+    /// editor does. Dropping the future ends the sign-in and closes the listener.
+    pub async fn finish(mut self, http: &reqwest::Client) -> Result<OAuthTokenBundle> {
         let redirect = wait_for_code(&self.listener, &self.redirect);
         let code = tokio::time::timeout(LOGIN_TIMEOUT, redirect)
             .await
@@ -405,7 +414,7 @@ async fn wait_for_code(listener: &TcpListener, expected: &ExpectedRedirect) -> R
             Some(Ok(_)) => ("200 OK", "Signed in. You can close this window."),
             Some(Err(_)) => (
                 "400 Bad Request",
-                "Sign-in failed. See the terminal for details.",
+                "Sign-in failed. The program that opened this page says why.",
             ),
             None => ("404 Not Found", "Not found."),
         };
@@ -719,7 +728,7 @@ mod tests {
             let real = get(&addr, &format!("/callback?code=good&state={state}")).await;
             (stray, forged, real)
         });
-        let tokens = login.await_redirect(&http()).await.unwrap();
+        let tokens = login.finish(&http()).await.unwrap();
 
         let (stray, forged, real) = browser.await.unwrap();
         assert!(stray.starts_with("HTTP/1.1 404") && forged.starts_with("HTTP/1.1 404"));

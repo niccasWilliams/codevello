@@ -190,7 +190,8 @@ fn server_lines(server: &McpServerStatus) -> impl Iterator<Item = String> + '_ {
     let health = match &server.health {
         McpServerHealth::Connected { tool_count } => format!("● connected ({tool_count} tools)"),
         McpServerHealth::AuthRequired { detail } => format!("◐ sign-in required ({detail})"),
-        McpServerHealth::Error { detail } => format!("✗ error ({detail})"),
+        McpServerHealth::Error { detail, .. } => format!("✗ error ({detail})"),
+        McpServerHealth::Starting => "◌ starting".to_owned(),
         McpServerHealth::Disabled => "○ disabled".to_owned(),
     };
     let tools = server.tools.iter().map(|tool| {

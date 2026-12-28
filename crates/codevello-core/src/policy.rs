@@ -164,6 +164,12 @@ impl PolicyEngine {
         self.session_approved_tools.insert(tool_name.to_owned());
     }
 
+    /// Takes back approvals given for the session, by the names of their tools: what a name
+    /// stands for has changed, so the user is asked again.
+    pub fn revoke_for_session(&mut self, is_revoked: impl Fn(&str) -> bool) {
+        self.session_approved_tools.retain(|name| !is_revoked(name));
+    }
+
     /// Resolves a relative or absolute path and guarantees the result lies inside the
     /// workspace, or inside the knowledge folder for an `@docs/…` path, even through `..`
     /// segments and symlinks.

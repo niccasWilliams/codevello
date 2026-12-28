@@ -577,6 +577,7 @@ dependencies = [
  "codevello-auth",
  "codevello-core",
  "futures-util",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
@@ -584,6 +585,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
 ]
 

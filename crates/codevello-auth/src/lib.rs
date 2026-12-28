@@ -7,4 +7,4 @@ pub mod oauth;
 
 pub use challenge::Challenge;
 pub use keyring_store::{MemorySecretStore, OsKeyringStore, SecretStore, SecretStoreError};
-pub use oauth::{Grant, LoginRequest, OAuthError, OAuthTokenBundle, PkceLogin};
+pub use oauth::{Grant, LoginRequest, OAuthError, OAuthTokenBundle, PkceLogin, LOGIN_TIMEOUT};

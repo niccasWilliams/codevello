@@ -7,6 +7,7 @@ mod events;
 mod mcp_tools;
 mod prompt;
 mod saved;
+mod usage;
 
 pub use connection::{facts_by_name, Connection};
 pub use engine::AgentEngine;
@@ -14,4 +15,6 @@ pub use events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
     Question,
 };
+pub use mcp_tools::{tool_tokens, tools_are_searched};
 pub use saved::SavedHistory;
+pub use usage::{conversation_parts, ContextPart, ContextPartKind};

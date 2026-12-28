@@ -73,10 +73,10 @@ async fn unknown_programs_fail_to_spawn_with_a_clear_error() {
         &dirs(&root),
         SecretRedactor::new(),
     );
-    let Err(McpError::Transport(message)) = spawned else {
+    let Err(McpError::Start { program, .. }) = spawned else {
         panic!("spawn should fail");
     };
-    assert!(message.contains("definitely-not-an-installed-mcp-server"));
+    assert_eq!(program, "definitely-not-an-installed-mcp-server");
 }
 
 #[test]

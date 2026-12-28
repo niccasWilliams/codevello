@@ -5,6 +5,7 @@ use crate::client::{McpClient, ToolList};
 use crate::exposure::{exposed_name, presentable};
 use crate::http::{HttpServer, StreamableHttpMcpClient};
 use crate::protocol::{McpCallResult, McpToolInfo};
+use crate::secrets::with_secrets;
 use crate::stdio::{StdioDirs, StdioMcpClient};
 use crate::transport::{McpError, McpTransport};
 use codevello_auth::SecretStore;
@@ -12,6 +13,8 @@ use codevello_core::{McpServerConfig, McpTransportConfig, SecretRedactor, UtcTim
 use futures_util::future::join_all;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -22,13 +25,100 @@ const MAX_TOOLS_PER_SERVER: usize = 1_000;
 const MIN_LIST_AGE: Duration = Duration::from_secs(60);
 /// The user is waiting for a turn to start, and the old list is still there.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Limits everything from the start of a server to its tool list. A launcher may have to
+/// download the server first.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpServerHealth {
-    Connected { tool_count: usize },
-    AuthRequired { detail: String },
-    Error { detail: String },
+    /// Being connected in the background.
+    Starting,
+    Connected {
+        tool_count: usize,
+    },
+    AuthRequired {
+        detail: String,
+    },
+    Error {
+        problem: McpProblem,
+        detail: String,
+    },
     Disabled,
+}
+
+/// What kind of problem keeps a server from being used, as far as that decides what helps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpProblem {
+    ProgramNotFound,
+    /// The program was found but could not be started.
+    NotStarted,
+    /// The program started and ended again.
+    Ended,
+    MissingSecret,
+    Exposed,
+    Unreachable,
+    TimedOut,
+    /// The server knows who is asking and refuses.
+    Refused,
+    /// There is a server, but no MCP at this address.
+    WrongAddress,
+    /// The server answered with an error of its own, or with something that is not MCP.
+    Server,
+}
+
+impl McpProblem {
+    fn of(error: &McpError) -> Self {
+        match error {
+            McpError::Start { error, .. } if error.kind() == ErrorKind::NotFound => {
+                Self::ProgramNotFound
+            }
+            McpError::Start { .. } => Self::NotStarted,
+            McpError::MissingSecret(_) => Self::MissingSecret,
+            McpError::Exposed(_) => Self::Exposed,
+            McpError::Closed => Self::Ended,
+            McpError::Timeout => Self::TimedOut,
+            McpError::Transport(_) => Self::Unreachable,
+            McpError::Forbidden { .. } => Self::Refused,
+            McpError::HttpStatus(status) if status.is_client_error() => Self::WrongAddress,
+            McpError::HttpStatus(_)
+            | McpError::Protocol(_)
+            | McpError::RpcError { .. }
+            | McpError::AuthRequired { .. } => Self::Server,
+        }
+    }
+
+    /// What the user can do about it.
+    pub fn next_step(self) -> &'static str {
+        match self {
+            Self::ProgramNotFound => {
+                "Install the program, or enter its full path. An editor started from the desktop \
+                 may search fewer directories than your terminal."
+            }
+            Self::NotStarted => "Check that the command names a program you may run.",
+            Self::Ended => {
+                "Read what the server wrote. Often an argument, a variable or a key is missing."
+            }
+            Self::MissingSecret => "Enter the value in the settings of the server.",
+            Self::Exposed => {
+                "Use an https:// address, or allow unencrypted HTTP for this server if you trust \
+                 the network."
+            }
+            Self::Unreachable => {
+                "Check the address, your network and whether a VPN or proxy is needed, then \
+                 reconnect."
+            }
+            Self::TimedOut => {
+                "Reconnect. A server that is downloaded on its first start is faster the second \
+                 time."
+            }
+            Self::Refused => "Ask whoever runs the server to give your account access.",
+            Self::WrongAddress => {
+                "Check the path of the address. Many servers answer below /mcp, and addresses \
+                 that end in /sse belong to a retired transport."
+            }
+            Self::Server => "Reconnect. If it happens again, check the server's version and logs.",
+        }
+    }
 }
 
 impl From<McpError> for McpServerHealth {
@@ -36,6 +126,7 @@ impl From<McpError> for McpServerHealth {
         match err {
             McpError::AuthRequired { detail, .. } => Self::AuthRequired { detail },
             other => Self::Error {
+                problem: McpProblem::of(&other),
                 detail: other.to_string(),
             },
         }
@@ -63,13 +154,70 @@ pub struct NamespacedMcpTool {
     pub raw_tool_name: String,
     /// False when the server is writable or the tool says it writes; such calls need approval.
     pub read_only: bool,
+    /// Tells the connection the tool came with from a later one to a server of that name.
+    pub connection: u64,
     pub info: McpToolInfo,
 }
 
 type Connection = Result<(McpClient, ToolList), McpServerHealth>;
 
+/// What came of connecting to a server, to be handed to [`McpManager::settle`].
+pub struct Attempt(Connection);
+
+/// Connects to servers without touching a manager, so that a slow one holds nobody up.
+#[derive(Clone)]
+pub struct Connector {
+    pub dirs: StdioDirs,
+    /// The name and version the client introduces itself with.
+    pub client: (String, String),
+    pub secrets: Arc<dyn SecretStore>,
+    pub redactor: SecretRedactor,
+}
+
+impl Connector {
+    /// Connects to a server and fetches its tools. Dropping the future ends a server it
+    /// started. A server that is switched off is not contacted.
+    pub async fn connect(&self, name: &str, cfg: &McpServerConfig) -> Attempt {
+        if !cfg.enabled {
+            return Attempt(Err(McpServerHealth::Disabled));
+        }
+        let connection = tokio::time::timeout(CONNECT_TIMEOUT, self.open(name, cfg)).await;
+        Attempt(connection.unwrap_or_else(|_| Err(McpError::Timeout.into())))
+    }
+
+    async fn open(&self, name: &str, cfg: &McpServerConfig) -> Connection {
+        let (server, configured) = (name.to_owned(), cfg.transport.clone());
+        let secrets = self.secrets.clone();
+        // A credential store may wait for the user to unlock it.
+        let resolved =
+            tokio::task::spawn_blocking(move || with_secrets(&server, &configured, &*secrets));
+        let resolved = resolved
+            .await
+            .map_err(|err| McpError::Transport(err.to_string()))??;
+        let transport = open_transport(name, &resolved, &self.dirs, &self.secrets, &self.redactor)?;
+        let connected = async {
+            let client = (self.client.0.as_str(), self.client.1.as_str());
+            let client = McpClient::connect(transport.clone(), client).await?;
+            let tools = client.list_tools().await?;
+            Ok::<_, McpError>((client, tools))
+        };
+        match connected.await {
+            Ok(connected) => Ok(connected),
+            Err(error) => {
+                let words = transport.last_words().await;
+                let mut health = McpServerHealth::from(error);
+                if let (McpServerHealth::Error { detail, .. }, Some(words)) = (&mut health, words) {
+                    *detail = format!("{detail}. It wrote:\n{words}");
+                }
+                Err(health)
+            }
+        }
+    }
+}
+
 struct Server {
     client: Arc<McpClient>,
+    connection: u64,
     read_only: bool,
     transport: &'static str,
     listed_at: Instant,
@@ -93,6 +241,8 @@ pub struct McpManager {
     /// The server and tool that first got each name. A name is never passed on, because the
     /// user may have approved it for the session.
     owners: BTreeMap<String, (String, String)>,
+    /// Connections made so far.
+    connections: u64,
     audit: AuditLogger,
 }
 
@@ -103,6 +253,7 @@ impl McpManager {
             statuses: Vec::new(),
             tools: BTreeMap::new(),
             owners: BTreeMap::new(),
+            connections: 0,
             audit,
         }
     }
@@ -119,21 +270,56 @@ impl McpManager {
         redactor: SecretRedactor,
         audit: AuditLogger,
     ) -> Self {
-        let connections = configs.iter().map(|(name, cfg)| async {
-            if !cfg.enabled {
-                return Err(McpServerHealth::Disabled);
-            }
-            let transport = open_transport(name, cfg, dirs, &secret_store, &redactor)?;
-            let client = McpClient::connect(transport, client).await?;
-            let tools = client.list_tools().await?;
-            Ok((client, tools))
-        });
+        let connector = Connector {
+            dirs: dirs.clone(),
+            client: (client.0.to_owned(), client.1.to_owned()),
+            secrets: secret_store,
+            redactor,
+        };
+        let attempts = configs
+            .iter()
+            .map(|(name, cfg)| connector.connect(name, cfg));
 
         let mut manager = Self::empty(audit);
-        for ((name, cfg), connection) in configs.iter().zip(join_all(connections).await) {
-            manager.register(name, cfg, connection);
+        for ((name, cfg), attempt) in configs.iter().zip(join_all(attempts).await) {
+            manager.settle(name, cfg, attempt);
         }
         manager
+    }
+
+    /// Lists a server that is being connected, in place of an earlier connection of that name.
+    pub fn starting(&mut self, name: &str, cfg: &McpServerConfig) {
+        self.register(name, cfg, Err(McpServerHealth::Starting));
+    }
+
+    /// Takes over what came of connecting to a server.
+    pub fn settle(&mut self, name: &str, cfg: &McpServerConfig, attempt: Attempt) {
+        self.register(name, cfg, attempt.0);
+    }
+
+    /// Removes a server and what is known of it. The names of its tools are free again, so
+    /// approvals given to them must not outlive this.
+    pub fn forget(&mut self, name: &str) {
+        self.disconnect(name);
+        self.statuses.retain(|status| status.name != name);
+        self.owners.retain(|_, (server, _)| server != name);
+    }
+
+    fn disconnect(&mut self, name: &str) {
+        self.servers.remove(name);
+        self.tools.retain(|_, tool| tool.server_name != name);
+    }
+
+    /// Notes that a connected server wants a new sign-in, which a call found out.
+    pub fn sign_in_required(&mut self, name: &str, detail: &str) {
+        if let Some(status) = self.statuses.iter_mut().find(|status| status.name == name) {
+            let detail = detail.to_owned();
+            status.health = McpServerHealth::AuthRequired { detail };
+        }
+    }
+
+    pub fn set_audit(&mut self, audit: AuditLogger) {
+        self.audit = audit;
     }
 
     /// Fetches the tool lists that are outdated by the servers' own account. A list that cannot
@@ -183,17 +369,28 @@ impl McpManager {
             ),
             Err(health) => (health, None),
         };
-        self.statuses.push(McpServerStatus {
+        self.disconnect(name);
+        let status = McpServerStatus {
             name: name.to_owned(),
             description: cfg.description.clone(),
             transport_label: transport.to_owned(),
             read_only: cfg.read_only,
             health,
             tools: Vec::new(),
-        });
+        };
+        // In the order of the names, however long each server takes.
+        match self
+            .statuses
+            .binary_search_by(|listed| listed.name.as_str().cmp(name))
+        {
+            Ok(at) => self.statuses[at] = status,
+            Err(at) => self.statuses.insert(at, status),
+        }
         if let Some((client, list)) = connected {
+            self.connections += 1;
             let server = Server {
                 client: Arc::new(client),
+                connection: self.connections,
                 read_only: cfg.read_only,
                 transport,
                 listed_at: Instant::now(),
@@ -273,6 +470,10 @@ impl McpManager {
             server_name: server.to_owned(),
             raw_tool_name: tool.name.clone(),
             read_only: read_only && !tool.declares_writes(),
+            connection: self
+                .servers
+                .get(server)
+                .map_or(0, |server| server.connection),
             info: tool.clone(),
         };
         self.tools.insert(name, namespaced);
@@ -291,56 +492,65 @@ impl McpManager {
         self.tools.get(namespaced_name)
     }
 
-    /// Calls a tool and records the call in the audit log, whatever its outcome.
-    pub async fn call_tool(
+    /// Calls a tool and records the call in the audit log, whatever its outcome. The call does
+    /// not borrow the manager: a long one must not keep other servers from being managed.
+    pub fn call_tool(
         &self,
         namespaced_name: &str,
         arguments: Value,
-    ) -> Result<McpCallResult, McpError> {
-        let tool = self
-            .tools
-            .get(namespaced_name)
-            .ok_or_else(|| McpError::Protocol(format!("unknown MCP tool: {namespaced_name}")))?;
+    ) -> impl Future<Output = Result<McpCallResult, McpError>> + Send + 'static {
+        let audit = self.audit.clone();
+        let called = self.callable(namespaced_name);
+        async move {
+            let (client, tool) = called?;
+            let mut audited = AuditedCall {
+                audit,
+                server: tool.server_name,
+                tool: tool.raw_tool_name,
+                started: Instant::now(),
+                status: "cancelled",
+            };
+            let result = client.call_tool(&tool.info, arguments).await;
+            audited.status = match &result {
+                Ok(outcome) if outcome.is_error => "tool_error",
+                Ok(_) => "ok",
+                Err(McpError::AuthRequired { .. }) => "auth_required",
+                Err(McpError::Forbidden { .. }) => "forbidden",
+                Err(_) => "error",
+            };
+            result
+        }
+    }
+
+    fn callable(&self, name: &str) -> Result<(Arc<McpClient>, NamespacedMcpTool), McpError> {
+        let tool = self.tools.get(name);
+        let tool = tool.ok_or_else(|| McpError::Protocol(format!("unknown MCP tool: {name}")))?;
         let server = self.servers.get(&tool.server_name).ok_or_else(|| {
             McpError::Transport(format!(
                 "MCP server '{}' is not connected",
                 tool.server_name
             ))
         })?;
-
-        let mut audited = AuditedCall {
-            audit: &self.audit,
-            tool,
-            started: Instant::now(),
-            status: "cancelled",
-        };
-        let result = server.client.call_tool(&tool.info, arguments).await;
-        audited.status = match &result {
-            Ok(outcome) if outcome.is_error => "tool_error",
-            Ok(_) => "ok",
-            Err(McpError::AuthRequired { .. }) => "auth_required",
-            Err(McpError::Forbidden { .. }) => "forbidden",
-            Err(_) => "error",
-        };
-        result
+        Ok((server.client.clone(), tool.clone()))
     }
 }
 
 /// Records its call when dropped. Cancelling a call drops it in the middle of
 /// the request, which the server may have received and carried out by then.
-struct AuditedCall<'a> {
-    audit: &'a AuditLogger,
-    tool: &'a NamespacedMcpTool,
+struct AuditedCall {
+    audit: AuditLogger,
+    server: String,
+    tool: String,
     started: Instant,
     status: &'static str,
 }
 
-impl Drop for AuditedCall<'_> {
+impl Drop for AuditedCall {
     fn drop(&mut self) {
         self.audit.record(&AuditEntry {
             timestamp: UtcTime::now(),
-            server: self.tool.server_name.clone(),
-            tool: self.tool.raw_tool_name.clone(),
+            server: std::mem::take(&mut self.server),
+            tool: std::mem::take(&mut self.tool),
             status: self.status,
             duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         });
@@ -349,12 +559,12 @@ impl Drop for AuditedCall<'_> {
 
 fn open_transport(
     name: &str,
-    cfg: &McpServerConfig,
+    transport: &McpTransportConfig,
     dirs: &StdioDirs,
     secret_store: &Arc<dyn SecretStore>,
     redactor: &SecretRedactor,
 ) -> Result<Arc<dyn McpTransport>, McpError> {
-    Ok(match &cfg.transport {
+    Ok(match transport {
         McpTransportConfig::Stdio { command, args, env } => {
             let redactor = redactor.clone();
             Arc::new(StdioMcpClient::spawn(command, args, env, dirs, redactor)?)
@@ -494,7 +704,7 @@ mod tests {
             matches!(health[0], McpServerHealth::AuthRequired { detail } if detail == "sign in")
         );
         assert!(
-            matches!(health[1], McpServerHealth::Error { detail } if detail.contains("refused"))
+            matches!(health[1], McpServerHealth::Error { detail, .. } if detail.contains("refused"))
         );
         assert!(matches!(health[2], McpServerHealth::Disabled));
         assert!(manager.tools().is_empty());
@@ -673,6 +883,65 @@ mod tests {
             ["new"],
             "a failure changes nothing"
         );
+    }
+
+    #[test]
+    fn a_server_that_is_started_again_or_forgotten_leaves_no_tool_behind() {
+        let connected = || legacy(Arc::new(Scripted(|| Ok(Value::Null))));
+        let mut manager = manager(silent(), || Ok(Value::Null));
+        let first = manager.get_tool("mcp__docs__search").unwrap().connection;
+        manager.register("code", &server(true), Ok((connected(), listed(tools()))));
+
+        manager.starting("docs", &server(true));
+
+        assert!(manager.get_tool("mcp__docs__search").is_none());
+        assert!(manager.get_tool("mcp__code__search").is_some());
+        let statuses = manager.statuses();
+        let names: Vec<&str> = statuses.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["code", "docs"]);
+        assert_eq!(statuses[1].health, McpServerHealth::Starting);
+
+        manager.register("docs", &server(true), Ok((connected(), listed(tools()))));
+        let second = manager.get_tool("mcp__docs__search").unwrap().connection;
+        assert_ne!(first, second, "an approval must not carry over");
+
+        manager.forget("docs");
+        assert!(manager.get_tool("mcp__docs__search").is_none());
+        assert_eq!(manager.statuses().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_ends_at_once_is_reported_with_what_it_wrote() {
+        let script = "echo 'API_KEY is not set, not even to s3cret-value' >&2; exit 1";
+        let ending = McpServerConfig {
+            transport: McpTransportConfig::Stdio {
+                command: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: BTreeMap::new(),
+            },
+            ..server(true)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let redactor = SecretRedactor::new();
+        redactor.register_secret("s3cret-value");
+        let connector = Connector {
+            dirs: dirs(&dir),
+            client: ("client".into(), "1.0".into()),
+            secrets: Arc::new(MemorySecretStore::default()),
+            redactor,
+        };
+
+        let outcome = connector.connect("docs", &ending).await;
+        let mut manager = McpManager::empty(silent());
+        manager.settle("docs", &ending, outcome);
+
+        let McpServerHealth::Error { problem, detail } = &manager.statuses()[0].health else {
+            panic!("expected an error: {:?}", manager.statuses()[0].health);
+        };
+        assert_eq!(*problem, McpProblem::Ended);
+        assert!(detail.contains("API_KEY is not set"), "{detail}");
+        assert!(!detail.contains("s3cret-value"), "{detail}");
     }
 
     #[tokio::test]
