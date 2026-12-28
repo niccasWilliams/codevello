@@ -54,10 +54,14 @@ test('only the two modules that talk to the program start a process, and none op
 test('nothing writes project files, except that the user has the editor save what is unsaved there', () => {
   const writing = /\b(writeFile|appendFile|createWriteStream|rmSync|unlink|copyFile|applyEdit|WorkspaceEdit)\b|\brename(Sync)?\(|\.save(As)?\(/;
   const writers = SOURCES.filter((source) => writing.test(source.text));
-  assert.deepEqual(writers.map((source) => source.path), ['src/chat/controller.ts']);
-  const calls = writers[0]?.text.match(new RegExp(writing, 'g')) ?? [];
-  assert.deepEqual(calls, ['.save('], 'one place, for the file a change waits for');
+  assert.deepEqual(writers.map((source) => source.path), ['src/chat/controller.ts', 'src/workbench/panel.ts']);
+  for (const writer of writers) {
+    assert.deepEqual(writer.text.match(new RegExp(writing, 'g')) ?? [], ['.save('], `${writer.path} saves in one place`);
+  }
   assert.match(writers[0]?.text ?? '', /private async approve\([^}]*\{[^]*?document\.save\(\)[^]*?private resolveApproval/, 'and only as an answer of the user');
+  // The workbench has the program change a file on disk. What the editor holds unsaved of that
+  // file is saved first, and only after the user said so.
+  assert.match(writers[1]?.text ?? '', /private async saved\([^}]*\{[^]*?await this\.host\.confirm\([^]*?if \(!sure\) \{\s*return false;[^]*?document\.save\(\)/, 'and only as an answer of the user');
 });
 
 test('code of an answer reaches an editor in one place, as typing would, and is never saved from here', () => {
@@ -73,13 +77,30 @@ test('the settings page reaches the program only through methods the host lists,
   assert.match(panel, /script-src 'nonce-\$\{nonce\}'/);
   assert.doesNotMatch(panel, /unsafe-inline|unsafe-eval/);
   const opening = SOURCES.filter((source) => /openExternal\(/.test(source.text));
-  assert.deepEqual(opening.map((source) => source.path), ['src/settings/panel.ts'], 'a browser is opened in one place');
+  assert.deepEqual(opening.map((source) => source.path), ['src/settings/panel.ts', 'src/workbench/panel.ts'], 'a browser is opened by the two pages in a tab, once each');
   assert.ok(panel.indexOf("page.scheme !== 'https'") < panel.indexOf('openExternal('), 'and only for an address of the web');
+});
+
+test('the workbench page is held as the others are: its own script, a web address only, and no yes of its own', () => {
+  const panel = SOURCES.find((source) => source.path === 'src/workbench/panel.ts')?.text ?? '';
+  assert.match(panel, /default-src 'none'/);
+  assert.match(panel, /script-src 'nonce-\$\{nonce\}'/);
+  assert.doesNotMatch(panel, /unsafe-inline|unsafe-eval/);
+  assert.equal((panel.match(/openExternal\(/g) ?? []).length, 1);
+  assert.match(panel, /if \(page\.scheme === 'https' \|\| page\.scheme === 'http'\) \{\s*await vscode\.env\.openExternal\(page\);/, 'a browser only for an address of the web');
+  // The page names a change by the id of its preview. What is run, and whether a typed name
+  // matches, is decided where the preview is kept: in the host.
+  const desk = SOURCES.find((source) => source.path === 'src/workbench/desk.ts')?.text ?? '';
+  assert.match(desk, /this\.waiting\.get\(/, 'a change runs only from a preview the host kept');
+  assert.match(desk, /typed !== [\w.]*confirm/, 'and a dangerous one only with the name typed');
+  const page = SOURCES.filter((source) => source.path.startsWith('src/workbench/page/'));
+  assert.ok(page.length > 0);
+  assert.deepEqual(page.filter((source) => /actions\/run/.test(source.text)).map((source) => source.path), [], 'the page cannot name the method that runs a change');
 });
 
 test('the view never builds markup from text', () => {
   const markup = /\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function\(/;
-  const offenders = SOURCES.filter((source) => /^src\/(webview|settings)\//.test(source.path) && markup.test(source.text));
+  const offenders = SOURCES.filter((source) => /^src\/(webview|settings|workbench)\//.test(source.path) && markup.test(source.text));
   assert.deepEqual(offenders.map((source) => source.path), []);
 });
 
@@ -185,7 +206,7 @@ function pageSources(entry: string): string[] {
 }
 
 test('each page asks the editor for its channel once: a second time the editor refuses, and the page stays empty', () => {
-  for (const entry of ['src/webview/main.ts', 'src/settings/page/main.ts']) {
+  for (const entry of ['src/webview/main.ts', 'src/settings/page/main.ts', 'src/workbench/page/main.ts']) {
     const asking = pageSources(entry).filter((path) => /= acquireVsCodeApi\(\)/.test(SOURCES.find((source) => source.path === path)?.text ?? ''));
     assert.equal(asking.length, 1, `${entry} is built from ${asking.join(' and ')}`);
   }
