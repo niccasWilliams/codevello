@@ -585,6 +585,8 @@ name = "codevello-git"
 version = "0.2.0"
 dependencies = [
  "codevello-core",
+ "process-wrap",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
