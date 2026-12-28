@@ -1,0 +1,212 @@
+/* The repository in a few facts above the chat. Three short lines at most, made for a side
+   bar of 260 px: a name gives way with an ellipsis before anything wraps. */
+
+.strip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) var(--s3) var(--s3) var(--pad);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--small);
+  min-width: 0;
+}
+
+.strip-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+  min-height: 22px;
+}
+
+.strip-row .spacer {
+  flex: 1;
+}
+
+.strip-empty {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.strip-branch {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+  min-height: 22px;
+  padding: 0 var(--s2) 0 0;
+  text-align: left;
+}
+
+.strip-branch:hover .strip-name {
+  text-decoration: underline;
+}
+
+.strip-branch .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.strip-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  font-weight: 600;
+}
+
+.strip-distance {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The way to the main branch: a dot for each stage, joined by a line. Filled with a tick
+   is arrived, half is partly, empty is not yet, struck through does not exist. */
+.strip-path {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 var(--s3) 0 1px;
+  list-style: none;
+  min-width: 0;
+}
+
+.strip-path li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--muted);
+}
+
+.strip-path li + li {
+  flex: 1;
+}
+
+.strip-path li + li::before {
+  content: '';
+  flex: 1;
+  min-width: 10px;
+  height: 1px;
+  margin: 0 var(--s2);
+  background: var(--line-strong);
+}
+
+.strip-dot {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+
+.strip-dot .icon {
+  width: 8px;
+  height: 8px;
+}
+
+.strip-path .arrived {
+  color: var(--fg);
+}
+
+.strip-path .arrived .strip-dot {
+  color: var(--vscode-editor-background, var(--vscode-sideBar-background));
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.strip-path .partly .strip-dot {
+  border-color: var(--fg);
+  background: linear-gradient(90deg, var(--fg) 50%, transparent 50%);
+}
+
+.strip-path .noBranch .strip-dot {
+  border-style: dashed;
+}
+
+.strip-path .noBranch .strip-stage {
+  text-decoration: line-through;
+}
+
+.strip-stage {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.strip-facts {
+  flex-wrap: wrap;
+  row-gap: var(--s2);
+}
+
+.strip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 20px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+
+button.strip-chip:hover {
+  background: var(--tint);
+  border-color: var(--line-strong);
+}
+
+span.strip-chip {
+  border-color: transparent;
+  padding: 0;
+}
+
+.strip-chip .icon,
+.strip-chip .spin {
+  width: 12px;
+  height: 12px;
+}
+
+.strip-chip.success .icon {
+  color: var(--ok);
+}
+
+.strip-chip.failed .icon {
+  color: var(--err);
+}
+
+.strip-chip.running .spin {
+  color: var(--accent);
+}
+
+.dot-wait {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+
+.strip-next {
+  gap: var(--s4);
+}
+
+.strip-next button {
+  flex: none;
+}
+
+.strip-why {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -6,6 +6,7 @@ import type { Frame } from '../shared/model';
 import { send } from './api';
 import { Composer } from './composer';
 import { button, h, icon, set } from './dom';
+import { OverviewStrip } from './overview';
 import { blockedPanel, welcome } from './panels';
 import { TranscriptView } from './transcript';
 
@@ -25,7 +26,8 @@ const toEnd = button('Jump to the latest message', { class: 'to-end' }, () => tr
 const stage = h('div', { class: 'stage' }, scroller, toEnd);
 
 scroller.append(before, transcript.element, working);
-root.append(title, stage, composer.element, live);
+const strip = new OverviewStrip();
+root.append(strip.element, title, stage, composer.element, live);
 title.hidden = true;
 toEnd.hidden = true;
 working.hidden = true;
@@ -150,6 +152,8 @@ function receive(message: ToView): void {
       return composer.focus();
     case 'compose':
       return composer.compose(message.request, message.mentions);
+    case 'strip':
+      return strip.show(message.strip);
   }
 }
 

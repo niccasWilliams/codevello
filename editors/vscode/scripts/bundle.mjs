@@ -2,7 +2,7 @@
 // Bundles the extension and its webview into dist/, and with --tests the tests into out/.
 // No source maps: a published package must not carry paths of the machine that built it.
 import { build } from 'esbuild';
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,8 +36,15 @@ await build({
   entryPoints: [at('src/settings/page/main.ts')],
   outfile: at('dist/settings.js'),
 });
+await build({
+  ...shared,
+  platform: 'browser',
+  format: 'iife',
+  entryPoints: [at('src/workbench/page/main.ts')],
+  outfile: at('dist/workbench.js'),
+});
 // The sheets are put together from their parts; nothing in them refers to a file.
-for (const page of ['webview', 'settings']) {
+for (const page of ['webview', 'settings', 'workbench']) {
   await build({ ...shared, entryPoints: [at(`src/webview/style/${page}.css`)], outfile: at(`dist/${page}.css`) });
 }
 
@@ -55,4 +62,15 @@ if (tests) {
     entryPoints: [at('test/e2e/run.ts'), at('test/e2e/suite.ts')],
     outdir: at('out/e2e'),
   });
+  // The workbench outside the editor, for working on its look: see test/harness/README.md.
+  await build({
+    ...shared,
+    platform: 'browser',
+    format: 'iife',
+    entryPoints: [at('test/harness/host.ts'), at('test/harness/strip.ts')],
+    outdir: at('out/harness'),
+  });
+  for (const file of ['workbench.html', 'strip.html', 'theme.css']) {
+    copyFileSync(at('test/harness', file), at('out/harness', file));
+  }
 }
