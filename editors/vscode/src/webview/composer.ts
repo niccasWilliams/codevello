@@ -1,22 +1,50 @@
 // The prompt: text, the context that goes with it, mode and model, send and stop.
 
-import type { ChoiceGroup } from '../agent/protocol';
+import type { Choice } from '../agent/protocol';
 import { withMentions, withRequest } from '../shared/draft';
-import type { AutoContext, Frame, Select } from '../shared/model';
+import { tokens } from '../shared/format';
+import type { AutoContext, ContextAnswer, Frame, Select } from '../shared/model';
 import { usageShown } from '../shared/usage';
 import { draft, keepDraft, send } from './api';
-import { add, button, h, icon } from './dom';
+import { contextBody, ring } from './context';
+import { add, button, h, icon, iconButton, type IconName, set } from './dom';
+import { pathParts } from './render';
+import { closeFloating, type Menu, type MenuContent, type MenuGroup, openMenu, openPopover, picker } from './menu';
 
 const SEARCH_DELAY_MS = 120;
 const MAX_ROWS_PX = 220;
 /** `@` and what was typed after it, up to the cursor. */
 const MENTION = /(^|\s)@([^\s@]*)$/;
+const PLACEHOLDER = 'Ask for a change, or @ a file';
+
+const MODE_SIGN: Readonly<Record<string, IconName>> = { 'read-only': 'eye', ask: 'shield', 'auto-edit': 'pencil', auto: 'bolt' };
+
+type Kind = 'mode' | 'model' | 'thought';
+
+function chosen(select: Select): Choice | undefined {
+  return select.groups.flatMap((group) => group.options).find((option) => option.value === select.current);
+}
+
+function groupsOf(select: Select, kind: Kind): MenuGroup[] {
+  return select.groups.map((group) => ({
+    name: group.name,
+    ...(group.note === undefined ? {} : { note: group.note }),
+    entries: group.options.map((option) => ({
+      value: option.value,
+      name: option.name,
+      ...(option.description === undefined ? {} : { description: option.description }),
+      ...(kind === 'model' && option.contextWindow !== undefined ? { meta: tokens(option.contextWindow) } : {}),
+      ...(option.warning !== undefined ? { meta: 'asks first' } : {}),
+      ...(option.isNew === true ? { isNew: true } : {}),
+    })),
+  }));
+}
 
 export class Composer {
   readonly element: HTMLElement;
   private readonly input = h('textarea', {
     rows: '1',
-    placeholder: 'Ask for a change, or type @ to add a file',
+    placeholder: PLACEHOLDER,
     'aria-label': 'Prompt',
     spellcheck: 'false',
     // A text field with a list of files that opens at `@`, which is how it is announced.
@@ -29,11 +57,17 @@ export class Composer {
   private readonly chips = h('div', { class: 'chips' });
   private readonly suggestions = h('div', { class: 'suggestions', id: 'file-suggestions', role: 'listbox', 'aria-label': 'Files' });
   private readonly controls = h('div', { class: 'controls' });
+  /** What is said above the prompt for as long as it holds: a mode that acts unasked, a window that fills up. */
+  private readonly strips = h('div', { class: 'strips' });
   private frame: Frame | undefined;
+  /** The list that is open, which follows the chat while it is. */
+  private menu: { readonly kind: Kind; readonly menu: Menu } | undefined;
+  private context: { readonly seq: number; readonly body: HTMLElement; readonly place: () => void } | undefined;
+  private contextSeq = 0;
   /** What the user switched on or off, by label, so a new selection starts as the setting says. */
   private readonly choice = new Map<string, boolean>();
   /** What the parts above and below the prompt were last drawn from. */
-  private readonly drawn = { queued: '', chips: '', controls: '' };
+  private readonly drawn = { queued: '', chips: '', controls: '', strips: '' };
   private submitButton: HTMLButtonElement | undefined;
   private found: readonly string[] = [];
   private chosen = 0;
@@ -43,7 +77,15 @@ export class Composer {
   constructor() {
     this.suggestions.hidden = true;
     this.queued.hidden = true;
-    this.element = h('div', { class: 'composer' }, this.suggestions, this.queued, this.chips, this.input, this.controls);
+    const box = h('div', { class: 'box' }, this.chips, this.input, this.controls);
+    // A press anywhere in the box that is on no control goes to the prompt.
+    box.addEventListener('mousedown', (event) => {
+      if (event.target === box || event.target === this.controls || event.target === this.chips) {
+        event.preventDefault();
+        this.input.focus();
+      }
+    });
+    this.element = h('div', { class: 'composer' }, this.suggestions, this.strips, this.queued, box);
     this.input.value = draft();
     this.input.addEventListener('input', () => {
       keepDraft(this.input.value);
@@ -68,6 +110,11 @@ export class Composer {
     this.input.focus();
   }
 
+  /** Nothing is written in the prompt. */
+  get idle(): boolean {
+    return this.input.value.trim() === '';
+  }
+
   /**
    * Puts a request or mentions of files into the prompt and the cursor behind them. What
    * is written there stays, and nothing is sent: that is the user's step.
@@ -89,15 +136,25 @@ export class Composer {
    */
   update(frame: Frame): void {
     this.frame = frame;
-    this.input.placeholder = frame.running
-      ? 'Write the next message; it is sent when this answer is done'
-      : 'Ask for a change, or type @ to add a file';
+    this.input.placeholder = frame.running ? 'Queue the next message' : PLACEHOLDER;
     this.draw('queued', frame.queued ?? '', () => this.drawQueued());
     this.draw('chips', JSON.stringify([frame.context, frame.autoContext]), () => this.drawChips());
-    this.draw('controls', JSON.stringify([frame.mode, frame.model, frame.usage, frame.running]), () => this.drawControls());
+    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting]), () => this.drawStrips());
+    if (this.menu !== undefined) {
+      // The button a list hangs on stays until the list is closed; the list itself follows.
+      const select = this.selectOf(this.menu.kind);
+      if (select === undefined) {
+        closeFloating();
+      } else {
+        this.menu.menu.update(this.content(this.menu.kind, select));
+      }
+      return;
+    }
+    const controls = [frame.mode, frame.model, frame.thought, frame.usage, frame.running, frame.canRefreshModels, frame.canSetUp, frame.canShowContext];
+    this.draw('controls', JSON.stringify(controls), () => this.drawControls());
   }
 
-  private draw(part: 'queued' | 'chips' | 'controls', from: string, draw: () => void): void {
+  private draw(part: 'queued' | 'chips' | 'controls' | 'strips', from: string, draw: () => void): void {
     if (this.drawn[part] !== from) {
       this.drawn[part] = from;
       draw();
@@ -113,7 +170,7 @@ export class Composer {
       return;
     }
     const state = 'Sent when this answer is done. Press to take it back into the prompt.';
-    const back = button(`Next message: ${state}`, { class: 'ghost small' }, () => send({ type: 'unqueue' }), icon('cross'));
+    const back = iconButton(`Next message: ${state}`, 'cross', () => send({ type: 'unqueue' }));
     back.title = state;
     this.queued.replaceChildren(h('span', { class: 'queued-label' }, 'Next'), h('span', { class: 'queued-text' }, text), back);
   }
@@ -151,7 +208,7 @@ export class Composer {
   }
 
   private chip(label: string, on: boolean, key: string, sign: 'file' | 'lines'): HTMLElement {
-    const text = h('span', { class: 'chip-label' }, label);
+    const text = h('span', { class: 'chip-label parts' }, ...pathParts(label));
     const state = on ? 'Included with the next prompt. Press to leave it out.' : 'Not included. Press to include it.';
     const chip = button(`${label}: ${state}`, { class: on ? 'chip on' : 'chip', 'aria-pressed': String(on) }, () =>
       this.toggle(key, on),
@@ -188,27 +245,142 @@ export class Composer {
     (chips[focused] ?? (focused >= 0 ? this.input : undefined))?.focus();
   }
 
-  private select(label: string, select: Select, change: (value: string) => void): HTMLSelectElement {
-    const element = h('select', { 'aria-label': label, title: label });
-    const option = (entry: ChoiceGroup['options'][number]): HTMLOptionElement => {
-      const node = h('option', { value: entry.value }, entry.name);
-      node.selected = entry.value === select.current;
-      if (entry.description !== undefined) {
-        node.title = entry.description;
-      }
-      return node;
-    };
-    for (const group of select.groups) {
-      if (group.name === '') {
-        add(element, group.options.map(option));
-      } else {
-        const optgroup = h('optgroup', { label: group.name });
-        add(optgroup, group.options.map(option));
-        element.appendChild(optgroup);
-      }
+  private selectOf(kind: Kind): Select | undefined {
+    return kind === 'mode' ? this.frame?.mode : kind === 'model' ? this.frame?.model : this.frame?.thought;
+  }
+
+  private content(kind: Kind, select: Select): MenuContent {
+    return { groups: groupsOf(select, kind), current: select.current };
+  }
+
+  /** The mode a chat goes back to from one that acts unasked: asking, where that is offered. */
+  private calmMode(): string | undefined {
+    const options = this.frame?.mode?.groups.flatMap((group) => group.options) ?? [];
+    return (options.find((option) => option.value === 'ask') ?? options.find((option) => option.warning === undefined))?.value;
+  }
+
+  /** What holds for the whole chat and must not be overlooked, each with the way out of it. */
+  private drawStrips(): void {
+    const frame = this.frame;
+    const rows: HTMLElement[] = [];
+    const mode = frame?.mode === undefined ? undefined : chosen(frame.mode);
+    if (mode?.warning !== undefined) {
+      const calm = this.calmMode();
+      rows.push(
+        h(
+          'div',
+          { class: 'strip alert', role: 'status', 'data-strip': 'mode' },
+          icon(MODE_SIGN[mode.value] ?? 'bolt'),
+          h('span', { class: 'strip-text', title: mode.warning }, h('strong', {}, `${mode.name} mode is on`), h('span', { class: 'strip-more' }, 'Everyday steps run without asking')),
+          calm !== undefined && button('Turn off', { class: 'quiet small' }, () => send({ type: 'setMode', value: calm })),
+        ),
+      );
     }
-    element.addEventListener('change', () => change(element.value));
-    return element;
+    const usage = frame?.usage === undefined ? undefined : usageShown(frame.usage);
+    if (usage?.notice !== undefined && frame !== undefined && frame.compacting !== true) {
+      rows.push(
+        h(
+          'div',
+          { class: `strip ${usage.level}`, role: 'status', 'data-strip': 'context' },
+          icon('problem'),
+          h('span', { class: 'strip-text', title: usage.advice }, h('strong', {}, usage.notice)),
+          frame.canCompact
+            ? button('Compact', { class: 'quiet small', disabled: frame.running, title: frame.running ? 'Possible once this answer is done' : undefined }, () => send({ type: 'compact' }))
+            : button('New chat', { class: 'quiet small' }, () => send({ type: 'newChat' })),
+        ),
+      );
+    }
+    const focused = this.strips.contains(document.activeElement) ? (document.activeElement?.closest<HTMLElement>('[data-strip]')?.dataset['strip'] ?? '') : undefined;
+    this.strips.replaceChildren(...rows);
+    this.strips.hidden = rows.length === 0;
+    if (focused !== undefined) {
+      (this.strips.querySelector<HTMLElement>(`[data-strip="${focused}"] button`) ?? this.input).focus();
+    }
+  }
+
+  private open(kind: Kind, anchor: HTMLButtonElement): void {
+    const select = this.selectOf(kind);
+    const frame = this.frame;
+    if (select === undefined || frame === undefined) {
+      return;
+    }
+    const type = kind === 'mode' ? 'setMode' : kind === 'model' ? 'setModel' : 'setThought';
+    const news = kind === 'model' ? select.groups.flatMap((group) => group.options).filter((option) => option.isNew === true).map((option) => option.value) : [];
+    const refresh =
+      kind === 'model' &&
+      frame.canRefreshModels &&
+      button('Refresh list', {}, () => {
+        menu.say('Asking the connection for its models\u2026');
+        send({ type: 'refreshModels' });
+      }, icon('refresh'), 'Refresh list');
+    const manage =
+      kind === 'model' &&
+      frame.canSetUp &&
+      button('Manage connections', {}, () => {
+        menu.close();
+        send({ type: 'settings', section: 'connections' });
+      }, icon('sliders'), 'Manage connections');
+    const menu = openMenu({
+      label: kind === 'mode' ? 'Permission mode' : kind === 'model' ? 'Model' : 'Thinking',
+      anchor,
+      ...this.content(kind, select),
+      ...(kind === 'model' ? { searchLabel: 'Search models' } : { search: false }),
+      foot: () => [refresh, manage],
+      onPick: (value) => send({ type, value }),
+      onClose: () => {
+        this.menu = undefined;
+        if (news.length > 0) {
+          // The list was looked at, so what was new in it is known now.
+          send({ type: 'modelsSeen', values: news });
+        }
+        this.drawn.controls = '';
+        if (this.frame !== undefined) {
+          this.update(this.frame);
+        }
+      },
+    });
+    this.menu = { kind, menu };
+  }
+
+  /** The list of models was asked for again. */
+  modelsTold(error: string | undefined): void {
+    if (this.menu?.kind === 'model') {
+      this.menu.menu.say(error ?? 'The list is up to date.', error !== undefined);
+    }
+  }
+
+  private openContext(anchor: HTMLButtonElement): void {
+    const frame = this.frame;
+    if (frame === undefined) {
+      return;
+    }
+    this.contextSeq += 1;
+    const body = h('div', { class: 'context' });
+    const popover = openPopover(anchor, 'Context window', body, () => (this.context = undefined));
+    this.context = { seq: this.contextSeq, body, place: () => popover.place() };
+    // What the frame knows is there at once; the parts follow when the program has said them.
+    this.contextTold(this.contextSeq, frame.canShowContext ? 'loading' : undefined);
+    if (frame.canShowContext) {
+      send({ type: 'getContext', seq: this.contextSeq });
+    }
+  }
+
+  /** The account of the window arrived, or the frame it is drawn from changed. */
+  contextTold(seq: number, answer: ContextAnswer | 'loading' | undefined): void {
+    const frame = this.frame;
+    if (this.context === undefined || this.context.seq !== seq || frame === undefined) {
+      return;
+    }
+    const compact = (): void => {
+      closeFloating();
+      send({ type: 'compact' });
+    };
+    const connection = (): void => {
+      closeFloating();
+      send({ type: 'settings', section: 'connections' });
+    };
+    set(this.context.body, ...contextBody(frame, answer, compact, connection));
+    this.context.place();
   }
 
   private drawControls(): void {
@@ -217,37 +389,55 @@ export class Composer {
       return;
     }
     const nodes: (Node | false)[] = [];
+    const pick = (kind: Kind, label: string, select: Select, sign: IconName | undefined, extra = ''): HTMLButtonElement => {
+      const now = chosen(select);
+      return picker(label, now?.name ?? select.current, sign !== undefined && icon(sign), (anchor) => this.open(kind, anchor), `${kind} ${extra}`.trim(), kind);
+    };
     if (frame.mode !== undefined) {
-      const mode = this.select('Permission mode', frame.mode, (value) => send({ type: 'setMode', value }));
-      mode.classList.add('mode');
-      nodes.push(mode);
+      const now = chosen(frame.mode);
+      nodes.push(pick('mode', 'Permission mode', frame.mode, MODE_SIGN[frame.mode.current] ?? 'shield', now?.warning === undefined ? '' : 'alert'));
     }
     if (frame.model !== undefined) {
-      const model = this.select('Model', frame.model, (value) => send({ type: 'setModel', value }));
-      model.classList.add('model');
+      const model = pick('model', 'Model', frame.model, undefined);
+      const fresh = frame.model.groups.some((group) => group.options.some((option) => option.isNew === true));
+      if (fresh) {
+        model.classList.add('has-new');
+        model.title = `${model.title}. New models are available.`;
+      }
       model.disabled = frame.running;
       nodes.push(model);
     }
+    if (frame.thought !== undefined) {
+      nodes.push(pick('thought', 'Thinking', frame.thought, 'gauge'));
+    }
     nodes.push(h('span', { class: 'spacer' }));
     if (frame.usage !== undefined) {
-      const { text, title, high } = usageShown(frame.usage);
-      nodes.push(h('span', { class: high ? 'usage high' : 'usage', title, 'aria-label': title }, text));
+      const shown = usageShown(frame.usage);
+      const usage = h(
+        'button',
+        { type: 'button', class: `usage ${shown.level}`, title: `${shown.title}. Press to see what takes the room.`, 'aria-label': shown.title, 'aria-haspopup': 'dialog', 'aria-expanded': 'false' },
+        ring(shown.part),
+        h('span', { class: 'usage-text' }, shown.text),
+      );
+      usage.addEventListener('click', () => (usage.getAttribute('aria-expanded') === 'true' ? closeFloating() : this.openContext(usage)));
+      nodes.push(usage);
     }
     if (frame.running) {
       this.submitButton = undefined;
-      nodes.push(button('Stop (Esc)', { class: 'send stop' }, () => send({ type: 'stop' }), icon('stop', true)));
+      nodes.push(iconButton('Stop (Esc)', 'stop', () => send({ type: 'stop' }), { class: 'send stop' }));
     } else {
-      this.submitButton = button('Send', { class: 'send' }, () => this.submit(), icon('send'));
+      this.submitButton = iconButton('Send (Enter)', 'send', () => this.submit(), { class: 'send' });
       this.enableSubmit();
       nodes.push(this.submitButton);
     }
     const hadFocus = this.controls.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement).getAttribute('aria-label')
+      ? ((document.activeElement as HTMLElement).dataset['picker'] ?? (document.activeElement as HTMLElement).className)
       : null;
     this.controls.replaceChildren();
     add(this.controls, nodes);
     if (hadFocus !== null) {
-      this.controls.querySelector<HTMLElement>(`[aria-label="${hadFocus}"]`)?.focus();
+      const again = [...this.controls.querySelectorAll<HTMLElement>('button')].find((node) => node.dataset['picker'] === hadFocus || node.className === hadFocus);
+      (again ?? this.input).focus();
     }
   }
 
@@ -296,6 +486,13 @@ export class Composer {
       }
     }
     if (event.key === 'Enter' && !event.shiftKey) {
+      if (this.idle) {
+        // Nothing to send. With Ctrl the key belongs to a step that waits to be allowed.
+        if (!event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+        }
+        return;
+      }
       event.preventDefault();
       this.submit();
     }

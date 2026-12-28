@@ -1,0 +1,527 @@
+/* The prompt: one frame that holds what goes with the message, the text, and the few
+   things that are chosen per chat. */
+
+.composer {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s2) var(--pad) var(--pad);
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line-strong));
+  border-radius: var(--radius-l);
+  cursor: text;
+}
+
+.box:focus-within {
+  border-color: var(--accent);
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+}
+
+.box textarea {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: var(--s4) 10px var(--s2);
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: none;
+  line-height: 1.45;
+}
+
+.box textarea::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  padding: var(--s1) var(--s2) var(--s2) var(--s2);
+  cursor: default;
+}
+
+.controls .spacer {
+  flex: 1;
+  min-width: var(--s1);
+}
+
+.controls .picker {
+  flex: none;
+}
+
+/* The name of the model is the one thing in the row that gives way. */
+.controls .picker.model {
+  flex: 0 1 auto;
+  min-width: 52px;
+}
+
+.picker.mode .icon:first-child,
+.picker.thought .icon:first-child {
+  width: 13px;
+  height: 13px;
+  margin-right: 2px;
+  opacity: 1;
+}
+
+/* A mode that acts unasked is never out of sight. */
+.picker.alert {
+  color: var(--warn);
+}
+
+.picker.has-new .picker-label::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 4px;
+  vertical-align: 2px;
+  border-radius: 50%;
+  background: var(--vscode-textLink-foreground);
+}
+
+/* In a narrow side bar the mode keeps its name; how hard the model thinks is a sign with
+   its name one press away, and the share of the window is the ring alone while all is well. */
+@container (max-width: 340px) {
+  .picker.thought .picker-label,
+  .picker.thought .icon:last-child {
+    display: none;
+  }
+
+  .picker.thought {
+    padding: 0 5px;
+  }
+
+  /* The number is left out while all is well, and where the line above the prompt says it. */
+  .usage.calm .usage-text,
+  .usage.high .usage-text,
+  .usage.full .usage-text {
+    display: none;
+  }
+}
+
+@container (max-width: 250px) {
+  .picker.mode .icon:last-child {
+    display: none;
+  }
+
+  .picker.mode {
+    padding: 0 5px;
+  }
+
+  .usage .usage-text {
+    display: none;
+  }
+}
+
+.usage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: none;
+  min-height: 22px;
+  padding: 0 var(--s2);
+  color: var(--muted);
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage:hover,
+.usage[aria-expanded='true'] {
+  color: var(--fg);
+  background: var(--tint-strong);
+}
+
+.ring {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.ring-track {
+  stroke: color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.ring-used {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+
+.usage.near .ring-used,
+.usage.high .ring-used {
+  stroke: var(--warn);
+}
+
+.usage.full {
+  color: var(--err);
+}
+
+button.send {
+  width: 26px;
+  height: 26px;
+  margin-left: var(--s1);
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border-color: var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+}
+
+button.send:hover:not(:disabled) {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-hoverBackground);
+}
+
+button.send:disabled {
+  color: var(--muted);
+  background: var(--tint-strong);
+  opacity: 1;
+}
+
+button.send.stop {
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+}
+
+button.send.stop .icon path {
+  fill: currentColor;
+}
+
+/* ----- what goes with the message ----- */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding: var(--s3) var(--s3) 0;
+  cursor: default;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 100%;
+  min-height: 20px;
+  padding: 0 var(--s2) 0 var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+  border-color: var(--line-strong);
+  border-style: dashed;
+}
+
+.chip .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.chip.on {
+  color: var(--fg);
+  background: var(--tint);
+  border-style: solid;
+  border-color: var(--line);
+}
+
+.chip:hover {
+  color: var(--fg);
+  background: var(--tint-strong);
+}
+
+.chip-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chip-label.parts {
+  overflow: visible;
+}
+
+.queued {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s1) var(--s1) var(--s4);
+  font-size: var(--small);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.queued-label {
+  flex: none;
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.queued-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.strips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.strip {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 28px;
+  padding: 2px 2px 2px var(--s4);
+  font-size: var(--small);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--warn);
+  border-radius: var(--radius);
+}
+
+.strip.full {
+  border-left-color: var(--err);
+}
+
+.strip > .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+}
+
+.strip.full > .icon {
+  color: var(--err);
+}
+
+/* One line: what holds, and beside it the way out. The rest is one pointer away. */
+.strip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.strip-text strong {
+  font-weight: 600;
+}
+
+.strip-more {
+  margin-left: var(--s4);
+  color: var(--muted);
+}
+
+.strip button {
+  flex: none;
+}
+
+/* ----- the list of files that opens at @ ----- */
+
+.suggestions {
+  position: absolute;
+  left: var(--pad);
+  right: var(--pad);
+  bottom: calc(100% - var(--s2));
+  z-index: 10;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: var(--s2);
+  color: var(--vscode-quickInput-foreground, var(--fg));
+  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background));
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--line-strong)));
+  border-radius: var(--radius-l);
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, transparent);
+}
+
+.suggestion {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s4);
+  padding: 2px var(--s3);
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.suggestion[aria-selected='true'] {
+  color: var(--vscode-list-activeSelectionForeground, var(--fg));
+  background: var(--vscode-list-activeSelectionBackground, var(--tint-strong));
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+  outline-offset: -1px;
+}
+
+.suggestion-name {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.suggestion-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--small);
+  opacity: 0.7;
+}
+
+/* ----- the account of the context window ----- */
+
+.popover {
+  padding: var(--s5);
+  overflow-y: auto;
+  outline: none;
+}
+
+.context {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  font-size: var(--small);
+}
+
+.context h3 {
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.context-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.context-amount {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s4);
+  font-size: 1.1em;
+  color: var(--fg);
+}
+
+.context-percent {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.context-percent.high,
+.context-percent.near {
+  color: var(--warn);
+}
+
+.context-percent.full {
+  color: var(--err);
+}
+
+.context-note {
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.meter.whole {
+  height: 4px;
+  margin: 1px 0 var(--s1);
+}
+
+.meter.whole .meter-part {
+  background: var(--fg);
+}
+
+.meter.whole.near .meter-part,
+.meter.whole.high .meter-part {
+  background: var(--warn);
+}
+
+.meter.whole.full .meter-part {
+  background: var(--err);
+}
+
+.context-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.context-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px 30px;
+  align-items: center;
+  column-gap: var(--s4);
+  padding-left: var(--s5);
+}
+
+.context-row.group {
+  padding-left: 0;
+  margin-top: var(--s3);
+  font-weight: 600;
+}
+
+.context-row.group:first-child {
+  margin-top: 0;
+}
+
+.context-row.group .muted {
+  font-weight: 400;
+}
+
+.context-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.meter {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--tint-strong);
+  overflow: hidden;
+  outline: 1px solid var(--vscode-contrastBorder, transparent);
+}
+
+.meter-part {
+  display: block;
+  height: 100%;
+  background: var(--muted);
+}
+
+.context-row.group .meter-part {
+  background: var(--fg);
+}
+
+.context-share {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.context-error {
+  color: var(--err);
+}
+
+.context-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+}

@@ -91,10 +91,15 @@
         "category": "Codevello"
       },
       {
+        "command": "codevello.openSettings",
+        "title": "Open Settings",
+        "category": "Codevello",
+        "icon": "$(gear)"
+      },
+      {
         "command": "codevello.setupConnection",
         "title": "Set Up Model Connection",
-        "category": "Codevello",
-        "icon": "$(plug)"
+        "category": "Codevello"
       },
       {
         "command": "codevello.restart",
@@ -171,7 +176,7 @@
           "group": "navigation@2"
         },
         {
-          "command": "codevello.setupConnection",
+          "command": "codevello.openSettings",
           "when": "view == codevello.chat",
           "group": "navigation@3"
         },

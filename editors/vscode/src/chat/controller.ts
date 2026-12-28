@@ -11,8 +11,8 @@ import { AgentProcess, ensureExecutable, type ExitInfo } from '../agent/process'
 import {
   type AgentInfo,
   agentInfo,
-  connectionList,
-  count,
+  commandNames,
+  contextReport,
   EXTENSION_PREFIX,
   filePaths,
   PROTOCOL_VERSION,
@@ -24,15 +24,17 @@ import {
   type SelectOption,
   selectOptions,
   sessionPage,
-  testResult,
   text,
+  type UsageReport,
+  usageReport,
 } from '../agent/protocol';
 import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
 import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
-import type { ApprovalOutcome, AutoContext, Blocked, Change, ConnectionDraft, Frame, Select } from '../shared/model';
+import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, SettingsSection } from '../shared/model';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import { visible } from '../shared/untrusted';
+import { insertInTerminal } from '../terminal';
 import type { DiffDocuments } from './diffs';
 import * as editorContext from './editorContext';
 import { problems } from './problems';
@@ -76,6 +78,14 @@ export interface Host {
   warn(message: string): void;
   /** Shows the list of earlier chats. */
   previousChats(): void;
+  /** Shows the settings, at one of their parts. */
+  settings(section?: SettingsSection): void;
+}
+
+/** What the program said outside a chat, for whoever shows its settings. */
+export interface Told {
+  readonly method: string;
+  readonly params: unknown;
 }
 
 /** A saved chat while the program tells it again, before it is the chat on screen. */
@@ -83,20 +93,14 @@ interface Loading {
   readonly id: string;
   readonly transcript: Transcript;
   title: string | undefined;
-  usage: { used: number; size: number } | undefined;
+  usage: UsageReport | undefined;
+  commands: string[];
 }
 
 /** Why the program did not open a saved chat, in its reason and in its words. */
 interface Kept {
   readonly why: Refusal;
   readonly said: string;
-}
-
-/** A size of 0 says that the length of the window is not known; what is used is shown all the same. */
-function usageOf(update: Record<string, unknown>): { used: number; size: number } | undefined {
-  const used = count(update['used']);
-  const size = count(update['size']);
-  return used !== undefined && size !== undefined ? { used, size } : undefined;
 }
 
 interface Queued {
@@ -123,7 +127,13 @@ export class ChatController {
   private blocked: Blocked | undefined = { kind: 'starting' };
   private running = false;
   private options: SelectOption[] = [];
-  private usage: { used: number; size: number } | undefined;
+  private usage: UsageReport | undefined;
+  /** The commands the session offers, such as `compact`. */
+  private commands: string[] = [];
+  private compacting = false;
+  private readonly told = new vscode.EventEmitter<Told>();
+  /** Fires for what the program says about its settings: a server that changed, a sign-in that ended. */
+  readonly onDidTell = this.told.event;
   private readonly asked = new Map<string, Asked>();
   private nextAsk = 1;
   /** Raised on every start, so answers of a program that was replaced are dropped. */
@@ -172,21 +182,36 @@ export class ChatController {
 
   private select(category: string): Select | undefined {
     const option = this.options.find((candidate) => candidate.category === category);
-    return option === undefined ? undefined : { current: option.current, groups: option.groups };
+    return option === undefined || option.groups.length === 0 ? undefined : { current: option.current, groups: option.groups };
+  }
+
+  /** Whether the program offers a group of its own methods. */
+  offers(extension: string): boolean {
+    return this.info?.extensions[extension] !== undefined;
+  }
+
+  /** What the program said of itself, for the page about it. */
+  get about(): { name: string; version: string; extensions: readonly string[] } | undefined {
+    return this.info === undefined ? undefined : { name: this.info.name, version: this.info.version, extensions: Object.keys(this.info.extensions) };
   }
 
   frame(): Frame {
     const mode = this.select('mode');
     const model = this.select('model');
+    const thought = this.select('thought_level');
     const extensions = this.info?.extensions ?? {};
+    const live = this.sessionId !== undefined && this.blocked === undefined;
     return {
       ...(this.blocked === undefined ? {} : { blocked: this.blocked }),
       agent: this.info === undefined ? 'Codevello' : `${this.info.name} ${this.info.version}`.trim(),
       folder: this.folder?.name ?? '',
       folders: vscode.workspace.workspaceFolders?.length ?? 0,
       running: this.running,
+      ...(this.title === undefined ? {} : { title: shownTitle(this.title) }),
+      ...(this.compacting ? { compacting: true } : {}),
       ...(mode === undefined ? {} : { mode }),
       ...(model === undefined ? {} : { model }),
+      ...(thought === undefined ? {} : { thought }),
       ...(this.usage === undefined ? {} : { usage: this.usage }),
       context: {
         ...this.context,
@@ -196,6 +221,9 @@ export class ChatController {
       ...(this.queued === undefined ? {} : { queued: this.queued.text }),
       canSetUp: extensions['connections'] !== undefined,
       canSearchFiles: extensions['fileSearch'] !== undefined,
+      canRefreshModels: live && extensions['modelRefresh'] !== undefined,
+      canShowContext: live && extensions['context'] !== undefined,
+      canCompact: live && this.commands.includes('compact'),
       canOpenChats: this.canOpenChats,
       recent: this.recent,
       demo: model?.current.startsWith(DEMO_CONNECTION) ?? false,
@@ -224,13 +252,20 @@ export class ChatController {
     this.refresh();
   }
 
+  private editorContext(): typeof this.context {
+    const context = editorContext.current();
+    const inProject = this.folder === undefined ? 0 : this.problemsOfProject().length;
+    return inProject === 0 ? context : { ...context, projectProblems: inProject };
+  }
+
   /** The active editor, its selection or its problems changed. */
   editorChanged(): void {
-    const context = editorContext.current();
+    const context = this.editorContext();
     const same =
       context.file === this.context.file &&
       context.selection === this.context.selection &&
-      context.fileProblems === this.context.fileProblems;
+      context.fileProblems === this.context.fileProblems &&
+      context.projectProblems === this.context.projectProblems;
     if (!same) {
       this.context = context;
       this.refresh();
@@ -250,6 +285,16 @@ export class ChatController {
   /** Whether a chat can be had here at all; if not, the view says what is missing. */
   get usable(): boolean {
     return vscode.workspace.isTrusted && this.project !== undefined;
+  }
+
+  /** Whether `session` is still the chat on screen, after something was waited for. */
+  private isChat(session: string): boolean {
+    return this.peer !== undefined && this.sessionId === session;
+  }
+
+  /** The program runs and a chat is open, so its own methods can be called. */
+  get live(): boolean {
+    return this.peer !== undefined && this.sessionId !== undefined && this.blocked === undefined;
   }
 
   /** The files among `uris` that the prompt can name: those inside the project. */
@@ -382,6 +427,8 @@ export class ChatController {
     this.transcript = this.emptyTranscript();
     this.options = [];
     this.usage = undefined;
+    this.commands = [];
+    this.compacting = false;
     this.info = undefined;
     this.sessionId = undefined;
     this.title = undefined;
@@ -452,6 +499,8 @@ export class ChatController {
       clientCapabilities: {
         session: { notices: {}, compaction: {} },
         elicitation: { form: {} },
+        // The settings show the MCP servers, so the program reports when one changes.
+        _meta: { 'codevello/extensions': { mcp: 1 } },
       },
       clientInfo: { name: 'codevello-vscode', title: 'Codevello for VS Code', version: this.host.version },
     });
@@ -544,7 +593,7 @@ export class ChatController {
     if (peer === undefined || folder === undefined) {
       throw new ConnectionClosed('The agent is not running.');
     }
-    const loading: Loading = { id, transcript: this.emptyTranscript(), title: undefined, usage: undefined };
+    const loading: Loading = { id, transcript: this.emptyTranscript(), title: undefined, usage: undefined, commands: [] };
     this.loading = loading;
     try {
       const opened = record(await peer.request('session/load', { sessionId: id, cwd: folder.uri.fsPath, mcpServers: [] }));
@@ -557,6 +606,7 @@ export class ChatController {
       this.sessionId = id;
       this.title = loading.title;
       this.usage = loading.usage;
+      this.commands = loading.commands;
       this.options = selectOptions(opened['configOptions']);
       this.remember(id);
       return undefined;
@@ -782,6 +832,7 @@ export class ChatController {
   dispose(): void {
     this.shutDown();
     this.changed.dispose();
+    this.told.dispose();
   }
 
   // ----- what the program asks and tells -----
@@ -830,7 +881,10 @@ export class ChatController {
   private retold(loading: Loading, update: Record<string, unknown>): void {
     switch (update['sessionUpdate']) {
       case 'usage_update':
-        loading.usage = usageOf(update) ?? loading.usage;
+        loading.usage = usageReport(update) ?? loading.usage;
+        return;
+      case 'available_commands_update':
+        loading.commands = commandNames(update);
         return;
       case 'session_info_update':
         loading.title = text(update['title']) ?? loading.title;
@@ -847,6 +901,10 @@ export class ChatController {
   private agentTells(method: string, params: unknown): void {
     const message = record(params);
     const session = text(message['sessionId']);
+    if (method.startsWith(EXTENSION_PREFIX)) {
+      this.told.fire({ method: method.slice(EXTENSION_PREFIX.length), params });
+      return;
+    }
     if (method !== 'session/update' || session === undefined) {
       return;
     }
@@ -858,8 +916,12 @@ export class ChatController {
       return;
     }
     switch (update['sessionUpdate']) {
+      case 'available_commands_update':
+        this.commands = commandNames(update);
+        this.refresh();
+        return;
       case 'usage_update': {
-        const usage = usageOf(update);
+        const usage = usageReport(update);
         if (usage !== undefined) {
           this.usage = usage;
           this.refresh();
@@ -877,6 +939,7 @@ export class ChatController {
       case 'config_option_update':
         this.options = selectOptions(update['configOptions']);
         this.refresh();
+        this.told.fire({ method: 'options/changed', params: {} });
         return;
       case 'current_mode_update':
         // The options that come with the answer or the next update carry the same news.
@@ -910,24 +973,32 @@ export class ChatController {
         return this.answer(message.requestId, undefined, undefined);
       case 'openDiff':
         return this.openDiff(message.id);
+      case 'viewChanges':
+        return this.viewChanges(message.id);
       case 'setMode':
         return this.choose('mode', message.value);
       case 'setModel':
         return this.choose('model', message.value);
+      case 'setThought':
+        return this.choose('thought_level', message.value);
+      case 'refreshModels':
+        return this.refreshModels();
+      case 'getContext':
+        return this.tellContext(message.seq);
+      case 'modelsSeen':
+        return this.modelsSeen(message.values);
+      case 'compact':
+        return this.compact();
+      case 'insertCode':
+        return insertCode(message.text, message.where);
+      case 'settings':
+        return this.host.settings(message.section);
       case 'searchFiles':
         return this.searchFiles(message.seq, message.query);
-      case 'openSetup':
-        return this.openSetup();
-      case 'closeSetup':
-        return this.send({ type: 'setup', open: false });
       case 'dropProblems':
         return this.hand([]);
       case 'unqueue':
         return this.unqueue();
-      case 'testConnection':
-        return this.testConnection(message.draft, message.apiKey);
-      case 'saveConnection':
-        return this.saveConnection(message.draft, message.apiKey, message.models);
       case 'command':
         return this.command(message.name);
     }
@@ -953,6 +1024,10 @@ export class ChatController {
     const sessionId = this.sessionId;
     if (peer === undefined || sessionId === undefined || this.blocked !== undefined) {
       return;
+    }
+    // Typed, the command does what its button does, and is no message of the conversation.
+    if (prompt.trim() === '/compact' && this.commands.includes('compact') && !this.running) {
+      return this.compact();
     }
     if (this.running) {
       const text = this.queued === undefined ? prompt : `${this.queued.text}\n\n${prompt}`;
@@ -1008,6 +1083,38 @@ export class ChatController {
     }
   }
 
+  /**
+   * Has the program sum up the older part of the conversation, which frees room in the
+   * context window. It is a turn like an answer: it can be stopped, and nothing else is
+   * sent meanwhile. What was done is said in the chat by the program.
+   */
+  private async compact(): Promise<void> {
+    const peer = this.peer;
+    const sessionId = this.sessionId;
+    if (peer === undefined || sessionId === undefined || this.blocked !== undefined || this.running || !this.commands.includes('compact')) {
+      return;
+    }
+    const turn = ++this.turn;
+    const generation = this.generation;
+    this.running = true;
+    this.compacting = true;
+    this.refresh();
+    try {
+      await peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/compact' }] });
+    } catch (error) {
+      if (generation === this.generation && turn === this.turn && !(error instanceof ConnectionClosed)) {
+        this.apply(this.transcript.notice('error', 'The conversation was not compacted', describe(error)));
+      }
+    } finally {
+      if (generation === this.generation && turn === this.turn) {
+        this.running = false;
+        this.compacting = false;
+        this.unqueue();
+        this.refresh();
+      }
+    }
+  }
+
   /** Stops the running answer. Open questions are answered as the protocol asks: cancelled. */
   stop(): void {
     if (!this.running || this.sessionId === undefined) {
@@ -1053,6 +1160,8 @@ export class ChatController {
     this.running = false;
     this.transcript = this.emptyTranscript();
     this.usage = undefined;
+    this.commands = [];
+    this.compacting = false;
     this.remember(undefined);
     if (close && previous !== undefined && this.info?.canCloseSessions === true) {
       peer.request('session/close', { sessionId: previous }).catch(() => undefined);
@@ -1107,15 +1216,40 @@ export class ChatController {
     }
   }
 
-  private async choose(category: string, value: string): Promise<void> {
-    const option = this.options.find((candidate) => candidate.category === category);
-    const offered = option?.groups.some((group) => group.options.some((entry) => entry.value === value));
-    if (option === undefined || offered !== true || this.peer === undefined || this.sessionId === undefined) {
+  /** All changes of an answer in one editor, file below file. */
+  private async viewChanges(itemId: string): Promise<void> {
+    const changes = this.transcript.changes(itemId);
+    if (changes.length === 0) {
       return;
     }
+    const files = changes.length === 1 ? (changes[0]?.label ?? '1 file') : `${changes.length} files`;
+    await this.diffs.openAll(`Changes of this answer (${files})`, changes);
+  }
+
+  /**
+   * Sets an option of the chat. One that comes with a warning, as the mode `auto` does, is
+   * set only after the user read that warning and agreed, whichever way it was asked for.
+   */
+  async choose(category: string, value: string): Promise<void> {
+    const option = this.options.find((candidate) => candidate.category === category);
+    const chosen = option?.groups.flatMap((group) => group.options).find((entry) => entry.value === value);
+    const session = this.sessionId;
+    const peer = this.peer;
+    if (option === undefined || chosen === undefined || peer === undefined || session === undefined || option.current === value) {
+      return;
+    }
+    if (chosen.warning !== undefined) {
+      const sure = await this.host.confirm(`Turn on the mode "${visible(chosen.name)}" for this chat?`, visible(chosen.warning), `Turn On ${visible(chosen.name)}`);
+      if (!sure || !this.isChat(session)) {
+        return;
+      }
+    }
     try {
-      const params = { sessionId: this.sessionId, configId: option.id, value };
-      const answer = record(await this.peer.request('session/set_config_option', params));
+      const params = { sessionId: session, configId: option.id, value };
+      const answer = record(await peer.request('session/set_config_option', params));
+      if (!this.isChat(session)) {
+        return;
+      }
       this.options = selectOptions(answer['configOptions']);
     } catch (error) {
       this.apply(this.transcript.notice('error', 'Not changed', describe(error)));
@@ -1136,58 +1270,62 @@ export class ChatController {
     this.send({ type: 'files', seq, paths });
   }
 
-  // ----- model connections -----
-
-  private scope(): Record<string, string> {
-    return this.sessionId === undefined ? {} : { sessionId: this.sessionId };
-  }
-
-  async openSetup(): Promise<void> {
-    if (this.peer === undefined || !this.frame().canSetUp) {
+  /** Asks the connection in use which models it serves now. */
+  private async refreshModels(): Promise<void> {
+    const session = this.sessionId;
+    if (this.peer === undefined || session === undefined || !this.frame().canRefreshModels) {
       return;
     }
     try {
-      const listed = connectionList(await this.peer.request(`${EXTENSION_PREFIX}connections/list`, this.scope()));
-      this.send({ type: 'setup', open: true, active: listed.active, connections: listed.connections });
+      const answer = record(await this.peer.request(`${EXTENSION_PREFIX}models/refresh`, { sessionId: session }));
+      if (session === this.sessionId) {
+        this.options = selectOptions(answer['configOptions']);
+        this.refresh();
+        this.send({ type: 'models' });
+      }
     } catch (error) {
-      this.send({ type: 'setup', open: true, error: describe(error) });
+      this.send({ type: 'models', error: describe(error) });
     }
   }
+
+  /** The user saw which models are new, so they are new no longer, in any chat. */
+  private async modelsSeen(values: readonly string[]): Promise<void> {
+    if (this.peer === undefined || !this.offers('modelDiscovery')) {
+      return;
+    }
+    try {
+      await this.peer.request(`${EXTENSION_PREFIX}models/seen`, { models: values });
+    } catch (error) {
+      this.host.log(`models/seen: ${describe(error)}`);
+    }
+  }
+
+  /** What the context window holds, for the view that asked. */
+  private async tellContext(seq: number): Promise<void> {
+    const session = this.sessionId;
+    if (this.peer === undefined || session === undefined || !this.frame().canShowContext) {
+      return this.send({ type: 'context', seq, answer: { error: 'This version of the codevello program does not say what the context holds.' } });
+    }
+    try {
+      const report = contextReport(await this.peer.request(`${EXTENSION_PREFIX}context/get`, { sessionId: session }));
+      this.send({ type: 'context', seq, answer: { report } });
+    } catch (error) {
+      this.send({ type: 'context', seq, answer: { error: describe(error) } });
+    }
+  }
+
+  // ----- the program's own methods, for the settings -----
 
   /**
-   * The key goes from the form straight into this one request and from there into the
-   * credential store of the operating system. It is not kept, logged or written anywhere
-   * by the extension.
+   * Calls one of the program's own methods and returns its answer. Where the method is
+   * about a chat, it is about the one on screen.
    */
-  private submitted(draft: ConnectionDraft, apiKey: string): Record<string, unknown> {
-    return { ...this.scope(), connection: draft, ...(apiKey === '' ? {} : { apiKey }) };
-  }
-
-  private async testConnection(draft: ConnectionDraft, apiKey: string): Promise<void> {
+  async call(method: string, params: Record<string, unknown>, withSession = true): Promise<unknown> {
     if (this.peer === undefined) {
-      return;
+      throw new ConnectionClosed('The codevello program is not running.');
     }
-    try {
-      const params = this.submitted(draft, apiKey);
-      const result = testResult(await this.peer.request(`${EXTENSION_PREFIX}connections/test`, params));
-      this.send({ type: 'tested', result });
-    } catch (error) {
-      this.send({ type: 'tested', result: { ok: false, error: describe(error), warning: undefined, models: [] } });
-    }
-  }
-
-  private async saveConnection(draft: ConnectionDraft, apiKey: string, models: readonly string[]): Promise<void> {
-    if (this.peer === undefined) {
-      return;
-    }
-    try {
-      const params = { ...this.submitted(draft, apiKey), models };
-      await this.peer.request(`${EXTENSION_PREFIX}connections/save`, params);
-      this.send({ type: 'saved' });
-      this.send({ type: 'setup', open: false });
-    } catch (error) {
-      this.send({ type: 'saved', error: describe(error) });
-    }
+    const scope = withSession && this.sessionId !== undefined ? { sessionId: this.sessionId } : {};
+    return this.peer.request(`${EXTENSION_PREFIX}${method}`, { ...params, ...scope });
   }
 
   // ----- commands of the view that only the editor can carry out -----
@@ -1211,6 +1349,8 @@ export class ChatController {
       case 'openSettings':
         await vscode.commands.executeCommand('workbench.action.openSettings', 'codevello.executablePath');
         return;
+      case 'addProjectProblems':
+        return this.hand(this.problemsOfProject());
       case 'previousChats':
         return this.host.previousChats();
       case 'pickFolder': {
@@ -1227,4 +1367,23 @@ export class ChatController {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Puts code of an answer where the user asked for it: at the cursor of the editor, or at
+ * the prompt of a terminal. Nothing is run and no file is saved: the editor's text is
+ * changed like typing changes it, and a command waits at the prompt for the user's Enter.
+ */
+async function insertCode(code: string, where: 'editor' | 'terminal'): Promise<void> {
+  if (where === 'editor') {
+    const editor = vscode.window.activeTextEditor;
+    if (editor === undefined) {
+      void vscode.window.showInformationMessage('Codevello: open a file and place the cursor first.');
+      return;
+    }
+    await editor.edit((edit) => editor.selections.forEach((selection) => edit.replace(selection, code)));
+    await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+    return;
+  }
+  await insertInTerminal(code);
 }

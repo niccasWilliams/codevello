@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   agentInfo,
-  connectionList,
+  commandNames,
+  contextReport,
   filePaths,
   permissionOptions,
   questionForm,
   refusal,
   selectOptions,
   sessionPage,
-  testResult,
   toolContent,
+  usageReport,
 } from '../../src/agent/protocol';
 
 test('what the program says about itself is read, and what it leaves out is absent', () => {
@@ -182,21 +183,75 @@ test('a question form yields its options with their descriptions', () => {
   assert.equal(questionForm({ mode: 'form', requestedSchema: { properties: { n: { type: 'number' } } } }), undefined);
 });
 
-test('answers of the connection methods are read field by field', () => {
-  const listed = connectionList({
-    active: 'team',
-    connections: [
-      { name: 'team', label: 'Team', provider: 'openai_compatible', baseUrl: 'https://ai.example.internal/v1', model: 'm', models: ['m', 7], dataBoundaryLabel: 'Cloud', needsKey: true, hasKey: true },
-      { label: 'no name' },
+test('the paths of a file search are read, and nothing else', () => {
+  assert.deepEqual(filePaths({ files: [{ path: 'a.rs' }, { name: 'b' }, 'c'] }), ['a.rs']);
+});
+
+test('an option says what the program knows of it: the window of a model, that it is new, what to agree to first', () => {
+  const [mode, model] = selectOptions([
+    {
+      id: 'mode', category: 'mode', type: 'select', name: 'Permission mode', currentValue: 'ask',
+      options: [
+        { value: 'ask', name: 'Ask', description: 'Asks before every step.' },
+        { value: 'auto', name: 'Auto', _meta: { 'codevello/warning': '  Everyday steps run without asking.  ' } },
+        { value: 'odd', name: 'Odd', _meta: { 'codevello/warning': 7 } },
+      ],
+    },
+    {
+      id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'team::gpt-6',
+      options: [
+        { group: 'team', name: 'Team', options: [
+          { value: 'team::gpt-6', name: 'gpt-6', _meta: { 'codevello/model': { contextWindow: 400000, isNew: true } } },
+          { value: 'team::own', name: 'own', _meta: { 'codevello/model': { contextWindow: null, isNew: false } } },
+        ] },
+        { group: 'azure', name: 'Azure', options: [], _meta: { 'codevello/modelList': { status: 'deployments', message: 'Enter the name of your deployment.' } } },
+        { group: 'empty', name: 'Empty', options: [] },
+      ],
+    },
+  ]);
+  const modes = mode?.groups[0]?.options ?? [];
+  assert.equal(modes[0]?.warning, undefined);
+  assert.equal(modes[1]?.warning, 'Everyday steps run without asking.');
+  assert.equal(modes[2]?.warning, undefined, 'a warning that is no text is none');
+  assert.deepEqual(model?.groups[0]?.options[0], { value: 'team::gpt-6', name: 'gpt-6', contextWindow: 400000, isNew: true });
+  assert.deepEqual(model?.groups[0]?.options[1], { value: 'team::own', name: 'own' });
+  assert.deepEqual(model?.groups.map((group) => group.name), ['Team', 'Azure'], 'a group without models stays only if it says why');
+  assert.equal(model?.groups[1]?.note, 'Enter the name of your deployment.');
+});
+
+test('usage says whether it was counted or estimated, and what came from the cache', () => {
+  assert.deepEqual(usageReport({ used: 4210, size: 128000, _meta: { 'codevello/usage': { used: 'measured', cachedTokens: 3000 } } }), { used: 4210, size: 128000, estimated: false, cached: 3000 });
+  assert.deepEqual(usageReport({ used: 900, size: 0, _meta: { 'codevello/usage': { used: 'estimated', cachedTokens: 0 } } }), { used: 900, size: 0, estimated: true });
+  assert.deepEqual(usageReport({ used: 5, size: 10 }), { used: 5, size: 10, estimated: false }, 'an older program says nothing more');
+  assert.equal(usageReport({ used: -1, size: 10 }), undefined);
+  assert.equal(usageReport('nonsense'), undefined);
+});
+
+test('the account of the context window is read part by part', () => {
+  const report = contextReport({
+    model: 'gpt-4.1', contextWindow: 128000, contextWindowSource: 'server', maxOutputTokens: 8192, reportedTokens: null, estimatedTokens: 3987,
+    parts: [
+      { kind: 'projectRules', group: 'fixed', label: 'Project rules (AGENTS.md)', count: 1, tokens: 410 },
+      { kind: 'toolResults', group: 'conversation', label: 'Tool results', count: 6, tokens: 1890 },
+      { kind: 'odd', group: 'elsewhere', label: 'Odd', tokens: 1 },
+      { kind: 'broken', label: 7, tokens: 1 },
     ],
   });
-  assert.equal(listed.active, 'team');
-  assert.equal(listed.connections.length, 1);
-  assert.deepEqual(listed.connections[0]?.models, ['m']);
-  assert.equal(listed.connections[0]?.hasKey, true);
-  assert.equal(listed.connections[0]?.builtIn, false);
+  assert.equal(report.window, 128000);
+  assert.equal(report.reported, undefined, 'after the conversation got shorter nothing is counted yet');
+  assert.equal(report.estimated, 3987);
+  assert.deepEqual(report.parts.map((part) => [part.group, part.label, part.count, part.tokens]), [
+    ['fixed', 'Project rules (AGENTS.md)', 1, 410],
+    ['conversation', 'Tool results', 6, 1890],
+    ['conversation', 'Odd', 1, 1],
+  ]);
+  const unknown = contextReport({ contextWindow: null, parts: [{ label: 'a', tokens: 3 }, { label: 'b', tokens: 4 }] });
+  assert.equal(unknown.window, undefined);
+  assert.equal(unknown.estimated, 7, 'without a sum the parts are added up');
+  assert.deepEqual(contextReport('nonsense').parts, []);
+});
 
-  assert.deepEqual(testResult({ ok: true, models: ['a'], error: null }), { ok: true, error: undefined, warning: undefined, models: ['a'] });
-  assert.equal(testResult('nonsense').ok, false);
-  assert.deepEqual(filePaths({ files: [{ path: 'a.rs' }, { name: 'b' }, 'c'] }), ['a.rs']);
+test('the commands of a session are read by name', () => {
+  assert.deepEqual(commandNames({ availableCommands: [{ name: 'compact', description: 'x' }, { description: 'no name' }, 'odd'] }), ['compact']);
+  assert.deepEqual(commandNames({}), []);
 });

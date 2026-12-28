@@ -1,36 +1,82 @@
 // The conversation: prompts, answers, tool calls, and the decisions asked of the user.
 
-import { type Approval, APPROVAL_GUARD_MS, type Change, type Item } from '../shared/model';
+import { plural, took } from '../shared/format';
+import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item } from '../shared/model';
 import { send } from './api';
-import { add, button, h, icon } from './dom';
-import { duration, exact, grown, Prose } from './render';
+import { add, button, copyText, h, icon, iconButton, type IconName } from './dom';
+import { exact, grown, pathParts, Prose } from './render';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 type Question = Extract<Item, { kind: 'question' }>;
+type Changes = Extract<Item, { kind: 'changes' }>;
 
 const GUARD_MS = APPROVAL_GUARD_MS;
 /** How long "allow for the session" waits for its second press. */
 const ARMED_MS = 5_000;
 /** Within this distance from the end, new content keeps the view at the end. */
 const STICK_PX = 48;
+/** A list of changed files this long or shorter is shown without being asked for. */
+const FILES_SHOWN = 4;
 
 interface Guard {
   readonly readyAt: number;
   seenEnd: boolean;
-  armedUntil: number;
+  /** Until when each choice that holds for the session waits for its second press, by its id. */
+  readonly armed: Map<string, number>;
 }
 
 /** Said on the line of a call. An allowed call says so by having run. */
-const OUTCOME: Readonly<Record<string, string>> = {
-  'allowed-session': 'for the session',
-  denied: 'denied',
-  cancelled: 'not answered',
-};
+/** How a step that was not run ended, said beside it. */
+const REFUSED: Readonly<Record<string, string>> = { denied: 'Denied', cancelled: 'Not answered' };
+
+const APPROVAL_SIGN: Readonly<Record<Approval['kind'], IconName>> = { command: 'terminal', edit: 'pencil', mcp: 'plug', other: 'shield' };
+
+function isOpen(item: Item): boolean {
+  return item.kind === 'tool' ? item.approval !== undefined && item.approval.outcome === undefined : item.kind === 'question' && item.answer === undefined;
+}
+
+/** Looking something up: steps of which several in a row are one line until they are asked for. */
+function isQuiet(item: Item | undefined): item is Tool {
+  return (
+    item?.kind === 'tool' &&
+    (item.toolKind === 'read' || item.toolKind === 'search') &&
+    item.diff === undefined &&
+    (item.approval === undefined || item.approval.outcome === 'allowed' || item.approval.outcome === 'allowed-session')
+  );
+}
+
+/** `Edit src/a/b.ts` as the verb and the path, the path in parts. Anything else as it is. */
+function titled(title: string): Node[] {
+  const split = /^(\S+)\s+(\S*[\\/]\S*)$/.exec(title);
+  if (split === null) {
+    const whole = h('span', { class: 'what' });
+    whole.appendChild(exact(title));
+    return [whole];
+  }
+  return [h('span', { class: 'verb' }, `${split[1] ?? ''}\u00a0`), ...pathParts(split[2] ?? '')];
+}
+
+function stats(diff: { readonly additions?: number; readonly deletions?: number }): HTMLElement | false {
+  if (diff.additions === undefined && diff.deletions === undefined) {
+    return false;
+  }
+  const [added, removed] = [diff.additions ?? 0, diff.deletions ?? 0];
+  // A side on which nothing happened is left out: `+22` says a new file better than `+22 −0`.
+  return h(
+    'span',
+    { class: 'stats', role: 'img', 'aria-label': `${plural(added, 'line')} added, ${removed} removed` },
+    (added > 0 || removed === 0) && h('span', { class: 'added' }, `+${added}`),
+    removed > 0 && h('span', { class: 'removed' }, `\u2212${removed}`),
+  );
+}
 
 export class TranscriptView {
   readonly element = h('div', { class: 'transcript', role: 'log', 'aria-label': 'Conversation' });
   private readonly items = new Map<string, Item>();
+  private order: string[] = [];
   private readonly nodes = new Map<string, HTMLElement>();
+  /** The line that stands for several steps in a row, by the id of the first of them. */
+  private readonly groups = new Map<string, HTMLElement>();
   private readonly expanded = new Set<string>();
   private readonly guards = new Map<string, Guard>();
   private readonly stale = new Set<string>();
@@ -40,6 +86,16 @@ export class TranscriptView {
   private readonly seen: IntersectionObserver;
   /** The end of the conversation was in sight when the view last moved or was drawn. */
   private pinned = true;
+  /** The user moved away from the end, and stays away until back at it. */
+  private held = false;
+  /** Where the view stood when it last moved, by which a move upwards is known. */
+  private lastTop = 0;
+  /** Something arrived below while the end was out of sight. */
+  private unseen = false;
+  /** The newest prompt or text of an answer. */
+  private current: HTMLElement | undefined;
+  /** Told when the end goes out of sight or comes back, and whether something new is below. */
+  onPinned: (pinned: boolean, unseen: boolean) => void = () => undefined;
 
   constructor(
     private readonly scroller: HTMLElement,
@@ -59,31 +115,63 @@ export class TranscriptView {
       },
       { root: scroller, threshold: 1 },
     );
-    // A view that showed the end still shows it when its room changes: the side bar is
-    // made narrower, the prompt grows by a line.
-    // A scroll that comes with new room is the browser's doing and not the user leaving the end.
-    let room = scroller.clientHeight;
+    // Whoever moves up wants to read there: the view lets go at once, however little it
+    // was moved, and follows again only from the end. Only a move upwards lets go. A
+    // report of a move comes a frame late, and by then the room may have changed, as it
+    // does when the prompt appears: that is no move, and the view stays at the end.
     scroller.addEventListener(
-      'scroll',
-      () => {
-        if (this.atEnd()) {
-          this.pinned = true;
-        } else if (scroller.clientHeight === room) {
-          this.pinned = false;
+      'wheel',
+      (event) => {
+        if (event.deltaY < 0 && this.scroller.scrollTop > 0) {
+          this.held = true;
+          this.pin(false);
         }
       },
       { passive: true },
     );
+    scroller.addEventListener(
+      'scroll',
+      () => {
+        const top = this.scroller.scrollTop;
+        const up = top < this.lastTop - 1;
+        this.lastTop = top;
+        if (this.atEnd()) {
+          if (this.distance() < 4) {
+            this.held = false;
+          }
+          this.pin(!this.held);
+        } else if (up) {
+          this.pin(false);
+        } else if (this.pinned) {
+          this.follow();
+        }
+      },
+      { passive: true },
+    );
+    // A view that showed the end still shows it when its room changes: the side bar is
+    // made narrower, the prompt grows by a line.
     new ResizeObserver(() => {
-      room = scroller.clientHeight;
       if (this.pinned) {
         this.toEnd();
       }
     }).observe(scroller);
   }
 
+  private distance(): number {
+    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight;
+  }
+
   private atEnd(): boolean {
-    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < STICK_PX;
+    return this.distance() < STICK_PX;
+  }
+
+  private pin(pinned: boolean): void {
+    const unseen = pinned ? false : this.unseen;
+    if (pinned !== this.pinned || unseen !== this.unseen) {
+      this.pinned = pinned;
+      this.unseen = unseen;
+      this.onPinned(pinned, unseen);
+    }
   }
 
   /** Nothing was said yet. A notice alone, such as why this is a new chat, is no conversation. */
@@ -96,43 +184,52 @@ export class TranscriptView {
     return true;
   }
 
+  private follow(): void {
+    this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.lastTop = this.scroller.scrollTop;
+  }
+
   /** Shows the end of the conversation, which is where it goes on. */
   toEnd(): void {
-    this.scroller.scrollTop = this.scroller.scrollHeight;
-    this.pinned = true;
+    this.follow();
+    this.held = false;
+    this.pin(true);
   }
 
   /** Something in the chat waits for the user: an approval or a question. */
   get waiting(): boolean {
     for (const item of this.items.values()) {
-      const open =
-        item.kind === 'tool'
-          ? item.approval !== undefined && item.approval.outcome === undefined
-          : item.kind === 'question' && item.answer === undefined;
-      if (open) {
+      if (isOpen(item)) {
         return true;
       }
     }
     return false;
   }
 
+  /** While an answer is written, it is not offered as a whole yet. */
+  setRunning(running: boolean): void {
+    this.element.classList.toggle('is-running', running);
+  }
+
   reset(items: readonly Item[]): void {
     this.items.clear();
+    this.order = [];
     this.nodes.clear();
+    this.groups.clear();
     this.stale.clear();
     this.prose.clear();
     this.element.replaceChildren();
     for (const item of items) {
-      this.append(item);
+      this.append(item, false);
     }
     this.toEnd();
   }
 
   apply(changes: readonly Change[]): void {
-    const atEnd = this.atEnd();
+    const follow = this.pinned;
     for (const change of changes) {
       if (change.type === 'append') {
-        this.append(change.item);
+        this.append(change.item, true);
         continue;
       }
       const item = this.items.get(change.id);
@@ -150,20 +247,61 @@ export class TranscriptView {
         if (!this.outputGrew(item, next, Object.keys(change.patch))) {
           this.redraw(item.id);
         }
+        if (next.kind === 'tool') {
+          this.arrange(item.id);
+        }
       }
     }
-    if (atEnd) {
-      this.toEnd();
+    this.settleScroll(follow);
+  }
+
+  /** At the end the view follows; elsewhere it stays where the user reads and says there is more. */
+  private settleScroll(follow: boolean): void {
+    if (follow) {
+      this.follow();
+    } else if (!this.unseen && this.distance() > STICK_PX) {
+      this.unseen = true;
+      this.onPinned(false, true);
     }
   }
 
-  private append(item: Item): void {
+  private append(item: Item, live: boolean): void {
     this.items.set(item.id, item);
+    this.order.push(item.id);
     const node = this.draw(item);
     this.nodes.set(item.id, node);
     this.element.appendChild(node);
-    if (item.kind === 'question' && item.answer === undefined) {
+    if (item.kind === 'tool') {
+      this.arrange(item.id);
+    }
+    if (item.kind === 'user' || item.kind === 'assistant') {
+      if (item.kind === 'assistant') {
+        // Only the last text of an answer offers the answer as a whole.
+        const from = this.order.findLastIndex((id) => this.items.get(id)?.kind === 'user');
+        for (const id of this.order.slice(from + 1, -1)) {
+          this.nodes.get(id)?.classList.remove('last-answer');
+        }
+        node.classList.add('last-answer');
+      }
+      this.current?.classList.remove('current');
+      this.current = node;
+      node.classList.add('current');
+    }
+    if (live && item.kind === 'question' && item.answer === undefined) {
       this.announce(`Codevello asks: ${item.question}`);
+      this.offerQuestion(node);
+    }
+  }
+
+  /**
+   * A question takes the keys only from someone who is here and writes nothing: then the
+   * digits answer it. Whoever is typing, or is elsewhere in the editor, is left alone.
+   */
+  private offerQuestion(node: HTMLElement): void {
+    const active = document.activeElement;
+    const idle = active instanceof HTMLTextAreaElement ? active.value.trim() === '' : active === document.body || active === this.scroller;
+    if (document.hasFocus() && idle && this.pinned) {
+      node.focus({ preventScroll: true });
     }
   }
 
@@ -176,15 +314,13 @@ export class TranscriptView {
     this.frameRequested = true;
     requestAnimationFrame(() => {
       this.frameRequested = false;
-      const atEnd = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < STICK_PX;
+      const follow = this.pinned;
       for (const stale of this.stale) {
         // Only the text grows: the item stays, and so does everything in it that did not change.
         this.prose.get(stale)?.update(this.text(stale));
       }
       this.stale.clear();
-      if (atEnd) {
-        this.scroller.scrollTop = this.scroller.scrollHeight;
-      }
+      this.settleScroll(follow);
     });
   }
 
@@ -234,14 +370,21 @@ export class TranscriptView {
     if (item === undefined || old === undefined) {
       return;
     }
-    const focused = old.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement).dataset['focus']
-      : undefined;
+    const focused = old.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['focus'] : undefined;
+    const hadFocus = old === document.activeElement;
     const node = this.draw(item);
+    for (const kept of ['last-answer', 'current']) {
+      node.classList.toggle(kept, old.classList.contains(kept));
+    }
     this.nodes.set(id, node);
+    if (this.current === old) {
+      this.current = node;
+    }
     old.replaceWith(node);
     if (focused !== undefined) {
       node.querySelector<HTMLElement>(`[data-focus="${focused}"]`)?.focus();
+    } else if (hadFocus && node.tabIndex === -1) {
+      node.focus({ preventScroll: true });
     }
   }
 
@@ -253,32 +396,179 @@ export class TranscriptView {
     }
   }
 
+  // ----- several steps in a row as one line -----
+
+  /**
+   * Puts the steps around one that changed where they belong: two or more in a row that
+   * only look something up stand behind one line, every other step stands for itself.
+   */
+  private arrange(id: string): void {
+    const at = this.order.indexOf(id);
+    const tool = (index: number): boolean => this.items.get(this.order[index] ?? '')?.kind === 'tool';
+    let [from, to] = [at, at];
+    while (tool(from - 1)) {
+      from -= 1;
+    }
+    while (tool(to + 1)) {
+      to += 1;
+    }
+    const run = this.order.slice(from, to + 1);
+    const after = this.nodes.get(this.order[to + 1] ?? '') ?? null;
+    const placed: HTMLElement[] = [];
+    let quiet: string[] = [];
+    const flush = (): void => {
+      if (quiet.length >= 2) {
+        placed.push(this.group(quiet));
+      } else {
+        placed.push(...quiet.map((member) => this.nodes.get(member)).filter((node): node is HTMLElement => node !== undefined));
+      }
+      quiet = [];
+    };
+    for (const member of run) {
+      if (isQuiet(this.items.get(member))) {
+        quiet.push(member);
+        continue;
+      }
+      flush();
+      const node = this.nodes.get(member);
+      if (node !== undefined) {
+        placed.push(node);
+      }
+    }
+    flush();
+    const kept = new Set(placed);
+    for (const member of run) {
+      const wrapper = this.groups.get(member);
+      if (wrapper !== undefined && !kept.has(wrapper)) {
+        wrapper.remove();
+        this.groups.delete(member);
+      }
+    }
+    // Only what is out of place is moved: a node that is put in again loses the focus.
+    let next: Node | null = after;
+    for (const node of placed.reverse()) {
+      if (node.parentNode !== this.element || node.nextSibling !== next) {
+        this.element.insertBefore(node, next);
+      }
+      next = node;
+    }
+  }
+
+  /** The one line for steps that look something up, and below it, once asked for, each of them. */
+  private group(members: readonly string[]): HTMLElement {
+    const key = members[0] ?? '';
+    const tools = members.map((member) => this.items.get(member)).filter(isQuiet);
+    const open = this.expanded.has(`group:${key}`);
+    const running = tools.findLast((tool) => tool.status === 'running');
+    const failed = tools.filter((tool) => tool.status === 'failed').length;
+    const reads = tools.filter((tool) => tool.toolKind === 'read').length;
+    const searches = tools.length - reads;
+    const summary = [reads > 0 && `Read ${plural(reads, 'file')}`, searches > 0 && `${reads > 0 ? 'searched' : 'Searched'} ${searches === 1 ? 'once' : `${searches} times`}`]
+      .filter((part) => part !== false)
+      .join(', ');
+    const toggle = h(
+      'button',
+      { type: 'button', class: 'row-head', 'aria-expanded': String(open), 'data-focus': 'group' },
+      h('span', { class: 'sign' }, running === undefined ? icon('check') : h('span', { class: 'spin' })),
+      h('span', { class: 'row-title' }, ...(running === undefined ? [h('span', { class: 'what' }, summary)] : titled(running.title))),
+      h(
+        'span',
+        { class: 'row-meta' },
+        running !== undefined && h('span', {}, `${tools.length} steps`),
+        failed > 0 && h('span', { class: 'outcome failed' }, `${failed} failed`),
+      ),
+      h('span', { class: 'fold' }, icon('chevron')),
+    );
+    toggle.addEventListener('click', () => {
+      const name = `group:${key}`;
+      if (!this.expanded.delete(name)) {
+        this.expanded.add(name);
+      }
+      this.arrange(key);
+      this.groups.get(key)?.querySelector<HTMLElement>(':scope > .row-line > .row-head')?.focus();
+    });
+    const old = this.groups.get(key);
+    const hadFocus = old?.querySelector(':scope > .row-line > .row-head') === document.activeElement;
+    const wrapper = old ?? h('div', { class: 'item group' });
+    wrapper.dataset['status'] = running === undefined ? 'done' : 'running';
+    const body = h('div', { class: 'group-body' });
+    if (open) {
+      body.append(...members.map((member) => this.nodes.get(member)).filter((node): node is HTMLElement => node !== undefined));
+    } else {
+      members.forEach((member) => this.nodes.get(member)?.remove());
+    }
+    wrapper.replaceChildren(h('div', { class: 'row-line' }, toggle), ...(open ? [body] : []));
+    this.groups.set(key, wrapper);
+    if (hadFocus) {
+      toggle.focus();
+    }
+    return wrapper;
+  }
+
+  // ----- one item -----
+
   private draw(item: Item): HTMLElement {
     switch (item.kind) {
       case 'user': {
-        const attached = item.attached.length > 0 && h('div', { class: 'attached' }, `with ${item.attached.join(', ')}`);
+        // Each on a line of its own, and of a long path the name of the file stays in sight.
+        const attached =
+          item.attached.length > 0 &&
+          h('ul', { class: 'attached', 'aria-label': 'Sent with it' }, ...item.attached.map((entry) => h('li', { class: 'parts', title: entry }, icon(/^\d+ problems?$/.test(entry) ? 'problem' : 'file'), ...pathParts(entry))));
         return h('div', { class: 'item user' }, h('div', { class: 'user-text' }, item.text), attached);
       }
-      case 'assistant':
-        return this.written(item.id, h('div', { class: 'item prose' }));
+      case 'assistant': {
+        const copy = iconButton('Copy answer', 'copy', () => {
+          copyText(copy, this.answer(item.id));
+        });
+        return h('div', { class: 'item answer' }, this.written(item.id, h('div', { class: 'prose' })), h('div', { class: 'answer-tools' }, copy));
+      }
       case 'thought':
         // Folded, a thought shows none of its text, so there is nothing to follow.
         this.prose.delete(item.id);
-        return this.foldable(item.id, 'thought', [h('span', { class: 'row-title' }, 'Thought')], () =>
+        return this.foldable(item.id, 'thought', [h('span', { class: 'row-title' }, h('span', { class: 'what' }, 'Thought'))], () =>
           this.written(item.id, h('div', { class: 'row-body prose muted' })),
         );
       case 'tool':
         return this.tool(item);
       case 'question':
         return this.question(item);
-      case 'notice':
+      case 'changes':
+        return this.changes(item);
+      case 'notice': {
+        const sign = item.severity === 'info' ? 'info' : 'problem';
         return h(
           'div',
           { class: `item notice ${item.severity}`, role: item.severity === 'error' ? 'alert' : 'note' },
-          h('strong', {}, item.title),
-          item.text !== '' && h('span', { class: 'notice-text' }, item.text),
+          icon(sign),
+          h(
+            'div',
+            { class: 'notice-body' },
+            h('strong', {}, item.title),
+            item.text !== '' && h('span', { class: 'notice-text' }, item.text),
+            item.severity === 'error' && button('Show log', { class: 'link' }, () => send({ type: 'command', name: 'showLog' })),
+          ),
         );
+      }
     }
+  }
+
+  /** All an answer said, from the prompt before it to the next one, as it was written. */
+  private answer(id: string): string {
+    const at = this.order.indexOf(id);
+    const isUser = (index: number): boolean => this.items.get(this.order[index] ?? '')?.kind === 'user';
+    let [from, to] = [at, at];
+    while (from > 0 && !isUser(from - 1)) {
+      from -= 1;
+    }
+    while (to < this.order.length - 1 && !isUser(to + 1)) {
+      to += 1;
+    }
+    return this.order
+      .slice(from, to + 1)
+      .map((member) => this.items.get(member))
+      .map((member) => (member?.kind === 'assistant' ? member.text.trim() : ''))
+      .filter((text) => text !== '')
+      .join('\n\n');
   }
 
   /** A row that opens to show more. Without a body it is a plain row. */
@@ -287,69 +577,64 @@ export class TranscriptView {
     kind: string,
     head: (Node | string | false)[],
     body: (() => HTMLElement) | undefined,
-    extra: (Node | false)[] = [],
+    beside: (Node | false)[] = [],
     status = '',
   ): HTMLElement {
     const open = this.expanded.has(id);
     const node = h('div', { class: `item row ${kind}`, 'data-status': status });
+    const line = h('div', { class: 'row-line' });
     if (body === undefined) {
-      const line = h('div', { class: 'row-head' });
-      add(line, head);
-      node.appendChild(line);
+      const plain = h('div', { class: 'row-head' });
+      add(plain, head);
+      line.appendChild(plain);
     } else {
-      const toggle = button(
-        '',
-        { class: 'row-head', 'aria-expanded': String(open), 'data-focus': 'head' },
-        () => {
-          if (open) {
-            this.expanded.delete(id);
-          } else {
-            this.expanded.add(id);
-          }
-          this.redraw(id);
-        },
-      );
-      toggle.replaceChildren();
+      const toggle = h('button', { type: 'button', class: 'row-head', 'aria-expanded': String(open), 'data-focus': 'head' });
+      toggle.addEventListener('click', () => {
+        if (!this.expanded.delete(id)) {
+          this.expanded.add(id);
+        }
+        this.redraw(id);
+      });
       add(toggle, [...head, h('span', { class: 'fold' }, icon('chevron'))]);
-      node.appendChild(toggle);
-      if (open) {
-        node.appendChild(body());
-      }
+      line.appendChild(toggle);
     }
-    add(node, extra);
+    add(line, beside);
+    node.appendChild(line);
+    if (open && body !== undefined) {
+      node.appendChild(body());
+    }
     return node;
   }
 
   private tool(item: Tool): HTMLElement {
-    const open = item.approval !== undefined && item.approval.outcome === undefined;
+    if (item.approval !== undefined && item.approval.outcome === undefined) {
+      return this.approval(item, item.approval);
+    }
+    const outcome = item.approval?.outcome;
+    const refused = outcome === 'denied' || outcome === 'cancelled';
     const sign =
       item.status === 'done'
         ? icon('check')
-        : item.status === 'failed'
-          ? icon('cross')
-          : h('span', { class: `pulse ${item.status}` });
-    const stats =
-      item.diff !== undefined &&
-      (item.diff.additions !== undefined || item.diff.deletions !== undefined) &&
-      h(
-        'span',
-        { class: 'stats' },
-        h('span', { class: 'added' }, `+${item.diff.additions ?? 0}`),
-        ' ',
-        h('span', { class: 'removed' }, `\u2212${item.diff.deletions ?? 0}`),
-      );
-    const outcome = item.approval?.outcome;
+        : refused
+          ? h('span', { class: 'dot off' })
+          : item.status === 'failed'
+            ? icon('cross')
+            : item.status === 'running'
+              ? h('span', { class: 'spin' })
+              : h('span', { class: 'dot' });
+    const time = item.durationMs !== undefined && item.status !== 'running' ? took(item.durationMs) : undefined;
+    // Beside a step stands only what changes how it is read: the size of a change, why it
+    // did not run, how it failed, and a time worth mentioning. That it went well is the sign.
     const meta = h(
       'span',
       { class: 'row-meta' },
-      stats,
-      outcome !== undefined &&
-        OUTCOME[outcome] !== undefined &&
-        h('span', { class: `outcome ${outcome}` }, OUTCOME[outcome]),
-      item.note !== undefined && h('span', { class: 'note' }, exact(item.note)),
-      item.durationMs !== undefined && item.status !== 'running' && h('span', {}, duration(item.durationMs)),
+      item.diff !== undefined && stats(item.diff),
+      refused && h('span', { class: 'outcome' }, REFUSED[outcome] ?? ''),
+      !refused && item.status === 'failed' && item.note !== undefined && h('span', { class: 'note' }, exact(item.note)),
+      time !== undefined && h('span', { class: 'took' }, time),
     );
-    const head = [h('span', { class: 'sign' }, sign), h('span', { class: 'row-title' }, item.title), meta];
+    const how = outcome === 'allowed-session' ? ' \u00b7 allowed for this chat' : item.status === 'done' && item.note !== undefined ? ` \u00b7 ${item.note}` : '';
+    const title = h('span', { class: 'row-title', title: `${item.title}${how}` }, ...titled(item.title));
     const detail = item.detail.trim();
     const body =
       detail === ''
@@ -361,45 +646,41 @@ export class TranscriptView {
           };
     const diff =
       item.diff?.canOpen === true &&
-      !open &&
-      h(
-        'div',
-        { class: 'row-actions' },
-        button('Open diff', { class: 'link', 'data-focus': 'diff' }, () => send({ type: 'openDiff', id: item.id })),
-      );
-    const approval = open ? this.approval(item, item.approval) : false;
-    return this.foldable(item.id, 'tool', head, body, [diff, approval], item.status);
+      iconButton('Open diff', 'diff', () => send({ type: 'openDiff', id: item.id }), { 'data-focus': 'diff' });
+    const status = refused ? 'refused' : item.status;
+    return this.foldable(item.id, 'tool', [h('span', { class: 'sign' }, sign), title, meta], body, [diff], status);
   }
 
+  /**
+   * A step that waits for a yes or no. It says what would happen, to what, and why it is
+   * asked, and its buttons act only once it was in sight and a moment has passed.
+   */
   private approval(item: Tool, approval: Approval): HTMLElement {
     let guard = this.guards.get(approval.requestId);
     if (guard === undefined) {
-      guard = { readyAt: Date.now() + GUARD_MS, seenEnd: false, armedUntil: 0 };
+      guard = { readyAt: Date.now() + GUARD_MS, seenEnd: false, armed: new Map() };
       this.guards.set(approval.requestId, guard);
       this.announce(`Approval needed: ${approval.title}`);
       setTimeout(() => this.redrawApproval(approval.requestId), GUARD_MS + 20);
     }
     const state = guard;
     const ready = Date.now() >= state.readyAt && state.seenEnd;
-    const card = h('div', { class: 'approval', role: 'group', 'aria-label': `Approval: ${approval.title}` });
-    if (approval.title !== item.title && item.diff === undefined) {
-      // Otherwise the line above the card, or the file named in it, already says it.
-      const title = h('div', { class: 'approval-title' });
-      title.appendChild(exact(approval.title));
-      card.appendChild(title);
-    }
+    const title = h('span', { class: 'approval-title' });
+    title.appendChild(exact(approval.title));
+    const card = h(
+      'div',
+      { class: 'item approval', role: 'group', 'aria-label': `Approval: ${approval.title}`, 'data-kind': approval.kind, 'data-status': 'waiting' },
+      h('div', { class: 'approval-head' }, icon(APPROVAL_SIGN[approval.kind]), title),
+    );
     if (item.diff !== undefined) {
-      const path = h('span', { class: 'path' });
-      path.appendChild(exact(item.diff.label));
       card.appendChild(
         h(
           'div',
           { class: 'approval-file' },
-          path,
+          h('span', { class: 'path', title: item.diff.label }, ...pathParts(item.diff.label)),
+          stats(item.diff),
           item.diff.canOpen &&
-            button('Review diff', { class: 'secondary', 'data-focus': 'review' }, () =>
-              send({ type: 'openDiff', id: item.id }),
-            ),
+            button('Review diff', { class: 'quiet small', 'data-focus': 'review' }, () => send({ type: 'openDiff', id: item.id })),
         ),
       );
     }
@@ -410,32 +691,51 @@ export class TranscriptView {
       card.appendChild(body);
     }
     if (approval.reason !== '') {
-      card.appendChild(h('div', { class: 'approval-reason' }, approval.reason));
+      const reason = h('span', {});
+      reason.appendChild(exact(approval.reason));
+      card.appendChild(h('div', { class: 'approval-reason' }, h('span', { class: 'eyebrow' }, 'Why it asks'), reason));
     }
-    const choices = h('div', { class: 'choices' });
+    const choose = (id: string): void => send({ type: 'approve', requestId: approval.requestId, choice: id });
+    const now = h('div', { class: 'choices' });
+    const later = h('div', { class: 'choices later' });
     for (const choice of approval.choices) {
-      const armed = choice.role === 'session' && Date.now() < state.armedUntil;
-      const label = armed ? 'Press again to allow' : choice.label;
-      const entry = button(
+      if (choice.role !== 'session') {
+        const key = h('kbd', {}, choice.role === 'once' ? 'Ctrl+Enter' : 'Esc');
+        const entry = h(
+          'button',
+          { type: 'button', class: choice.role === 'once' ? 'primary' : 'secondary', disabled: !ready, 'data-focus': choice.id, 'data-choice': choice.id },
+          h('span', {}, choice.label),
+          key,
+        );
+        entry.addEventListener('click', () => choose(choice.id));
+        now.appendChild(entry);
+        continue;
+      }
+      // Each of these holds for more than this step, so each asks twice, and for itself:
+      // a press on one never arms the other.
+      const armed = Date.now() < (state.armed.get(choice.id) ?? 0);
+      const label = h('span', { class: 'choice-label' });
+      label.appendChild(exact(choice.label));
+      const entry = h(
+        'button',
+        { type: 'button', class: armed ? 'quiet armed' : 'quiet', disabled: !ready, 'data-focus': choice.id, 'data-choice': choice.id, 'aria-live': 'polite' },
         label,
-        {
-          class: choice.role === 'once' ? 'primary' : 'secondary',
-          disabled: !ready,
-          'data-focus': choice.id,
-        },
-        () => {
-          if (choice.role === 'session' && !armed) {
-            state.armedUntil = Date.now() + ARMED_MS;
-            setTimeout(() => this.redrawApproval(approval.requestId), ARMED_MS + 20);
-            this.redrawApproval(approval.requestId);
-            return;
-          }
-          send({ type: 'approve', requestId: approval.requestId, choice: choice.id });
-        },
+        armed && h('span', { class: 'again' }, 'Press again to confirm'),
       );
-      choices.appendChild(entry);
+      entry.addEventListener('click', () => {
+        if (!armed) {
+          state.armed.set(choice.id, Date.now() + ARMED_MS);
+          setTimeout(() => this.redrawApproval(approval.requestId), ARMED_MS + 20);
+          return this.redrawApproval(approval.requestId);
+        }
+        choose(choice.id);
+      });
+      later.appendChild(entry);
     }
-    card.appendChild(choices);
+    card.appendChild(now);
+    if (later.childElementCount > 0) {
+      card.appendChild(later);
+    }
     const end = h('div', { class: 'approval-end', 'data-request': approval.requestId });
     card.appendChild(end);
     if (!state.seenEnd) {
@@ -443,48 +743,65 @@ export class TranscriptView {
     }
     const deny = approval.choices.find((choice) => choice.role === 'deny');
     card.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && deny !== undefined) {
+      if (event.key === 'Escape' && deny !== undefined && ready) {
         event.stopPropagation();
-        send({ type: 'approve', requestId: approval.requestId, choice: deny.id });
+        choose(deny.id);
       }
     });
     return card;
   }
 
+  /**
+   * Allows the one step that waits, once. Only if exactly one waits and its buttons act
+   * already: with two open, a key could not say which one is meant.
+   */
+  allowOnce(): boolean {
+    const open = [...this.items.values()].filter((item): item is Tool => item.kind === 'tool' && isOpen(item));
+    const approval = open.length === 1 ? open[0]?.approval : undefined;
+    const guard = approval === undefined ? undefined : this.guards.get(approval.requestId);
+    const once = approval?.choices.find((choice) => choice.role === 'once');
+    if (approval === undefined || guard === undefined || once === undefined || Date.now() < guard.readyAt || !guard.seenEnd) {
+      return false;
+    }
+    send({ type: 'approve', requestId: approval.requestId, choice: once.id });
+    return true;
+  }
+
   private question(item: Question): HTMLElement {
     const text = h('div', { class: 'question-text' });
     text.appendChild(exact(item.question));
-    const node = h('div', { class: 'item question', role: 'group', 'aria-label': 'Question' }, text);
-    if (item.answer === undefined) {
-      // Escape says no here as it does on an approval; anywhere else it stops the answer.
-      node.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') {
-          event.stopPropagation();
-          send({ type: 'decline', requestId: item.requestId });
-        }
-      });
-    }
     if (item.answer !== undefined) {
       const answered = h('div', { class: 'answered' });
       if (item.answer === null) {
-        answered.textContent = 'Not answered';
+        answered.appendChild(h('span', { class: 'muted' }, 'Not answered'));
       } else {
-        add(answered, ['Answered: ']);
         answered.appendChild(exact(item.answer));
       }
-      node.appendChild(answered);
-      return node;
+      return h('div', { class: 'item question done' }, h('span', { class: 'sign' }, icon('question')), h('div', { class: 'question-body' }, text, answered));
     }
+    const readyAt = Date.now() + GUARD_MS;
+    const node = h('div', { class: 'item question', role: 'group', 'aria-label': `Question: ${item.question}`, tabindex: '-1', 'data-status': 'waiting' });
+    const answer = (option: string): void => send({ type: 'answer', requestId: item.requestId, option });
+    // Escape says no here as it does on an approval; anywhere else it stops the answer.
+    node.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        return send({ type: 'decline', requestId: item.requestId });
+      }
+      const digit = /^[1-9]$/.test(event.key) ? Number(event.key) : 0;
+      const option = item.options[digit - 1];
+      const typing = event.target instanceof HTMLInputElement;
+      if (option !== undefined && !typing && !event.ctrlKey && !event.metaKey && !event.altKey && Date.now() >= readyAt) {
+        event.preventDefault();
+        answer(option.label);
+      }
+    });
     const options = h('div', { class: 'options' });
     item.options.forEach((option, index) => {
       const label = h('span', { class: 'option-label' });
       label.appendChild(exact(option.label));
-      const entry = button(
-        '',
-        { class: 'option', 'data-focus': `option-${index}` },
-        () => send({ type: 'answer', requestId: item.requestId, option: option.label }),
-      );
-      entry.replaceChildren(label);
+      const entry = h('button', { type: 'button', class: 'option', 'data-focus': `option-${index}` }, index < 9 && h('kbd', {}, String(index + 1)), label);
+      entry.addEventListener('click', () => answer(option.label));
       if (option.description !== undefined && option.description !== '') {
         const description = h('span', { class: 'option-description' });
         description.appendChild(exact(option.description));
@@ -492,12 +809,11 @@ export class TranscriptView {
       }
       options.appendChild(entry);
     });
-    node.appendChild(options);
-    const row = h('div', { class: 'own-answer' });
+    const own = h('div', { class: 'own-answer' });
     if (item.freeText) {
       const input = h('input', {
         type: 'text',
-        placeholder: 'Your own answer',
+        placeholder: item.options.length > 0 ? 'Or your own answer' : 'Your answer',
         'aria-label': 'Your own answer',
         'data-focus': 'own',
       });
@@ -512,12 +828,51 @@ export class TranscriptView {
           submit();
         }
       });
-      add(row, [input, button('Answer', { class: 'secondary' }, submit)]);
+      add(own, [input, iconButton('Send answer', 'send', submit, { class: 'send' })]);
     }
-    row.appendChild(
-      button('Skip', { class: 'link', 'data-focus': 'skip' }, () => send({ type: 'decline', requestId: item.requestId })),
+    const skip = button('Skip', { class: 'ghost small', 'data-focus': 'skip' }, () => send({ type: 'decline', requestId: item.requestId }), h('span', {}, 'Skip'), h('kbd', {}, 'Esc'));
+    skip.removeAttribute('title');
+    node.append(
+      h('div', { class: 'question-head' }, icon('question'), h('span', { class: 'eyebrow' }, 'Question'), skip),
+      text,
+      ...(item.options.length > 0 ? [options] : []),
+      ...(item.freeText ? [own] : []),
     );
-    node.appendChild(row);
     return node;
+  }
+
+  /** The files an answer changed: how many, by how much, and the way to see all of it. */
+  private changes(item: Changes): HTMLElement {
+    const all = this.expanded.has(item.id) || item.files.length <= FILES_SHOWN + 1;
+    const sum = (pick: (file: ChangedFile) => number | undefined): number | undefined =>
+      item.files.some((file) => pick(file) !== undefined) ? item.files.reduce((total, file) => total + (pick(file) ?? 0), 0) : undefined;
+    const [additions, deletions] = [sum((file) => file.additions), sum((file) => file.deletions)];
+    const view =
+      item.files.some((file) => file.canOpen) &&
+      button('View Changes', { class: 'quiet small', 'data-focus': 'view', title: 'Open all changes of this answer in one view' }, () => send({ type: 'viewChanges', id: item.id }));
+    const head = h(
+      'div',
+      { class: 'changes-head' },
+      h('span', { class: 'changes-sum' }, h('strong', {}, plural(item.files.length, 'file'), h('span', { class: 'changes-word' }, ' changed')), stats({ ...(additions === undefined ? {} : { additions }), ...(deletions === undefined ? {} : { deletions }) })),
+      view,
+    );
+    const files = h('ul', { class: 'changes-files' });
+    for (const file of all ? item.files : item.files.slice(0, FILES_SHOWN)) {
+      const line = [h('span', { class: 'path', title: file.label }, ...pathParts(file.label)), stats(file)];
+      const row = file.canOpen ? h('button', { type: 'button', class: 'changed', title: `Open the diff of ${file.label}` }) : h('div', { class: 'changed' });
+      add(row, line);
+      row.addEventListener('click', () => file.canOpen && send({ type: 'openDiff', id: file.itemId }));
+      files.appendChild(h('li', {}, row));
+    }
+    const rest = item.files.length - FILES_SHOWN;
+    const more =
+      item.files.length > FILES_SHOWN + 1 &&
+      button(all ? 'Show fewer files' : `Show all ${item.files.length} files`, { class: 'link changes-more', 'aria-expanded': String(all), 'data-focus': 'head' }, () => {
+        if (!this.expanded.delete(item.id)) {
+          this.expanded.add(item.id);
+        }
+        this.redraw(item.id);
+      }, all ? 'Show fewer' : `${rest} more ${rest === 1 ? 'file' : 'files'}`);
+    return h('div', { class: 'item changes', role: 'group', 'aria-label': `${plural(item.files.length, 'file')} changed` }, head, files, more);
   }
 }

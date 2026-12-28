@@ -27,6 +27,11 @@ test('how long ago a chat was written is said the way one would say it', () => {
   for (const [then, expected] of cases) {
     assert.equal(ago(then, now), expected, new Date(then).toString());
   }
+  // The same in a narrow column.
+  assert.deepEqual(
+    [now, now - 22 * 60_000, now - 3 * 3_600_000, now - 26 * 3_600_000, now - 3 * 24 * 3_600_000, at(13, 12)].map((then) => ago(then, now, true)),
+    ['just now', '22 min ago', '3 h ago', 'yesterday', '3 d ago', 'Mar 13'],
+  );
 });
 
 test('a title is one line that hides nothing, whatever the file says', () => {

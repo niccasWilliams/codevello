@@ -1,0 +1,593 @@
+/* What the chat view and the settings share: sizes, type, and the controls. Every colour
+   comes from the editor's theme, so light, dark and high contrast are the same sheet.
+   One accent, the focus colour, marks the one thing that waits for the user. */
+
+:root {
+  --s1: 2px;
+  --s2: 4px;
+  --s3: 6px;
+  --s4: 8px;
+  --s5: 12px;
+  --s6: 16px;
+  --s7: 24px;
+  --pad: 12px;
+  --radius: 4px;
+  --radius-l: 6px;
+  --row: 26px;
+  --fg: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --line: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 14%, transparent));
+  --line-strong: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 26%, transparent));
+  --tint: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+  --tint-strong: color-mix(in srgb, var(--vscode-foreground) 11%, transparent);
+  --surface: var(--vscode-editorWidget-background, var(--tint));
+  --code: var(--vscode-textCodeBlock-background, var(--tint));
+  --accent: var(--vscode-focusBorder);
+  --ok: var(--vscode-testing-iconPassed, var(--vscode-foreground));
+  --warn: var(--vscode-editorWarning-foreground);
+  --err: var(--vscode-errorForeground);
+  --added: var(--vscode-gitDecoration-addedResourceForeground);
+  --removed: var(--vscode-gitDecoration-deletedResourceForeground);
+  --mono: var(--vscode-editor-font-family, monospace);
+  --mono-size: calc(var(--vscode-font-size, 13px) * 0.92);
+  --small: 0.923em;
+  --micro: 0.846em;
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --fast: 160ms;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  color: var(--fg);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.icon.s {
+  width: 13px;
+  height: 13px;
+}
+
+/* A label above a group: small capitals, as the editor names the parts of its side bar. */
+.eyebrow {
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* The editor's sheet for pages gives every piece of code a ground of its own; inside a
+   block that would stripe the lines. */
+pre code {
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+/* ----- buttons ----- */
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  padding: 0 10px;
+  min-height: var(--row);
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border-color: var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+}
+
+button.secondary {
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  border-color: var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+}
+
+button.secondary:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+/* A button that is a line among others until the pointer is on it. */
+button.quiet {
+  color: var(--fg);
+  border-color: var(--line-strong);
+}
+
+button.quiet:hover:not(:disabled) {
+  background: var(--tint);
+}
+
+button.danger:hover:not(:disabled) {
+  color: var(--err);
+  border-color: var(--err);
+}
+
+button.ghost {
+  color: var(--muted);
+  padding: 0 6px;
+}
+
+button.ghost:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--tint);
+}
+
+button.small {
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: var(--small);
+}
+
+button.link {
+  padding: 0;
+  min-height: 0;
+  color: var(--vscode-textLink-foreground);
+  border-radius: 2px;
+  text-align: left;
+}
+
+button.link:hover:not(:disabled) {
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+/* A sign alone: square, and said in words to whoever cannot see it. */
+button.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  color: var(--muted);
+}
+
+button.icon-btn:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--tint-strong);
+}
+
+.with-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+}
+
+/* ----- fields ----- */
+
+input[type='text'],
+input[type='url'],
+input[type='password'],
+input[type='number'],
+input[type='search'],
+textarea {
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--radius);
+  padding: 3px 8px;
+  min-width: 0;
+  min-height: var(--row);
+}
+
+input:focus,
+textarea:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+input:read-only,
+input:disabled,
+textarea:disabled {
+  color: var(--muted);
+}
+
+input[type='number'] {
+  appearance: textfield;
+}
+
+input[type='search']::-webkit-search-cancel-button {
+  display: none;
+}
+
+kbd {
+  font-family: var(--mono);
+  font-size: var(--micro);
+  line-height: 1.4;
+  padding: 0 4px;
+  border-radius: 3px;
+  color: var(--vscode-keybindingLabel-foreground, inherit);
+  background: var(--vscode-keybindingLabel-background, var(--tint));
+  border: 1px solid var(--vscode-keybindingLabel-border, var(--line));
+  border-bottom-color: var(--vscode-keybindingLabel-bottomBorder, var(--line-strong));
+  white-space: nowrap;
+}
+
+pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  line-height: 1.45;
+}
+
+code {
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+}
+
+a {
+  color: var(--vscode-textLink-foreground);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+/* A character that would have been invisible, written out. */
+.hidden-char {
+  font-family: var(--mono);
+  padding: 0 2px;
+  border-radius: 2px;
+  color: var(--vscode-inputValidation-warningForeground, inherit);
+  background: var(--vscode-inputValidation-warningBackground, var(--tint-strong));
+  outline: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground));
+}
+
+/* ----- signs of a state ----- */
+
+/* Something runs: a ring that turns. Without motion, a ring that is open. */
+.spin {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dot {
+  display: block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.state.ok .dot,
+.state.ok .icon {
+  color: var(--ok);
+}
+
+.state.warn .dot,
+.state.warn .icon {
+  color: var(--warn);
+}
+
+.state.err .dot,
+.state.err .icon {
+  color: var(--err);
+}
+
+.state.off .dot {
+  background: none;
+  border: 1.5px solid var(--muted);
+}
+
+/* ----- a list to choose from, opened at its button ----- */
+
+.picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 4px 0 6px;
+  min-height: 22px;
+  color: var(--muted);
+  border-radius: var(--radius);
+}
+
+.picker:hover:not(:disabled),
+.picker[aria-expanded='true'] {
+  color: var(--fg);
+  background: var(--tint-strong);
+}
+
+.picker-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.picker .icon {
+  width: 12px;
+  height: 12px;
+  opacity: 0.8;
+}
+
+/* In a form the same button looks like a field. */
+.picker.field-like {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  min-height: var(--row);
+  padding: 0 6px 0 8px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border-color: var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+}
+
+.picker.field-like:hover:not(:disabled) {
+  background: var(--vscode-input-background);
+  border-color: var(--line-strong);
+}
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  color: var(--vscode-quickInput-foreground, var(--fg));
+  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background));
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, var(--line-strong)));
+  border-radius: var(--radius-l);
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, transparent);
+  overflow: hidden;
+  animation: menu-in var(--fast) var(--ease);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.menu-search {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.menu-search input {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  color: var(--fg);
+}
+
+.menu-note {
+  padding: var(--s3) var(--s4);
+  color: var(--muted);
+  font-size: var(--small);
+  border-bottom: 1px solid var(--line);
+}
+
+.menu-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s2);
+  outline: none;
+}
+
+.menu-group {
+  padding: var(--s3) var(--s3) var(--s1);
+}
+
+.menu-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: var(--s3);
+  align-items: baseline;
+  padding: 3px var(--s3);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.menu-item > .icon {
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  visibility: hidden;
+}
+
+.menu-item[aria-selected='true'] > .icon {
+  visibility: visible;
+}
+
+.menu-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.menu-meta {
+  color: var(--muted);
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.menu-desc {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: var(--small);
+  line-height: 1.35;
+  padding-bottom: 1px;
+}
+
+/* New since the list was last looked at: said in a word, in the colour of a link. */
+.new-mark {
+  margin-left: var(--s3);
+  font-size: var(--micro);
+  font-weight: 600;
+  color: var(--vscode-textLink-foreground);
+}
+
+.menu-item.active {
+  color: var(--vscode-list-activeSelectionForeground, var(--fg));
+  background: var(--vscode-list-activeSelectionBackground, var(--tint-strong));
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+  outline-offset: -1px;
+}
+
+.menu-item.active .menu-desc,
+.menu-item.active .menu-meta,
+.menu-item.active .new-mark {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.menu-empty {
+  padding: var(--s4) var(--s3);
+  color: var(--muted);
+}
+
+.menu-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  padding: var(--s3) var(--s4);
+  border-top: 1px solid var(--line);
+  font-size: var(--small);
+}
+
+.menu-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 20px;
+  padding: 0 2px;
+  color: var(--muted);
+}
+
+.menu-foot button:hover:not(:disabled) {
+  color: var(--fg);
+}
+
+.menu-foot .said {
+  color: var(--muted);
+  flex-basis: 100%;
+}
+
+.menu-foot .said.err {
+  color: var(--err);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+    border-top-color: transparent;
+  }
+
+  .menu {
+    animation: none;
+  }
+
+  * {
+    transition: none !important;
+  }
+}

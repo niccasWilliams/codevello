@@ -43,6 +43,36 @@ export function openInTerminal(located: Located, folder: vscode.WorkspaceFolder 
 }
 
 /**
+ * Puts a command of an answer at the prompt of the terminal in use, or of a new one, and
+ * runs nothing: the user reads it there and presses Enter, or does not. A terminal the
+ * editor opens itself is the user's own shell; none is started with arguments from here.
+ */
+export async function insertInTerminal(code: string): Promise<void> {
+  if (!vscode.workspace.isTrusted) {
+    return;
+  }
+  const command = code.replace(/\r\n/g, '\n').replace(/^\n+|\s+$/g, '');
+  if (vscode.window.activeTerminal === undefined) {
+    await vscode.commands.executeCommand('workbench.action.terminal.new');
+  }
+  const terminal = vscode.window.activeTerminal;
+  if (terminal === undefined || command === '') {
+    return;
+  }
+  terminal.show();
+  if (!command.includes('\n')) {
+    terminal.sendText(command, false);
+    return;
+  }
+  // Sent as keys, every line but the last would run. Pasted, the editor asks first where
+  // the shell would do that. What the clipboard held is put back.
+  const kept = await vscode.env.clipboard.readText();
+  await vscode.env.clipboard.writeText(command);
+  await vscode.commands.executeCommand('workbench.action.terminal.paste');
+  await vscode.env.clipboard.writeText(kept);
+}
+
+/**
  * Makes `codevello` a command in the editor's terminals by naming the folder of the
  * program that came with the extension at the end of the search path. At the end, so that
  * a `codevello` the user installed is found first and stays the one that runs.

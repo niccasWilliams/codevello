@@ -8,7 +8,7 @@ export const DIFF_SCHEME = 'codevello-diff';
 /** The diff of a change that still waits for its approval, which can be answered there. */
 export const REVIEW_SCHEME = 'codevello-review';
 /** Comparisons kept in memory; older ones can be opened again from the chat. */
-const KEPT = 40;
+const KEPT = 200;
 
 export class DiffDocuments implements vscode.TextDocumentContentProvider {
   private readonly contents = new Map<string, string>();
@@ -42,6 +42,14 @@ export class DiffDocuments implements vscode.TextDocumentContentProvider {
     if (waiting !== undefined) {
       this.reviews.set(after.path, waiting);
     }
+    this.trim();
+    const what = waiting === undefined ? (diff.before === undefined ? 'new file' : 'change') : diff.before === undefined ? 'proposed new file' : 'proposed change';
+    await vscode.commands.executeCommand('vscode.diff', before, after, `${label} (${what})`, {
+      preview: true,
+    });
+  }
+
+  private trim(): void {
     while (this.contents.size > KEPT * 2) {
       const oldest = this.contents.keys().next();
       if (oldest.done === true) {
@@ -50,9 +58,21 @@ export class DiffDocuments implements vscode.TextDocumentContentProvider {
       this.contents.delete(oldest.value);
       this.reviews.delete(oldest.value);
     }
-    const what = diff.before === undefined ? 'new file' : 'proposed change';
-    await vscode.commands.executeCommand('vscode.diff', before, after, `${label} (${what})`, {
-      preview: true,
+  }
+
+  /**
+   * Opens every change of an answer in one editor, file below file. Each row is named by
+   * the file on disk, so the editor shows its icon and leads to it.
+   */
+  async openAll(title: string, changes: readonly { path: string; before: string | undefined; after: string }[]): Promise<void> {
+    this.serial += 1;
+    const rows = changes.map((change, index) => {
+      const fileName = change.path.split(/[\\/]/).pop() ?? 'file';
+      const before = this.document(DIFF_SCHEME, 'before', `${index}/${fileName}`, change.before ?? '');
+      const after = this.document(DIFF_SCHEME, 'after', `${index}/${fileName}`, change.after);
+      return [vscode.Uri.file(change.path), before, after];
     });
+    this.trim();
+    await vscode.commands.executeCommand('vscode.changes', title, rows);
   }
 }

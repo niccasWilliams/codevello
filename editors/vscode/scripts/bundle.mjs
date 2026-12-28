@@ -2,7 +2,7 @@
 // Bundles the extension and its webview into dist/, and with --tests the tests into out/.
 // No source maps: a published package must not carry paths of the machine that built it.
 import { build } from 'esbuild';
-import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +29,17 @@ await build({
   entryPoints: [at('src/webview/main.ts')],
   outfile: at('dist/webview.js'),
 });
-copyFileSync(at('src/webview/style.css'), at('dist/webview.css'));
+await build({
+  ...shared,
+  platform: 'browser',
+  format: 'iife',
+  entryPoints: [at('src/settings/page/main.ts')],
+  outfile: at('dist/settings.js'),
+});
+// The sheets are put together from their parts; nothing in them refers to a file.
+for (const page of ['webview', 'settings']) {
+  await build({ ...shared, entryPoints: [at(`src/webview/style/${page}.css`)], outfile: at(`dist/${page}.css`) });
+}
 
 if (tests) {
   rmSync(at('out'), { recursive: true, force: true });

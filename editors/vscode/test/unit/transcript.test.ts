@@ -117,6 +117,67 @@ test('a change that is done still says how many lines it was', () => {
   assert.deepEqual(done.diff, { label: 'guide.md', canOpen: true, additions: 1, deletions: 1 });
 });
 
+/** One change to a file of the project `w`, asked for, allowed and written. */
+function change(log: Transcript, call: string, path: string, before: string, after: string, outcome: 'allowed' | 'denied' = 'allowed'): void {
+  log.update({ sessionUpdate: 'tool_call', toolCallId: call, title: `Edit ${path}`, kind: 'edit', status: 'in_progress' });
+  log.approvalRequested(`a-${call}`, {
+    sessionId: 's',
+    toolCall: { toolCallId: call, title: `Change ${path}`, status: 'pending', content: [{ type: 'diff', path: `/w/${path}`, oldText: before, newText: after }], rawInput: { path, additions: 1, deletions: before === '' ? 0 : 1 } },
+    options: APPROVAL.options,
+  });
+  log.approvalResolved(`a-${call}`, outcome);
+  log.update({ sessionUpdate: 'tool_call_update', toolCallId: call, status: outcome === 'allowed' ? 'completed' : 'failed' });
+}
+
+test('an answer that changed files lists them once it is done: each file once, from its first text to its last', () => {
+  const log = transcript();
+  log.user('Raise the timeouts', []);
+  change(log, 'c1', 'guide.md', 'timeout = 30\n', 'timeout = 60\n');
+  change(log, 'c2', 'src/new.ts', '', 'export {};\n');
+  change(log, 'c3', 'guide.md', 'timeout = 60\n', 'timeout = 90\n');
+  change(log, 'c4', 'secret.md', 'a\n', 'b\n', 'denied');
+  log.update(chunk('agent_message_chunk', 'Done.'));
+  assert.equal(log.snapshot().some((item) => item.kind === 'changes'), false, 'not while the answer is still written');
+
+  const told = log.settle();
+  const listed = log.snapshot().at(-1);
+  assert.ok(listed?.kind === 'changes');
+  assert.deepEqual(told.at(-1), { type: 'append', item: listed });
+  assert.deepEqual(listed.files.map((file) => [file.label, file.canOpen, file.additions, file.deletions]), [
+    ['guide.md', true, 2, 2],
+    ['src/new.ts', true, 1, 0],
+  ], 'a change that was denied is none');
+  assert.deepEqual(log.changes(listed.id), [
+    { label: 'guide.md', path: '/w/guide.md', before: 'timeout = 30\n', after: 'timeout = 90\n' },
+    { label: 'src/new.ts', path: '/w/src/new.ts', before: '', after: 'export {};\n' },
+  ]);
+
+  // The next answer lists its own changes, and an answer without any lists nothing.
+  log.user('And the other one', []);
+  change(log, 'c5', 'other.md', 'x\n', 'y\n');
+  log.user('Thanks', []);
+  log.update(chunk('agent_message_chunk', 'You are welcome.'));
+  log.settle();
+  const lists = log.snapshot().filter((item) => item.kind === 'changes');
+  assert.deepEqual(lists.map((item) => item.files.map((file) => file.label)), [['guide.md', 'src/new.ts'], ['other.md']]);
+  assert.deepEqual(log.settle().filter((change) => change.type === 'append'), [], 'and nothing is listed twice');
+  assert.deepEqual(log.changes('nothing'), []);
+});
+
+test('an approval says what kind of step it is, so the view can show it before a word is read', () => {
+  const kind = (toolCall: Record<string, unknown>): string | undefined => {
+    const log = transcript();
+    log.approvalRequested('ak', { sessionId: 's', toolCall: { toolCallId: 'k', title: 'Step', status: 'pending', ...toolCall }, options: APPROVAL.options });
+    return tool(log.snapshot()).approval?.kind;
+  };
+  assert.equal(kind({ content: [DIFF], rawInput: { path: 'guide.md' } }), 'edit');
+  assert.equal(kind({ rawInput: { path: 'old.md' } }), 'edit');
+  assert.equal(kind({ rawInput: { command: 'npm test' } }), 'command');
+  assert.equal(kind({ rawInput: { server: 'tickets', tool: 'create_ticket' } }), 'mcp');
+  assert.equal(kind({ rawInput: { url: 'https://example.com' } }), 'other');
+  assert.equal(kind({}), 'other');
+});
+
 test('a command to approve is kept in full, and a denial fails the call', () => {
   const log = transcript();
   const command = 'cargo test --workspace && echo done';
@@ -261,15 +322,18 @@ test('a saved chat is told again: prompts with their files, answers, and each ca
   const items = log.snapshot();
   assert.deepEqual(
     items.map((item) => item.kind),
-    ['user', 'thought', 'assistant', 'tool', 'tool', 'user'],
+    ['user', 'thought', 'assistant', 'tool', 'tool', 'changes', 'user'],
   );
+  // What the answer changed is listed, by its size. Its texts were not kept, so nothing opens.
+  assert.deepEqual(items[5], { id: 'i6', kind: 'changes', files: [{ label: 'guide.md', itemId: 'i4', canOpen: false, additions: 1, deletions: 1 }] });
+  assert.deepEqual(log.changes('i6'), []);
   assert.deepEqual(items[0], {
     id: 'i1',
     kind: 'user',
     text: 'Raise the timeout\nin the guide',
     attached: ['guide.md:3-9', 'docs/a b.md'],
   });
-  assert.deepEqual(items[5], { id: 'i6', kind: 'user', text: 'Thanks.', attached: [] });
+  assert.deepEqual(items[6], { id: 'i7', kind: 'user', text: 'Thanks.', attached: [] });
 
   const change = tool(items, 0);
   assert.equal(change.status, 'done');

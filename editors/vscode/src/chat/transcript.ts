@@ -15,8 +15,10 @@ import {
 import type {
   Approval,
   ApprovalChoice,
+  ApprovalKind,
   ApprovalOutcome,
   Change,
+  ChangedFile,
   DiffSummary,
   Item,
   ItemPatch,
@@ -77,8 +79,30 @@ function role(kind: string): ApprovalChoice['role'] {
   return kind === 'allow_always' ? 'session' : 'deny';
 }
 
+/** Both texts of a file an answer changed: before its first change and after its last. */
+export interface ChangeTexts {
+  readonly label: string;
+  readonly path: string;
+  readonly before: string | undefined;
+  readonly after: string;
+}
+
+/** Which kind of step an approval is asked for, read from what the program sent of it. */
+function approvalKind(call: Record<string, unknown>, isChange: boolean): ApprovalKind {
+  const input = record(call['rawInput']);
+  if (isChange || text(input['path']) !== undefined) {
+    return 'edit';
+  }
+  if (text(input['command']) !== undefined) {
+    return 'command';
+  }
+  return text(input['server']) !== undefined ? 'mcp' : 'other';
+}
+
 export class Transcript {
   private items: Item[] = [];
+  /** The texts of the changes each `changes` item lists, by its id. */
+  private readonly changeSets = new Map<string, ChangeTexts[]>();
   private nextId = 1;
   /** Item ids by the program's tool call ids. */
   private readonly tools = new Map<string, string>();
@@ -116,8 +140,57 @@ export class Transcript {
     return [{ type: 'patch', id, patch }];
   }
 
+  /** The texts behind a list of changes, for the editor's comparison of all of them. */
+  changes(itemId: string): readonly ChangeTexts[] {
+    return this.changeSets.get(itemId) ?? [];
+  }
+
   user(prompt: string, attached: readonly string[]): Change[] {
-    return [this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
+    return [...this.closeTurn(), this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
+  }
+
+  /**
+   * Lists the files the answer so far has changed, once: every change that was written,
+   * a file that was changed twice as one entry. Nothing is listed for an answer that
+   * changed nothing.
+   */
+  private closeTurn(): Change[] {
+    const from = this.items.findLastIndex((item) => item.kind === 'user' || item.kind === 'changes');
+    const files = new Map<string, ChangedFile>();
+    const sets = new Map<string, ChangeTexts>();
+    for (const item of this.items.slice(from + 1)) {
+      if (item.kind !== 'tool' || item.diff === undefined || item.status !== 'done') {
+        continue;
+      }
+      const { diff } = item;
+      const known = files.get(diff.label);
+      const sum = (a: number | undefined, b: number | undefined): { n?: number } =>
+        a === undefined && b === undefined ? {} : { n: (a ?? 0) + (b ?? 0) };
+      const additions = sum(known?.additions, diff.additions).n;
+      const deletions = sum(known?.deletions, diff.deletions).n;
+      const texts = this.diffs.get(item.id);
+      const earlier = sets.get(diff.label);
+      // A comparison of all of it needs every change to the file: one whose texts are gone leaves none.
+      const whole = texts !== undefined && diff.canOpen && (known === undefined || earlier !== undefined);
+      if (whole) {
+        sets.set(diff.label, { label: diff.label, path: texts.path, before: earlier === undefined ? texts.before : earlier.before, after: texts.after });
+      } else {
+        sets.delete(diff.label);
+      }
+      files.set(diff.label, {
+        label: diff.label,
+        itemId: item.id,
+        canOpen: whole,
+        ...(additions === undefined ? {} : { additions }),
+        ...(deletions === undefined ? {} : { deletions }),
+      });
+    }
+    if (files.size === 0) {
+      return [];
+    }
+    const id = this.id();
+    this.changeSets.set(id, [...sets.values()]);
+    return [this.append({ id, kind: 'changes', files: [...files.values()] })];
   }
 
   notice(severity: 'info' | 'warning' | 'error', title: string, body: string): Change[] {
@@ -163,11 +236,12 @@ export class Transcript {
     if (known?.kind === 'user') {
       return this.patch(known.id, now);
     }
+    const closed = this.closeTurn();
     const id = this.id();
     if (messageId !== undefined) {
       this.prompts.set(messageId, id);
     }
-    return [this.append({ id, kind: 'user', ...now })];
+    return [...closed, this.append({ id, kind: 'user', ...now })];
   }
 
   /** Adds streamed text to the last item if it is of that kind, or starts a new one. */
@@ -333,6 +407,7 @@ export class Transcript {
     }
     const approval: Approval = {
       requestId,
+      kind: approvalKind(call, content.diff !== undefined),
       title: text(call['title']) ?? 'Approve this action?',
       body: content.diff === undefined ? content.texts.join('\n') : '',
       reason: text(meta(call, 'reason')) ?? '',
@@ -408,6 +483,7 @@ export class Transcript {
         changes.push(...this.patch(item.id, { answer: null }));
       }
     }
+    changes.push(...this.closeTurn());
     return changes;
   }
 

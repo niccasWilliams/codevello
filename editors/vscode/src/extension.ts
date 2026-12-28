@@ -9,6 +9,8 @@ import { EXPLAIN_COMMAND, FIX_COMMAND, ProblemActions } from './chat/problems';
 import { Review } from './chat/review';
 import { pickChat } from './chat/previous';
 import { ChatView, VIEW_ID } from './chat/view';
+import { SettingsPanel } from './settings/panel';
+import { isSection } from './shared/settingsMessages';
 import { type Problem, type Request, request } from './shared/problems';
 import { offerInTerminals, openInTerminal } from './terminal';
 
@@ -16,6 +18,7 @@ import { offerInTerminals, openInTerminal } from './terminal';
 export interface TestApi {
   readonly controller: ChatController;
   readonly view: ChatView;
+  readonly settings: SettingsPanel;
 }
 
 /** How long the editor may move the cursor before the context shown follows. */
@@ -32,27 +35,45 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     return Object.fromEntries(entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
   };
   const version = (context.extension.packageJSON as { version?: string }).version ?? '';
-  const controller = new ChatController(
+  const confirm = async (message: string, detail: string, action: string): Promise<boolean> =>
+    (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action;
+  const controller: ChatController = new ChatController(
     {
       extensionDir: context.extensionPath,
       storageDir: context.globalStorageUri.fsPath,
       version,
       log: (line) => log.info(line),
       showLog: () => log.show(true),
-      returnToPrompt: (text) => view.put({ type: 'compose', request: text }),
+      returnToPrompt: (text): void => view.put({ type: 'compose', request: text }),
       recall: (folder) => lastChats()[folder],
       remember: (folder, chat) => {
         const others = Object.entries(lastChats()).filter(([key]) => key !== folder);
         void context.workspaceState.update(LAST_CHATS, Object.fromEntries(chat === undefined ? others : [...others, [folder, chat]]));
       },
-      confirm: async (message, detail, action) =>
-        (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action,
+      confirm,
       warn: (message) => void vscode.window.showWarningMessage(message),
       previousChats: () => void vscode.commands.executeCommand('codevello.previousChats'),
+      settings: (section) => settings.show(section),
     },
     diffs,
   );
-  const view = new ChatView(context.extensionUri, controller, (line) => log.warn(line));
+  const settings = new SettingsPanel(context.extensionUri, controller, {
+    version,
+    confirm,
+    log: (line) => log.warn(line),
+    command: (name) => {
+      const command = {
+        showLog: 'codevello.showLog',
+        restart: 'codevello.restart',
+        openFolder: 'workbench.action.files.openFolder',
+        manageTrust: 'workbench.trust.manage',
+      } as const;
+      void (name === 'editorSettings'
+        ? vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`)
+        : vscode.commands.executeCommand(command[name]));
+    },
+  });
+  const view: ChatView = new ChatView(context.extensionUri, controller, (line) => log.warn(line));
   const review = new Review(controller, diffs);
   let waited = 0;
   let keepsChats: boolean | undefined;
@@ -94,6 +115,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   context.subscriptions.push(
     log,
     view,
+    settings,
     review,
     controller.onDidChange(() => {
       // An answer given in the chat closes the diff that asked for it.
@@ -158,13 +180,12 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('codevello.restart', start),
     vscode.commands.registerCommand('codevello.showLog', () => log.show(true)),
     vscode.commands.registerCommand('codevello.focus', () => view.focus()),
-    vscode.commands.registerCommand('codevello.setupConnection', async () => {
-      await view.focus();
-      await controller.openSetup();
-    }),
+    vscode.commands.registerCommand('codevello.openSettings', (section?: unknown) => settings.show(isSection(section) ? section : undefined)),
+    // The way to a first connection that the walkthroughs and older habits know.
+    vscode.commands.registerCommand('codevello.setupConnection', () => settings.show('connections')),
   );
   offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
-  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view } : undefined;
+  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, settings } : undefined;
 }
 
 export function deactivate(): void {

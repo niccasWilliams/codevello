@@ -2,29 +2,15 @@
 // program and the extension are released together but need not be the same version, so a
 // field that is missing or of another type is treated as absent, never trusted.
 
-import { isRecord } from './rpc';
+import { count, defined, isRecord, list, record, text } from '../shared/read';
+
+export { count, list, record, text };
 
 /** The protocol version this extension speaks. */
 export const PROTOCOL_VERSION = 1;
 /** Methods outside the protocol that only the codevello program offers. */
 export const EXTENSION_PREFIX = '_codevello/';
 const META = 'codevello/';
-
-export function text(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
-}
-
-export function count(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
-export function record(value: unknown): Record<string, unknown> {
-  return isRecord(value) ? value : {};
-}
-
-export function list(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
 
 export function meta(value: unknown, key: string): unknown {
   return record(record(value)['_meta'])[META + key];
@@ -119,12 +105,20 @@ export interface Choice {
   readonly value: string;
   readonly name: string;
   readonly description?: string;
+  /** Tokens the model takes, where the connection or the program knows. */
+  readonly contextWindow?: number;
+  /** The endpoint lists the model since the list was last looked at. */
+  readonly isNew?: boolean;
+  /** What the user has to agree to before this is chosen, as for the mode `auto`. */
+  readonly warning?: string;
 }
 
 export interface ChoiceGroup {
   /** Empty for options that are not grouped. */
   readonly name: string;
   readonly options: readonly Choice[];
+  /** Why the list of a connection's models is as it is, said by the program for the user. */
+  readonly note?: string;
 }
 
 /** A session option with a list to choose from, such as the mode or the model. */
@@ -143,15 +137,17 @@ function choice(value: unknown): Choice | undefined {
     return undefined;
   }
   const description = text(option['description']);
+  const model = record(meta(option, 'model'));
+  const window = count(model['contextWindow']);
+  const warning = text(meta(option, 'warning'))?.trim();
   return {
     value: id,
     name: text(option['name']) ?? id,
-    ...(description === undefined ? {} : { description }),
+    ...(description === undefined || description === '' ? {} : { description }),
+    ...(window === undefined || window === 0 ? {} : { contextWindow: window }),
+    ...(model['isNew'] === true ? { isNew: true } : {}),
+    ...(warning === undefined || warning === '' ? {} : { warning }),
   };
-}
-
-function defined<T>(value: T | undefined): value is T {
-  return value !== undefined;
 }
 
 export function selectOptions(value: unknown): SelectOption[] {
@@ -165,17 +161,22 @@ export function selectOptions(value: unknown): SelectOption[] {
       const entries = list(option['options']);
       const grouped = entries.some((item) => Array.isArray(record(item)['options']));
       const groups: ChoiceGroup[] = grouped
-        ? entries.map((group) => ({
-            name: text(record(group)['name']) ?? '',
-            options: list(record(group)['options']).map(choice).filter(defined),
-          }))
+        ? entries.map((group) => {
+            const note = text(record(meta(group, 'modelList'))['message'])?.trim();
+            return {
+              name: text(record(group)['name']) ?? '',
+              options: list(record(group)['options']).map(choice).filter(defined),
+              ...(note === undefined || note === '' ? {} : { note }),
+            };
+          })
         : [{ name: '', options: entries.map(choice).filter(defined) }];
       return {
         id,
         name: text(option['name']) ?? id,
         category: text(option['category']) ?? '',
         current: text(option['currentValue']) ?? '',
-        groups: groups.filter((group) => group.options.length > 0),
+        // A group without models stays if it says why it has none, as Azure does.
+        groups: groups.filter((group) => group.options.length > 0 || group.note !== undefined),
       };
     })
     .filter(defined);
@@ -302,72 +303,105 @@ export function questionForm(params: unknown): QuestionForm | undefined {
   };
 }
 
-/** A model connection as the program lists it. */
-export interface ConnectionInfo {
-  readonly name: string;
-  readonly label: string;
-  readonly provider: string;
-  readonly baseUrl: string;
-  readonly model: string;
-  readonly models: readonly string[];
-  readonly apiVersion: string | undefined;
-  readonly dataBoundary: string;
-  readonly needsKey: boolean;
-  readonly hasKey: boolean;
-  readonly builtIn: boolean;
-}
-
-export interface ConnectionList {
-  readonly active: string;
-  readonly connections: readonly ConnectionInfo[];
-}
-
-export function connectionList(result: unknown): ConnectionList {
-  const answer = record(result);
-  const connections = list(answer['connections'])
-    .map((entry): ConnectionInfo | undefined => {
-      const connection = record(entry);
-      const name = text(connection['name']);
-      if (name === undefined) {
-        return undefined;
-      }
-      return {
-        name,
-        label: text(connection['label']) ?? name,
-        provider: text(connection['provider']) ?? 'openai_compatible',
-        baseUrl: text(connection['baseUrl']) ?? '',
-        model: text(connection['model']) ?? '',
-        models: list(connection['models']).map(text).filter(defined),
-        apiVersion: text(connection['apiVersion']),
-        dataBoundary: text(connection['dataBoundaryLabel']) ?? '',
-        needsKey: connection['needsKey'] === true,
-        hasKey: connection['hasKey'] === true,
-        builtIn: connection['builtIn'] === true,
-      };
-    })
-    .filter(defined);
-  return { active: text(answer['active']) ?? '', connections };
-}
-
-export interface TestResult {
-  readonly ok: boolean;
-  readonly error: string | undefined;
-  readonly warning: string | undefined;
-  readonly models: readonly string[];
-}
-
-export function testResult(result: unknown): TestResult {
-  const answer = record(result);
-  return {
-    ok: answer['ok'] === true,
-    error: text(answer['error']),
-    warning: text(answer['warning']),
-    models: list(answer['models']).map(text).filter(defined),
-  };
-}
-
 export function filePaths(result: unknown): string[] {
   return list(record(result)['files'])
     .map((entry) => text(record(entry)['path']))
     .filter(defined);
+}
+
+/** How much of the context window a chat takes, and how well that is known. */
+export interface UsageReport {
+  readonly used: number;
+  /** 0 where nobody knows the length of the window. */
+  readonly size: number;
+  /** The provider did not count; the number is the program's estimate. */
+  readonly estimated: boolean;
+  /** Tokens of the last request the provider read from its cache. */
+  readonly cached?: number;
+}
+
+/** A size of 0 says that the length of the window is not known; what is used is shown all the same. */
+export function usageReport(update: unknown): UsageReport | undefined {
+  const used = count(record(update)['used']);
+  const size = count(record(update)['size']);
+  if (used === undefined || size === undefined) {
+    return undefined;
+  }
+  const said = record(meta(update, 'usage'));
+  const cached = count(said['cachedTokens']);
+  return {
+    used,
+    size,
+    estimated: said['used'] === 'estimated',
+    ...(cached === undefined || cached === 0 ? {} : { cached }),
+  };
+}
+
+export interface ContextPart {
+  readonly kind: string;
+  /** `fixed` goes out with every request, `conversation` grows. */
+  readonly group: 'fixed' | 'conversation';
+  readonly label: string;
+  readonly count: number;
+  /** An estimate: four characters each. */
+  readonly tokens: number;
+}
+
+/** What the next request carries besides the new message. */
+export interface ContextReport {
+  readonly model: string;
+  /** `undefined` when nobody knows it. */
+  readonly window: number | undefined;
+  /** Where the length of the window comes from: `server`, `configured`, `known_model`, `unknown`. */
+  readonly windowSource: string;
+  readonly maxOutput: number | undefined;
+  /** What the provider counted for the last request; `undefined` where it did not. */
+  readonly reported: number | undefined;
+  readonly estimated: number;
+  readonly parts: readonly ContextPart[];
+}
+
+export function contextReport(result: unknown): ContextReport {
+  const answer = record(result);
+  const parts = list(answer['parts'])
+    .map((entry): ContextPart | undefined => {
+      const part = record(entry);
+      const label = text(part['label']);
+      const size = count(part['tokens']);
+      if (label === undefined || size === undefined) {
+        return undefined;
+      }
+      return {
+        kind: text(part['kind']) ?? '',
+        group: part['group'] === 'fixed' ? 'fixed' : 'conversation',
+        label,
+        count: count(part['count']) ?? 1,
+        tokens: size,
+      };
+    })
+    .filter(defined);
+  const window = count(answer['contextWindow']);
+  return {
+    model: text(answer['model']) ?? '',
+    window: window === undefined || window === 0 ? undefined : window,
+    windowSource: text(answer['contextWindowSource']) ?? 'unknown',
+    maxOutput: count(answer['maxOutputTokens']),
+    reported: count(answer['reportedTokens']),
+    estimated: count(answer['estimatedTokens']) ?? parts.reduce((sum, part) => sum + part.tokens, 0),
+    parts,
+  };
+}
+
+/** The names of the commands a session offers, such as `compact`. */
+export function commandNames(update: unknown): string[] {
+  return list(record(update)['availableCommands'])
+    .map((entry) => text(record(entry)['name']))
+    .filter(defined);
+}
+
+/** What an error of the program says: its words for the user, and its reason for the editor. */
+export interface Failure {
+  readonly message: string;
+  readonly reason?: string;
+  readonly data?: Record<string, unknown>;
 }

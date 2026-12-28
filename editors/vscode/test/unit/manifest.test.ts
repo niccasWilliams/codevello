@@ -52,14 +52,31 @@ test('only one module starts a process, and none opens a connection or reports u
 });
 
 test('nothing writes project files: the only file calls make the storage folder and the program executable', () => {
-  const writing = /\b(writeFile|appendFile|createWriteStream|rmSync|unlink|rename|copyFile|applyEdit|WorkspaceEdit)\b/;
+  const writing = /\b(writeFile|appendFile|createWriteStream|rmSync|unlink|copyFile|applyEdit|WorkspaceEdit)\b|\brename(Sync)?\(|\.save(As)?\(/;
   const writers = SOURCES.filter((source) => writing.test(source.text));
   assert.deepEqual(writers.map((source) => source.path), []);
 });
 
+test('code of an answer reaches an editor in one place, as typing would, and is never saved from here', () => {
+  const typing = SOURCES.filter((source) => /\beditor\.edit\(|TextEditorEdit|insertSnippet/.test(source.text));
+  assert.deepEqual(typing.map((source) => source.path), ['src/chat/controller.ts']);
+  assert.equal((typing[0]?.text.match(/\beditor\.edit\(/g) ?? []).length, 1);
+});
+
+test('the settings page reaches the program only through methods the host lists, and can never say yes for the user', () => {
+  const panel = SOURCES.find((source) => source.path === 'src/settings/panel.ts')?.text ?? '';
+  assert.match(panel, /withoutConfirmed\(message\.params\)/, 'a yes the page sent along is dropped');
+  assert.match(panel, /default-src 'none'/);
+  assert.match(panel, /script-src 'nonce-\$\{nonce\}'/);
+  assert.doesNotMatch(panel, /unsafe-inline|unsafe-eval/);
+  const opening = SOURCES.filter((source) => /openExternal\(/.test(source.text));
+  assert.deepEqual(opening.map((source) => source.path), ['src/settings/panel.ts'], 'a browser is opened in one place');
+  assert.ok(panel.indexOf("page.scheme !== 'https'") < panel.indexOf('openExternal('), 'and only for an address of the web');
+});
+
 test('the view never builds markup from text', () => {
   const markup = /\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function\(/;
-  const offenders = SOURCES.filter((source) => source.path.startsWith('src/webview/') && markup.test(source.text));
+  const offenders = SOURCES.filter((source) => /^src\/(webview|settings)\//.test(source.path) && markup.test(source.text));
   assert.deepEqual(offenders.map((source) => source.path), []);
 });
 
@@ -112,7 +129,11 @@ test('a terminal is opened in one place, with the program itself and no shell', 
   assert.deepEqual(opening.map((source) => source.path), ['src/terminal.ts']);
   const terminal = opening[0]?.text ?? '';
   assert.match(terminal, /shellPath: located\.path/);
-  assert.doesNotMatch(terminal, /shellArgs|sendText/);
+  assert.doesNotMatch(terminal, /shellArgs/);
+  // A command of an answer is put at the prompt and left there: nothing sends the Enter.
+  const sent = terminal.match(/sendText\([^)]*\)/g) ?? [];
+  assert.deepEqual(sent, ['sendText(command, false)']);
+  assert.deepEqual(SOURCES.filter((source) => /sendText\(|sendSequence/.test(source.text)).map((source) => source.path), ['src/terminal.ts']);
   assert.ok(terminal.indexOf('vscode.workspace.isTrusted') < terminal.indexOf('createTerminal('));
 });
 

@@ -33,22 +33,26 @@ function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? '' : 's'} ago`;
 }
 
-/** How long ago `then` was, the way one would say it: `2 hours ago`, `yesterday`, `Mar 12`. */
-export function ago(then: number, now: number): string {
+/**
+ * How long ago `then` was, the way one would say it: `2 hours ago`, `yesterday`, `Mar 12`.
+ * `brief` is the same for a narrow column: `2 h ago`.
+ */
+export function ago(then: number, now: number, brief = false): string {
+  const said = (count: number, one: string, short: string): string => (brief ? `${count} ${short} ago` : plural(count, one));
   const minutes = Math.floor(Math.max(0, now - then) / MINUTE);
   if (minutes < 1) {
     return 'just now';
   }
   if (minutes < 60) {
-    return plural(minutes, 'minute');
+    return said(minutes, 'minute', 'min');
   }
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
-    return plural(hours, 'hour');
+    return said(hours, 'hour', 'h');
   }
   const days = Math.floor(hours / 24);
   if (days < 7) {
-    return days === 1 ? 'yesterday' : plural(days, 'day');
+    return days === 1 ? 'yesterday' : said(days, 'day', 'd');
   }
   const [date, today] = [new Date(then), new Date(now)];
   const sameYear = date.getFullYear() === today.getFullYear();

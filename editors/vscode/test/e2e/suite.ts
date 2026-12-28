@@ -636,7 +636,7 @@ async function theProgramRunsInATerminalOfTheProject(): Promise<void> {
 /** The form of the view, as it submits: a second connection, without a key. */
 async function aConnectionIsSavedAndUsedAtOnce(api: TestApi): Promise<void> {
   const draft = { name: 'second', provider: 'openai_compatible', baseUrl: MODEL_URL, model: MODEL };
-  await api.controller.receive({ type: 'saveConnection', draft, apiKey: '', models: [MODEL] });
+  await api.controller.call('connections/save', { connection: draft, models: [MODEL] });
   await until('the new connection in use', () => api.controller.frame().model?.current.startsWith('second'));
   const stored = readFileSync(CONFIG, 'utf8');
   assert.match(stored, /\[profiles\.second\]/);

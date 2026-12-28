@@ -1,7 +1,7 @@
 // What the chat view shows, as plain data. The extension host keeps it and sends it to the
 // webview, which only draws: closing and reopening the view loses nothing.
 
-import type { ChoiceGroup, QuestionOption } from '../agent/protocol';
+import type { ChoiceGroup, ContextReport, QuestionOption, UsageReport } from '../agent/protocol';
 import type { ChatEntry } from './chats';
 
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed';
@@ -22,8 +22,12 @@ export interface ApprovalChoice {
   readonly role: 'once' | 'session' | 'deny';
 }
 
+/** What an approval is about, which decides how it is drawn. */
+export type ApprovalKind = 'command' | 'edit' | 'mcp' | 'other';
+
 export interface Approval {
   readonly requestId: string;
+  readonly kind: ApprovalKind;
   /** What is asked, e.g. "Run a shell command". */
   readonly title: string;
   /** The command or the arguments, in full. Empty for a file change. */
@@ -44,6 +48,12 @@ export interface DiffSummary {
    * that was opened again only the counts were kept.
    */
   readonly canOpen: boolean;
+}
+
+/** One file among the changes of an answer. */
+export interface ChangedFile extends DiffSummary {
+  /** The item of the last change to it, whose comparison can be opened. */
+  readonly itemId: string;
 }
 
 export type Item =
@@ -75,6 +85,8 @@ export type Item =
       /** The answer given, or `null` once the question was declined. */
       readonly answer?: string | null;
     }
+  /** The files an answer changed, below it once it is done. */
+  | { readonly id: string; readonly kind: 'changes'; readonly files: readonly ChangedFile[] }
   | {
       readonly id: string;
       readonly kind: 'notice';
@@ -126,6 +138,8 @@ export interface EditorContext {
   readonly fileProblems?: number;
   /** Problems the user put next to the prompt: `3 problems`, and what and where they are. */
   readonly problems?: { readonly label: string; readonly detail: string };
+  /** How many problems the editor lists for the whole project. */
+  readonly projectProblems?: number;
 }
 
 /** What of the editor goes with a prompt unless the user says otherwise. */
@@ -138,15 +152,27 @@ export interface Frame {
   readonly folder: string;
   readonly folders: number;
   readonly running: boolean;
+  /** The title of the chat, once something was said in it, with nothing hidden in it. */
+  readonly title?: string;
+  /** What runs is not an answer but the summary of the conversation so far. */
+  readonly compacting?: boolean;
   readonly mode?: Select;
   readonly model?: Select;
-  readonly usage?: { readonly used: number; readonly size: number };
+  /** The reasoning effort, where the model in use can be asked for one. */
+  readonly thought?: Select;
+  readonly usage?: UsageReport;
   readonly context: EditorContext;
   readonly autoContext: AutoContext;
   /** The message written while an answer was running, which is sent when that answer is done. */
   readonly queued?: string;
   readonly canSetUp: boolean;
   readonly canSearchFiles: boolean;
+  /** The connection in use can be asked again which models it serves. */
+  readonly canRefreshModels: boolean;
+  /** The program says what the context window holds. */
+  readonly canShowContext: boolean;
+  /** The conversation so far can be summarised to free room. */
+  readonly canCompact: boolean;
   /** The program keeps chats, so earlier ones can be listed and opened. */
   readonly canOpenChats: boolean;
   /** The newest other chats of the project, which the empty chat offers. */
@@ -155,10 +181,9 @@ export interface Frame {
   readonly demo: boolean;
 }
 
-export interface ConnectionDraft {
-  readonly name: string;
-  readonly provider: string;
-  readonly baseUrl: string;
-  readonly model: string;
-  readonly apiVersion?: string;
-}
+/** What the view asked about the context window, or why there is no answer. */
+export type ContextAnswer = { readonly report: ContextReport } | { readonly error: string };
+
+/** The parts of the settings, by which a link can lead to one of them. */
+export const SETTINGS_SECTIONS = ['connections', 'mcp', 'behavior', 'context', 'about'] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];

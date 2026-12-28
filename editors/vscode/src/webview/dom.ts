@@ -31,15 +31,23 @@ export function add(parent: Node, children: readonly Child[]): void {
   }
 }
 
+/** Shows these in `parent` in place of what it held. Anything that is not there is left out. */
+export function set(parent: Element, ...children: Child[]): void {
+  parent.replaceChildren();
+  add(parent, children);
+}
+
 const SVG = 'http://www.w3.org/2000/svg';
 
 /** The few signs the view draws, as paths on a 16 px grid. Drawn for this extension. */
 const ICONS = {
   chevron: 'M6 3.5 10.5 8 6 12.5',
+  down: 'M3.5 6 8 10.5 12.5 6',
   check: 'M3 8.5 6.5 12 13 4.5',
   cross: 'M4 4 12 12M12 4 4 12',
   plus: 'M8 3.5v9M3.5 8h9',
   send: 'M8 13V3.5M3.5 7.5 8 3 12.5 7.5',
+  toEnd: 'M8 3v9.5M3.5 8.5 8 13l4.5-4.5',
   stop: 'M4.5 4.5h7v7h-7z',
   file: 'M4 2.5h5l3 3v8H4zM9 2.5v3h3',
   lines: 'M3 4.5h10M3 8h10M3 11.5h6',
@@ -48,6 +56,26 @@ const ICONS = {
   back: 'M9.5 3.5 5 8l4.5 4.5',
   copy: 'M5.5 5.5h7v7h-7zM3.5 10.5v-7h7',
   plug: 'M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11.5v2',
+  refresh: 'M12.5 8a4.5 4.5 0 1 1-1.4-3.2M12.5 2.5V5.5H9.5',
+  terminal: 'M2.5 3.5h11v9h-11zM5 6.5 7 8 5 9.5M8.5 10h2.5',
+  insert: 'M8 2.5v7M5 6.5 8 9.5l3-3M3 12.5h10',
+  diff: 'M4.5 2.5v4M2.5 4.5h4M9.5 11.5h4M11 2.5 5 13.5',
+  search: 'M7 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zM10.5 10.5l3 3',
+  lock: 'M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2',
+  shield: 'M8 2.5 13 4.5V8c0 3-2.2 4.8-5 5.5C5.2 12.8 3 11 3 8V4.5z',
+  pencil: 'M3 13l.6-2.8L10.8 3 13 5.2 5.8 12.4zM9.5 4.5l2 2',
+  question: 'M6 6.2a2 2 0 1 1 3 1.7c-.7.5-1 .9-1 1.8M8 12.2v.1',
+  info: 'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 7.5v3.5M8 5v.1',
+  trash: 'M3.5 4.5h9M6.5 4.5v-2h3v2M4.5 4.5l.5 9h6l.5-9M6.8 7v4M9.2 7v4',
+  key: 'M10.5 8.5a3 3 0 1 0-2.8-2L2.5 11.7v1.8h2V12H6v-1.5h1.3l1.2-1.2c.6.4 1.3.7 2 .7zM11 5v.1',
+  server: 'M2.5 3.5h11v4h-11zM2.5 8.5h11v4h-11zM5 5.5v.1M5 10.5v.1',
+  external: 'M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5l-5 5',
+  eye: 'M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  bolt: 'M9 2 3.5 9H8l-1 5 5.5-7H8z',
+  gauge: 'M3 11.5a5.5 5.5 0 1 1 10 0M8 10.5l2.5-4',
+  chat: 'M2.5 3.5h11v7.5H8l-3 2.5V11H2.5z',
+  sliders: 'M3 5h6M12 5h1M3 11h1M7 11h6M10.5 3.5v3M5.5 9.5v3',
+  book: 'M3 3.5h4.5c.6 0 1 .4 1 1V13c0-.6-.4-1-1-1H3zM13 3.5H8.5v9.5c0-.6.4-1 1-1H13z',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -66,6 +94,62 @@ export function icon(name: IconName, filled = false): SVGSVGElement {
   path.setAttribute('stroke-linejoin', 'round');
   svg.appendChild(path);
   return svg;
+}
+
+/** The sign of the extension, as its entry in the activity bar draws it. */
+export function mark(): SVGSVGElement {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'mark');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of ['M18 5.9A8.6 8.6 0 1 0 18 18.1', 'M9.2 9.6 12.2 15.2 15.2 9.6']) {
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2.2');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+/** A button that is a sign alone, said in words to a pointer that rests on it and to a screen reader. */
+export function iconButton(label: string, sign: IconName, onClick: (event: MouseEvent) => void, attributes: Attributes = {}): HTMLButtonElement {
+  const { class: extra, ...rest } = attributes;
+  return button(label, { class: `icon-btn${typeof extra === 'string' ? ` ${extra}` : ''}`, ...rest }, onClick, icon(sign));
+}
+
+/** For a moment a button says that what it does was done, in a word and by a tick. */
+/**
+ * Puts text on the clipboard and says at the button that it is there, or that it is not:
+ * a page may be refused the clipboard, and then nothing must look as if it had worked.
+ */
+export function copyText(target: HTMLButtonElement, text: string): void {
+  // The type says it is always there; a page that is not trusted with it has none.
+  const clipboard = navigator.clipboard as Clipboard | undefined;
+  const copying: Promise<void> = clipboard === undefined ? Promise.reject(new Error('no clipboard')) : clipboard.writeText(text);
+  copying.then(
+    () => confirmDone(target, 'Copied'),
+    () => confirmDone(target, 'Could not copy', 'cross'),
+  );
+}
+
+export function confirmDone(target: HTMLButtonElement, said: string, sign: IconName = 'check'): void {
+  const [label, children] = [target.getAttribute('aria-label'), [...target.childNodes]];
+  target.replaceChildren(icon(sign));
+  target.setAttribute('aria-label', said);
+  target.title = said;
+  target.classList.add(sign === 'check' ? 'done' : 'undone');
+  setTimeout(() => {
+    target.replaceChildren(...children);
+    target.classList.remove('done', 'undone');
+    if (label !== null) {
+      target.setAttribute('aria-label', label);
+      target.title = label;
+    }
+  }, 1400);
 }
 
 export function button(

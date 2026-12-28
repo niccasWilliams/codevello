@@ -1,8 +1,10 @@
 // Draws Markdown trees and untrusted text as elements.
 
 import { type Block, type Inline, parse } from '../shared/markdown';
+import { highlight, isShell, languageLabel } from '../shared/highlight';
 import { segments } from '../shared/untrusted';
-import { add, button, h, icon } from './dom';
+import { send } from './api';
+import { add, confirmDone, copyText, h, icon, iconButton } from './dom';
 
 function inlines(children: readonly Inline[]): Node[] {
   return children.map((node): Node => {
@@ -29,20 +31,33 @@ function inlines(children: readonly Inline[]): Node[] {
   });
 }
 
+/** What the buttons of a block act on: the code as shown, which has grown while it was written. */
+function shownCode(from: HTMLElement, fallback: string): string {
+  return from.closest('.code')?.querySelector('pre > code')?.textContent ?? fallback;
+}
+
 function codeBlock(lang: string, text: string): HTMLElement {
-  const copy = button('Copy', { class: 'ghost small' }, () => {
-    // Read where it is shown: a block that is still being written has grown since.
-    const shown = copy.closest('.code')?.querySelector('pre > code')?.textContent ?? text;
-    void navigator.clipboard.writeText(shown).then(() => {
-      copy.textContent = 'Copied';
-      setTimeout(() => (copy.textContent = 'Copy'), 1500);
-    });
+  const code = h('code');
+  for (const token of highlight(text, lang)) {
+    code.appendChild(token.kind === undefined ? document.createTextNode(token.text) : h('span', { class: `tok-${token.kind}` }, token.text));
+  }
+  const copy = iconButton('Copy code', 'copy', () => {
+    copyText(copy, shownCode(copy, text));
   });
+  const insert = iconButton('Insert at cursor', 'insert', () => {
+    send({ type: 'insertCode', text: shownCode(insert, text), where: 'editor' });
+    confirmDone(insert, 'Inserted');
+  });
+  const terminal =
+    isShell(lang) &&
+    iconButton('Insert in terminal (does not run it)', 'terminal', () => {
+      send({ type: 'insertCode', text: shownCode(copy, text), where: 'terminal' });
+    });
   return h(
     'div',
     { class: 'code' },
-    h('div', { class: 'code-head' }, h('span', {}, lang === '' ? 'text' : lang), copy),
-    h('pre', { tabindex: '0' }, h('code', {}, text)),
+    h('div', { class: 'code-head' }, h('span', { class: 'code-lang' }, languageLabel(lang)), h('span', { class: 'code-actions' }, terminal, insert, copy)),
+    h('pre', { tabindex: '0' }, code),
   );
 }
 
@@ -54,8 +69,8 @@ function block(node: Block): Node {
       return paragraph;
     }
     case 'heading': {
-      // Answers are part of a sidebar, not a document: headings stay small.
-      const heading = h(node.level <= 2 ? 'h3' : 'h4');
+      // Answers are part of a sidebar, not a document: three sizes, none of them large.
+      const heading = h(node.level <= 1 ? 'h2' : node.level === 2 ? 'h3' : 'h4');
       add(heading, inlines(node.children));
       return heading;
     }
@@ -69,30 +84,38 @@ function block(node: Block): Node {
       return quote;
     }
     case 'list': {
-      const element = h(node.ordered ? 'ol' : 'ul');
+      const element = h(node.ordered ? 'ol' : 'ul', node.tasks === undefined ? {} : { class: 'tasks' });
       if (node.ordered && node.start !== 1) {
         element.setAttribute('start', String(node.start));
       }
-      for (const item of node.items) {
+      node.items.forEach((item, index) => {
+        const task = node.tasks?.[index];
         const entry = h('li');
+        if (task === true || task === false) {
+          // A box that shows a state and takes no press: it is the model's list, not a form.
+          entry.className = task ? 'task done' : 'task';
+          entry.appendChild(h('span', { class: 'box', role: 'img', 'aria-label': task ? 'Done:' : 'To do:' }, task && icon('check')));
+        }
         add(entry, item.map(block));
         element.appendChild(entry);
-      }
+      });
       return element;
     }
     case 'table': {
       const row = (cells: readonly (readonly Inline[])[], tag: 'th' | 'td'): HTMLElement => {
         const element = h('tr');
-        for (const cell of cells) {
-          const data = h(tag);
+        cells.forEach((cell, column) => {
+          const side = node.align?.[column];
+          const data = h(tag, side === undefined || side === null ? {} : { class: `to-${side}` });
           add(data, inlines(cell));
           element.appendChild(data);
-        }
+        });
         return element;
       };
       const body = h('tbody');
       add(body, node.rows.map((cells) => row(cells, 'td')));
-      return h('div', { class: 'table' }, h('table', {}, h('thead', {}, row(node.head, 'th')), body));
+      // Wider than the view, a table scrolls in its own frame, which keys can reach.
+      return h('div', { class: 'table', tabindex: '0', role: 'group', 'aria-label': 'Table' }, h('table', {}, h('thead', {}, row(node.head, 'th')), body));
     }
   }
 }
@@ -181,11 +204,15 @@ export function exact(text: string): DocumentFragment {
   return fragment;
 }
 
-export function duration(ms: number): string {
-  if (ms < 1000) {
-    return `${Math.round(ms)} ms`;
-  }
-  return ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
+/**
+ * A path as its folders and its name, so that where room is short the folders give way
+ * and the name of the file stays readable.
+ */
+export function pathParts(label: string): Node[] {
+  const cut = label.replace(/[\\/]+$/, '').search(/[^\\/]+$/);
+  const dir = h('span', { class: 'dir' });
+  const base = h('span', { class: 'base' });
+  dir.appendChild(exact(label.slice(0, Math.max(0, cut))));
+  base.appendChild(exact(label.slice(Math.max(0, cut))));
+  return cut > 0 ? [dir, base] : [base];
 }
-
-export { icon };
