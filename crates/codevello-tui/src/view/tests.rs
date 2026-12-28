@@ -61,6 +61,7 @@ fn tool(call_id: &str, summary: &str, outcome: Option<(&str, bool, u128)>) -> Pa
     Part::Tool(ToolCard {
         call_id: call_id.to_owned(),
         summary: summary.to_owned(),
+        output: String::new(),
         outcome: outcome.map(|(result, is_error, duration_ms)| ToolOutcome {
             result: result.to_owned(),
             is_error,
@@ -404,6 +405,7 @@ async fn an_approval_names_its_target_in_full_and_wraps_a_long_line_instead_of_c
         .push(TimelineItem::Assistant(vec![Part::Tool(ToolCard {
             call_id: "1".to_owned(),
             summary: "Edit target.rs".to_owned(),
+            output: String::new(),
             outcome: Some(outcome),
         })]));
     let preview = screen(&app);
@@ -1029,6 +1031,40 @@ async fn kept_rows_show_what_a_fresh_layout_shows() {
     app.state.start_over();
     app.state.timeline.extend((3..9).map(mixed_entry));
     assert_same_as_fresh(&app, SIZE);
+}
+
+#[tokio::test]
+async fn a_command_shows_the_end_of_its_output_while_it_runs_and_afterwards() {
+    let (mut app, _dir) = app().await;
+    app.state.apply(AgentEvent::ToolStarted {
+        call_id: "1".to_owned(),
+        tool_name: "run_shell".to_owned(),
+        summary: "$ cargo test".to_owned(),
+    });
+    for lines in [1, 7] {
+        let printed: Vec<String> = (0..lines).map(|n| format!("test {n}\r\n")).collect();
+        let output = printed.concat() + "10%\r90%\u{1b}[2J";
+        let call_id = "1".to_owned();
+        app.state.apply(AgentEvent::ToolOutput { call_id, output });
+    }
+    let running = screen(&app);
+    assert_shows(&running, &["$ cargo test", "│ … 3 lines above", "│ test 3"]);
+    assert_shows(&running, &["│ test 6", "│ 90%\\u{1b}[2J"]);
+    assert!(!running.contains("test 2") && !running.contains("10%"));
+
+    app.state.apply(AgentEvent::ToolFinished {
+        call_id: "1".to_owned(),
+        tool_name: "run_shell".to_owned(),
+        summary: "exit code 1".to_owned(),
+        is_error: true,
+        duration_ms: 3,
+        output: Some("test 0\nFAILED\n".to_owned()),
+        diff: None,
+        change: None,
+    });
+    let finished = screen(&app);
+    assert_shows(&finished, &["⎿ exit code 1", "│ test 0", "│ FAILED"]);
+    assert!(!finished.contains("90%"));
 }
 
 #[tokio::test]

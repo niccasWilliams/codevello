@@ -23,6 +23,8 @@ pub(crate) struct ToolCard {
     pub call_id: String,
     /// What the tool does, e.g. `Read src/main.rs`.
     pub summary: String,
+    /// What a command has printed so far, or printed in all.
+    pub output: String,
     /// `None` while the tool is still running.
     pub outcome: Option<ToolOutcome>,
 }
@@ -301,19 +303,22 @@ impl AppState {
                 self.reply().push(Part::Tool(ToolCard {
                     call_id,
                     summary,
+                    output: String::new(),
                     outcome: None,
                 }));
             }
-            AgentEvent::ToolOutput { .. } => {}
+            AgentEvent::ToolOutput { call_id, output } => self.show_output(&call_id, output),
             AgentEvent::ToolFinished {
                 call_id,
                 summary: result,
                 is_error,
                 duration_ms,
+                output,
                 diff,
                 ..
             } => {
                 self.activity = "Reading the result…".into();
+                self.show_output(&call_id, output.unwrap_or_default());
                 let outcome = ToolOutcome {
                     result,
                     is_error,
@@ -450,8 +455,21 @@ impl AppState {
         }
     }
 
-    /// Completes a tool card, looked up by call id because a notice may have split its reply.
     fn finish_tool(&mut self, call_id: &str, outcome: ToolOutcome) {
+        if let Some(card) = self.changing_card(call_id) {
+            card.outcome = Some(outcome);
+        }
+    }
+
+    fn show_output(&mut self, call_id: &str, output: String) {
+        if let Some(card) = self.changing_card(call_id) {
+            card.output = output;
+        }
+    }
+
+    /// The tool card of a call, about to change. It is looked up by call id because a notice
+    /// may have split its reply.
+    fn changing_card(&mut self, call_id: &str) -> Option<&mut ToolCard> {
         let replies = self.timeline.iter_mut().enumerate().rev();
         let mut cards = replies
             .filter_map(|(index, item)| match item {
@@ -463,10 +481,9 @@ impl AppState {
                 Part::Tool(card) => Some((index, card)),
                 _ => None,
             });
-        if let Some((index, card)) = cards.find(|(_, card)| card.call_id == call_id) {
-            card.outcome = Some(outcome);
-            self.layout.get_mut().invalidate(index);
-        }
+        let (index, card) = cards.find(|(_, card)| card.call_id == call_id)?;
+        self.layout.get_mut().invalidate(index);
+        Some(card)
     }
 }
 

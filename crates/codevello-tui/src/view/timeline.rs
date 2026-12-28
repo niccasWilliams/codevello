@@ -21,6 +21,8 @@ use ratatui::Frame;
 const INDENT: &str = "    ";
 const NOTICE_BAR: &str = "  ▎ ";
 const GUIDE_LABEL_WIDTH: usize = 20;
+/// Lines of a command's output under its card, counted from the end.
+const OUTPUT_ROWS: usize = 5;
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, state: &AppState, p: &Palette) {
     let width = usize::from(area.width);
@@ -212,7 +214,9 @@ fn tool_card(card: &ToolCard, tick: usize, width: usize, p: &Palette) -> Vec<Lin
     let summary = printable(&card.summary).into_owned();
     let Some(outcome) = &card.outcome else {
         let spinner = format!("  {} ", SPINNER[tick % SPINNER.len()]).fg(p.accent);
-        return vec![fit(Line::from(vec![spinner, summary.fg(p.text)]), width)];
+        let mut lines = vec![fit(Line::from(vec![spinner, summary.fg(p.text)]), width)];
+        lines.extend(output_tail(&card.output, width, p));
+        return lines;
     };
     let result = printable(&outcome.result);
     let took = duration(outcome.duration_ms);
@@ -225,6 +229,7 @@ fn tool_card(card: &ToolCard, tick: usize, width: usize, p: &Palette) -> Vec<Lin
         let reason = Line::from(result.into_owned().fg(p.error));
         let mut lines = vec![fit(Line::from(title), width)];
         lines.extend(hang("    ⎿ ".fg(p.border), "      ".into(), reason, width));
+        lines.extend(output_tail(&card.output, width, p));
         return lines;
     }
     let detail = match result_detail(&summary, &result) {
@@ -237,10 +242,27 @@ fn tool_card(card: &ToolCard, tick: usize, width: usize, p: &Palette) -> Vec<Lin
         format!("  {detail}").fg(p.muted),
     ];
     let mut lines = vec![fit(Line::from(title), width)];
+    lines.extend(output_tail(&card.output, width, p));
     if let Some(diff) = &outcome.diff {
         lines.extend(diff::preview(diff, width, p));
     }
     lines
+}
+
+/// The last lines a command printed, one row each, below a note of how many came before.
+fn output_tail(output: &str, width: usize, p: &Palette) -> Vec<Line<'static>> {
+    let lines: Vec<&str> = output.trim_end().lines().collect();
+    let hidden = lines.len().saturating_sub(OUTPUT_ROWS);
+    let note = (hidden > 0).then(|| format!("… {hidden} lines above"));
+    // A progress bar redraws its line after a carriage return: only the last state counts.
+    let shown = lines[hidden..].iter().map(|line| {
+        let line = line.trim_end_matches('\r');
+        printable(line.rsplit('\r').next().unwrap_or(line)).into_owned()
+    });
+    note.into_iter()
+        .chain(shown)
+        .map(|text| fit(vec!["    │ ".fg(p.border), text.fg(p.muted)].into(), width))
+        .collect()
 }
 
 /// The result without what the summary already says: `42 lines` rather than
