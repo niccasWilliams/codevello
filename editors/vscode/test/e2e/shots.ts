@@ -216,7 +216,17 @@ const HOLD_MS = 80;
 
 /** Presses the pointer on an element of a page of the extension, the way a hand does. */
 async function click(port: number, selector: string, place: Place = 'chat'): Promise<void> {
-  const { window, at } = await locate(port, selector, place);
+  let { window, at } = await locate(port, selector, place);
+  // A window that was just given another size still moves what is in it.
+  for (let tries = 0; tries < 20; tries += 1) {
+    await pause(HOLD_MS);
+    const before = at;
+    window.close();
+    ({ window, at } = await locate(port, selector, place));
+    if (Math.abs(at.x - before.x) < 1 && Math.abs(at.y - before.y) < 1) {
+      break;
+    }
+  }
   try {
     const pointer = { ...at, button: 'left', clickCount: 1 };
     await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });

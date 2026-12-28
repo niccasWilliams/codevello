@@ -818,6 +818,47 @@ async function theOutputOfARealCommandIsShownWhileItRuns(api: TestApi): Promise<
   assert.ok((done.durationMs ?? 0) >= 3_500, `it ran for ${done.durationMs ?? 0} ms`);
 }
 
+/**
+ * An item that was out of sight gets its real height only when it is drawn. A view at the end
+ * stays there, or an approval would be out of sight, where its buttons do not act. A row that
+ * is opened by hand stays where it is instead.
+ */
+async function theEndStaysInSightWhenAnItemGrows(): Promise<void> {
+  const distance = (): Promise<number> => inView<number>("(() => { const at = doc.querySelector('.scroller'); return at.scrollHeight - at.scrollTop - at.clientHeight; })()");
+  const away = (): Promise<boolean> => inView<boolean>("!doc.querySelector('.to-end').hidden");
+  // Without the browser making up for it: when it moves the view, that is reported and hides
+  // that nobody was told of the item. It does so only sometimes.
+  const height = (value: string): Promise<[string, number, number]> =>
+    inView<[string, number, number]>(
+      `(() => { const at = doc.querySelector('.scroller'); const item = doc.querySelector('.transcript').lastElementChild; const before = at.scrollHeight; at.style.overflowAnchor = '${value === '' ? '' : 'none'}'; item.style.minHeight = '${value}'; return [item.className, before, at.scrollHeight]; })()`,
+    );
+  const rows = (rule: string): Promise<null> => inView<null>(`(() => { const sheet = new win.CSSStyleSheet(); sheet.replaceSync('${rule}'); doc.adoptedStyleSheets = [sheet]; return null; })()`);
+  await inView<null>("(() => { const at = doc.querySelector('.scroller'); at.scrollTop = at.scrollHeight; return null; })()");
+  await until('the end', async () => (await distance()) < 4 && !(await away()));
+  const grown = await height('2000px');
+  assert.ok(grown[2] > grown[1] + 1000, `the item grew: ${JSON.stringify(grown)}`);
+  await until('the end after something grew', async () => (await distance()) < 4);
+  assert.equal(await away(), false);
+  await height('');
+  await until('the end after it shrank', async () => (await distance()) < 4 && !(await away()));
+
+  // Opened, the last row is far longer than the view.
+  await rows('.row-body { min-height: 1500px; max-height: none; }');
+  const last = "[...doc.querySelectorAll('.row.tool button.row-head')].at(-1)";
+  const open = (): Promise<string> => inView<string>(`${last}.getAttribute('aria-expanded')`);
+  if ((await open()) === 'true') {
+    await inView<null>(`(${last}.click(), null)`);
+  }
+  await until('the end with the row closed', async () => (await open()) === 'false' && (await distance()) < 4);
+  await inView<null>(`(${last}.click(), null)`);
+  await until('the row to be open and the way back to the end', async () => (await open()) === 'true' && (await away()));
+  await pause(300);
+  assert.ok((await distance()) > 1000, 'the row that was opened stays in sight');
+  await inView<null>(`(${last}.click(), null)`);
+  await until('the end once it is closed', async () => (await distance()) < 4 && !(await away()));
+  await rows('');
+}
+
 async function theProgramRunsInATerminalOfTheProject(): Promise<void> {
   const before = vscode.window.terminals.length;
   await vscode.commands.executeCommand('codevello.openInTerminal');
@@ -924,6 +965,7 @@ async function turn(api: TestApi): Promise<void> {
     problemsGoWithThePromptAsWhatAToolSaid,
     stopAndASelectionWorkWhileAnAnswerIsWritten,
     theOutputOfARealCommandIsShownWhileItRuns,
+    theEndStaysInSightWhenAnItemGrows,
     eachLastingAnswerAsksTwiceForItself,
     theOutputOfARunningCommandGrowsInPlace,
     theNextMessageIsSentWhenTheAnswerIsDoneButNotAfterAStop,
@@ -2156,6 +2198,19 @@ async function readme(api: TestApi): Promise<void> {
 }
 
 
+/** Where the chat view stands and whether it is drawn, and the buttons of what waits in it. */
+const VIEW_STATE = `(async () => {
+  const scroller = doc.querySelector('.scroller');
+  const end = [...doc.querySelectorAll('.approval-end')].at(-1)?.getBoundingClientRect();
+  const drawn = await Promise.race([new Promise((done) => win.requestAnimationFrame(() => done(true))), new Promise((done) => setTimeout(() => done(false), 1000))]);
+  return JSON.stringify({
+    drawn, visible: doc.visibilityState, focus: doc.hasFocus(), density: win.devicePixelRatio,
+    top: scroller?.scrollTop, height: scroller?.scrollHeight, room: scroller?.clientHeight, bottom: scroller?.getBoundingClientRect().bottom,
+    end: end === undefined ? null : [end.top, end.bottom], away: doc.querySelector('.to-end')?.hidden === false,
+    buttons: [...doc.querySelectorAll('.item.approval button')].map((entry) => [entry.textContent, entry.disabled]),
+  });
+})()`;
+
 export async function run(): Promise<void> {
   const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, untrusted, noFolder, readme, older };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
@@ -2171,6 +2226,9 @@ export async function run(): Promise<void> {
   try {
     await scenario(await extension());
   } catch (error) {
+    // What was in sight when it failed says more than what was waited for.
+    console.log(`  --  the view: ${await inView<string>(VIEW_STATE).catch(String)}`);
+    await shot(`failed-${name}`);
     handOver(result, 'failed');
     throw error;
   }

@@ -70,6 +70,7 @@ version. What changed in the program is in the
 - Fixed: the row of a change lost its line counts once the change was written.
 - Fixed: the prompt kept its height, and the chat lost sight of its end, when the view was
   made wider or narrower.
+- Fixed: a chat at its end could stop short of it, with an approval out of sight.
 
 ## 0.1.0 (preview)
 

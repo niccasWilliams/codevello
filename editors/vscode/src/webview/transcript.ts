@@ -149,12 +149,16 @@ export class TranscriptView {
       { passive: true },
     );
     // A view that showed the end still shows it when its room changes: the side bar is
-    // made narrower, the prompt grows by a line.
-    new ResizeObserver(() => {
+    // made narrower, the prompt grows by a line. So does what is in it: an item that was
+    // out of sight has only an estimated height until it is drawn, and grows then. Without
+    // this an approval could stay below the edge, where its buttons do not act.
+    const room = new ResizeObserver(() => {
       if (this.pinned) {
         this.toEnd();
       }
-    }).observe(scroller);
+    });
+    room.observe(scroller);
+    room.observe(this.element);
   }
 
   private distance(): number {
@@ -413,6 +417,19 @@ export class TranscriptView {
     }
   }
 
+  /**
+   * Whoever opens a long row at the end reads there: it stays, and the end is let go.
+   * Closing it can bring the end back without a move that would be reported.
+   */
+  private folded(): void {
+    if (this.pinned && !this.atEnd()) {
+      this.held = true;
+      this.pin(false);
+    } else if (!this.pinned && this.distance() < 4) {
+      this.toEnd();
+    }
+  }
+
   private redrawApproval(requestId: string | undefined): void {
     for (const item of this.items.values()) {
       if (item.kind === 'tool' && item.approval?.requestId === requestId) {
@@ -511,6 +528,7 @@ export class TranscriptView {
       }
       this.arrange(key);
       this.groups.get(key)?.querySelector<HTMLElement>(':scope > .row-line > .row-head')?.focus();
+      this.folded();
     });
     const old = this.groups.get(key);
     const hadFocus = old?.querySelector(':scope > .row-line > .row-head') === document.activeElement;
@@ -625,6 +643,7 @@ export class TranscriptView {
           this.expanded.add(id);
         }
         this.redraw(id);
+        this.folded();
       });
       add(toggle, [...head, h('span', { class: 'fold' }, icon('chevron'))]);
       line.appendChild(toggle);
@@ -906,6 +925,7 @@ export class TranscriptView {
           this.expanded.add(item.id);
         }
         this.redraw(item.id);
+        this.folded();
       }, all ? 'Show fewer' : `${rest} more ${rest === 1 ? 'file' : 'files'}`);
     return h('div', { class: 'item changes', role: 'group', 'aria-label': `${plural(item.files.length, 'file')} changed` }, head, files, more);
   }
