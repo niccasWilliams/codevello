@@ -46,6 +46,11 @@ static PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// The two lines around a private key.
+static PRIVATE_KEY_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----").expect("redaction patterns are valid")
+});
+
 /// Header dumps and assignments such as `api_key = "..."`: group 1 is kept, group 2 is the value.
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)((?:api[_-]?key|authorization)["']?\s*[:=]\s*["']?)([^\s"',;]+)"#)
@@ -60,6 +65,15 @@ fn looks_like_credential(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"+/=_-".contains(&byte))
+}
+
+/// Where a private key starts whose last line has not come yet.
+fn open_private_key(text: &str) -> Option<usize> {
+    let lines = PRIVATE_KEY_LINE.captures_iter(text);
+    lines.fold(None, |open, line| match &line[1] {
+        "BEGIN" => open.or(line.get(0).map(|line| line.start())),
+        _ => None,
+    })
 }
 
 /// Shared, thread-safe redactor.
@@ -97,14 +111,44 @@ impl SecretRedactor {
         }
     }
 
-    pub fn redact(&self, input: &str) -> String {
+    /// Like [`Self::redact`], for text that is still being written. Its end is left out for as
+    /// long as it may be the first half of a secret, which no pattern would recognise.
+    pub fn redact_unfinished(&self, input: &str) -> String {
+        let text = self.without_known(input);
+        if let Some(key) = open_private_key(&text) {
+            return self.redact(&text[..key]) + PLACEHOLDER;
+        }
+        // Every format above ends in characters like these, so a word of them may go on. One
+        // without a letter or digit, such as a row of dots, is progress and no secret.
+        let last_word = |c: char| c.is_ascii_alphanumeric() || "+/=_.~-\u{fffd}".contains(c);
+        let before = text.trim_end_matches(last_word).len();
+        let harmless = text[before..]
+            .bytes()
+            .all(|byte| byte.is_ascii_punctuation());
+        let mut end = if harmless { text.len() } else { before };
+
         let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
-        let literal = known.iter().fold(input.to_owned(), |text, secret| {
+        for secret in known.iter() {
+            let mut starts = secret.char_indices().map(|(length, _)| length).rev();
+            if let Some(started) = starts.find(|&length| text.ends_with(&secret[..length])) {
+                end = end.min(text.len() - started);
+            }
+        }
+        drop(known);
+        self.redact(&text[..end])
+    }
+
+    fn without_known(&self, input: &str) -> String {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        known.iter().fold(input.to_owned(), |text, secret| {
             text.replace(secret.as_str(), PLACEHOLDER)
-        });
+        })
+    }
+
+    pub fn redact(&self, input: &str) -> String {
         let scrubbed = PATTERNS
             .iter()
-            .fold(literal, |text, (pattern, replacement)| {
+            .fold(self.without_known(input), |text, (pattern, replacement)| {
                 pattern.replace_all(&text, *replacement).into_owned()
             });
         ASSIGNMENT
@@ -267,6 +311,55 @@ mod tests {
         let redactor = SecretRedactor::new();
         for input in cases {
             assert_eq!(redactor.redact(input), input);
+        }
+    }
+
+    #[test]
+    fn unfinished_text_never_shows_the_first_half_of_a_secret() {
+        let texts = [
+            sample(&["Authorization: Bearer ", "abcdef", "123456", " ok"]),
+            sample(&["key ", "sk-", "proj-", "1234567890", "abcdef123456", " ok"]),
+            sample(&[r#"{"api_key": ""#, "01234567", "89abcdef", r#""} ok"#]),
+            "say open sesame now! ok".to_owned(),
+        ];
+        let redactor = SecretRedactor::new();
+        redactor.register_secret("open sesame now!");
+        for text in texts {
+            let whole = redactor.redact(&text);
+            assert!(whole.contains(PLACEHOLDER), "{whole}");
+            for (end, _) in text.char_indices() {
+                let shown = redactor.redact_unfinished(&text[..end]);
+                assert!(whole.starts_with(&shown), "{:?} → {shown:?}", &text[..end]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unfinished_private_key_is_hidden_from_its_first_line_on() {
+        let start = sample(&["-----BEGIN RSA ", "PRIVATE KEY-----\nMIIEow\nIBAAKCAQ\n"]);
+        let end = sample(&["-----END RSA ", "PRIVATE KEY-----"]);
+        let redactor = SecretRedactor::new();
+
+        let open = redactor.redact_unfinished(&format!("key:\n{start}"));
+        let closed = redactor.redact_unfinished(&format!("key:\n{start}{end}\nnext\n"));
+
+        assert_eq!(open, "key:\n[REDACTED]");
+        assert_eq!(closed, "key:\n[REDACTED]\nnext\n");
+    }
+
+    #[test]
+    fn unfinished_text_is_shown_as_far_as_it_is_harmless() {
+        let cases = [
+            ("Continue? [y/N]", "Continue? [y/N]"),
+            ("Your name:", "Your name:"),
+            ("tests ......", "tests ......"),
+            ("50%", "50%"),
+            ("a line\n", "a line\n"),
+            ("half a wor", "half a "),
+        ];
+        let redactor = SecretRedactor::new();
+        for (input, shown) in cases {
+            assert_eq!(redactor.redact_unfinished(input), shown);
         }
     }
 
