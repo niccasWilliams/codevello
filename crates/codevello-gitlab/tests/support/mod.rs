@@ -9,7 +9,7 @@ use codevello_gitlab::settings::Settings;
 use codevello_gitlab::source::Source;
 use codevello_gitlab::view::View;
 use codevello_gitlab::yaml::Span;
-use codevello_gitlab::{check, look};
+use codevello_gitlab::{check, images, look};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -238,7 +238,7 @@ impl World {
             "https://git.example.com/shop/payments.git",
             &[(
                 ".gitlab-ci.yml",
-                "stages: [build]\nbuild:\n  stage: build\n  script: [make]\n",
+                "stages: [build]\nbuild:\n  stage: build\n  image: registry.example.com/python:3.12\n  services:\n    - name: $DB_IMAGE\n    - postgres:16\n  script: [make]\n",
             )],
         );
         repo(
@@ -259,6 +259,7 @@ impl World {
             &[self.dir.path().to_owned()],
             &self.workspace.settings.projects,
         );
+        self.workspace.images = images::collect(&repos);
         self.workspace.set_repos(repos);
     }
 

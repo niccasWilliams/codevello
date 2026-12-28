@@ -1,6 +1,7 @@
 //! Finds the files an `include` names, in the repositories on this machine.
 
 use crate::git::{Git, RefKind};
+use crate::images::Images;
 use crate::repos::{Repo, Repos};
 use crate::settings::Settings;
 use crate::source::{FileStore, Place};
@@ -205,6 +206,8 @@ pub struct Workspace {
     pub files: FileStore,
     pub repos: Repos,
     pub settings: Settings,
+    /// The images that local pipelines use.
+    pub images: Images,
     /// The repositories of open files, found by going up from them.
     around: HashMap<PathBuf, Option<Arc<Repo>>>,
     /// The YAML files of a commit; `None` if Git cannot read it.
@@ -652,7 +655,7 @@ fn is_yaml(path: &str) -> bool {
 }
 
 /// Links are not followed: they may lead anywhere.
-fn yaml_files(folder: &Path, prefix: &str, depth: usize, paths: &mut Vec<String>) {
+pub(crate) fn yaml_files(folder: &Path, prefix: &str, depth: usize, paths: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };

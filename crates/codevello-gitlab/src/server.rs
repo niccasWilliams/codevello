@@ -5,6 +5,7 @@
 
 use crate::check::{check, Severity};
 use crate::complete::{complete, Item, Kind};
+use crate::images::{self, Images};
 use crate::include::Workspace;
 use crate::look::{definition, hover};
 use crate::repos::Repos;
@@ -38,7 +39,7 @@ const INTERNAL_ERROR: i64 = -32603;
 enum Event {
     Message(Value),
     /// Repositories, with the number of the search that found them.
-    Found(Repos, usize),
+    Found(Repos, Images, usize),
     End,
 }
 
@@ -68,7 +69,7 @@ pub fn serve(input: impl Read + Send + 'static, output: impl Write) -> io::Resul
                     return Ok(());
                 }
             }
-            Ok(Event::Found(repos, search)) => server.found(repos, search),
+            Ok(Event::Found(repos, images, search)) => server.found(repos, images, search),
             Err(RecvTimeoutError::Timeout) => server.publish()?,
             Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -284,8 +285,10 @@ impl<W: Write> Server<W> {
         let named = self.settings.projects.clone();
         let events = self.events.clone();
         thread::spawn(move || {
+            let repos = Repos::discover(&roots, &named);
+            let images = images::collect(&repos);
             // The server is gone if nobody takes the result.
-            let _ = events.send(Event::Found(Repos::discover(&roots, &named), search));
+            let _ = events.send(Event::Found(repos, images, search));
         });
     }
 
@@ -295,9 +298,10 @@ impl<W: Write> Server<W> {
         }
     }
 
-    fn found(&mut self, repos: Repos, search: usize) {
+    fn found(&mut self, repos: Repos, images: Images, search: usize) {
         if search == self.search {
             self.workspace.set_repos(repos);
+            self.workspace.images = images;
             self.is_found = true;
             self.soon();
         }

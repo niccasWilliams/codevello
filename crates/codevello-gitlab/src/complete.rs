@@ -10,7 +10,7 @@ use crate::source::Source;
 use crate::text::{as_yaml, block, code, plain, short};
 use crate::view::{shown, Level, View};
 use crate::yaml::{FileId, Node};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 /// More than anybody reads; the editor filters while one types.
@@ -228,6 +228,16 @@ fn input_item(input: &Input) -> Item {
     }
 }
 
+/// The names of the variables in a text.
+fn variables_in(text: &str) -> Vec<&str> {
+    let is_name = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    text.split('$')
+        .skip(1)
+        .map(|part| part.trim_start_matches('{'))
+        .map(|part| part.split(|c| !is_name(c)).next().unwrap_or(""))
+        .collect()
+}
+
 struct Place<'a> {
     workspace: &'a mut Workspace,
     view: &'a View,
@@ -407,6 +417,10 @@ impl Place<'_> {
             | ("job.environment", "on_stop") => self.jobs(false),
             ("job", "stage") => self.stages(),
             ("job" | "default", "tags") => self.tags(),
+            ("" | "job" | "default", "image" | "services") => self.images(),
+            (_, "name") if scope.ends_with("image") || scope.ends_with("services") => {
+                self.images();
+            }
             ("" | "spec" | "job.trigger", "include") | ("include", "local") => self.local_files(),
             ("include", "file") => self.project_files(),
             ("include" | "job.trigger" | "job.needs", "project") => self.projects(),
@@ -506,6 +520,51 @@ impl Place<'_> {
         }
         for tag in tags {
             self.value(tag);
+        }
+    }
+
+    /// Images that pipelines on this machine use, the most used first.
+    fn images(&mut self) {
+        let mut images: Vec<_> = self.workspace.images.iter().collect();
+        images.sort_by_key(|(_, uses)| std::cmp::Reverse(uses.len()));
+        let known: HashSet<String> = self
+            .workspace
+            .variables(self.view, self.at.path.first().map(String::as_str))
+            .into_iter()
+            .map(|variable| variable.name)
+            .collect();
+        let mut items = Vec::new();
+        for (image, uses) in images {
+            // Elsewhere a variable may have another value, or none.
+            let is_usable = !image.contains("$[[")
+                && variables_in(image)
+                    .iter()
+                    .all(|name| known.contains(*name) || predefined::predefined(name).is_some());
+            if !is_usable || !self.workspace.settings.is_reachable(image) {
+                continue;
+            }
+            let repos: BTreeSet<_> = uses.iter().map(|used| &used.repo).collect();
+            let places: Vec<_> = (uses.iter().take(5))
+                .map(|used| code(&format!("{} {}:{}", used.repo, used.path, used.line)))
+                .collect();
+            let more = uses.len().saturating_sub(places.len());
+            let more = if more > 0 {
+                format!("\n\nand {more} more")
+            } else {
+                String::new()
+            };
+            items.push(Item {
+                detail: match repos.len() {
+                    1 => format!("used in {}", uses[0].repo),
+                    count => format!("used in {count} repositories"),
+                },
+                about: format!("Used in\n\n{}{more}", places.join("\n\n")),
+                rank: items.len(),
+                ..item(image, Kind::Value)
+            });
+        }
+        for item in items {
+            self.value(item);
         }
     }
 

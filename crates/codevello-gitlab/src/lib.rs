@@ -7,6 +7,7 @@ pub mod check;
 pub mod complete;
 pub mod cursor;
 pub mod git;
+pub mod images;
 pub mod include;
 pub mod keywords;
 pub mod look;

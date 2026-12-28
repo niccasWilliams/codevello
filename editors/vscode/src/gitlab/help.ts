@@ -36,6 +36,7 @@ function settingsForProgram(): Record<string, unknown> {
     roots: own.get('roots', []),
     projects: own.get('projects', {}),
     variables: own.get('variables', {}),
+    registries: own.get('registries', []),
     disabledChecks: own.get('disabledChecks', []),
     keywords,
     keywordsElsewhere,

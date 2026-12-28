@@ -457,6 +457,48 @@ fn what_cannot_be_seen_is_no_error() {
 }
 
 #[test]
+fn images_of_other_repositories_are_offered() {
+    let mut world = World::new();
+    let text = "x:\n  script: [y]\n  image: |\n";
+    let items = world.suggestions(ENTRY, text);
+    let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+    // One with a variable nobody knows here is of no use here.
+    assert_eq!(
+        labels,
+        [
+            "registry.example.com/python:3.12",
+            "postgres:16",
+            "registry.example.com/deployer:1"
+        ]
+    );
+    assert_eq!(items[0].detail, "used in 2 repositories");
+    assert!(
+        items[1].about.contains("shop/payments .gitlab-ci.yml:7"),
+        "{}",
+        items[1].about
+    );
+    let named = "x:\n  script: [y]\n  services:\n    - name: post|\n";
+    has(&world.labels(ENTRY, named), &["postgres:16"]);
+    world.settings(r#"{"registries": ["registry.example.com"]}"#);
+    lacks(&world.labels(ENTRY, text), &["postgres:16"]);
+}
+
+#[test]
+fn an_image_outside_the_registries_is_only_found_where_they_are_named() {
+    let mut world = World::new();
+    let text =
+        "x:\n  script: [y]\n  image: python:3.12\n  services: [$DB, registry.example.com/db:1]\n";
+    assert_eq!(world.findings(ENTRY, text), [""; 0]);
+    world.settings(r#"{"registries": ["registry.example.com"]}"#);
+    assert_eq!(
+        world.findings(ENTRY, text),
+        ["image-not-reachable: python:3.12"]
+    );
+    world.settings(r#"{"registries": ["registry.example.com", "docker.io"]}"#);
+    assert_eq!(world.findings(ENTRY, text), [""; 0]);
+}
+
+#[test]
 fn a_check_can_be_switched_off() {
     let mut world = World::new();
     world.settings(r#"{"disabledChecks": ["unknown-stage"]}"#);

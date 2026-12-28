@@ -4,6 +4,7 @@
 //! something that is not there runs only when everything that could contain it was read, in the
 //! state GitLab would take.
 
+use crate::images::{registry, written};
 use crate::include::{Gap, Include, Standing, Workspace};
 use crate::keywords::KEYWORDS;
 use crate::merge::is_open;
@@ -31,9 +32,10 @@ pub struct Finding {
 }
 
 /// The codes findings can carry.
-pub const CODES: [&str; 14] = [
+pub const CODES: [&str; 15] = [
     "duplicate-key",
     "extends-circle",
+    "image-not-reachable",
     "include-not-found",
     "include-not-read",
     "input-missing",
@@ -62,6 +64,7 @@ pub fn check(workspace: &mut Workspace, view: &View) -> Vec<Finding> {
     check.keys(workspace);
     check.includes(workspace);
     check.jobs(workspace);
+    check.images(workspace);
     let mut findings = check.findings;
     findings.retain(|finding| !workspace.settings.disabled_checks.contains(finding.code));
     findings.sort_by_key(|finding| finding.span.start);
@@ -371,6 +374,30 @@ impl Check<'_> {
                     self.add(target.span, self.severity, "needs-later-stage", message);
                 }
             }
+        }
+    }
+
+    fn images(&mut self, workspace: &Workspace) {
+        let config = self.view.config();
+        for (image, node) in config.iter().flat_map(|config| written(config)) {
+            if workspace.settings.is_reachable(image) {
+                continue;
+            }
+            let from = registry(image).unwrap_or_default();
+            let comes = if image.starts_with(from) {
+                format!("`{from}` is not among the registries your runners can reach")
+            } else {
+                // A runner can be set up to look elsewhere, which no file says.
+                format!("`{image}` names no registry, so it comes from Docker Hub, which is not among those your runners can reach")
+            };
+            let allowed: Vec<_> = (workspace.settings.registries.iter())
+                .map(|registry| format!("`{registry}`"))
+                .collect();
+            let message = format!(
+                "{comes}: {}. The list is the setting `codevello.gitlab.registries`.",
+                allowed.join(", ")
+            );
+            self.add(node.span, Severity::Warning, "image-not-reachable", message);
         }
     }
 

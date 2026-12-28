@@ -355,6 +355,14 @@
           "default": {},
           "markdownDescription": "Variables that exist only in the settings of a GitLab project or group, each with a description: `{\"DEPLOY_HOST\": \"The machine to deploy to\"}`. They are suggested like the ones in files. Do not enter secrets here."
         },
+        "codevello.gitlab.registries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "The registries your runners can take images from, each a host or a host with a path, for example `registry.example.com/docker`. With at least one entry, other images are not suggested and get a hint. An image without a registry, such as `python:3.12`, comes from Docker Hub: add `docker.io` if your runners reach it, directly or through a mirror."
+        },
         "codevello.gitlab.disabledChecks": {
           "type": "array",
           "uniqueItems": true,
@@ -363,6 +371,7 @@
             "enum": [
               "duplicate-key",
               "extends-circle",
+              "image-not-reachable",
               "include-not-found",
               "include-not-read",
               "input-missing",

@@ -1,5 +1,6 @@
 //! What a user can tell this crate that no file says.
 
+use crate::images::is_allowed;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ pub struct Settings {
     pub variables: BTreeMap<String, KnownVariable>,
     /// Checks not to run, by the code a finding carries.
     pub disabled_checks: BTreeSet<String>,
+    /// The registries a runner can reach, each a host or a host with a path. None means any.
+    pub registries: Vec<String>,
     /// Whether to suggest and explain keywords. Another extension may already do that.
     pub keywords: bool,
     /// Another extension explains keywords, but only in files called `….gitlab-ci.yml`.
@@ -34,6 +37,7 @@ impl Default for Settings {
             projects: BTreeMap::new(),
             variables: BTreeMap::new(),
             disabled_checks: BTreeSet::new(),
+            registries: Vec::new(),
             keywords: true,
             keywords_elsewhere: false,
             predefined_variables: true,
@@ -43,6 +47,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether `image` lies in a registry a runner can reach, as far as anybody can tell.
+    pub fn is_reachable(&self, image: &str) -> bool {
+        self.registries.is_empty() || is_allowed(image, &self.registries)
+    }
+
     /// The settings for one file, without what another extension does in it.
     #[must_use]
     pub fn for_file(&self, path: &Path) -> Self {
