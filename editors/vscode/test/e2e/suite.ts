@@ -3,12 +3,14 @@
 // a click does; the view itself is opened too, and has to load and report in.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
-import { AFTER, ANSWERS, BEFORE, GUIDE, MODEL, PROMPTS, SAMPLE, STREAM_OPENING } from './model';
+import { AFTER, ANSWERS, BEFORE, COMMAND, GUIDE, MODEL, PROMPTS, SAMPLE, STREAM_OPENING } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -48,8 +50,10 @@ let asks = 0;
  * Asks the launcher to do something to the editor's window that only a hand or an eye can:
  * press the pointer or a key in the chat view, or read what the view shows.
  */
-async function page<T = null>(kind: 'picture' | 'click' | 'press' | 'read' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
+async function page<T = null>(kind: 'picture' | 'click' | 'press' | 'write' | 'read' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
   const done = join(ASKED, `${name}.done`);
+  // In the next editor of a scenario the count starts again, and an answer of before is not this one.
+  rmSync(done, { force: true });
   writeFileSync(join(ASKED, `${name}.${kind}`), what);
   await until(`the launcher to ${kind} ${what.slice(0, 60)}`, () => existsSync(done), 20_000);
   const answer = JSON.parse(readFileSync(done, 'utf8')) as { value?: T; error?: string };
@@ -71,7 +75,7 @@ const type = (text: string): Promise<string> =>
   );
 
 /** Asks the launcher for a picture of the window; a run without pictures skips this. */
-async function shot(name: string, size?: { width: number; height: number; scale: number; withoutTitle?: boolean }): Promise<void> {
+async function shot(name: string, size?: { width: number; height: number; scale: number; withoutTitle?: boolean; sideBar?: number }): Promise<void> {
   if (SHOTS === undefined) {
     return;
   }
@@ -565,6 +569,37 @@ async function theOutputOfARunningCommandGrowsInPlace(api: TestApi): Promise<voi
   await api.controller.receive({ type: 'ready' });
 }
 
+/**
+ * The same with the program itself: a command it runs prints three lines, two seconds
+ * apart, and the first of them is in its row while the command still runs.
+ */
+async function theOutputOfARealCommandIsShownWhileItRuns(api: TestApi): Promise<void> {
+  const at = tools(api).length;
+  await asked(api, PROMPTS.command);
+  const call = await waitingEdit(api, at);
+  assert.equal(call.approval?.body.trim(), COMMAND, 'the command is shown in full before it runs');
+  const once = call.approval?.choices.find((choice) => choice.role === 'once');
+  assert.ok(call.approval !== undefined && once !== undefined);
+  await api.controller.receive({ type: 'approve', requestId: call.approval.requestId, choice: once.id });
+  const lines = (text: string): string[] => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const early = await until('the first line while the command runs', () => {
+    const now = tools(api)[at];
+    return now?.status === 'running' && lines(now.detail).includes('one') ? now : undefined;
+  }, 30_000);
+  assert.deepEqual(lines(early.detail), ['one'], 'what it has printed so far, and no more');
+  // In the view: the row is opened while the command runs and shows the same.
+  await press('.row.tool[data-status="running"] button.row-head');
+  const output = (): Promise<string> => inView<string>("doc.querySelector('.row.tool[data-status=\"running\"] pre.row-body')?.textContent ?? ''");
+  const shown = await until('the output in the row', async () => (await output()) || undefined);
+  assert.equal(lines(shown).includes('one') && !lines(shown).includes('three'), true, shown);
+  await until('the second line in the same row', async () => lines(await output()).includes('two'));
+  await idle(api);
+  const done = tools(api)[at];
+  assert.equal(done?.status, 'done');
+  assert.deepEqual(lines(done.detail), ['one', 'two', 'three']);
+  assert.ok((done.durationMs ?? 0) >= 3_500, `it ran for ${done.durationMs ?? 0} ms`);
+}
+
 async function theProgramRunsInATerminalOfTheProject(): Promise<void> {
   const before = vscode.window.terminals.length;
   await vscode.commands.executeCommand('codevello.openInTerminal');
@@ -614,6 +649,9 @@ async function aMissingProgramExplainsItselfAndComesBack(api: TestApi): Promise<
   const settings = vscode.workspace.getConfiguration('codevello');
   const before = settings.inspect<string>('executablePath')?.globalValue;
   const nowhere = join(PROJECT, 'no-such-program');
+  const prompts = (): string[] => api.controller.items().flatMap((item) => (item.kind === 'user' ? [item.text] : []));
+  const said = prompts();
+  assert.ok(said.length > 0);
   await settings.update('executablePath', nowhere, vscode.ConfigurationTarget.Global);
   const failed = await until('the explanation', () => {
     const { blocked } = api.controller.frame();
@@ -626,7 +664,20 @@ async function aMissingProgramExplainsItselfAndComesBack(api: TestApi): Promise<
 
   await settings.update('executablePath', before, vscode.ConfigurationTarget.Global);
   await ready(api);
-  assert.deepEqual(api.controller.items(), [], 'a restart begins a new conversation');
+  // The program is another one now, and it was told the chat again. A file that was named
+  // beside a prompt is named in it now, so a prompt may have grown by that. One that was
+  // stopped before the program took it up was never part of the chat, and may be missing.
+  const back = prompts();
+  const left = [...said];
+  const missing: string[] = [];
+  for (const text of back) {
+    const at = left.findIndex((sent) => text.startsWith(sent));
+    assert.ok(at >= 0, `the chat that came back has a prompt nobody sent: ${text}`);
+    missing.push(...left.splice(0, at + 1).slice(0, -1));
+  }
+  missing.push(...left);
+  assert.deepEqual(missing.filter((text) => text !== PROMPTS.hang), [], 'a restart goes on with the chat');
+  assert.ok(back.length > said.length / 2 && back.at(-1) === said.at(-1), 'and with all of it');
   await asked(api, PROMPTS.plain);
   await idle(api);
   assert.equal(lastText(api), ANSWERS.plain);
@@ -650,6 +701,7 @@ async function turn(api: TestApi): Promise<void> {
     aProblemIsHandedOverAtTheLightBulbAndNothingIsSent,
     problemsGoWithThePromptAsWhatAToolSaid,
     stopAndASelectionWorkWhileAnAnswerIsWritten,
+    theOutputOfARealCommandIsShownWhileItRuns,
     theOutputOfARunningCommandGrowsInPlace,
     theNextMessageIsSentWhenTheAnswerIsDoneButNotAfterAStop,
     theProgramRunsInATerminalOfTheProject,
@@ -660,6 +712,624 @@ async function turn(api: TestApi): Promise<void> {
     await step(api);
     console.log(`  ok  ${step.name}`);
   }
+}
+
+// ----- saved chats -----
+
+/** What the scenario knows from before the editor was closed. */
+interface Before {
+  /** The chat that has to be back, what was said in it, and how many messages the model had. */
+  readonly chat: string;
+  readonly told: unknown;
+  readonly counted: number;
+}
+
+const STATE = join(ASKED, '..', 'chats.json');
+/** Asks the launcher for another editor on the same folder and settings, once this one has ended. */
+const AGAIN = join(ASKED, '..', 'again');
+const SAVED = join(dirname(CONFIG), 'sessions');
+const savedChats = (): string[] => (existsSync(SAVED) ? readdirSync(SAVED).filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)) : []);
+
+/**
+ * Ends this editor and has the launcher start another on the same folder, which finds
+ * `next`. A window cannot be reloaded during a run: the editor ends a run when the
+ * extension host of its tests stops. And what an extension has the window remember is
+ * kept in memory only while tests run, so the next editor does not know the last chat.
+ * What a reload does is therefore tested in two halves: an editor that starts with
+ * nothing in memory is told the chat again by a program that is new as well, and within
+ * one window the extension starts over and finds the chat it remembered.
+ */
+async function startAgain(next: Before): Promise<void> {
+  writeFileSync(STATE, JSON.stringify(next));
+  writeFileSync(AGAIN, '');
+  // What the window keeps is written shortly after it changed.
+  await pause(1500);
+}
+
+/** What of a chat has to be the same when it is opened again. Notices are of the moment. */
+const told = (api: TestApi): unknown[] =>
+  api.controller.items().flatMap((item): unknown[] => {
+    switch (item.kind) {
+      case 'user':
+        return [[item.kind, item.text, item.attached]];
+      case 'assistant':
+        return [[item.kind, item.text]];
+      case 'tool':
+        return [[item.kind, item.title, item.status, item.diff?.additions ?? null, item.diff?.deletions ?? null]];
+      default:
+        return [];
+    }
+  });
+
+/** The last answer to `PROMPTS.count`: how many messages the model was sent. */
+function counted(api: TestApi): number {
+  const found = /(\d+) messages/.exec(lastText(api));
+  assert.ok(found, lastText(api));
+  return Number(found[1]);
+}
+
+const LONG = Array.from({ length: 60 }, (_, index) => `Line ${index + 1} of a long message (repeat).`).join('\n');
+
+/** How the view shows the chat: what could be pressed in it, and whether its end is in sight. */
+interface Shown {
+  readonly items: number;
+  readonly openDiff: number;
+  readonly approvals: number;
+  readonly stats: string[];
+  readonly overflows: boolean;
+  readonly atEnd: boolean;
+}
+
+const shownChat = (): Promise<Shown> =>
+  inView<Shown>(
+    `(() => { const scroller = doc.querySelector('.scroller');
+      return { items: doc.querySelectorAll('.transcript > .item').length,
+        openDiff: [...doc.querySelectorAll('button')].filter((entry) => /diff/i.test(entry.textContent)).length,
+        approvals: doc.querySelectorAll('.approval, .choices button, .question .options button').length,
+        stats: [...doc.querySelectorAll('.stats')].map((entry) => entry.textContent),
+        overflows: scroller.scrollHeight > scroller.clientHeight + 100,
+        atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 }; })()`,
+  );
+
+/** What the title bar above the view says. */
+const titled = (): Promise<string> => inWindow<string>("document.querySelector('.part.sidebar .composite.title .title-label')?.textContent ?? ''");
+const UNTITLED = 'Codevello: Chat';
+/** The buttons in that title bar, by what they are called. */
+const titleButtons = (): Promise<string[]> =>
+  inWindow<string[]>("[...document.querySelectorAll('.part.sidebar .composite.title .actions-container .action-label')].map((entry) => entry.getAttribute('aria-label') ?? '')");
+const leadsTo = (buttons: readonly string[], name: string): boolean => buttons.some((button) => button.startsWith(name));
+
+/** A question the editor puts in front of everything, and the buttons that answer it. */
+interface Question {
+  readonly message: string;
+  readonly detail: string;
+  readonly buttons: readonly string[];
+}
+
+const questions: Question[] = [];
+/** The button the next question is answered with. None is what Cancel and Escape do. */
+let answer: string | undefined;
+
+/**
+ * The editor refuses to show such a question while tests run. So one stands in for it,
+ * which notes what is asked and answers what the step says. Everything else the editor
+ * says goes to the editor.
+ */
+function standInForQuestions(): void {
+  const says = vscode.window.showWarningMessage.bind(vscode.window) as (...given: unknown[]) => Thenable<unknown>;
+  const standIn = (message: string, ...rest: unknown[]): Thenable<unknown> => {
+    const [options, ...buttons] = rest;
+    if (typeof options !== 'object' || options === null || !('modal' in options) || options.modal !== true) {
+      return says(message, ...rest);
+    }
+    const detail = 'detail' in options && typeof options.detail === 'string' ? options.detail : '';
+    questions.push({ message, detail, buttons: buttons.filter((button) => typeof button === 'string') });
+    return Promise.resolve(answer);
+  };
+  Object.defineProperty(vscode.window, 'showWarningMessage', { value: standIn, configurable: true });
+}
+
+/** Does `what` and returns the one question it led to, answered with `button`. */
+async function asking(button: string | undefined, what: () => PromiseLike<unknown>): Promise<Question> {
+  questions.length = 0;
+  answer = button;
+  await what();
+  const [asked, ...more] = questions;
+  assert.ok(asked !== undefined && more.length === 0, `one question, not ${questions.length}`);
+  assert.ok(button === undefined || asked.buttons.includes(button), `${button ?? ''} is among ${asked.buttons.join(', ')}`);
+  return asked;
+}
+
+const LEAVING = 'What was said so far is kept, and the chat can be opened again.';
+
+/** The rows of the editor's list to choose from, as they read. */
+const listRows = (): Promise<string[] | null> =>
+  inWindow<string[] | null>(
+    `(() => { const list = document.querySelector('.quick-input-widget'); if (list === null || list.getClientRects().length === 0) { return null; }
+      return [...list.querySelectorAll('.quick-input-list .monaco-list-row')].map((row) =>
+        [row.querySelector('.label-name')?.textContent ?? '', row.querySelector('.label-description')?.textContent ?? ''].join(' | ')); })()`,
+  );
+
+/** The program this run tests, to start a second one beside the editor's. */
+function programPath(): string {
+  const named = vscode.workspace.getConfiguration('codevello').get<string>('executablePath') ?? '';
+  return named !== '' ? named : join(__dirname, '../../bin', process.platform === 'win32' ? 'codevello.exe' : 'codevello');
+}
+
+/**
+ * A second program, as a terminal or another window runs one, that opens a chat and keeps
+ * it open. Returns the way to end it.
+ */
+async function heldElsewhere(program: string, chat: string): Promise<() => Promise<void>> {
+  const child = spawn(program, ['acp'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const answers = new Map<number, (answer: { error?: { message?: string } }) => void>();
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const message = JSON.parse(line) as { id?: number; method?: string; error?: { message?: string } };
+    if (typeof message.id === 'number' && message.method === undefined) {
+      answers.get(message.id)?.(message);
+    }
+  });
+  const request = (id: number, method: string, params: unknown): Promise<{ error?: { message?: string } }> =>
+    new Promise((done) => {
+      answers.set(id, done);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  await request(1, 'initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'e2e', version: '0' } });
+  const opened = await request(2, 'session/load', { sessionId: chat, cwd: PROJECT, mcpServers: [] });
+  assert.equal(opened.error, undefined, opened.error?.message);
+  return () =>
+    new Promise((done) => {
+      child.once('exit', () => done());
+      child.stdin.end();
+    });
+}
+
+/**
+ * Stops the editor's program, does `meanwhile`, and starts it again: what a reload of the
+ * window does to the program, without the reload.
+ */
+async function whileTheProgramIsAway(api: TestApi, meanwhile: () => Promise<void>): Promise<void> {
+  const settings = vscode.workspace.getConfiguration('codevello');
+  const before = settings.inspect<string>('executablePath')?.globalValue;
+  await settings.update('executablePath', join(PROJECT, 'no-such-program'), vscode.ConfigurationTarget.Global);
+  await until('the program to be gone', () => api.controller.frame().blocked?.kind === 'failed');
+  await meanwhile();
+  await settings.update('executablePath', before, vscode.ConfigurationTarget.Global);
+  await ready(api);
+}
+
+const notices = (api: TestApi): string[] => api.controller.items().flatMap((item) => (item.kind === 'notice' ? [item.title] : []));
+
+async function aChatIsSavedWithItsTitle(api: TestApi): Promise<Before> {
+  await ready(api);
+  const frame = api.controller.frame();
+  assert.equal(frame.canOpenChats, true);
+  assert.deepEqual(frame.recent, []);
+  assert.deepEqual(savedChats(), [], 'the run keeps its chats in a folder of its own, which is empty');
+  assert.equal(await titled(), UNTITLED);
+  const buttons = await until('the buttons above the view', async () => {
+    const found = await titleButtons();
+    return leadsTo(found, 'Open Previous Chat') ? found : undefined;
+  });
+  assert.equal(leadsTo(buttons, 'New Chat'), true, buttons.join(', '));
+
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  await until('the title of the chat', () => api.controller.chatTitle === PROMPTS.plain);
+  await until('the title above the view', async () => (await titled()) === `Codevello: ${PROMPTS.plain}`);
+  const chat = api.controller.chat;
+  assert.ok(chat);
+  assert.deepEqual(savedChats(), [chat]);
+
+  await asked(api, PROMPTS.edit);
+  const edit = await waitingEdit(api, 0);
+  assert.ok(edit.approval);
+  await api.controller.receive({ type: 'approve', requestId: edit.approval.requestId, choice: 'allow-once' });
+  await idle(api);
+  assert.equal(guide(), `# Guide\n\n${AFTER}\n`);
+  await asked(api, LONG);
+  await idle(api);
+  // Problems that go with a prompt are a mark beside it, now and when the chat comes back.
+  const lint = reportProblems();
+  await vscode.commands.executeCommand('codevello.addAllProblems');
+  await until('the problems above the prompt', () => api.controller.frame().context.problems?.label === '2 problems');
+  await asked(api, PROMPTS.count);
+  await idle(api);
+  lint.dispose();
+  const handed = api.controller.items().findLast((item) => item.kind === 'user');
+  assert.deepEqual(handed?.kind === 'user' ? [handed.text, handed.attached] : [], [PROMPTS.count, ['2 problems']]);
+
+  // The selected line goes with this one, and is named again when the chat comes back.
+  const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(join(PROJECT, GUIDE)));
+  editor.selection = new vscode.Selection(2, 0, 2, 7);
+  await until('the selection as context', () => api.controller.frame().context.selection === `${GUIDE}:3`);
+  const before = api.controller.items().length;
+  await api.controller.receive({ type: 'send', text: PROMPTS.count, withFile: false, withSelection: true });
+  await until('the prompt to appear', () => api.controller.items().length > before);
+  await idle(api);
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+  const sent = api.controller.items().findLast((item) => item.kind === 'user');
+  assert.deepEqual(sent?.kind === 'user' ? sent.attached : [], [`${GUIDE}:3`]);
+  return { chat, told: told(api), counted: counted(api) };
+}
+
+/**
+ * Another editor, another program, nothing in memory: the chat is on offer, and opened
+ * it is there as it was, its end in sight when the view comes up, and it goes on.
+ */
+async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<void> {
+  await openView(api);
+  await ready(api);
+  assert.deepEqual(savedChats(), [before.chat], 'the chat outlived the editor, and the empty one of this window is not kept');
+  const recent = await until('the chat of before on offer', () => {
+    const found = api.controller.frame().recent;
+    return found.length > 0 ? found : undefined;
+  });
+  assert.deepEqual(recent.map((entry) => [entry.id, entry.title]), [[before.chat, PROMPTS.plain]]);
+  await api.controller.openChat(before.chat);
+  assert.equal(api.controller.chat, before.chat);
+  assert.deepEqual(told(api), before.told);
+  assert.deepEqual(notices(api), [], 'it came back without a word about it');
+  assert.equal(api.controller.chatTitle, PROMPTS.plain);
+  await until('the title above the view', async () => (await titled()) === `Codevello: ${PROMPTS.plain}`);
+
+  const change = tools(api)[0];
+  // The texts of a change are not kept: its size is shown, and there is no diff to open.
+  assert.deepEqual(change?.diff, { label: GUIDE, canOpen: false, additions: 1, deletions: 1 });
+  assert.equal(change.approval, undefined);
+  await api.controller.receive({ type: 'openDiff', id: change.id });
+  await pause(300);
+  assert.equal(vscode.window.tabGroups.all.flatMap((group) => group.tabs).some((tab) => tab.input instanceof vscode.TabInputTextDiff), false);
+  const shown = await until('the chat in the view', async () => {
+    const now = await shownChat();
+    return now.items === api.controller.items().length ? now : undefined;
+  });
+  assert.deepEqual(shown.stats, ['+1 \u22121']);
+  assert.equal(shown.openDiff, 0, 'no button leads to a diff that is not there');
+  assert.equal(shown.approvals, 0, 'nothing of it can be allowed or answered');
+  assert.equal(shown.overflows, true);
+  assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
+  await shot('chats-reopened');
+  // So it is for a view that comes up when the chat is there already.
+  await vscode.commands.executeCommand('workbench.view.explorer');
+  await until('the view to go', () => !api.view.isLoaded);
+  await openView(api);
+  const again = await until('the chat in the view', async () => {
+    const now = await shownChat();
+    return now.items === api.controller.items().length ? now : undefined;
+  });
+  assert.equal(again.atEnd, true, 'and again when the view comes back');
+
+  // It goes on from all that was said: the model is sent the earlier messages too.
+  await asked(api, PROMPTS.count);
+  await idle(api);
+  assert.equal(counted(api), before.counted + 1);
+}
+
+/**
+ * The extension starts over, as it does when the window is reloaded: it finds the chat
+ * the window remembered. So it does when the program ends without being asked to.
+ */
+async function theChatIsBackWhenTheExtensionStartsOver(api: TestApi): Promise<void> {
+  const before = told(api);
+  const chat = api.controller.chat;
+  const program = api.controller.programId;
+  await vscode.commands.executeCommand('codevello.restart');
+  await until('another program', () => api.controller.programId !== program && api.controller.frame().blocked === undefined);
+  assert.equal(api.controller.chat, chat);
+  assert.deepEqual(told(api), before);
+  assert.deepEqual(notices(api), []);
+  const shown = await until('the chat in the view', async () => {
+    const now = await shownChat();
+    return now.items === api.controller.items().length ? now : undefined;
+  });
+  assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
+  assert.equal(shown.approvals + shown.openDiff, 0);
+
+  // It ends without being asked to, in the middle of an answer.
+  await asked(api, PROMPTS.hang);
+  await until('the turn to run', () => api.controller.frame().running);
+  await pause(500);
+  const first = api.controller.programId;
+  assert.ok(first);
+  process.kill(first, 'SIGKILL');
+  await until('another program', () => api.controller.programId !== undefined && api.controller.programId !== first && api.controller.frame().blocked === undefined);
+  assert.equal(api.controller.chat, chat);
+  assert.deepEqual(told(api), [...before, ['user', PROMPTS.hang, []]]);
+  assert.deepEqual(notices(api), ['Codevello restarted']);
+  assert.equal(api.controller.frame().running, false);
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.plain);
+
+  // A program that ends again right away is not started a third time by itself.
+  const second = api.controller.programId;
+  assert.ok(second);
+  process.kill(second, 'SIGKILL');
+  const failed = await until('the explanation', () => {
+    const { blocked } = api.controller.frame();
+    return blocked?.kind === 'failed' ? blocked : undefined;
+  });
+  assert.equal(failed.title, 'Codevello stopped unexpectedly');
+  assert.match(failed.detail, /Restart to open the chat again\.$/);
+  await api.controller.receive({ type: 'command', name: 'restart' });
+  await ready(api);
+  assert.equal(api.controller.chat, chat);
+  assert.equal(lastText(api), ANSWERS.plain);
+}
+
+/** A second chat, the first among the recent ones, and the list of both. */
+async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Promise<string> {
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a new chat', () => api.controller.chat !== first && api.controller.frame().blocked === undefined);
+  assert.deepEqual(api.controller.items(), []);
+  assert.equal(api.controller.chatTitle, undefined);
+  await until('the title to go', async () => (await titled()) === UNTITLED);
+  const recent = await until('the earlier chat on offer', () => {
+    const found = api.controller.frame().recent;
+    return found.length > 0 ? found : undefined;
+  });
+  assert.deepEqual(recent.map((entry) => [entry.id, entry.title, entry.current]), [[first, PROMPTS.plain, false]]);
+  const offered = await until('it in the view', async () => {
+    const rows = await inView<string[]>("[...doc.querySelectorAll('.recent .starter')].map((row) => [...row.querySelectorAll('span')].map((part) => part.textContent).join(' | '))");
+    return rows.length > 0 ? rows : undefined;
+  });
+  assert.deepEqual(offered, [`${PROMPTS.plain} | just now`]);
+  await shot('chats-empty');
+
+  await asked(api, PROMPTS.slow);
+  await idle(api);
+  const second = api.controller.chat;
+  assert.ok(second !== undefined && second !== first);
+  assert.deepEqual((await api.controller.chats()).map((entry) => [entry.id, entry.title, entry.current]), [
+    [second, PROMPTS.slow, true],
+    [first, PROMPTS.plain, false],
+  ]);
+
+  // The list of the editor: both chats, the one on screen marked, searched by typing.
+  void vscode.commands.executeCommand('codevello.previousChats');
+  const rows = await until('the list', async () => {
+    const found = await listRows();
+    return found !== null && found.length === 2 ? found : undefined;
+  });
+  assert.deepEqual(rows, [`${PROMPTS.slow} | current chat \u00b7 just now`, `${PROMPTS.plain} | just now`]);
+  await shot('chats-list');
+  await page('write', 'hello');
+  await until('the search to narrow the list', async () => JSON.stringify(await listRows()) === JSON.stringify([`${PROMPTS.plain} | just now`]));
+  await page('press', 'Enter');
+  await until('the first chat to open', () => api.controller.chat === first && api.controller.frame().blocked === undefined);
+  await until('the list to close', async () => (await listRows()) === null);
+  assert.equal(api.controller.chatTitle, PROMPTS.plain);
+  assert.equal(lastText(api), ANSWERS.plain);
+  assert.equal(await inView<boolean>("doc.activeElement === doc.querySelector('textarea')"), true, 'the cursor is in the prompt');
+  return second;
+}
+
+/** A chat that is working is not left without a question, and nothing written is lost. */
+async function leavingAChatThatWorksAsksFirst(api: TestApi, first: string, second: string): Promise<void> {
+  await type('A draft of mine.');
+  await asked(api, PROMPTS.hang);
+  await until('the turn to run', () => api.controller.frame().running);
+  ask(api, 'Then tidy up.');
+  await until('the next message to wait', () => api.controller.frame().queued === 'Then tidy up.');
+
+  const stay = await asking(undefined, () => api.controller.openChat(second));
+  assert.deepEqual(stay, { message: 'An answer is still being written. Stop it and leave?', detail: LEAVING, buttons: ['Stop and Leave'] });
+  assert.equal(api.controller.chat, first);
+  assert.equal(api.controller.frame().running, true, 'staying stops nothing');
+  assert.equal(api.controller.frame().queued, 'Then tidy up.');
+
+  await asking('Stop and Leave', () => api.controller.openChat(second));
+  assert.equal(api.controller.chat, second);
+  assert.equal(api.controller.frame().blocked, undefined);
+  assert.equal(api.controller.frame().running, false);
+  assert.equal(api.controller.frame().queued, undefined);
+  assert.equal(lastText(api), ANSWERS.slow);
+  await until('what was written back in the prompt', async () => (await prompt()) === 'A draft of mine.\n\nThen tidy up.');
+  await type('');
+
+  // A change that waits is not allowed by leaving.
+  await asked(api, PROMPTS.restore);
+  await waitingEdit(api, 0);
+  const waits = await asking('Stop and Leave', () => vscode.commands.executeCommand('codevello.newChat'));
+  assert.deepEqual([waits.message, waits.detail], ['This chat waits for your answer. Stop it and leave?', LEAVING]);
+  await until('a new chat', () => api.controller.chat !== second && api.controller.frame().blocked === undefined);
+  assert.deepEqual(api.controller.items(), []);
+  assert.equal(guide(), `# Guide\n\n${AFTER}\n`, 'nothing was written');
+
+  // The chat that was stopped says so when it is opened again, and nothing in it waits.
+  await until('both chats on offer', async () => (await inView<number>("doc.querySelectorAll('.recent .starter').length")) === 2);
+  await shot('chats-recent');
+  await press('.recent .starter');
+  await until('the chat on offer to open', () => api.controller.chat === second && api.controller.frame().blocked === undefined);
+  const stopped = tools(api).at(-1);
+  assert.deepEqual([stopped?.status, stopped?.note, stopped?.approval], ['failed', 'cancelled', undefined]);
+  assert.equal(api.controller.waiting, 0);
+  assert.equal((await shownChat()).approvals, 0);
+}
+
+/** A chat that another window or a terminal has open stays where it is. */
+async function aChatThatIsOpenElsewhereIsNotTaken(api: TestApi, first: string, second: string): Promise<void> {
+  const program = programPath();
+  assert.equal(api.controller.chat, second);
+  let letGo = await heldElsewhere(program, first);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  const began = Date.now();
+  await api.controller.openChat(first);
+  assert.ok(Date.now() - began >= 2_500, 'the program waited for the other one to let go');
+  assert.equal(api.controller.chat, second, 'the chat on screen is still the one it was');
+  assert.equal(api.controller.frame().blocked, undefined);
+  assert.equal(lastText(api), ANSWERS.slow);
+  const said = await until('the reason', async () => (await signs()).notices.find((notice) => notice.includes('open in another window')));
+  assert.equal(said, 'This chat is open in another window or in a terminal, so it was not opened. Close it there first.');
+  await vscode.commands.executeCommand('notifications.clearAll');
+  await letGo();
+  await api.controller.openChat(first);
+  assert.equal(api.controller.chat, first);
+
+  // The same as the window starts: a new chat that says why, and the last one the next time.
+  await whileTheProgramIsAway(api, async () => {
+    letGo = await heldElsewhere(program, first);
+  });
+  assert.notEqual(api.controller.chat, first);
+  assert.deepEqual(api.controller.items().map((item) => (item.kind === 'notice' ? [item.severity, item.title] : item.kind)), [
+    ['info', 'The last chat is open elsewhere'],
+  ]);
+  assert.equal(await inView<number>("doc.querySelectorAll('.welcome, .notice').length"), 2, 'a way to begin, and the reason below it');
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  const third = api.controller.chat;
+  assert.ok(third);
+  await letGo();
+  await api.controller.openChat(first);
+  assert.equal(api.controller.chat, first);
+
+  // A chat whose file cannot be read, and one whose file is gone: the same, in their own words.
+  await api.controller.openChat(third);
+  assert.equal(api.controller.chat, third);
+  await whileTheProgramIsAway(api, () => Promise.resolve(writeFileSync(join(SAVED, `${third}.json`), '{ "id": ')));
+  assert.deepEqual(notices(api), ['The last chat cannot be read']);
+  assert.equal(api.controller.frame().blocked, undefined);
+  rmSync(join(SAVED, `${third}.json`));
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  const fourth = api.controller.chat;
+  assert.ok(fourth !== undefined && fourth !== third);
+  await whileTheProgramIsAway(api, () => Promise.resolve(rmSync(join(SAVED, `${fourth}.json`))));
+  assert.notEqual(api.controller.chat, fourth);
+  assert.deepEqual(notices(api), ['The last chat is gone']);
+  await api.controller.openChat(first);
+  assert.equal(api.controller.chat, first);
+}
+
+/** A chat is deleted from the list, after a question, and the one on screen as well. */
+async function aChatIsDeletedAfterAQuestion(api: TestApi, first: string, second: string): Promise<void> {
+  assert.deepEqual((await api.controller.chats()).map((entry) => entry.id).sort(), [first, second].sort());
+  void vscode.commands.executeCommand('codevello.previousChats');
+  await until('the list', async () => (await listRows())?.length === 2);
+  const trash = `[...document.querySelectorAll('.quick-input-list .monaco-list-row')].find((row) => row.textContent.includes(${JSON.stringify(PROMPTS.slow)})).querySelector('.action-label[class*="trash"]')`;
+  assert.equal(await inWindow<string>(`${trash}.getAttribute('aria-label') ?? ${trash}.title`), 'Delete This Chat');
+  // With the keyboard alone: from the search to the list, and on to the button of its row.
+  await page('press', 'Tab');
+  await page('press', 'Tab');
+  assert.equal(await inWindow<boolean>(`document.activeElement === ${trash}`), true, 'the button to delete is reached with the keyboard');
+  const kept = await asking(undefined, async () => {
+    await page('press', 'Enter');
+    await until('the question', () => questions.length > 0);
+  });
+  assert.deepEqual(kept, {
+    message: `Delete the chat "${PROMPTS.slow}"?`,
+    detail: 'It is removed from this machine for good, for the terminal agent too.',
+    buttons: ['Delete'],
+  });
+  await pause(300);
+  assert.equal(savedChats().includes(second), true, 'asking deletes nothing');
+  assert.equal((await listRows())?.length, 2, 'and the list is still there');
+  await asking('Delete', async () => {
+    await inWindow(`${trash}.click()`);
+    await until('the question', () => questions.length > 0);
+  });
+  await until('the chat to go from the list', async () => (await listRows())?.length === 1);
+  assert.equal(savedChats().includes(second), false, 'its file is gone');
+  await page('press', 'Escape');
+  await until('the list to close', async () => (await listRows()) === null);
+  assert.equal(api.controller.chat, first, 'the chat on screen is untouched');
+
+  // The chat on screen: a new one takes its place.
+  const shown = await asking('Delete', () => api.controller.deleteChat({ id: first, title: api.controller.chatTitle }));
+  assert.equal(shown.message, `Delete the chat "${PROMPTS.plain}"?`);
+  await until('a new chat', () => api.controller.chat !== first && api.controller.frame().blocked === undefined);
+  assert.deepEqual(api.controller.items(), []);
+  assert.deepEqual(savedChats(), []);
+  assert.deepEqual(await api.controller.chats(), []);
+  await until('nothing on offer', () => api.controller.frame().recent.length === 0);
+}
+
+/** Whoever asked for a new chat does not get the one before back by reloading. */
+async function aNewChatIsStillNewWhenTheExtensionStartsOver(api: TestApi): Promise<void> {
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  const kept = api.controller.chat;
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a new chat', () => api.controller.chat !== kept && api.controller.frame().blocked === undefined);
+  const program = api.controller.programId;
+  await vscode.commands.executeCommand('codevello.restart');
+  await until('another program', () => api.controller.programId !== program && api.controller.frame().blocked === undefined);
+  assert.notEqual(api.controller.chat, kept);
+  assert.deepEqual(api.controller.items(), []);
+  await until('the chat that was left on offer', () => api.controller.frame().recent.length === 1);
+  assert.equal(api.controller.frame().recent[0]?.id, kept);
+}
+
+/** The two halves of the scenario, the second in an editor started after the first had ended. */
+async function chats(api: TestApi): Promise<void> {
+  standInForQuestions();
+  await theme('Default Dark Modern');
+  const step = (name: string): void => console.log(`  ok  ${name}`);
+  if (!existsSync(STATE)) {
+    await openView(api);
+    const next = await aChatIsSavedWithItsTitle(api);
+    step(aChatIsSavedWithItsTitle.name);
+    return startAgain(next);
+  }
+  const before = JSON.parse(readFileSync(STATE, 'utf8')) as Before;
+  await theChatIsBackInANewWindow(api, before);
+  step(theChatIsBackInANewWindow.name);
+  await theChatIsBackWhenTheExtensionStartsOver(api);
+  step(theChatIsBackWhenTheExtensionStartsOver.name);
+  const second = await earlierChatsAreOfferedAndListed(api, before.chat);
+  step(earlierChatsAreOfferedAndListed.name);
+  await leavingAChatThatWorksAsksFirst(api, before.chat, second);
+  step(leavingAChatThatWorksAsksFirst.name);
+  await aChatThatIsOpenElsewhereIsNotTaken(api, before.chat, second);
+  step(aChatThatIsOpenElsewhereIsNotTaken.name);
+  await aChatIsDeletedAfterAQuestion(api, before.chat, second);
+  step(aChatIsDeletedAfterAQuestion.name);
+  await aNewChatIsStillNewWhenTheExtensionStartsOver(api);
+  step(aNewChatIsStillNewWhenTheExtensionStartsOver.name);
+}
+
+/**
+ * Not part of a usual run: a program from before chats were kept, named in
+ * `CODEVELLO_E2E_PROGRAM`, works as it did, and nothing leads to chats it does not have.
+ * `npm run test:e2e -- older`.
+ */
+async function older(api: TestApi): Promise<void> {
+  await openView(api);
+  await ready(api);
+  assert.equal(api.controller.canOpenChats, false, 'this scenario is for a program that keeps no chats');
+  assert.equal(api.controller.frame().canOpenChats, false);
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.plain);
+  const buttons = await titleButtons();
+  assert.equal(leadsTo(buttons, 'New Chat'), true, buttons.join(', '));
+  assert.equal(leadsTo(buttons, 'Open Previous Chat'), false, buttons.join(', '));
+  assert.equal(await titled(), UNTITLED);
+
+  // Asked for all the same, nothing happens to the chat.
+  const said = api.controller.items();
+  await api.controller.openChat('sess_0123456789abcdef0123456789abcdef');
+  assert.deepEqual(await api.controller.chats(), []);
+  assert.equal(await api.controller.deleteChat({ id: api.controller.chat ?? '', title: undefined }), false);
+  assert.deepEqual(api.controller.items(), said);
+  assert.equal(api.controller.frame().blocked, undefined);
+
+  // A new chat and a restart begin anew, with no earlier chats on offer.
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a new chat', () => api.controller.items().length === 0 && api.controller.frame().blocked === undefined);
+  assert.equal(await inView<number>("doc.querySelectorAll('.recent').length"), 0);
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  const program = api.controller.programId;
+  await vscode.commands.executeCommand('codevello.restart');
+  await until('another program', () => api.controller.programId !== program && api.controller.frame().blocked === undefined);
+  assert.deepEqual(api.controller.items(), [], 'a restart begins a new conversation');
+  assert.deepEqual(api.controller.frame().recent, []);
+  await asked(api, PROMPTS.plain);
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.plain);
+  console.log('  ok  older');
 }
 
 /** A window that is not trusted shows why, and the program is not started. */
@@ -691,7 +1361,7 @@ async function noFolder(api: TestApi): Promise<void> {
 
 /** The size of the picture in the README: small enough to read where a page shows it narrow. */
 /** Small enough to be read where the README is shown narrow, at twice the points to stay sharp. */
-const README_SIZE = { width: 960, height: 620, scale: 2, withoutTitle: true };
+const README_SIZE = { width: 960, height: 620, scale: 2, withoutTitle: true, sideBar: 300 };
 
 /**
  * Not a test: the picture for the README, of a change in a small project that waits for
@@ -718,9 +1388,13 @@ async function readme(api: TestApi): Promise<void> {
 }
 
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, untrusted, noFolder, readme };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, chats, untrusted, noFolder, readme, older };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);
+  // The program keeps its settings and its chats where this variable says. Without it, it
+  // would read and write the folder of whoever runs the tests.
+  const kept = process.env['CODEVELLO_CONFIG_DIR_PATH'] ?? '';
+  assert.ok(kept !== '' && ASKED !== '' && dirname(kept) === dirname(ASKED), 'the program keeps its files inside the folder of this run');
   await scenario(await extension());
 }

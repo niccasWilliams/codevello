@@ -18,7 +18,15 @@ export const PROMPTS = {
   slow: 'Take a moment before you answer (slow).',
   restore: 'Put the guide back to what it said (restore).',
   repeat: 'Say back what I sent you (repeat).',
+  count: 'How many messages have I sent you in this chat (count)?',
+  command: 'Print three lines, slowly (command).',
 } as const;
+
+/**
+ * Three lines, two seconds apart. `sh` and PowerShell read this the same way: in the
+ * latter `echo` and `sleep` are other names for `Write-Output` and `Start-Sleep`.
+ */
+export const COMMAND = 'echo one; sleep 2; echo two; sleep 2; echo three';
 
 /** The first paragraph of a streamed answer, which is complete while the rest still grows. */
 export const STREAM_OPENING = 'A first paragraph that is complete.';
@@ -30,6 +38,8 @@ export const ANSWERS = {
   plain: 'Hello. I am the **scripted** model:\n\n```toml\ntimeout = 30\n```',
   edited: 'The guide now says 60 seconds.',
   slow: 'That took a moment.',
+  /** To `PROMPTS.count`, which a chat that was opened again answers from all that was said in it. */
+  count: (messages: number): string => `You have sent me ${messages} messages.`,
 } as const;
 /** How long the answer to `PROMPTS.slow` takes to begin. */
 const SLOW_MS = 1_200;
@@ -130,6 +140,12 @@ function reply(messages: readonly Message[]): string[] | undefined {
   }
   if (last?.role === 'tool') {
     return text(ANSWERS.edited);
+  }
+  if (asked.includes('(count)')) {
+    return text(ANSWERS.count(messages.filter((message) => message.role === 'user').length));
+  }
+  if (asked.includes('(command)')) {
+    return call('run_shell', { command: COMMAND });
   }
   if (asked.includes('(restore)')) {
     return call('edit_file', { path: GUIDE, old_text: AFTER, new_text: BEFORE });

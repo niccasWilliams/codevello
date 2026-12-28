@@ -39,6 +39,16 @@ run: `CODEVELLO_E2E_SHOTS=art npm run test:e2e -- readme` writes `art/overview.p
 extension by hand, run `npm run bundle`, start `code --extensionDevelopmentPath="$PWD"` and set
 `codevello.executablePath` to the program you built.
 
+The run never reads or writes your own settings and chats: it points the program at a folder
+of its own with `CODEVELLO_CONFIG_DIR_PATH` and stops if that is not set. The scenario about
+saved chats ends the editor and starts a second one on the same folders, where the chat has to
+be on offer and whole. A reload of the window is not in it, because VS Code ends a test run
+when the window reloads and keeps what an extension remembers in memory meanwhile. What a
+reload does to the extension is tested by having it start over in the same window. Questions
+VS Code would put in front of everything are answered by a stand-in for the same reason.
+`npm run test:e2e -- older` is for a program from before chats were kept, named in
+`CODEVELLO_E2E_PROGRAM`: it has to work as it did, with nothing leading to chats.
+
 The extension draws and asks; it runs nothing and writes no project file. What may happen is
 decided by the program, so a change to the rules belongs in the Rust crates. Its icon is
 `media/icon.png` (Marketplace) and `media/sidebar.svg` (activity bar, one colour); the drawings

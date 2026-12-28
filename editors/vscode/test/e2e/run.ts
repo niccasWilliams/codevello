@@ -16,7 +16,9 @@ import { serve } from './shots';
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
 /** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
-const SCENARIOS = ['turn', 'untrusted', 'noFolder'] as const;
+const SCENARIOS = ['turn', 'chats', 'untrusted', 'noFolder'] as const;
+/** How many editors one scenario may start, one after the other, on the same folder. */
+const MAX_STARTS = 2;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
 const EDITOR = process.env['CODEVELLO_E2E_VSCODE'] ?? 'stable';
 /** Where the downloaded editor is kept between runs; by default next to the extension. */
@@ -127,36 +129,47 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
   // Loopback only, on a port of its own, and gone with the editor.
   const port = await freePort();
   const stopServing = serve(at('asked'), port, shots === undefined ? undefined : resolve(shots));
+  // A scenario that is about what outlives the editor asks for another one when it ends.
+  const again = at('again');
   try {
-    await launch(
-      editor,
-      [
-        ...(name === 'noFolder' ? [] : [at(project)]),
-        `--user-data-dir=${at('user')}`,
-        `--extensions-dir=${at('extensions')}`,
-        `--extensionDevelopmentPath=${EXTENSION}`,
-        `--extensionTestsPath=${join(__dirname, 'suite.js')}`,
-        // The untrusted scenario needs a window that really is restricted.
-        ...(name === 'untrusted' ? [] : ['--disable-workspace-trust']),
-        '--no-sandbox',
-        '--disable-gpu',
-        '--disable-gpu-sandbox',
-        '--disable-updates',
-        '--skip-welcome',
-        '--skip-release-notes',
-        '--no-cached-data',
-        `--remote-debugging-port=${port}`,
-      ],
-      {
-        CODEVELLO_CONFIG_DIR_PATH: at('config'),
-        CODEVELLO_E2E_SCENARIO: name,
-        CODEVELLO_E2E_PROJECT: at(project),
-        CODEVELLO_E2E_MODEL_URL: baseUrl,
-        CODEVELLO_E2E_ASKED: at('asked'),
-        CODEVELLO_E2E_PACKED: executable === undefined ? 'yes' : 'no',
-        ...(shots === undefined ? {} : { CODEVELLO_E2E_SHOTS: resolve(shots) }),
-      },
-    );
+    for (let starts = 0; starts === 0 || (existsSync(again) && starts < MAX_STARTS); starts += 1) {
+      rmSync(again, { force: true });
+      await launch(
+        editor,
+        [
+          ...(name === 'noFolder' ? [] : [at(project)]),
+          `--user-data-dir=${at('user')}`,
+          `--extensions-dir=${at('extensions')}`,
+          `--extensionDevelopmentPath=${EXTENSION}`,
+          `--extensionTestsPath=${join(__dirname, 'suite.js')}`,
+          // The untrusted scenario needs a window that really is restricted.
+          ...(name === 'untrusted' ? [] : ['--disable-workspace-trust']),
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-gpu-sandbox',
+          '--disable-updates',
+          '--skip-welcome',
+          '--skip-release-notes',
+          '--no-cached-data',
+          `--remote-debugging-port=${port}`,
+          // The picture has two device pixels to the point. The view is a page of its own,
+          // which a density only emulated for the window around it does not reach.
+          ...(readme ? ['--force-device-scale-factor=2'] : []),
+        ],
+        {
+          CODEVELLO_CONFIG_DIR_PATH: at('config'),
+          CODEVELLO_E2E_SCENARIO: name,
+          CODEVELLO_E2E_PROJECT: at(project),
+          CODEVELLO_E2E_MODEL_URL: baseUrl,
+          CODEVELLO_E2E_ASKED: at('asked'),
+          CODEVELLO_E2E_PACKED: executable === undefined ? 'yes' : 'no',
+          ...(shots === undefined ? {} : { CODEVELLO_E2E_SHOTS: resolve(shots) }),
+        },
+      );
+    }
+    if (existsSync(again)) {
+      throw new Error(`the scenario ${name} asked for more than ${MAX_STARTS} editors`);
+    }
   } finally {
     stopServing();
     try {

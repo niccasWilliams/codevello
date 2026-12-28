@@ -67,6 +67,31 @@ interface Size {
   readonly height: number;
   readonly scale: number;
   readonly withoutTitle?: boolean;
+  /** How wide the side bar is to be. */
+  readonly sideBar?: number;
+}
+
+/**
+ * Drags the edge of the side bar until it is `width` wide. The editor gives it a quarter
+ * of a narrow window when it starts, and how wide the window of a run starts depends on
+ * the screen it runs on.
+ */
+async function sideBarTo(window: Session, width: number): Promise<void> {
+  const box = (await evaluate(
+    window,
+    "(() => { const box = document.querySelector('.part.sidebar').getBoundingClientRect(); return { left: box.left, right: box.right, y: box.top + box.height / 2 }; })()",
+  )) as { left: number; right: number; y: number };
+  const held = { y: box.y, button: 'left', buttons: 1 };
+  await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.right, y: box.y });
+  await window.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.right, ...held, clickCount: 1 });
+  for (const x of [(box.right + box.left + width) / 2, box.left + width]) {
+    await pause(HOLD_MS);
+    await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, ...held });
+  }
+  await window.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.left + width, ...held, clickCount: 1 });
+  // Away from the edge, which is lit while the pointer rests on it.
+  await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.left + width + 240, y: box.y });
+  await pause(900);
 }
 
 async function picture(port: number, size: Size | undefined): Promise<Buffer> {
@@ -76,6 +101,9 @@ async function picture(port: number, size: Size | undefined): Promise<Buffer> {
       await window.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false });
       // The editor lays itself out again for the new size.
       await pause(1200);
+      if (size.sideBar !== undefined) {
+        await sideBarTo(window, size.sideBar);
+      }
     }
     const taken = await window.send('Page.captureScreenshot', { format: 'png', ...(size?.withoutTitle === true ? { clip: await belowTheTitle(window, size) } : {}) });
     if (size !== undefined) {
@@ -184,7 +212,18 @@ async function click(port: number, selector: string): Promise<void> {
 const KEYS: Readonly<Record<string, { code: string; windowsVirtualKeyCode: number }>> = {
   Escape: { code: 'Escape', windowsVirtualKeyCode: 27 },
   Enter: { code: 'Enter', windowsVirtualKeyCode: 13 },
+  Tab: { code: 'Tab', windowsVirtualKeyCode: 9 },
 };
+
+/** Types text where the focus is, the way a keyboard does. */
+async function write(port: number, text: string): Promise<void> {
+  const window = await theWindow(port);
+  try {
+    await window.send('Input.insertText', { text });
+  } finally {
+    window.close();
+  }
+}
 
 /** Presses a key where the focus is. */
 async function press(port: number, key: string): Promise<void> {
@@ -222,6 +261,8 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return click(port, asked).then(() => null);
       case 'press':
         return press(port, asked).then(() => null);
+      case 'write':
+        return write(port, asked).then(() => null);
       case 'read':
         return read(port, asked);
       case 'look':
@@ -232,7 +273,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|press|read|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|press|write|read|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }
