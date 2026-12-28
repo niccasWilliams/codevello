@@ -2,8 +2,8 @@
 
 use crate::turn::Turn;
 use crate::types::{
-    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, StreamEvent,
-    ToolDefinition,
+    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelFacts, ModelInfo,
+    StreamEvent, ToolDefinition,
 };
 use async_trait::async_trait;
 use codevello_core::ModelProfile;
@@ -57,6 +57,13 @@ impl LlmProvider for DemoProvider {
         let prompt_chars: usize = req.messages.iter().map(|m| m.content.len()).sum();
         turn.report_usage(prompt_chars / 4, reply.len() / 4).await;
         Ok(turn.finish())
+    }
+
+    fn facts(&self, _model: &str) -> ModelFacts {
+        ModelFacts {
+            images: Some(false),
+            ..ModelFacts::default()
+        }
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {

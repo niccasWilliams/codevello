@@ -1,7 +1,7 @@
 //! Everything the agent loop reports to, or asks of, its front end.
 
 use crate::saved::SavedHistory;
-use codevello_core::PermissionMode;
+use codevello_core::{Image, ImageError, PermissionMode};
 use codevello_llm::{ContextWindow, TokenUsage};
 use codevello_tools::{AnswerOption, FileChange, UnifiedDiff};
 use tokio::sync::oneshot;
@@ -109,6 +109,14 @@ pub struct AttachedFileInfo {
     pub path: String,
     pub lines: usize,
     pub bytes: usize,
+    /// For an image, or why it cannot be attached.
+    pub image: Option<Result<Image, ImageError>>,
+}
+
+impl AttachedFileInfo {
+    pub(crate) fn image(&self) -> Option<&Image> {
+        self.image.as_ref()?.as_ref().ok()
+    }
 }
 
 pub enum AgentEvent {
@@ -161,6 +169,12 @@ pub enum AgentEvent {
     /// The history after a step of the turn, for a front end that stores conversations. The
     /// answer that ends a turn is not reported: by then the engine can be asked itself.
     HistoryChanged(SavedHistory),
+    /// The endpoint refused a request because of its images; the error follows. They are left
+    /// out when the turn goes on.
+    ImagesRefused {
+        /// The model sees none at all, as opposed to not taking one of these.
+        by_model: bool,
+    },
     TurnCompleted,
     Error(String),
 }

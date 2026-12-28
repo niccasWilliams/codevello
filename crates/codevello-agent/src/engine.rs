@@ -6,6 +6,7 @@ use crate::events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
     Question, UnsavedFile,
 };
+use crate::images::{self, Prompt, Sight};
 use crate::loops::{self, Attempts, Effect};
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
 use crate::open_files::{self, OpenFiles};
@@ -32,6 +33,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio::time::MissedTickBehavior;
+
+mod attach;
+
+pub use attach::{too_many_images, HandedOver, MAX_HANDED_OVER_BYTES};
 
 /// Model round trips per user prompt before the turn is cut off; guards against tool loops.
 const MAX_TOOL_ROUNDS: usize = 40;
@@ -212,7 +217,8 @@ impl AgentEngine {
         self.context = context;
     }
 
-    /// Inlines the files the user referenced as `@path` and reports what was attached.
+    /// Inlines the files the user referenced as `@path` and reports what was attached. Images
+    /// are only reported: [`Prompt::new`] takes them along.
     pub async fn resolve_mentions(&self, input: &str) -> (String, Vec<AttachedFileInfo>) {
         let policy = self.policy.read().await.clone();
         let mut attachments: Vec<AttachedFileInfo> = Vec::new();
@@ -224,6 +230,15 @@ impl AgentEngine {
             .map(|path| path.trim_matches(|c: char| ",.;:()\"'".contains(c)));
         for path in mentions {
             if path.is_empty() || attachments.iter().any(|seen| seen.path == path) {
+                continue;
+            }
+            if let Some(image) = attach::mentioned_image(&policy, path) {
+                attachments.push(AttachedFileInfo {
+                    path: path.to_string(),
+                    lines: 0,
+                    bytes: image.as_ref().map_or(0, |image| image.bytes),
+                    image: Some(image),
+                });
                 continue;
             }
             // `@docs/…` is a workspace file first and a knowledge document second. A mention
@@ -242,6 +257,7 @@ impl AgentEngine {
                 path: path.to_string(),
                 lines: excerpt.lines,
                 bytes: text.len(),
+                image: None,
             });
             prompt.push_str("\n\n");
             prompt.push_str(&attached_file(path, &text));
@@ -331,9 +347,25 @@ impl AgentEngine {
         events: &Events,
     ) {
         let added = self.history.get(self.usage_covers..).unwrap_or_default();
-        let reported = self.last_usage.total_tokens;
+        let mut reported = self.last_usage.total_tokens;
+        if reported > 0 {
+            reported += connection.sight().cost_of(added);
+        }
         if !auto.is_due(connection.compact_at(), reported, added) {
             return;
+        }
+        // Older images may be all that is too much.
+        let freed = images::make_room(&mut self.history, &connection.sight());
+        if freed > 0 {
+            self.last_usage = reduced(&self.last_usage, freed);
+            let added = self.history.get(self.usage_covers..).unwrap_or_default();
+            if !auto.is_due(
+                connection.compact_at(),
+                reported.saturating_sub(freed),
+                added,
+            ) {
+                return;
+            }
         }
         let event = match compaction::try_compact(&mut self.history, prompt, connection).await {
             Ok(done) if done.after == done.before => return,
@@ -364,15 +396,20 @@ impl AgentEngine {
 
     /// Runs one user prompt to completion: model turns and tool rounds until the model answers
     /// without requesting a tool. Always ends with [`AgentEvent::TurnCompleted`].
-    pub async fn run_turn(&mut self, user_prompt: String, connection: &Connection, events: Events) {
+    pub async fn run_turn(&mut self, user_prompt: Prompt, connection: &Connection, events: Events) {
         self.tidy_history();
         connection.look_up().await;
         let mut auto = AutoCompaction::default();
         self.shorten_old_results(connection);
+        let sight = connection.sight();
+        let freed = images::drop_old(&mut self.history, &user_prompt.images, &sight);
+        if freed > 0 {
+            self.last_usage = reduced(&self.last_usage, freed);
+        }
         // Before the prompt joins the history, so that it is never part of the summary.
         self.compact_automatically(&mut auto, None, connection, &events)
             .await;
-        self.history.push(ChatMessage::user(user_prompt));
+        self.history.push(user_prompt.into());
         self.report_history(&events).await;
         self.answer(auto, connection, &events).await;
     }
@@ -385,6 +422,13 @@ impl AgentEngine {
         connection.look_up().await;
         self.answer(AutoCompaction::default(), connection, &events)
             .await;
+    }
+
+    /// Takes every image out of the conversation because the user wants to go on without them.
+    pub fn leave_out_images(&mut self) {
+        for message in &mut self.history {
+            images::leave_out(message, images::UNWANTED);
+        }
     }
 
     /// Adds something that happened outside of a turn, for the model to know with the next one.
@@ -441,9 +485,10 @@ impl AgentEngine {
                         .await;
                 }
             }
-            let request = connection.request(self.request_messages().await, tools.clone());
+            let sight = connection.sight();
+            let request = connection.request(self.request_messages(&sight).await, tools.clone());
             let max_tokens = request.max_tokens;
-            let size = characters(&request) / CHARS_PER_TOKEN;
+            let size = characters(&request) / CHARS_PER_TOKEN + sight.cost_of(&request.messages);
             let response = stream_model_turn(connection, request, events).await;
             let response = match response {
                 Ok(response) => response,
@@ -456,7 +501,10 @@ impl AgentEngine {
                     self.report_history(events).await;
                     continue;
                 }
-                Err(error) => return Some(self.redactor.redact(&error.to_string())),
+                Err(error) => {
+                    self.images_refused(&error, events).await;
+                    return Some(self.redactor.redact(&error.to_string()));
+                }
             };
             let cut_off = response.truncated;
             if cut_off && !std::mem::replace(&mut truncation_reported, true) {
@@ -524,6 +572,22 @@ impl AgentEngine {
         }
     }
 
+    /// Sees to it that a turn that goes on after `error` is not refused for the same images.
+    /// For a model that sees none the requests to come leave them out by themselves.
+    async fn images_refused(&mut self, error: &LlmError, events: &Events) {
+        let by_model = match error {
+            LlmError::ImagesUnsupported { .. } => true,
+            LlmError::ImageRefused { .. } => {
+                images::drop_refused(&mut self.history);
+                self.report_history(events).await;
+                false
+            }
+            _ => return,
+        };
+        let refused = AgentEvent::ImagesRefused { by_model };
+        let _ = events.send(refused).await;
+    }
+
     /// Shortens a request the endpoint refused as too long, and says whether trying again is
     /// worthwhile: the history was summarised, or the refusal taught that the answer had
     /// claimed too much of the window.
@@ -534,6 +598,7 @@ impl AgentEngine {
         connection: &Connection,
         events: &Events,
     ) -> bool {
+        let freed = images::make_room(&mut self.history, &connection.sight());
         let done = compaction::try_compact(&mut self.history, prompt, connection).await;
         match done {
             Ok(done) if done.after < done.before => {
@@ -543,7 +608,7 @@ impl AgentEngine {
                 let _ = events.send(AgentEvent::Compacted(done)).await;
                 true
             }
-            _ => connection.output_limit() < max_tokens,
+            _ => freed > 0 || connection.output_limit() < max_tokens,
         }
     }
 
@@ -577,7 +642,7 @@ impl AgentEngine {
         let _ = events.send(AgentEvent::HistoryChanged(saved)).await;
     }
 
-    async fn request_messages(&self) -> Vec<ChatMessage> {
+    async fn request_messages(&self, sight: &Sight) -> Vec<ChatMessage> {
         let system_prompt = build_system_prompt(
             &self.brand,
             &self.workspace_name,
@@ -588,6 +653,7 @@ impl AgentEngine {
         let mut messages = Vec::with_capacity(self.history.len() + 1);
         messages.push(ChatMessage::system(system_prompt));
         messages.extend_from_slice(&self.history);
+        images::as_seen(&mut messages, sight);
         messages
     }
 
@@ -599,11 +665,17 @@ impl AgentEngine {
 
     /// Everything the next request carries besides what the user is about to write, and what
     /// was counted last. Old results the next turn is going to shorten are counted short.
-    pub async fn next_request(&self, context_window: usize) -> (Vec<ContextPart>, TokenUsage) {
+    pub async fn next_request(
+        &self,
+        context_window: usize,
+        sight: &Sight,
+    ) -> (Vec<ContextPart>, TokenUsage) {
         let mut history = self.history.clone();
         history.extend(self.interrupted_command());
         let mut history = well_formed(history);
-        let usage = match thrift::shorten_old_results(&mut history, context_window) {
+        let freed = thrift::shorten_old_results(&mut history, context_window)
+            + images::drop_old(&mut history, &[], sight);
+        let usage = match freed {
             0 => self.last_usage.clone(),
             freed => reduced(&self.last_usage, freed),
         };
@@ -615,7 +687,7 @@ impl AgentEngine {
         let kind = ContextPartKind::BuiltinTools;
         parts.push(tools_part(kind, "Built-in tools", &builtin));
         parts.extend(mcp_tools::parts(&mcp.tools(), context_window));
-        parts.extend(conversation_parts(&history));
+        parts.extend(conversation_parts(&history, sight));
         (parts, usage)
     }
 

@@ -501,6 +501,7 @@ dependencies = [
  "codevello-llm",
  "codevello-mcp",
  "codevello-tools",
+ "dunce",
  "serde",
  "serde_json",
  "tempfile",

@@ -87,7 +87,10 @@ pub fn known_facts(provider: ProviderKind, model: &str) -> ModelFacts {
     // translate them or not.
     let translated = family.claude && provider != ProviderKind::Anthropic;
     ModelFacts {
-        images: images::sees_images(model),
+        images: match provider {
+            ProviderKind::Demo => Some(false),
+            _ => images::sees_images(model),
+        },
         efforts: facts.efforts.filter(|_| !translated),
         ..facts
     }

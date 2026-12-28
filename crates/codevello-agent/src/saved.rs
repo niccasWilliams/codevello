@@ -1,5 +1,6 @@
 //! The history in the form a front end stores and hands back.
 
+use codevello_core::Image;
 use codevello_llm::{ChatMessage, MessageRole, ToolCall};
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,13 @@ impl SavedHistory {
             messages: texts.into_iter().map(message).collect(),
             ..Self::default()
         }
+    }
+
+    /// The images of the conversation, only described until the front end that stored them
+    /// gives them their content back. One that stays without is named to the model.
+    pub fn images_mut(&mut self) -> impl Iterator<Item = &mut Image> {
+        let messages = self.messages.iter_mut();
+        messages.flat_map(|message| &mut message.images)
     }
 
     pub(crate) fn of(messages: &[ChatMessage], used_tokens: usize, counted: usize) -> Self {
@@ -67,6 +75,8 @@ pub(crate) fn well_formed(history: Vec<ChatMessage>) -> Vec<ChatMessage> {
                 formed.extend(open.drain(..).map(interrupted));
                 if message.role == MessageRole::User {
                     message.tool_calls.clear();
+                } else {
+                    message.images.clear();
                 }
                 open.clone_from(&message.tool_calls);
                 formed.push(message);

@@ -30,7 +30,8 @@ Decisions: what was decided and why, including approaches that were rejected.\n\
 Files: every file read or changed, with what was learned or done there.\n\
 User preferences: instructions and corrections the user gave in the chat.\n\
 Quote paths, names, commands and error messages exactly. Do not address the user and do not \
-continue the conversation.";
+continue the conversation. The agent will no longer see the pictures listed as `images`: say \
+what was learned from them.";
 
 /// Decides when a turn summarises the history without being asked; each turn starts anew.
 #[derive(Debug, Default)]
@@ -161,6 +162,10 @@ fn transcript(messages: &[ChatMessage]) -> String {
             "role": role_label(message.role),
             "text": shortened(&message.content),
         });
+        if !message.images.is_empty() {
+            let images = message.images.iter();
+            entry["images"] = images.map(ToString::to_string).collect();
+        }
         if !message.tool_calls.is_empty() {
             let calls = message.tool_calls.iter();
             let calls = calls.map(|call| shortened(&format!("{} {}", call.name, call.arguments)));
@@ -214,6 +219,18 @@ mod tests {
             "nothing is estimated without a count to start from"
         );
         assert!(!AutoCompaction::Ready.is_due(0, 790, &added));
+    }
+
+    #[test]
+    fn whoever_writes_the_summary_reads_the_names_of_images() {
+        let message = ChatMessage {
+            images: vec![crate::images::tests::image("login.gif")],
+            ..ChatMessage::user("look")
+        };
+        assert_eq!(
+            transcript(&[message]),
+            r#"{"images":["login.gif, GIF 1000x1000"],"role":"user","text":"look"}"#
+        );
     }
 
     #[test]

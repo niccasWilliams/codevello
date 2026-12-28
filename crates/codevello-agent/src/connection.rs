@@ -1,6 +1,7 @@
 //! The model a turn talks to: one provider with the limits of its profile.
 
-use codevello_core::{Effort, ModelProfile, SecretRedactor};
+use crate::images::Sight;
+use codevello_core::{Effort, ImageInput, ModelProfile, SecretRedactor};
 use codevello_llm::{
     build_provider_with, known_facts, ChatMessage, ChatRequest, ContextWindow, LlmError,
     LlmProvider, ModelFacts, ModelMemory, ToolDefinition, WindowSource,
@@ -73,6 +74,22 @@ impl Connection {
         ModelFacts { window, ..facts }
     }
 
+    /// Whether the model sees images; asks the endpoint if nobody knows yet, which costs no
+    /// tokens.
+    pub async fn sees_images(&self) -> Option<bool> {
+        if self.facts().images.is_none() {
+            self.look_up().await;
+        }
+        self.facts().images
+    }
+
+    pub(crate) fn sight(&self) -> Sight {
+        Sight {
+            model: self.model.clone(),
+            sees: self.facts().images != Some(false),
+        }
+    }
+
     /// Asks the endpoint for the context window if it is still open. Costs no tokens.
     pub(crate) async fn look_up(&self) {
         let asked = self.provider.look_up(&self.model);
@@ -121,7 +138,16 @@ pub fn facts_by_name(profile: &ModelProfile, model: &str) -> ModelFacts {
     let facts = known_facts(profile.provider, model);
     let configured = profile.context_window.filter(|tokens| *tokens > 0);
     let window = resolved(configured, facts.window);
-    ModelFacts { window, ..facts }
+    let images = match profile.images {
+        ImageInput::Auto => facts.images,
+        ImageInput::Yes => Some(true),
+        ImageInput::No => Some(false),
+    };
+    ModelFacts {
+        window,
+        images,
+        ..facts
+    }
 }
 
 /// The window that holds: a configured one, unless the endpoint itself says it takes less.
