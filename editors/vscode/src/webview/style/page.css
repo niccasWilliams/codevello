@@ -529,30 +529,6 @@ body {
   background: var(--vscode-button-foreground);
 }
 
-.fold-part > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  cursor: pointer;
-  font-weight: 600;
-  list-style: none;
-  border-radius: 2px;
-}
-
-.fold-part > summary::-webkit-details-marker {
-  display: none;
-}
-
-.fold-part > summary .icon {
-  width: 12px;
-  height: 12px;
-  transition: transform var(--fast) var(--ease);
-}
-
-.fold-part[open] > summary .icon {
-  transform: rotate(90deg);
-}
-
 .fold-body {
   padding-top: var(--s5);
 }

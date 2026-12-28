@@ -45,8 +45,8 @@ export function blockedPanel(blocked: Blocked): HTMLElement {
         blocked.log.length > 0 &&
         h(
           'details',
-          {},
-          h('summary', {}, 'What the program wrote'),
+          { class: 'fold-part' },
+          h('summary', {}, icon('chevron'), h('span', {}, 'What the program wrote')),
           h('pre', { class: 'log', tabindex: '0' }, blocked.log.join('\n')),
         );
       return h(

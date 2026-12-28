@@ -779,6 +779,14 @@ button.changed:hover {
   min-width: 0;
 }
 
+/* The high contrast theme on black fills no button, so the answer that is meant to be the
+   usual one is told apart by its weight instead: a heavier line, heavier words. The line
+   is drawn inside, so the button keeps its size. */
+.vscode-high-contrast:not(.vscode-high-contrast-light) .choices > button.primary {
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--vscode-button-border, var(--vscode-contrastBorder));
+}
+
 .choices kbd {
   color: inherit;
   background: none;
@@ -813,9 +821,14 @@ button.changed:hover {
   font-weight: 600;
 }
 
+/* Marks the end of the card for whoever watches that it was in sight. It takes no room:
+   the gap the card leaves before it is taken back, so the card ends as it begins, and the
+   mark itself stays below the last button. */
 .approval-end {
+  position: relative;
+  top: var(--s4);
   height: 1px;
-  margin-top: -1px;
+  margin-top: calc(-1px - var(--s4));
 }
 
 .question-head .eyebrow {
@@ -1203,8 +1216,8 @@ button.changed:hover {
   margin-top: var(--s2);
 }
 
-.panel summary {
-  cursor: pointer;
+.panel .fold-part > summary {
+  font-weight: 400;
   color: var(--muted);
 }
 

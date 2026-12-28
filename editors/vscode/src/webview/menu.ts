@@ -59,7 +59,14 @@ interface Floating {
   close(): void;
 }
 
-/** A layer above the view at `anchor`: above it where there is more room, else below. */
+/** With this much room below its anchor a layer opens downwards, as lists usually do. */
+const ENOUGH_BELOW = 280;
+
+/**
+ * A layer above the view at `anchor`. It opens below it where there is room enough, as on a
+ * page, and else on the side with more room: above the prompt at the foot of the side bar.
+ * The side depends on the room alone, so it does not change while a list is searched.
+ */
 function float(anchor: HTMLElement, element: HTMLElement, width: number, onClose: () => void): Floating {
   open?.close();
   const place = (): void => {
@@ -68,7 +75,7 @@ function float(anchor: HTMLElement, element: HTMLElement, width: number, onClose
     const wide = Math.min(Math.max(width, at.width), viewWidth - 2 * MARGIN);
     const above = at.top - MARGIN * 2;
     const below = viewHeight - at.bottom - MARGIN * 2;
-    const up = above > below;
+    const up = below < ENOUGH_BELOW && above > below;
     element.style.width = `${wide}px`;
     element.style.left = `${Math.max(MARGIN, Math.min(at.left, viewWidth - wide - MARGIN))}px`;
     element.style.maxHeight = `${Math.max(120, Math.min(up ? above : below, 420))}px`;
@@ -192,7 +199,7 @@ export function openMenu(options: MenuOptions): Menu {
         rows.push(h('div', { class: 'menu-group eyebrow', role: 'presentation' }, group.name));
       }
       if (group.note !== undefined && words.length === 0) {
-        rows.push(h('div', { class: 'menu-empty', role: 'presentation' }, group.note));
+        rows.push(h('div', { class: 'menu-empty menu-about', role: 'presentation' }, group.note));
       }
       for (const entry of entries) {
         const index = shown.length;
