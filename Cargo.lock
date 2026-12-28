@@ -645,10 +645,14 @@ version = "0.2.0"
 dependencies = [
  "codevello-core",
  "codevello-gitlab",
+ "dunce",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "toml",
+ "url",
 ]
 
 [[package]]

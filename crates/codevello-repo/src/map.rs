@@ -1,0 +1,530 @@
+//! Which repositories, components, packages, images and registries hang on each other.
+
+use crate::environment::{effective, Environment, PrivateRules};
+use crate::facts::{project_id, Facts};
+use crate::index::Snapshot;
+use crate::model::{sort_findings, tidy, Certainty, Finding, Place, RepositoryKind, Severity};
+use crate::packages::key;
+use crate::pipeline::{blocked_images, whole_name};
+use crate::uses::{judge, listed, Judged, Raw, State, Target, UseKind};
+use codevello_gitlab::images::registry;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+const MAX_NODES: usize = 1_500;
+const MAX_EDGES: usize = 6_000;
+const MAX_PLACES: usize = 20;
+const MAX_FINDINGS: usize = 100;
+const MAX_ARTIFACTS: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    Repository,
+    Folder,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoMap {
+    pub scope: Scope,
+    pub nodes: Vec<MapNode>,
+    pub edges: Vec<MapEdge>,
+    pub findings: Vec<Finding>,
+    pub truncated: bool,
+}
+
+/// In the order that counts when there are too many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    Repository,
+    Component,
+    Package,
+    Internet,
+    Registry,
+    Image,
+    Artifact,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapNode {
+    pub id: String,
+    pub kind: NodeKind,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_kind: Option<RepositoryKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub certainty: Certainty,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeKind {
+    Includes,
+    Component,
+    Package,
+    Image,
+    Triggers,
+    Publishes,
+    Reaches,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MapEdge {
+    pub from: String,
+    pub to: String,
+    pub kind: EdgeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<bool>,
+    pub places: Vec<Place>,
+    pub certainty: Certainty,
+}
+
+type EdgeKey = (String, String, EdgeKind, Option<String>);
+
+struct Builder<'a> {
+    snapshot: &'a Snapshot,
+    nodes: BTreeMap<String, MapNode>,
+    edges: BTreeMap<EdgeKey, MapEdge>,
+    findings: Vec<Finding>,
+}
+
+fn node(id: String, kind: NodeKind, label: String, certainty: Certainty) -> MapNode {
+    MapNode {
+        id,
+        kind,
+        label,
+        detail: None,
+        folder: None,
+        repository_kind: None,
+        version: None,
+        certainty,
+        findings: Vec::new(),
+    }
+}
+
+/// The map of the repository of `snapshot` and what touches it, or of all repositories, with
+/// `below` only of those in that folder.
+pub fn map(
+    snapshot: &Snapshot,
+    private: &PrivateRules,
+    scope: Scope,
+    below: Option<&Path>,
+) -> RepoMap {
+    let mut builder = Builder {
+        snapshot,
+        nodes: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        findings: Vec::new(),
+    };
+    let rules = |facts: &Facts| effective(private, &facts.root, &facts.shared);
+    let is_shown = |facts: &Facts| below.is_none_or(|folder| facts.root.starts_with(folder));
+    if scope == Scope::Folder {
+        for facts in snapshot.all.iter().filter(|facts| is_shown(facts)) {
+            builder.repository(facts);
+            builder.uses(facts, &rules(facts), None);
+        }
+        builder.mixed_versions();
+    } else {
+        let own = &snapshot.own;
+        builder.repository(own);
+        builder.uses(own, &rules(own), None);
+        builder.artifacts(own);
+        let id = own.id();
+        for facts in snapshot.all.iter().filter(|facts| facts.id() != id) {
+            builder.uses(facts, &rules(facts), Some(&id));
+        }
+    }
+    builder.finish(scope)
+}
+
+impl Builder<'_> {
+    fn repository(&mut self, facts: &Facts) -> String {
+        let id = facts.id();
+        if self
+            .nodes
+            .get(&id)
+            .is_some_and(|node| node.folder.is_some())
+        {
+            return id;
+        }
+        let shown = MapNode {
+            detail: facts.description.clone(),
+            folder: Some(facts.root.to_string_lossy().into_owned()),
+            repository_kind: Some(facts.kind),
+            version: facts.version().map(|version| version.tag.clone()),
+            ..node(
+                id.clone(),
+                NodeKind::Repository,
+                facts.label(),
+                facts.certainty,
+            )
+        };
+        self.nodes.insert(id.clone(), shown);
+        // What it hands on belongs to it, whoever uses it.
+        for name in &facts.components {
+            if let (Some(host), Some(project)) = (facts.host(), facts.project()) {
+                let to = self.component(host, project, name);
+                self.edge(&id, &to, EdgeKind::Publishes, None, None, Certainty::Read);
+            }
+        }
+        for one in facts.published.iter().filter(|one| one.is_evident) {
+            let to = self.package(one.ecosystem, &one.name);
+            let place = Place::inside(&facts.root, &one.path, one.line);
+            self.edge(
+                &id,
+                &to,
+                EdgeKind::Publishes,
+                None,
+                Some(place),
+                facts.certainty,
+            );
+        }
+        id
+    }
+
+    fn add(&mut self, new: MapNode) -> String {
+        let id = new.id.clone();
+        self.nodes.entry(id.clone()).or_insert(new);
+        id
+    }
+
+    fn component(&mut self, host: &str, project: &str, name: &str) -> String {
+        let project_key = project.to_ascii_lowercase();
+        let id = format!("component:{host}/{project_key}/{name}");
+        let mut new = node(id, NodeKind::Component, name.to_owned(), Certainty::Read);
+        new.detail = Some(format!("{host}/{project}"));
+        self.add(new)
+    }
+
+    fn package(&mut self, ecosystem: crate::packages::Ecosystem, name: &str) -> String {
+        let id = format!("package:{}:{}", ecosystem.word(), key(ecosystem, name));
+        let mut new = node(id, NodeKind::Package, name.to_owned(), Certainty::Read);
+        new.detail = Some(ecosystem.word().to_owned());
+        self.add(new)
+    }
+
+    fn edge(
+        &mut self,
+        from: &str,
+        to: &str,
+        kind: EdgeKind,
+        label: Option<String>,
+        place: Option<Place>,
+        certainty: Certainty,
+    ) -> &mut MapEdge {
+        let key = (from.to_owned(), to.to_owned(), kind, label.clone());
+        let edge = self.edges.entry(key).or_insert_with(|| MapEdge {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            kind,
+            label,
+            pin: None,
+            blocked: None,
+            places: Vec::new(),
+            certainty,
+        });
+        if let Some(place) = place {
+            if edge.places.len() < MAX_PLACES && !edge.places.contains(&place) {
+                edge.places.push(place);
+            }
+        }
+        edge
+    }
+
+    /// The repository a use leads to, found on this machine or only known by name.
+    fn target(&mut self, from: &Facts, raw: &Raw) -> Option<String> {
+        let snapshot = self.snapshot;
+        if let Some(facts) = snapshot.target(from, raw) {
+            return Some(self.repository(facts));
+        }
+        let (host, path) = raw.target.project()?;
+        let new = node(
+            project_id(host, path),
+            NodeKind::Repository,
+            path.to_owned(),
+            Certainty::Read,
+        );
+        Some(self.add(new))
+    }
+
+    /// Everything `facts` takes from others; with `only` just what it takes from there.
+    fn uses(&mut self, facts: &Facts, environment: &Environment, only: Option<&str>) {
+        let snapshot = self.snapshot;
+        let from = facts.id();
+        for (_, raw) in listed(snapshot, facts) {
+            if let Some(only) = only {
+                let target = snapshot.target(facts, raw).map(Facts::id);
+                if target.as_deref() != Some(only) {
+                    continue;
+                }
+                self.repository(facts);
+            }
+            let judged = judge(snapshot, facts, raw);
+            let place = Place::inside(&facts.root, &raw.path, raw.line);
+            self.one_use(facts, environment, &from, raw, &judged, place);
+        }
+        if only.is_some() {
+            return;
+        }
+        let blocked = blocked_images(facts, environment);
+        if let Some(first) = blocked.first() {
+            let count = blocked.len();
+            let text = match count {
+                1 => format!("Jobs cannot get the image `{}` here.", whole_name(first)),
+                _ => format!(
+                    "Jobs cannot get {count} images here, `{}` among them.",
+                    whole_name(first)
+                ),
+            };
+            let place = Place::inside(&facts.root, &first.path, first.line);
+            let finding = Finding::new("image-not-reachable", Severity::Error, text).at(place);
+            self.note(&from, finding);
+        }
+        for (host, path, line) in &facts.remote {
+            // The server fetches these and not a job, so the rules for jobs say nothing here.
+            let to = self.internet();
+            let place = Place::inside(&facts.root, path, *line);
+            let label = Some(host.clone());
+            self.edge(
+                &from,
+                &to,
+                EdgeKind::Reaches,
+                label,
+                Some(place),
+                Certainty::Read,
+            );
+        }
+        for host in &facts.traces.indexes {
+            let is_blocked =
+                crate::environment::is_public_index(host) && environment.rules.forbids_host(host);
+            let to = self.registry(host);
+            let edge = self.edge(&from, &to, EdgeKind::Reaches, None, None, Certainty::Read);
+            edge.blocked = is_blocked.then_some(true);
+        }
+    }
+
+    fn note(&mut self, id: &str, finding: Finding) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.findings.push(finding.clone());
+        }
+        self.findings.push(finding);
+    }
+
+    fn one_use(
+        &mut self,
+        facts: &Facts,
+        environment: &Environment,
+        from: &str,
+        raw: &Raw,
+        judged: &Judged,
+        place: Place,
+    ) {
+        let label = raw.written.clone();
+        let (to, kind) = match &raw.target {
+            Target::Component {
+                host,
+                project,
+                name,
+            } => {
+                let to = self.component(host, project, name);
+                if let Some(owner) = self.target(facts, raw) {
+                    self.edge(
+                        &owner,
+                        &to,
+                        EdgeKind::Publishes,
+                        None,
+                        None,
+                        Certainty::Read,
+                    );
+                }
+                (to, EdgeKind::Component)
+            }
+            Target::Package { ecosystem, .. } => {
+                let to = self.package(*ecosystem, &raw.name);
+                if let Some(owner) = self.target(facts, raw) {
+                    let kind = EdgeKind::Publishes;
+                    // Kept as sure as it was where the repository itself shows it.
+                    self.edge(&owner, &to, kind, None, None, Certainty::Guessed);
+                }
+                (to, EdgeKind::Package)
+            }
+            Target::Project { .. } => {
+                let Some(to) = self.target(facts, raw) else {
+                    return;
+                };
+                let kind = match raw.kind {
+                    UseKind::Trigger => EdgeKind::Triggers,
+                    UseKind::Package => EdgeKind::Package,
+                    _ => EdgeKind::Includes,
+                };
+                (to, kind)
+            }
+            Target::Image { address } => {
+                let mut new = node(
+                    format!("image:{address}"),
+                    NodeKind::Image,
+                    raw.name.clone(),
+                    Certainty::Read,
+                );
+                let host = registry(&raw.name);
+                new.detail = host.map(str::to_owned);
+                let to = self.add(new);
+                if let Some(host) = host {
+                    let registry = self.registry(host);
+                    self.edge(
+                        &to,
+                        &registry,
+                        EdgeKind::Reaches,
+                        None,
+                        None,
+                        Certainty::Read,
+                    );
+                }
+                (to, EdgeKind::Image)
+            }
+        };
+        let is_blocked =
+            raw.kind == UseKind::Image && environment.rules.forbids_image(&whole_name(raw));
+        let pin = judged.is_pinned(raw.written.as_deref());
+        let missing = judged.state == State::Missing && raw.kind != UseKind::Trigger;
+        if missing {
+            let written = tidy(raw.written.as_deref().unwrap_or(""), 80);
+            let text = format!(
+                "`{}` has no `{written}` in your local copy. Fetch there, or correct the version.",
+                raw.name
+            );
+            let finding = Finding::new("version-not-found", Severity::Warning, text);
+            self.note(from, finding.at(place.clone()));
+        }
+        let edge = self.edge(from, &to, kind, label, Some(place), Certainty::Read);
+        edge.pin = pin.map(|pinned| if pinned { "pinned" } else { "moving" });
+        if is_blocked {
+            edge.blocked = Some(true);
+        }
+    }
+
+    fn registry(&mut self, host: &str) -> String {
+        let id = format!("registry:{host}");
+        self.add(node(
+            id,
+            NodeKind::Registry,
+            host.to_owned(),
+            Certainty::Read,
+        ))
+    }
+
+    fn internet(&mut self) -> String {
+        let label = "Internet".to_owned();
+        self.add(node(
+            "internet".to_owned(),
+            NodeKind::Internet,
+            label,
+            Certainty::Read,
+        ))
+    }
+
+    fn artifacts(&mut self, facts: &Facts) {
+        let from = facts.id();
+        for (artifact, path, line) in facts.artifacts.iter().take(MAX_ARTIFACTS) {
+            let label = tidy(artifact, 100);
+            let id = format!("artifact:{label}");
+            let to = self.add(node(id, NodeKind::Artifact, label, Certainty::Read));
+            let place = Place::inside(&facts.root, path, *line);
+            self.edge(
+                &from,
+                &to,
+                EdgeKind::Publishes,
+                None,
+                Some(place),
+                Certainty::Read,
+            );
+        }
+    }
+
+    /// The same component or package in several versions: what an update has to go after.
+    fn mixed_versions(&mut self) {
+        let mut versions: HashMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = HashMap::new();
+        for edge in self.edges.values() {
+            let counts = [EdgeKind::Component, EdgeKind::Includes, EdgeKind::Package];
+            if let (true, Some(label)) = (counts.contains(&edge.kind), &edge.label) {
+                let entry = versions.entry(&edge.to).or_default();
+                entry.0.insert(label);
+                entry.1.insert(&edge.from);
+            }
+        }
+        let mut mixed: Vec<_> = versions
+            .into_iter()
+            .filter(|(_, (versions, users))| versions.len() > 1 && users.len() > 1)
+            .collect();
+        mixed.sort_by_key(|(id, (versions, _))| (std::cmp::Reverse(versions.len()), *id));
+        let found: Vec<_> = mixed
+            .into_iter()
+            .take(20)
+            .map(|(id, (versions, users))| {
+                let label = self.nodes.get(id).map_or(id, |node| &node.label);
+                let text = format!(
+                    "`{label}` is used in {} versions by {} repositories.",
+                    versions.len(),
+                    users.len()
+                );
+                let finding = Finding::new("mixed-versions", Severity::Note, text);
+                (id.to_owned(), finding)
+            })
+            .collect();
+        for (id, finding) in found {
+            self.note(&id, finding);
+        }
+    }
+
+    fn finish(self, scope: Scope) -> RepoMap {
+        let mut truncated = self.snapshot.cut_short;
+        let mut nodes: Vec<_> = self.nodes.into_values().collect();
+        // Not by name: what others hang on most would be as likely to go as anything.
+        let mut weight: HashMap<&str, usize> = HashMap::new();
+        for edge in self.edges.values() {
+            *weight.entry(&edge.from).or_default() += 1;
+            *weight.entry(&edge.to).or_default() += 1;
+        }
+        if nodes.len() > MAX_NODES {
+            truncated = true;
+            nodes.sort_by_cached_key(|node| {
+                let edges = weight.get(node.id.as_str()).copied().unwrap_or(0);
+                (node.kind, std::cmp::Reverse(edges), node.id.clone())
+            });
+            nodes.truncate(MAX_NODES);
+        }
+        nodes.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        let known: std::collections::HashSet<_> = nodes.iter().map(|node| &node.id).collect();
+        let mut edges: Vec<_> = self
+            .edges
+            .into_values()
+            .filter(|edge| known.contains(&edge.from) && known.contains(&edge.to))
+            .collect();
+        if edges.len() > MAX_EDGES {
+            truncated = true;
+            edges.truncate(MAX_EDGES);
+        }
+        let mut findings = self.findings;
+        sort_findings(&mut findings, MAX_FINDINGS);
+        RepoMap {
+            scope,
+            nodes,
+            edges,
+            findings,
+            truncated,
+        }
+    }
+}
