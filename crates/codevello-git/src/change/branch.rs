@@ -113,6 +113,7 @@ impl Change for NewBranch {
             preview.step("Your uncommitted changes come along.", None);
         }
         if commit != head {
+            desk.needs_a_branch(&mut preview).await?;
             if let Some(why) = desk
                 .obstacle(&commit, has_work && !self.take_changes)
                 .await?
@@ -370,19 +371,7 @@ impl Change for SwitchBranch {
                 "{why} Commit them first, or put them into the stash."
             ));
         }
-        if desk.stand.branch.is_none() {
-            let loose = desk
-                .repo
-                .count(&[head, "--not", "--branches", "--remotes", "--tags"])
-                .await?;
-            if loose > 0 {
-                preview.block(format!(
-                    "You have {} that belong to no branch and would be hard to find again. \
-                     Create a branch here first.",
-                    count(loose, "commit")
-                ));
-            }
-        }
+        desk.needs_a_branch(&mut preview).await?;
         desk.mention_hook(&mut preview, "post-checkout");
         preview.undo = Some(match &desk.stand.branch {
             Some(branch) => command(&["switch", branch]),

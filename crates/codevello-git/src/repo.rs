@@ -25,6 +25,9 @@ pub(crate) const FETCH_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// A `pre-push` hook may run a whole test suite.
 pub(crate) const PUSH_LIMIT: Duration = Duration::from_secs(20 * 60);
 
+/// So many paths fit a command line on every system.
+const ADDED_AT_ONCE: usize = 50;
+
 /// Variables that would point Git at something else than the folder it is started for.
 const FOREIGN: [&str; 9] = [
     "GIT_DIR",
@@ -466,6 +469,21 @@ impl Repo {
         found.map(|one| one.value.as_str())
     }
 
+    /// What the remote is set to fetch, without the lines about tags. Empty if there are none, so
+    /// that the settings count as they are.
+    pub(crate) fn fetches_beside_tags(&self, remote: &str) -> Vec<&str> {
+        let key = format!("remote.{remote}.fetch");
+        let all = self.settings.iter().filter(|one| one.key == key);
+        let (tags, others): (Vec<&str>, Vec<&str>) = all
+            .map(|one| one.value.as_str())
+            .partition(|spec| spec.contains(":refs/tags/"));
+        if tags.is_empty() {
+            Vec::new()
+        } else {
+            others
+        }
+    }
+
     pub(crate) fn upstream(&self, branch: &str) -> Option<Upstream> {
         let remote = self.setting(&format!("branch.{branch}.remote"))?;
         let merge = self.setting(&format!("branch.{branch}.merge"))?;
@@ -831,6 +849,24 @@ impl Repo {
         let words = |text: &[&str]| text.iter().map(|&word| word.to_owned()).collect();
         step(words(&["read-tree", head])).await?;
         step(words(&["add", "--all", "--", "."])).await?;
+        // Ignored files that were added all the same are left out by that.
+        let ignored = [
+            "ls-files",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ];
+        let ignored = names_in(&self.ask(&ignored).await?);
+        let ignored = ignored.into_iter();
+        let there: Vec<String> = ignored
+            .filter(|path| fs::symlink_metadata(self.top.join(path)).is_ok())
+            .collect();
+        for some in there.chunks(ADDED_AT_ONCE) {
+            let mut arguments = words(&["--literal-pathspecs", "add", "--force", "--"]);
+            arguments.extend(some.iter().cloned());
+            step(arguments).await?;
+        }
         let tree = step(words(&["write-tree"])).await?;
         step(words(&[
             "commit-tree",

@@ -302,6 +302,8 @@ enum Failure {
     DoneInSilence,
     /// Does nothing, and the answer is lost.
     Lost,
+    /// Does it, and a proxy in between answers that it took too long.
+    DoneTooLate,
 }
 
 impl Registry {
@@ -321,13 +323,13 @@ impl Registry {
                 return Answer::Json(403, json!({ "message": "403 Forbidden" }));
             }
             Some(Failure::Lost) => return Answer::Silence,
-            Some(Failure::DoneInSilence) | None => {}
+            Some(Failure::DoneInSilence | Failure::DoneTooLate) | None => {}
         }
         let answer = self.act(&what, request);
-        if failure.is_some() {
-            Answer::Silence
-        } else {
-            answer
+        match failure {
+            Some(Failure::DoneTooLate) => Answer::Raw(504, Vec::new(), Vec::new()),
+            Some(_) => Answer::Silence,
+            None => answer,
         }
     }
 
@@ -480,10 +482,12 @@ async fn a_refusal_stops_everything_after_it() {
 #[tokio::test]
 async fn a_lost_answer_is_looked_up_and_never_sent_again() {
     for at in [PACKAGE, DELETE_TAG, CREATE_TAG] {
-        let fake = serve(&Registry::new(Some((at, Failure::DoneInSilence))));
-        let (_, done, _) = replace(&client(&fake), None).await;
-        assert_eq!(done.failure, None, "{at}");
-        assert_eq!(fake.changes().len(), 4, "{at}");
+        for done_all_the_same in [Failure::DoneInSilence, Failure::DoneTooLate] {
+            let fake = serve(&Registry::new(Some((at, done_all_the_same))));
+            let (_, done, _) = replace(&client(&fake), None).await;
+            assert_eq!(done.failure, None, "{at}");
+            assert_eq!(fake.changes().len(), 4, "{at}");
+        }
 
         let fake = serve(&Registry::new(Some((at, Failure::Lost))));
         let (_, done, _) = replace(&client(&fake), None).await;

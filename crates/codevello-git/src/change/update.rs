@@ -148,7 +148,7 @@ impl Change for UpdateBranch {
         let base = base.text().trim().to_owned();
         if base.is_empty() {
             preview.block(format!("`{branch}` and `{from}` have no commit in common here. If the history was cut off when it was cloned: git fetch --unshallow"));
-        } else if let Some(why) = obstacle(desk, &base, &source.commit).await? {
+        } else if let Some(why) = obstacle(desk, &base, &source.commit, how == "rebase").await? {
             preview.block(why);
         }
         for hook in match how {
@@ -363,20 +363,27 @@ impl UpdateBranch {
 }
 
 /// Like [`Desk::obstacle`], for what a merge brings.
-async fn obstacle(desk: &Desk, base: &str, to: &str) -> Result<Option<String>, GitError> {
+async fn obstacle(
+    desk: &Desk,
+    base: &str,
+    to: &str,
+    is_rebase: bool,
+) -> Result<Option<String>, GitError> {
     let (changed, in_the_way) = tokio::join!(
         desk.repo.changed(base, to),
         desk.repo.in_the_way(desk.head()?, to)
     );
     let changed = changed?;
     let touched = desk.stand.touched(&changed);
-    // Files of the other side that were deleted here are not brought back.
+    // Files of the other side that were deleted here are not brought back by a merge. A rebase
+    // checks them out before it deletes them again, and an ignored one of that name is gone then.
     let in_the_way: Vec<String> = in_the_way?
         .into_iter()
         .filter(|path| {
-            changed
-                .iter()
-                .any(|one| one == path || one.starts_with(&format!("{path}/")))
+            is_rebase
+                || changed
+                    .iter()
+                    .any(|one| one == path || one.starts_with(&format!("{path}/")))
         })
         .collect();
     if !in_the_way.is_empty() {
