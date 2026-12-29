@@ -47,6 +47,8 @@ pub struct ToolOutput {
 #[derive(Debug, Clone)]
 pub struct FileExcerpt {
     pub lines: usize,
+    /// The lines that are shown whole, as ranges from the first to the last, counted from 1.
+    pub whole: Vec<(usize, usize)>,
     pub output: ToolOutput,
 }
 
@@ -371,6 +373,7 @@ fn excerpt(
     if first > total {
         return FileExcerpt {
             lines: 0,
+            whole: Vec::new(),
             output: ToolOutput {
                 content: format!("{raw_path} has {total} lines; there is no line {first}."),
                 summary: format!("{raw_path} ({total} lines)"),
@@ -379,26 +382,41 @@ fn excerpt(
     }
     let wanted = max_lines.clamp(1, MAX_READ_LINES);
     let (mut body, mut length, mut last) = (String::new(), 0, first - 1);
+    let mut whole = Vec::new();
+    let mut begin = first;
     for line in text.lines().skip(first - 1).take(wanted) {
+        let is_whole = is_shown_whole(line);
         let line = page_line(line);
         length += line.chars().count();
         if length > MAX_PAGE_CHARS && last >= first {
             break;
         }
         last += 1;
+        if !is_whole {
+            whole.push((begin, last - 1));
+            begin = last + 1;
+        }
         let _ = writeln!(body, "{last}\t{line}");
     }
+    whole.push((begin, last));
+    whole.retain(|(from, to)| from <= to);
     let mut content = format!("{raw_path} (lines {first}-{last} of {total}{note})\n{body}");
     if last < total {
         let _ = writeln!(content, "… continue with start_line={}", last + 1);
     }
     FileExcerpt {
         lines: last + 1 - first,
+        whole,
         output: ToolOutput {
             content,
             summary: format!("{raw_path}:{first}-{last}"),
         },
     }
+}
+
+/// Whether a page shows `line` to its end. No other page shows more of it.
+pub fn is_shown_whole(line: &str) -> bool {
+    line.char_indices().nth(MAX_LINE_CHARS).is_none()
 }
 
 /// A line as a page shows it: whole, unless it is as long as only generated ones are.

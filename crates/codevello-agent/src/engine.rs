@@ -306,13 +306,14 @@ impl AgentEngine {
             }
             // `@docs/…` is a workspace file first and a knowledge document second. A mention
             // that cannot be read stays plain text; the model can still ask for it.
+            let shown = |text: &str| read_unsaved(path, text, 1, MENTION_MAX_LINES).whole;
             let excerpt = if let Some(text) = self.unsaved_text(path).await {
-                self.saw(&policy, path, Some(&text));
+                self.saw(&policy, path, Some(&text), shown);
                 read_unsaved(path, &text, 1, MENTION_MAX_LINES)
             } else {
                 let read = |path: &str| read_file(&policy, path, 1, MENTION_MAX_LINES);
                 // Before it is read: what is written in between has then not been seen.
-                self.saw(&policy, path, None);
+                self.saw(&policy, path, None, shown);
                 match read(path).or_else(|_| read(&format!("@{path}"))) {
                     Ok(excerpt) => excerpt,
                     Err(_) => continue,
@@ -331,8 +332,15 @@ impl AgentEngine {
         (prompt, attachments)
     }
 
-    /// Notes what the model gets to see of a file: `text`, or what is saved.
-    fn saw(&self, policy: &PolicyEngine, path: &str, text: Option<&str>) {
+    /// Notes what the model gets to see of a file, which holds `text` or what is saved: the
+    /// lines `shown` says of it.
+    fn saw(
+        &self,
+        policy: &PolicyEngine,
+        path: &str,
+        text: Option<&str>,
+        shown: impl Fn(&str) -> Vec<(usize, usize)>,
+    ) {
         let Ok(path) = policy.resolve_path(std::path::Path::new(path)) else {
             return;
         };
@@ -340,9 +348,9 @@ impl AgentEngine {
             return;
         }
         if let Some(text) = text {
-            self.seen.note(&path, text);
+            self.seen.note(&path, text, &shown(text));
         } else if let Ok(text) = text_on_disk(&path) {
-            self.seen.note(&path, &text);
+            self.seen.note(&path, &text, &shown(&text));
         }
     }
 
@@ -400,8 +408,9 @@ impl AgentEngine {
             }
         }
         let resolved = policy.resolve_path(std::path::Path::new(path))?;
-        if lines.is_none() {
-            self.seen.note(&resolved, text);
+        // A longer one loses its middle on the way to the model.
+        if lines.is_none() && text.chars().count() <= MAX_RESULT_CHARS {
+            self.seen.note_all(&resolved, text);
         }
         let shown = policy.display_path(&resolved);
         let mut shown = shown.unwrap_or_else(|| path.to_owned());
@@ -1009,9 +1018,12 @@ impl AgentEngine {
             let policy = self.policy.read().await.clone();
             let shown = self.unsaved_text(&target).await;
             // Before it is read: what is written in between has then not been seen.
-            self.saw(&policy, &target, shown.as_deref());
-            if let Some(output) = shown.and_then(|text| tool.read_unsaved(&text)) {
-                return ToolOutcome::ok(output.content, output.summary);
+            self.saw(&policy, &target, shown.as_deref(), |text| {
+                tool.read_unsaved(text)
+                    .map_or_else(Vec::new, |page| page.whole)
+            });
+            if let Some(page) = shown.and_then(|text| tool.read_unsaved(&text)) {
+                return ToolOutcome::ok(page.output.content, page.output.summary);
             }
         }
         // Before the change is computed: what the user has typed may be what it is about.
@@ -1098,7 +1110,7 @@ impl AgentEngine {
         let change = pending.change();
         let path = &pending.display_path;
         if replaces {
-            if let Some(why) = self.seen.objection(&change, approval.is_none()) {
+            if let Some(why) = self.seen.objection(&change) {
                 return ToolOutcome::failed(format!("`{path}` {why}"), "Not what was read");
             }
         }

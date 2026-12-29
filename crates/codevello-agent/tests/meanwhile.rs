@@ -210,6 +210,7 @@ struct Chat {
     connection: Connection,
     mailbox: Arc<Mailbox>,
     host: Arc<Host>,
+    policy: Arc<RwLock<PolicyEngine>>,
 }
 
 /// An event as the tests look at it: what happened, and to which call.
@@ -225,12 +226,13 @@ impl Chat {
         fs::write(dir.path().join("guide.md"), "timeout = 30\n").unwrap();
         let mode = PermissionMode::AskOnWrite;
         let policy = PolicyEngine::new(dir.path().to_path_buf(), mode, true, true);
+        let policy = Arc::new(RwLock::new(policy));
         let audit = AuditLogger::new(false, dir.path().join("audit.jsonl"));
         let mut engine = AgentEngine::new(
             BrandIdentity::default(),
             "demo".into(),
             ContextBundle::default(),
-            Arc::new(RwLock::new(policy)),
+            policy.clone(),
             Arc::new(RwLock::new(McpManager::empty(audit))),
             SecretRedactor::new(),
         );
@@ -248,6 +250,7 @@ impl Chat {
             model,
             mailbox,
             host,
+            policy,
         }
     }
 
@@ -629,4 +632,95 @@ async fn an_edit_does_not_overwrite_what_changed_while_the_user_was_asked() {
     soon(async { tokio::join!(turn, watch) }).await;
     assert!(answered);
     assert_eq!(fs::read_to_string(&guide).unwrap(), "timeout = 45\n");
+}
+
+fn page(id: &'static str, from: usize, lines: usize) -> (&'static str, &'static str, Value) {
+    let page = json!({ "path": "long.txt", "start_line": from, "max_lines": lines });
+    (id, "read_file", page)
+}
+
+/// Longer than one page of `read_file`.
+fn long_file() -> String {
+    let lines: Vec<String> = (1..=700).map(|line| format!("line {line}\n")).collect();
+    lines.concat()
+}
+
+#[tokio::test]
+async fn a_file_is_replaced_as_a_whole_only_once_all_of_it_was_read() {
+    let write = |id| {
+        (
+            id,
+            "write_file",
+            json!({ "path": "long.txt", "content": "short\n" }),
+        )
+    };
+    let whole = json!({ "path": "long.txt" });
+    let edit = json!({ "path": "long.txt", "old_text": "line 7\n", "new_text": "seven\n7\n" });
+    for mode in [PermissionMode::AskOnWrite, PermissionMode::Auto] {
+        let mut chat = Chat::new([
+            calls(&[write("unread")]),
+            // Cut by the limit of a page.
+            calls(&[("page", "read_file", whole.clone())]),
+            calls(&[write("part")]),
+            // What was read stays known around an edit, one line further down.
+            calls(&[("edit", "edit_file", edit.clone())]),
+            calls(&[page("rest", 602, 50), page("end", 660, 600)]),
+            calls(&[write("gap")]),
+            calls(&[page("missing", 652, 8)]),
+            calls(&[write("all")]),
+            // What it wrote itself it knows.
+            calls(&[write("own")]),
+        ]);
+        {
+            let mut policy = chat.policy.write().await;
+            policy.set_allow_auto_mode(true);
+            policy.set_mode(mode).unwrap();
+        }
+        let file = chat.dir.path().join("long.txt");
+        fs::write(&file, long_file()).unwrap();
+        chat.whole("go").await;
+        let results = chat.results();
+        for (at, words) in [
+            (0, "have not read it"),
+            (2, "lines 601 to 700"),
+            (2, "start_line=601"),
+            (2, "`edit_file`"),
+            (6, "lines 652 to 659"),
+        ] {
+            assert!(
+                results[at].contains(words),
+                "{mode:?} {at}: {}",
+                results[at]
+            );
+        }
+        for at in [3, 8, 9] {
+            assert!(
+                !results[at].contains("not replaced"),
+                "{at}: {}",
+                results[at]
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "short\n");
+    }
+}
+
+/// Reading on does not help here, so the model must not be sent to try.
+#[tokio::test]
+async fn a_line_too_long_to_be_shown_is_not_lost_with_the_file() {
+    let write = json!({ "path": "wide.txt", "content": "short\n" });
+    let mut chat = Chat::new([
+        calls(&[("a", "read_file", json!({ "path": "wide.txt" }))]),
+        calls(&[("b", "write_file", write)]),
+    ]);
+    let text = format!("one\n{}\nthree\n", "x".repeat(5_000));
+    let file = chat.dir.path().join("wide.txt");
+    fs::write(&file, &text).unwrap();
+    chat.whole("go").await;
+    let told = &chat.results()[1];
+    assert!(told.contains("line 2 is too long"), "{told}");
+    assert!(
+        told.contains("`edit_file`") && !told.contains("start_line"),
+        "{told}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
 }
