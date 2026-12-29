@@ -22,8 +22,8 @@ import { offerInTerminals, openInTerminal } from './terminal';
 import { VersionLenses } from './workbench/lenses';
 import { OverviewStrip } from './workbench/overview';
 import { WorkbenchPanel } from './workbench/panel';
+import { sameFolder } from './workbench/folders';
 import { taskChats } from './workbench/taskChats';
-import { samePath } from './shared/paths';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
@@ -96,6 +96,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     tab: (chat, open) => tabs.set(chat, open),
     reveal: async (chat, message) => (chat.place === 'tab' ? tabs.reveal(chat, message) : view.reveal(message)),
     inSight,
+    inFront: (chat) => tabs.inFront(chat),
   });
   const list = new ChatList(controller);
   const attention = new Attention(controller, view, inSight);
@@ -125,7 +126,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     // A task of a change: the user read every word of it in the preview and pressed the button.
     chats: taskChats<vscode.WorkspaceFolder>({
       several: () => controller.several,
-      folder: (cwd) => (vscode.workspace.workspaceFolders ?? []).find((folder) => folder.uri.scheme === 'file' && samePath(folder.uri.fsPath, cwd)),
+      folder: (cwd) => (vscode.workspace.workspaceFolders ?? []).find((folder) => folder.uri.scheme === 'file' && sameFolder(folder.uri.fsPath, cwd)),
       inFront: (folder) => controller.project?.uri.toString() === folder.uri.toString(),
       mayAnswer: () => controller.limits?.maxRunning,
       answering: () => controller.list().filter((chat) => chat.state === 'running' || chat.state === 'waiting').length,
@@ -218,7 +219,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.workspace.onDidSaveTextDocument(() => void controller.documentsChanged()),
     vscode.workspace.onDidCloseTextDocument(() => void controller.documentsChanged()),
     vscode.workspace.onDidGrantWorkspaceTrust(restart),
-    vscode.workspace.onDidChangeWorkspaceFolders(restart),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void controller.foldersChanged()),
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('codevello.executablePath')) {
         restart();

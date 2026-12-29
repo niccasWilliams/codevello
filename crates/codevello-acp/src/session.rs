@@ -120,13 +120,41 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
-    /// Reserves and reads the conversation `id` of the project at `root`.
-    pub(crate) fn open(store: &SessionStore, id: &str, root: &Path) -> Result<Self, SessionError> {
+    /// Reserves and reads the conversation `id` of the project at `root`. `before` is where it is
+    /// open so far, which has it reserved already and keeps it if this fails.
+    pub(crate) fn open(
+        store: &SessionStore,
+        id: &str,
+        root: &Path,
+        before: Option<&Transcript>,
+    ) -> Result<Self, SessionError> {
+        if let Some(before) = before {
+            let read = before.hand_over(|| Self::read(store, id, root));
+            let ((record, history), claim) = read?;
+            return Ok(Self {
+                record,
+                claim,
+                history,
+            });
+        }
         // What cannot be opened at all is refused without waiting for whoever holds it, and
         // without leaving a lock file for an id that was made up.
         store.load(id, root)?;
         let claim = store.claim(id)?;
         // Read again: until the claim was granted, its last holder may have written.
+        let (record, history) = Self::read(store, id, root)?;
+        Ok(Self {
+            record,
+            claim,
+            history,
+        })
+    }
+
+    fn read(
+        store: &SessionStore,
+        id: &str,
+        root: &Path,
+    ) -> Result<(SessionRecord, SavedHistory), SessionError> {
         let record = store.load(id, root)?;
         let history = transcript::history(&record);
         let mut history = history.map_err(|error| store.damaged(id, &error))?;
@@ -134,11 +162,7 @@ impl Saved {
             // One that is gone is named to the model instead.
             store.restore_image(id, image);
         }
-        Ok(Self {
-            record,
-            claim,
-            history,
-        })
+        Ok((record, history))
     }
 }
 
@@ -177,11 +201,11 @@ impl Session {
         host: &Host,
         channel: Channel,
         root: PathBuf,
+        mut config: AppConfig,
         mcp_servers: &[Value],
         saved: Saved,
         commands: BackgroundCommands,
-    ) -> Result<(Self, bool), RpcError> {
-        let mut config = load_config(host, &root)?;
+    ) -> (Self, bool) {
         let Saved {
             record,
             claim,
@@ -211,7 +235,7 @@ impl Session {
         engine.restore(history);
         drop(engine);
         session.commands = commands;
-        Ok((session, connected))
+        (session, connected)
     }
 
     async fn assemble(

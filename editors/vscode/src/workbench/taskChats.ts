@@ -29,10 +29,11 @@ export interface ChatWays<Folder> {
   /** How many answer right now. */
   answering(): number;
   /**
-   * Opens a chat in `folder` with the task: sent at once, or unsent in its prompt. Answers
-   * what the window calls the chat, or nothing if none could be opened.
+   * Opens a chat in `folder` with the task: to be sent at once, or unsent in its prompt.
+   * Answers what the window calls the chat and whether the task was sent, or nothing if there
+   * is no chat with it.
    */
-  open(task: { readonly title: string; readonly prompt: string; readonly folder: Folder; readonly attachments: readonly string[]; readonly send: boolean }): Promise<string | undefined>;
+  open(task: { readonly title: string; readonly prompt: string; readonly folder: Folder; readonly attachments: readonly string[]; readonly send: boolean }): Promise<{ readonly key: string; readonly sent: boolean } | undefined>;
 }
 
 /**
@@ -47,6 +48,8 @@ export function taskChats<Folder>(ways: ChatWays<Folder>): TaskChats {
   return {
     start: async (tasks) => {
       const handed: Handed[] = [];
+      // Counted once: a chat that was begun here answers by the time the next task is looked at.
+      const before = ways.answering();
       let sent = 0;
       let full = false;
       let composed = false;
@@ -63,18 +66,19 @@ export function taskChats<Folder>(ways: ChatWays<Folder>): TaskChats {
           continue;
         }
         const limit = ways.mayAnswer();
-        const send = several && (limit === undefined || ways.answering() + sent < limit);
+        const send = several && (limit === undefined || before + sent < limit);
         const chat = await ways.open({ title: task.title, prompt: task.prompt, folder, attachments: task.attachments ?? [], send });
         if (chat === undefined) {
           // As many chats are open as can be: the same would be said for every task after it.
           full = true;
           handed.push({ state: 'waiting', why: 'full' });
-        } else if (send) {
+        } else if (chat.sent) {
           sent += 1;
-          handed.push({ state: 'started', chat });
+          handed.push({ state: 'started', chat: chat.key });
         } else {
           composed = true;
-          handed.push({ state: 'composed', chat, ...(several ? { why: 'busy' as const } : {}) });
+          // Meant to be sent and not taken: its chat says why, with the task in the prompt.
+          handed.push({ state: 'composed', chat: chat.key, ...(several && !send ? { why: 'busy' as const } : {}) });
         }
       }
       return handed;

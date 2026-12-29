@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import { HOST, PIPELINE_FILE, PIPELINE_TEXT, StandIn } from '../standin/workbench';
@@ -542,6 +542,21 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await click('.change .change-close');
   await click('.install-close');
   await until('the map again after installing', async () => (await count('.install-close')) === 0 && (await count('.map-svg .node')) >= 30);
+
+  // ----- the window goes to a chat of another folder: nothing of the repository before stays in sight -----
+
+  await typeInto('.map-search', 'checkout');
+  await until('the search to be taken up', async () => (await count('.map-svg .node')) >= 1);
+  const goTo = (path: string, usable = true): Promise<boolean> =>
+    read<boolean>(`(() => { win.postMessage(${JSON.stringify({ type: 'state', state: { usable, folder: basename(path), path, ...(usable ? {} : { why: 'Starting' }) } })}, '*'); return true; })()`);
+  // The program may be started again in between, with nothing usable to show for a moment.
+  await goTo(tools.project, false);
+  await until('the page without a program', async () => (await count('.wb-unusable')) === 1);
+  await goTo(join(tools.project, '..', 'storefront'));
+  await until('the map of the other repository', async () => (await count('.map-search')) === 1);
+  assert.equal(await read<string>("doc.querySelector('.map-search').value"), '', 'the map is another one, not the one that was searched');
+  await goTo(tools.project);
+  await until('the map again', async () => (await count('.map-svg .node')) >= 1);
 
   // An older program: every part says so calmly, and nothing breaks.
   api.workbench.useProgram(new StandIn({ missing: ['repo', 'git', 'gitlab', 'actions'] }));

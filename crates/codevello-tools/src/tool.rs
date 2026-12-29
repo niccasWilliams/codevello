@@ -2,7 +2,8 @@
 
 use crate::arguments;
 use crate::files::{
-    grep_search, list_files, prepare_edit, prepare_write, read_file, read_unsaved, MAX_READ_LINES,
+    grep_search, list_files, prepare_edit, prepare_write, read_file, read_unsaved, FileExcerpt,
+    MAX_READ_LINES,
 };
 use crate::{PendingFileWrite, ToolError, ToolOutput, MAX_LIFETIME};
 use codevello_core::{PolicyEngine, ToolRisk};
@@ -205,7 +206,7 @@ impl BuiltinTool {
 
     /// The page of `text` the call asks for, where `text` is what an editor shows of the file and
     /// has not saved. `None` for anything but a call that reads a file.
-    pub fn read_unsaved(&self, text: &str) -> Option<ToolOutput> {
+    pub fn read_unsaved(&self, text: &str) -> Option<FileExcerpt> {
         let Self::ReadFile {
             path,
             start_line,
@@ -215,7 +216,7 @@ impl BuiltinTool {
             return None;
         };
         let (start, lines) = (start_line.unwrap_or(1), max_lines.unwrap_or(MAX_READ_LINES));
-        Some(read_unsaved(path, text, start, lines).output)
+        Some(read_unsaved(path, text, start, lines))
     }
 
     /// Runs everything that has no side effect and returns what is left to approve and apply.
@@ -438,8 +439,8 @@ fn changing_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "write_file",
-            "Create a file or replace its whole content. Use `edit_file` to change an existing \
-             file.",
+            "Create a file or replace its whole content, which you must have read in full. Use \
+             `edit_file` to change an existing file.",
             &["path", "content"],
             json!({
                 "path": string("Path relative to the workspace root."),

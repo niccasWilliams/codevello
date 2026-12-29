@@ -87,3 +87,8 @@ export function visible(text: string): string {
     .map((segment) => segment.text)
     .join('');
 }
+
+/** `text` for a line in which the editor draws `$(name)` as a sign: here it stays what it is. */
+export function withoutSigns(text: string): string {
+  return text.replace(/\$\(/g, '\\$(');
+}

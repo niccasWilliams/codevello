@@ -108,6 +108,10 @@ export function logQuestion(about: string, log: string): string {
   return `${visible(about).trim()} Explain what went wrong and what to change.\n\n${fence}\n${visible(cut).trimEnd()}\n${fence}\n`;
 }
 
+function expired(): Error {
+  return Object.assign(new Error('This preview is no longer valid. Look at the change again.'), { data: { reason: 'expired' } });
+}
+
 export class Desk {
   private readonly waiting = new Map<string, { readonly preview: Preview; readonly kind: string; readonly cwd?: string }>();
   /** Requests of the page that are still with the program, by the page's number for them. */
@@ -301,9 +305,11 @@ export class Desk {
     if (folder !== undefined && !this.folders.has(folder)) {
       throw new Error('The program did not name this folder, so nothing is looked at there.');
     }
-    const elsewhere = folder === undefined ? {} : { cwd: folder };
+    // Kept with what is shown: the window may be at another project by the time it is confirmed.
+    const cwd = folder ?? this.ports.cwd();
+    const there = cwd === undefined ? {} : { cwd };
     this.known(request);
-    const answer = prepared(await this.call('actions/preview', request, { ...(calledOff === undefined ? {} : { calledOff }), ...elsewhere }));
+    const answer = prepared(await this.call('actions/preview', request, { ...(calledOff === undefined ? {} : { calledOff }), ...there }));
     if (answer === undefined) {
       throw new Error('The program did not say what this change would do, so it is not offered.');
     }
@@ -312,7 +318,7 @@ export class Desk {
       remember(this.places, task.cwd);
     }
     this.waiting.delete(answer.id);
-    this.waiting.set(answer.id, { preview: answer.preview, kind: typeof request['kind'] === 'string' ? request['kind'] : '', ...elsewhere });
+    this.waiting.set(answer.id, { preview: answer.preview, kind: typeof request['kind'] === 'string' ? request['kind'] : '', ...there });
     if (this.waiting.size > MAX_WAITING) {
       const oldest = this.waiting.keys().next();
       if (oldest.done !== true) {
@@ -331,7 +337,7 @@ export class Desk {
     const kept = this.waiting.get(id);
     const preview = kept?.preview;
     if (kept === undefined || preview === undefined) {
-      throw Object.assign(new Error('This preview is no longer valid. Look at the change again.'), { data: { reason: 'expired' } });
+      throw expired();
     }
     if (preview.blocked !== null) {
       throw Object.assign(new Error(preview.blocked), { data: { reason: 'blocked' } });
@@ -344,8 +350,11 @@ export class Desk {
       // Nothing is lost and nothing is used up: the change is still there to be made.
       throw Object.assign(new Error('Nothing was changed.'), { data: { reason: 'unconfirmed' } });
     }
-    // Once, whatever comes of it: a second press never does anything twice.
-    this.waiting.delete(id);
+    // Once, whatever comes of it: a second press never does anything twice, also not one that
+    // came while the files were being saved.
+    if (!this.waiting.delete(id)) {
+      throw expired();
+    }
     try {
       const done = outcome(await this.call('actions/run', { id, ...(careful ? { confirm: typed } : {}) }, kept.cwd === undefined ? {} : { cwd: kept.cwd }));
       this.note(done);
@@ -363,7 +372,12 @@ export class Desk {
   private async hand(done: Outcome, shown: readonly Task[]): Promise<Ran> {
     const same = (one: Task, other: Task): boolean => one.title === other.title && one.prompt === other.prompt && one.cwd === other.cwd && JSON.stringify(one.attachments ?? []) === JSON.stringify(other.attachments ?? []);
     const { tasks: all, ...rest } = done;
-    const tasks = (all ?? []).filter((task) => shown.some((candidate) => same(candidate, task)));
+    // Each one that was shown is opened once, however often the answer names it.
+    const left = [...shown];
+    const tasks = (all ?? []).filter((task) => {
+      const at = left.findIndex((candidate) => same(candidate, task));
+      return at >= 0 && left.splice(at, 1).length > 0;
+    });
     if (tasks.length < (all?.length ?? 0)) {
       this.ports.log('the program answered with a task its preview did not show; no chat was opened for it');
     }

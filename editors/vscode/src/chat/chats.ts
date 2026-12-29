@@ -13,8 +13,9 @@ import { ConnectionClosed, ErrorCode, RpcError } from '../agent/rpc';
 import { type ChatEntry, refused, shownTitle } from '../shared/chats';
 import type { FromView, ToView } from '../shared/messages';
 import type { Frame, Item, SettingsSection } from '../shared/model';
-import { type ChatSummary, closingQuestion, described, type KeptChat, keptChats, MAX_NAME_CHARS, type Place, worthKeeping } from '../shared/openChats';
+import { type ChatSummary, closingQuestion, described, type KeptChat, keptChats, MAX_KEPT_DRAFT_CHARS, MAX_NAME_CHARS, type Place, worthKeeping } from '../shared/openChats';
 import type { Problem } from '../shared/problems';
+import { withoutSigns } from '../shared/untrusted';
 import type { ActionRequest } from '../shared/workbench';
 import type { WorkbenchPart } from '../shared/workbenchMessages';
 import { Agent, type AgentHost, type Ended, type Told } from './agent';
@@ -51,6 +52,8 @@ export interface Surfaces {
   reveal(chat: ChatController, message: ToView): Promise<void>;
   /** Whether the page of a chat is in front of the user right now. */
   inSight(chat: ChatController): boolean;
+  /** Whether the tab of a chat is what the editor's commands act on, once it had a moment to get there. */
+  inFront(chat: ChatController): Promise<boolean>;
 }
 
 /** A chat that begins with a task: what the workbench hands over when it asks for one. */
@@ -70,12 +73,24 @@ export interface ChatTask {
   readonly place?: Place;
 }
 
+/** What became of a chat that was to begin with a task. */
+export interface Opened {
+  /** What the chat is called here. */
+  readonly key: string;
+  /** Its message was sent; otherwise it waits in the prompt. */
+  readonly sent: boolean;
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function projectFolders(): vscode.WorkspaceFolder[] {
+  return (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file');
+}
+
 function workspaceFolder(): vscode.WorkspaceFolder | undefined {
-  const folders = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file');
+  const folders = projectFolders();
   const active = vscode.window.activeTextEditor?.document.uri;
   const ofEditor = active === undefined ? undefined : vscode.workspace.getWorkspaceFolder(active);
   return folders.find((folder) => folder === ofEditor) ?? folders[0];
@@ -95,6 +110,8 @@ export class Chats implements vscode.Disposable {
   private clock = 0;
   /** Commands the program named for a session nobody here knows yet. */
   private readonly early = new Map<string, string[]>();
+  /** The saved chats that are being opened, by their session. */
+  private readonly coming = new Map<string, Promise<void>>();
   /** The chats that were open in the program when it went. */
   private awake = new Set<ChatController>();
   private revivedAt = 0;
@@ -170,7 +187,7 @@ export class Chats implements vscode.Disposable {
 
   /** The chats the window kept, as they were: asleep until somebody looks at one. */
   private restore(): ChatController {
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file');
+    const folders = projectFolders();
     const kept = keptChats(this.memory.get<unknown>(OPEN_CHATS));
     for (const chat of kept.chats) {
       const folder = folders.find((candidate) => candidate.uri.toString() === chat.folder);
@@ -191,14 +208,17 @@ export class Chats implements vscode.Disposable {
     return this.sideChat ?? this.open[0] ?? this.create(workspaceFolder());
   }
 
-  /** Writes down what is open, a moment after the last change: a prompt is written key by key. */
+  /**
+   * Writes down what is open, a moment after something changed: a prompt is written key by
+   * key. Later changes do not put it off, or an answer that goes on would do so to its end.
+   */
   private keep(): void {
-    clearTimeout(this.keepTimer);
-    this.keepTimer = setTimeout(() => this.keepNow(), KEEP_MS);
+    this.keepTimer ??= setTimeout(() => this.keepNow(), KEEP_MS);
   }
 
   private keepNow(): void {
     clearTimeout(this.keepTimer);
+    this.keepTimer = undefined;
     const chats = this.open.flatMap((chat): KeptChat[] => {
       if (chat.folder === undefined) {
         return [];
@@ -211,7 +231,7 @@ export class Chats implements vscode.Disposable {
         ...(session === undefined ? {} : { session }),
         ...(title === undefined ? {} : { title }),
         ...(name === undefined ? {} : { name }),
-        ...(draft.trim() === '' ? {} : { draft }),
+        ...(draft.trim() === '' ? {} : { draft: draft.slice(0, MAX_KEPT_DRAFT_CHARS) }),
       };
       // An empty chat is worth a place only where it is the one in sight.
       return worthKeeping(entry) || chat === this.sideChat || chat.place === 'tab' ? [entry] : [];
@@ -316,12 +336,35 @@ export class Chats implements vscode.Disposable {
         chat.revived(revived);
       }
     }
+    await this.wakeInSight();
+  }
+
+  private async wakeInSight(): Promise<void> {
     await Promise.all(this.open.filter((chat) => chat.attachedToView || chat === this.last).map((chat) => chat.wake()));
+  }
+
+  /**
+   * Folders came to the workspace or left it. The program works in any folder a chat names,
+   * so it goes on with every chat whose folder is still there.
+   */
+  async foldersChanged(): Promise<void> {
+    if (!this.asked) {
+      return;
+    }
+    if (!this.agent.greeted) {
+      return this.start();
+    }
+    this.settleFolders();
+    if (this.last.folder === undefined) {
+      this.agent.stop();
+    }
+    this.refreshAll();
+    await this.wakeInSight();
   }
 
   /** Lets go of chats whose folder left the workspace, and sees to it that there is a chat to show. */
   private settleFolders(): void {
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file');
+    const folders = projectFolders();
     for (const chat of [...this.open]) {
       if (chat.folder === undefined ? folders.length > 0 : !folders.includes(chat.folder)) {
         this.forget(chat);
@@ -418,8 +461,9 @@ export class Chats implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.keepNow();
+    // With the program goes what it had not read yet: that is back in the prompts by the time they are kept.
     this.agent.dispose();
+    this.keepNow();
     for (const chat of this.open) {
       chat.dispose();
     }
@@ -476,23 +520,28 @@ export class Chats implements vscode.Disposable {
 
   /** Puts a chat that was never used in the place of another, which is closed. */
   private replace(old: ChatController, folder: vscode.WorkspaceFolder | undefined): ChatController {
-    const fresh = this.create(folder, { place: old.place });
-    if (old.place === 'tab') {
-      fresh.place = 'side';
-    }
+    // What was written and not sent is the user's, whichever chat it is sent in.
+    const fresh = this.create(folder, { draft: old.draft });
     this.forget(old, fresh);
     return fresh;
   }
 
   /**
    * Shows a saved chat: the open one it is, or opened beside the others. Where the program
-   * refuses, the user is told why and the chat on screen is the one it was.
+   * refuses, the user is told why and the chat on screen is the one it was. Asked for a
+   * second time while it is being opened, it is opened once.
    */
-  async openChat(id: string): Promise<void> {
+  openChat(id: string): Promise<void> {
     if (!this.canOpenChats) {
-      return;
+      return Promise.resolve();
     }
-    const open = this.open.find((chat) => chat.chat === id || chat.savedChat === id);
+    const opening = this.coming.get(id) ?? this.openSaved(id).finally(() => this.coming.delete(id));
+    this.coming.set(id, opening);
+    return opening;
+  }
+
+  private async openSaved(id: string): Promise<void> {
+    const open = this.open.find((chat) => chat.is(id));
     if (open !== undefined) {
       const shown = this.show(open);
       // One that was asleep since the window started is told again first.
@@ -513,7 +562,7 @@ export class Chats implements vscode.Disposable {
     const chat = this.create(from.folder);
     if (await chat.become(id)) {
       await this.show(chat);
-    } else {
+    } else if (this.open.includes(chat)) {
       this.forget(chat);
     }
   }
@@ -531,7 +580,7 @@ export class Chats implements vscode.Disposable {
     if (!sure || life !== this.agent.life) {
       return false;
     }
-    const open = this.open.find((candidate) => candidate.chat === chat.id || candidate.savedChat === chat.id);
+    const open = this.open.find((candidate) => candidate.is(chat.id));
     if (open?.chat === chat.id) {
       await open.halt();
     }
@@ -585,7 +634,7 @@ export class Chats implements vscode.Disposable {
     this.awake.delete(chat);
     chat.dispose();
     if (this.open.length === 0) {
-      instead = this.create(chat.folder ?? workspaceFolder());
+      instead = this.create(projectFolders().find((folder) => folder === chat.folder) ?? workspaceFolder());
     }
     if (this.sideChat === chat) {
       this.sideChat = instead?.place === 'side' ? instead : this.nextInSide();
@@ -640,7 +689,10 @@ export class Chats implements vscode.Disposable {
    */
   async toWindow(chat: ChatController = this.last): Promise<void> {
     await this.toTab(chat);
-    await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+    // The command moves whatever is in front, and that must not be a file of the user's.
+    if ((await this.surfaces?.inFront(chat)) === true) {
+      await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+    }
   }
 
   /**
@@ -666,8 +718,8 @@ export class Chats implements vscode.Disposable {
     const sign = { waiting: 'bell-dot', running: 'loading~spin', opening: 'loading~spin', idle: 'comment' } as const;
     const rows = this.list().map((chat) => ({
       // The list draws `$(name)` as a sign, which a title must not be able to place there.
-      label: `$(${sign[chat.state]}) ${chat.title.replace(/\$\(/g, '\\$(')}`,
-      description: [chat.current ? 'current chat' : '', described(chat, several)].filter((part) => part !== '').join(' \u00b7 '),
+      label: `$(${sign[chat.state]}) ${withoutSigns(chat.title)}`,
+      description: withoutSigns([chat.current ? 'current chat' : '', described(chat, several)].filter((part) => part !== '').join(' \u00b7 ')),
       key: chat.key,
       state: chat.state,
     }));
@@ -694,9 +746,10 @@ export class Chats implements vscode.Disposable {
   /**
    * Opens a chat with a task: a title, a prompt and what goes with it. The message waits
    * in the prompt, or is sent at once where the press that asked for it was the user's
-   * word. Returns what the chat is called here, or nothing if it could not be opened.
+   * word. Returns what the chat is called here and whether the message was sent, or nothing
+   * if there is no chat with it.
    */
-  async openWith(task: ChatTask): Promise<string | undefined> {
+  async openWith(task: ChatTask): Promise<Opened | undefined> {
     const from = this.last;
     const folder = task.folder ?? from.folder ?? workspaceFolder();
     if (folder === undefined || !vscode.workspace.isTrusted) {
@@ -728,15 +781,19 @@ export class Chats implements vscode.Disposable {
       if (uris.length > 0) {
         await chat.receive({ type: 'attachPaths', uris: uris.map((uri) => uri.toString()) });
       }
-      return chat.key;
+      return { key: chat.key, sent: false };
     }
     await this.show(chat);
     await chat.wake();
     if (uris.length > 0) {
       await chat.receive({ type: 'attachPaths', uris: uris.map((uri) => uri.toString()) });
     }
+    if (!this.open.includes(chat)) {
+      return undefined;
+    }
+    // Where the program opened no chat, the message is in the prompt after this.
     void chat.receive({ type: 'send', text: task.prompt, withFile: false, withSelection: false });
-    return chat.key;
+    return { key: chat.key, sent: chat.going.state !== 'idle' };
   }
 
   /** Puts a request or mentions of files into the prompt of the chat in front. Nothing is sent. */

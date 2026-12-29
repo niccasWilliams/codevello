@@ -3,6 +3,7 @@
 //! Only an exact match is ever replaced. The one thing that may differ is how lines end,
 //! because a model writes `\n` whatever the file uses.
 
+use codevello_core::REDACTED;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -91,6 +92,14 @@ impl Lines {
         if has_line_numbers(&wanted) {
             return "It starts with the line numbers `read_file` puts in front; leave them out."
                 .to_owned();
+        }
+        // The closest lines would be shown with the value hidden, and be copied again.
+        let mut hidden = wanted.lines().filter(|line| line.contains(REDACTED));
+        if hidden.any(|line| !self.text.contains(line.trim())) {
+            return format!(
+                "`{REDACTED}` is not in the file: it is what a hidden value looks like to you. \
+                 Leave that line out of `old_text` and `new_text`, and change the lines around it."
+            );
         }
         let mut hint = self
             .already_there(replacement)

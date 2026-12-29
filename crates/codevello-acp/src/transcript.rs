@@ -39,8 +39,9 @@ struct State {
     record: SessionRecord,
     /// Taken with the first save: until then nobody else knows the session.
     claim: Option<SessionClaim>,
-    /// Deleted: whatever the ending turn still reports is not written again.
-    deleted: bool,
+    /// Deleted, or handed over to the same chat opened again: what still arrives here is not
+    /// written any more.
+    is_over: bool,
     /// A failure was handed to the caller, who told the user. Once is enough.
     failed: bool,
     /// The texts of changes that hold what looks like a credential, for as long as this runs.
@@ -62,7 +63,7 @@ impl Transcript {
             state: Mutex::new(State {
                 record,
                 claim,
-                deleted: false,
+                is_over: false,
                 failed: false,
                 held: BTreeMap::new(),
             }),
@@ -98,7 +99,7 @@ impl Transcript {
         let _writing = locked(&self.writing);
         let record = {
             let mut state = locked(&self.state);
-            if state.deleted || state.record.messages.is_empty() {
+            if state.is_over || state.record.messages.is_empty() {
                 return Ok(());
             }
             if state.claim.is_none() {
@@ -125,7 +126,7 @@ impl Transcript {
             let _writing = locked(&transcript.writing);
             let id = {
                 let state = locked(&transcript.state);
-                if state.deleted || state.claim.is_none() {
+                if state.is_over || state.claim.is_none() {
                     return;
                 }
                 state.record.id.clone()
@@ -147,7 +148,7 @@ impl Transcript {
         let id = {
             let state = locked(&self.state);
             // Without a claim nothing was saved, so this would belong to nobody.
-            if state.deleted || state.claim.is_none() {
+            if state.is_over || state.claim.is_none() {
                 return None;
             }
             state.record.id.clone()
@@ -184,11 +185,29 @@ impl Transcript {
         Some((change, texts))
     }
 
+    /// Hands the conversation over to the same chat opened again: what `read` makes of the saved
+    /// one, and the right to write it. If that fails, nothing has changed here.
+    pub(crate) fn hand_over<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, SessionError>,
+    ) -> Result<(T, SessionClaim), SessionError> {
+        // Whatever is being saved right now is read as well.
+        let _writing = locked(&self.writing);
+        let saved = read()?;
+        let mut state = locked(&self.state);
+        let claim = match state.claim.take() {
+            Some(claim) => claim,
+            None => self.store.claim(&state.record.id)?,
+        };
+        state.is_over = true;
+        Ok((saved, claim))
+    }
+
     /// Removes the conversation from the disk and keeps it from coming back.
     pub(crate) fn delete(&self) -> Result<(), SessionError> {
         let _writing = locked(&self.writing);
         let mut state = locked(&self.state);
-        state.deleted = true;
+        state.is_over = true;
         state.claim = None;
         self.store.delete(&state.record.id)
     }

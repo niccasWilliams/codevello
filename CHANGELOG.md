@@ -62,11 +62,24 @@ Notable changes are listed here. The format follows
   `_meta["codevello/question"]` of the call.
 - A file the model writes as a whole no longer replaces what somebody else, such as another chat, has
   written since the model saw it. The model is told to read it again.
+- Nor does it replace a file the model has read only in part or not at all, also where you are asked.
+  The model is told which lines are missing.
+- The `[REDACTED]` the model sees in the place of a credential is never written over the real value.
+  Such a change is refused, in every mode, and the model is told to work around that line.
+- A chat that cannot be opened again, for example because of a mistake in the configuration, goes on as
+  it was, with its commands in the background and its MCP servers.
 - Two changes to one file that are approved in the same moment no longer overwrite each other, and a
   new file never replaces one that has appeared meanwhile and cannot be read as text.
 - Saving a connection no longer gives every open chat the same model and reasoning effort.
 - The MCP servers of a chat end as soon as it is closed, and a chat can be opened again at once, even
   while an endpoint is still being asked for its models.
+- A local MCP server that a launcher such as `npx` started ends with its chat, also when the program is
+  killed. Until now only the launcher was sure to end.
+- A chat that is closed or deleted while it is being opened no longer stays open unseen.
+- A change that was approved is refused if a folder or file on its path became a link meanwhile. It
+  could be written to a place outside the project.
+- The agent is told when it asks GitLab for something with a number that is none. It got the newest
+  pipeline or its plan, as if that were the one it asked for.
 - `npm install -g codevello` right after a release could bring a package without its program. The main
   package now appears only once the files of all platform packages can be fetched.
 

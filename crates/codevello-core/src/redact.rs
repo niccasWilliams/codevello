@@ -3,10 +3,12 @@
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-const PLACEHOLDER: &str = "[REDACTED]";
+/// What stands for a secret, whatever kind it is. Some words may be left in front of it.
+pub const REDACTED: &str = "[REDACTED]";
 /// Anything shorter is too likely to be an ordinary word to blank out everywhere.
 const MIN_SECRET_LEN: usize = 6;
 
@@ -20,7 +22,7 @@ static PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         // JSON Web Tokens.
         (
             r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-            PLACEHOLDER,
+            REDACTED,
         ),
         (
             r"(?x)\b(?:
@@ -31,11 +33,11 @@ static PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
               | AKIA[0-9A-Z]{16}                # AWS
               | AIza[A-Za-z0-9_\-]{35}          # Google
             )",
-            PLACEHOLDER,
+            REDACTED,
         ),
         (
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-            PLACEHOLDER,
+            REDACTED,
         ),
     ]
     .into_iter()
@@ -116,7 +118,7 @@ impl SecretRedactor {
     pub fn redact_unfinished(&self, input: &str) -> String {
         let text = self.without_known(input);
         if let Some(key) = open_private_key(&text) {
-            return self.redact(&text[..key]) + PLACEHOLDER;
+            return self.redact(&text[..key]) + REDACTED;
         }
         // Every format above ends in characters like these, so a word of them may go on. One
         // without a letter or digit, such as a row of dots, is progress and no secret.
@@ -141,7 +143,7 @@ impl SecretRedactor {
     fn without_known(&self, input: &str) -> String {
         let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
         known.iter().fold(input.to_owned(), |text, secret| {
-            text.replace(secret.as_str(), PLACEHOLDER)
+            text.replace(secret.as_str(), REDACTED)
         })
     }
 
@@ -154,12 +156,36 @@ impl SecretRedactor {
         ASSIGNMENT
             .replace_all(&scrubbed, |found: &Captures| {
                 if looks_like_credential(&found[2]) {
-                    format!("{}{PLACEHOLDER}", &found[1])
+                    format!("{}{REDACTED}", &found[1])
                 } else {
                     found[0].to_owned()
                 }
             })
             .into_owned()
+    }
+
+    /// Whether `after` would put what stands for a hidden value into a file that held `before`.
+    /// Where the file has these very words already, they may stay.
+    pub fn is_lost(&self, before: &str, after: &str) -> bool {
+        let count = |text: &str| text.matches(REDACTED).count();
+        if count(after) == 0 {
+            return false;
+        }
+        if count(after) > count(before) {
+            return true;
+        }
+        // No more than before, and yet one may have come in the place of a value while another
+        // was left out.
+        let lines = |text: &str| -> HashSet<String> {
+            let lines = text.lines().map(str::trim);
+            let lines = lines.filter(|line| line.contains(REDACTED));
+            lines.map(str::to_owned).collect()
+        };
+        let there = lines(before);
+        let hidden = lines(&self.redact(before));
+        lines(after)
+            .iter()
+            .any(|line| hidden.contains(line) && !there.contains(line))
     }
 
     /// Scrubs every text in `value`. A text is judged together with the name of its field,
@@ -188,7 +214,7 @@ impl SecretRedactor {
         if scrubbed == assigned {
             value
         } else {
-            PLACEHOLDER.into()
+            REDACTED.into()
         }
     }
 }
@@ -326,7 +352,7 @@ mod tests {
         redactor.register_secret("open sesame now!");
         for text in texts {
             let whole = redactor.redact(&text);
-            assert!(whole.contains(PLACEHOLDER), "{whole}");
+            assert!(whole.contains(REDACTED), "{whole}");
             for (end, _) in text.char_indices() {
                 let shown = redactor.redact_unfinished(&text[..end]);
                 assert!(whole.starts_with(&shown), "{:?} → {shown:?}", &text[..end]);

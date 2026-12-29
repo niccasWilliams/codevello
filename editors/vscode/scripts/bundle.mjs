@@ -59,7 +59,7 @@ if (tests) {
   await build({
     ...node,
     external: ['vscode', '@vscode/test-electron'],
-    entryPoints: [at('test/e2e/run.ts'), at('test/e2e/suite.ts')],
+    entryPoints: [at('test/e2e/run.ts'), at('test/e2e/suite.ts'), at('test/e2e/reload.ts')],
     outdir: at('out/e2e'),
   });
   // The pages outside the editor, for working on their look: see test/harness/README.md.

@@ -34,6 +34,7 @@ cargo test --workspace
 | `codevello-core` | Configuration layers, policy engine, themes, secret redaction, sessions |
 | `codevello-auth` | OS credential store, OAuth 2.0 with PKCE |
 | `codevello-llm` | Model providers: OpenAI-compatible, Anthropic, offline demo |
+| `codevello-process` | Starting a command and ending it with everything it started |
 | `codevello-mcp` | MCP client over stdio and streamable HTTP |
 | `codevello-tools` | Built-in tools: file access, search, edits, shell |
 | `codevello-gitlab` | GitLab pipeline files: reading, merging across local repositories, language server |

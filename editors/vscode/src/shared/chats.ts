@@ -2,7 +2,7 @@
 // program, written by whoever wrote into them: they are shown, never acted on.
 
 import type { Refusal } from '../agent/protocol';
-import { visible } from './untrusted';
+import { visible, withoutSigns } from './untrusted';
 
 /** A saved chat of the project. */
 export interface ChatEntry {
@@ -66,7 +66,7 @@ export function ago(then: number, now: number, brief = false): string {
 export function listed(chat: ChatEntry, now: number): { readonly label: string; readonly description: string } {
   const when = chat.updatedAt === undefined ? '' : ago(chat.updatedAt, now);
   const parts = [chat.current ? 'current chat' : '', when].filter((part) => part !== '');
-  return { label: shownTitle(chat.title).replace(/\$\(/g, '\\$('), description: parts.join(' \u00b7 ') };
+  return { label: withoutSigns(shownTitle(chat.title)), description: parts.join(' \u00b7 ') };
 }
 
 /**

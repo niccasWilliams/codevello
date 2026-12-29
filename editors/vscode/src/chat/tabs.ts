@@ -18,6 +18,8 @@ interface Tab {
 
 /** How much of a title a tab shows. The editor cuts a long name at its end, where the state stands. */
 const TAB_TITLE_CHARS = 32;
+/** How long a tab may take to come to the front. */
+const FRONT_MS = 3000;
 
 /** What the tab is called: the chat, and that it waits, since a tab has no other sign for it. */
 export function tabTitle(chat: Pick<ChatSummary, 'title' | 'state'>): string {
@@ -38,11 +40,17 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
     this.watch = chats.onDidChange(() => this.name());
   }
 
+  /**
+   * The extension goes, most often because the window is loaded again. The tabs are the
+   * editor's to keep: it hands them to the extension that comes next, and closing them here
+   * would send every chat back to the side bar.
+   */
   dispose(): void {
     this.watch.dispose();
-    for (const tab of [...this.tabs.values()]) {
-      tab.panel.dispose();
+    for (const tab of this.tabs.values()) {
+      tab.page.dispose();
     }
+    this.tabs.clear();
   }
 
   private name(): void {
@@ -98,6 +106,32 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
   /** Whether the tab of a chat is the one in front of its group. */
   inSight(chat: ChatController): boolean {
     return this.tabs.get(chat)?.panel.visible === true;
+  }
+
+  /**
+   * Waits until the tab of a chat is the one the editor's commands are about, which it is a
+   * moment after it was shown. Says no if something else keeps that place.
+   */
+  inFront(chat: ChatController): Promise<boolean> {
+    const panel = this.tabs.get(chat)?.panel;
+    if (panel === undefined || panel.active) {
+      return Promise.resolve(panel !== undefined);
+    }
+    return new Promise((done) => {
+      const end = (): void => {
+        clearTimeout(timer);
+        moved.dispose();
+        closed.dispose();
+        done(this.tabs.get(chat)?.panel === panel && panel.active);
+      };
+      const timer = setTimeout(end, FRONT_MS);
+      const moved = panel.onDidChangeViewState(() => (panel.active ? end() : undefined));
+      const closed = panel.onDidDispose(() => {
+        clearTimeout(timer);
+        moved.dispose();
+        done(false);
+      });
+    });
   }
 
   /** The page of a chat's tab reported in. */

@@ -37,7 +37,7 @@ import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from
 import { withRequest } from '../shared/draft';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, SameFile, Select, SettingsSection, WaitingMessage } from '../shared/model';
-import { type ChatState, type ChatSummary, MAX_KEPT_DRAFT_CHARS, type Place } from '../shared/openChats';
+import type { ChatState, ChatSummary, Place } from '../shared/openChats';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import { kept, undoDetail } from '../shared/undo';
 import { visible } from '../shared/untrusted';
@@ -177,6 +177,8 @@ export class ChatController {
   private revivedBy: string | undefined;
   /** The opening that is under way, which a second one waits for. */
   private waking: Promise<void> | undefined;
+  /** It was closed: whatever the program still opens for it is closed there as well. */
+  private closed = false;
   /** What is written in its prompt and not sent, as the page last said. */
   private written = '';
   /** Where it is shown. */
@@ -463,9 +465,17 @@ export class ChatController {
     return session === this.sessionId || session === this.loading?.id;
   }
 
+  /**
+   * Whether this is the saved chat `id`, open in the program or not yet. One that stands in
+   * for a chat that could not be had remembers that chat, and is not it.
+   */
+  is(id: string): boolean {
+    return this.owns(id) || (this.sessionId === undefined && this.saved === id);
+  }
+
   /** Nothing was said or written in it, and nothing goes on: a chat that can stand in for a new one. */
   get blank(): boolean {
-    return this.saved === undefined && this.transcript.snapshot().length === 0 && !this.running && this.written.trim() === '' && this.attached.pending.length === 0 && this.waking === undefined;
+    return this.saved === undefined && this.handed === undefined && this.transcript.snapshot().length === 0 && !this.running && this.written.trim() === '' && this.attached.pending.length === 0 && this.waking === undefined;
   }
 
   /** How many approvals and questions wait for the user. */
@@ -535,9 +545,8 @@ export class ChatController {
 
   /** What the page of this chat wrote into its prompt. */
   private keepDraft(written: string): void {
-    const draft = written.slice(0, MAX_KEPT_DRAFT_CHARS);
-    if (draft !== this.written) {
-      this.written = draft;
+    if (written !== this.written) {
+      this.written = written;
       this.host.changed(this);
     }
   }
@@ -617,7 +626,7 @@ export class ChatController {
    * it is.
    */
   wake(): Promise<void> {
-    if (this.sessionId !== undefined || this.folder === undefined || this.peer === undefined) {
+    if (this.closed || this.sessionId !== undefined || this.folder === undefined || this.peer === undefined) {
       return Promise.resolve();
     }
     this.waking ??= this.open().finally(() => {
@@ -657,6 +666,11 @@ export class ChatController {
     if (sessionId === undefined) {
       throw new Error('The program opened no session.');
     }
+    if (this.closed) {
+      // Nobody else would ever close this session, or see what goes on in it.
+      this.release(sessionId);
+      throw new ConnectionClosed('The chat was closed.');
+    }
     this.sessionId = sessionId;
     this.title = undefined;
     void this.readCommands();
@@ -665,6 +679,13 @@ export class ChatController {
     this.own = undefined;
     this.reset();
     void this.findRecent();
+  }
+
+  /** Has the program close a session. The chat in it stays saved. */
+  private release(session: string): void {
+    if (this.agent.info?.canCloseSessions === true) {
+      this.peer?.request('session/close', { sessionId: session }).catch(() => undefined);
+    }
   }
 
   // ----- saved chats -----
@@ -690,6 +711,10 @@ export class ChatController {
       }
       this.own = undefined;
       return this.reset();
+    }
+    if (kept?.why === 'too_many_chats') {
+      // There is no room for a new one either: it is this chat again once another is closed.
+      throw new Error(kept.said);
     }
     if (kept !== undefined && kept.why !== 'in_use') {
       // Still in use, it is tried again next time; anything else stays as it is.
@@ -720,8 +745,8 @@ export class ChatController {
     try {
       const life = this.agent.life;
       const opened = record(await peer.request('session/load', { sessionId: id, cwd: folder.uri.fsPath, mcpServers: [] }));
-      if (life !== this.agent.life) {
-        throw new ConnectionClosed('The agent was stopped.');
+      if (life !== this.agent.life || this.closed) {
+        throw new ConnectionClosed('The chat is no longer wanted.');
       }
       // Nothing of a chat that is told again still runs or waits, whatever its file says.
       loading.transcript.settle();
@@ -739,6 +764,10 @@ export class ChatController {
     } catch (error) {
       if (error instanceof ConnectionClosed) {
         throw error;
+      }
+      if (this.closed) {
+        // The program gave the chat up because it was closed: no new one takes its place.
+        throw new ConnectionClosed('The chat was closed.');
       }
       return { why: refusal(error), said: describe(error) };
     } finally {
@@ -885,8 +914,8 @@ export class ChatController {
       this.host.warn(refused('opened', kept.why, kept.said));
       return false;
     }
-    if (previous !== undefined && this.agent.info?.canCloseSessions === true) {
-      peer.request('session/close', { sessionId: previous }).catch(() => undefined);
+    if (previous !== undefined) {
+      this.release(previous);
     }
     return true;
   }
@@ -914,15 +943,17 @@ export class ChatController {
 
   /** Ends the chat in the program, with its answer, its commands and what waits in it. It stays saved. */
   end(): void {
-    const session = this.sessionId;
+    // One that is still being loaded is open in the program as well, or soon would be.
+    const session = this.sessionId ?? this.loading?.id;
+    this.closed = true;
     this.stop();
     this.turn += 1;
     this.leaveTurns();
     this.queued = undefined;
     this.sessionId = undefined;
     this.post = undefined;
-    if (session !== undefined && this.agent.info?.canCloseSessions === true) {
-      this.peer?.request('session/close', { sessionId: session }).catch(() => undefined);
+    if (session !== undefined) {
+      this.release(session);
     }
   }
 
@@ -1601,8 +1632,7 @@ export class ChatController {
 
   /** Puts a new chat on screen. `close` tells the program to let go of the one before. */
   async fresh(close: boolean): Promise<void> {
-    const peer = this.peer;
-    if (peer === undefined) {
+    if (this.peer === undefined) {
       return;
     }
     this.stop();
@@ -1619,8 +1649,8 @@ export class ChatController {
     this.commands = [];
     this.compacting = false;
     this.remember(undefined);
-    if (close && previous !== undefined && this.agent.info?.canCloseSessions === true) {
-      peer.request('session/close', { sessionId: previous }).catch(() => undefined);
+    if (close && previous !== undefined) {
+      this.release(previous);
     }
     try {
       await this.openSession();

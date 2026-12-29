@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
 import type { Task } from '../../src/shared/workbench';
 import { handedOf, partOfAction } from '../../src/shared/workbenchMessages';
+import { sameFolder } from '../../src/workbench/folders';
 import { type ChatWays, taskChats } from '../../src/workbench/taskChats';
 import { tasksSaid } from '../../src/shared/workbenchWords';
 
@@ -24,7 +28,7 @@ function windowWith(folders: readonly string[], more: Partial<ChatWays<string>> 
     answering: () => 0,
     open: (asked) => {
       opened.push(`${asked.send ? 'send' : 'prompt'} "${asked.prompt}" in ${asked.folder}`);
-      return Promise.resolve(`c${opened.length}`);
+      return Promise.resolve({ key: `c${opened.length}`, sent: asked.send });
     },
     ...more,
   };
@@ -56,12 +60,46 @@ test('above what may answer at once, a task stands unsent in the prompt of its c
   assert.deepEqual(opened.map((line) => line.split(' ')[0]), ['send', 'prompt', 'prompt']);
 });
 
+test('as many tasks are sent as may answer, though each of them answers by the time of the next', async () => {
+  let answering = 0;
+  const { ways } = windowWith([HERE], {
+    answering: () => answering,
+    open: (asked) => {
+      answering += asked.send ? 1 : 0;
+      return Promise.resolve({ key: `c${answering}`, sent: asked.send });
+    },
+  });
+  const handed = await taskChats(ways).start(['One', 'Two', 'Three', 'Four', 'Five'].map((title) => task(title, HERE)));
+  assert.deepEqual(handed.map((how) => how.state), ['started', 'started', 'started', 'started', 'composed']);
+});
+
+test('a task that was not sent after all is not said to be at work', async () => {
+  const { ways } = windowWith([HERE], { open: () => Promise.resolve({ key: 'c1', sent: false }) });
+  assert.deepEqual(await taskChats(ways).start([task('One', HERE)]), [{ state: 'composed', chat: 'c1' }]);
+});
+
+test('a folder is the same one however it is reached, and no other one is', () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'codevello-folders-')));
+  try {
+    mkdirSync(join(root, 'checkout'));
+    mkdirSync(join(root, 'checkout-2'));
+    // On Windows a junction, which nobody needs a right for.
+    symlinkSync(join(root, 'checkout'), join(root, 'link'), 'junction');
+    assert.equal(sameFolder(join(root, 'link'), join(root, 'checkout')), true);
+    assert.equal(sameFolder(join(root, 'checkout') + sep, join(root, 'checkout')), true);
+    assert.equal(sameFolder(join(root, 'checkout'), join(root, 'checkout-2')), false);
+    assert.equal(sameFolder(join(root, 'gone'), join(root, 'checkout')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('once no further chat can be opened, the tasks after it wait and nothing more is asked for', async () => {
   let calls = 0;
   const { ways } = windowWith([HERE, THERE, FAR], {
     open: () => {
       calls += 1;
-      return Promise.resolve(calls === 1 ? 'c1' : undefined);
+      return Promise.resolve(calls === 1 ? { key: 'c1', sent: true } : undefined);
     },
   });
   const handed = await taskChats(ways).start([task('One', HERE), task('Two', THERE), task('Three', FAR)]);

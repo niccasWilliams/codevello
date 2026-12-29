@@ -154,10 +154,11 @@ export function sessionPage(result: unknown): SessionPage {
 }
 
 /** Why the program does not open or delete a saved chat. */
-export type Refusal = 'unknown' | 'in_use' | 'damaged' | 'other_project' | 'storage' | 'other';
+/** `too_many_chats`: as many are open in the program as may be. */
+export type Refusal = 'unknown' | 'in_use' | 'damaged' | 'other_project' | 'storage' | 'too_many_chats' | 'other';
 
 const NOT_FOUND = -32002;
-const REASONS: readonly Refusal[] = ['in_use', 'damaged', 'other_project', 'storage'];
+const REASONS: readonly Refusal[] = ['in_use', 'damaged', 'other_project', 'storage', 'too_many_chats'];
 
 /** Reads the reason from the error the program answered with; the message is not parsed. */
 export function refusal(error: unknown): Refusal {

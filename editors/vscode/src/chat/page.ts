@@ -93,9 +93,10 @@ export class ChatPage {
       this.log('ignored a message of the view that has no known shape');
       return;
     }
-    this.loaded = true;
     const about = chatOf(raw);
     if (message.type === 'ready') {
+      // Only this says that there is a page: the last words of one that is gone come later than its end.
+      this.loaded = true;
       this.ready();
       this.tell();
       return this.deliver();

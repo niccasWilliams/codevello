@@ -577,7 +577,7 @@ fn normalize(path: &Path) -> PathBuf {
 /// Checking only the direct parent would miss a symlink further up a path whose
 /// last directories are yet to be created. A dangling symlink is refused
 /// outright because writing to it would create its target, wherever that is.
-fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
+pub fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {

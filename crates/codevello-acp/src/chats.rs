@@ -8,6 +8,7 @@ use codevello_core::SessionError;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// More than anybody follows. Each one has its own MCP servers and its own history in memory.
@@ -23,8 +24,24 @@ struct State {
     open: HashMap<String, Arc<Session>>,
     /// Places held by chats that are being opened.
     opening: usize,
+    /// The saved chats that are asked for and not open yet.
+    awaited: Vec<Awaited>,
     /// The editor has gone, and nothing opens any more.
     closed: bool,
+}
+
+/// A saved chat from the request to open it until it is open. Whether it was closed or deleted
+/// meanwhile is noted here, as there is no chat yet to do that to.
+#[derive(Clone)]
+pub(crate) struct Awaited {
+    id: String,
+    is_called_off: Arc<AtomicBool>,
+}
+
+impl Awaited {
+    pub(crate) fn is_called_off(&self) -> bool {
+        self.is_called_off.load(Ordering::Relaxed)
+    }
 }
 
 /// Room for one chat that is being opened, given back unless it is filled.
@@ -42,10 +59,15 @@ impl Drop for Place {
 }
 
 impl Place {
-    /// Opens `session` in this place. It comes back if the editor has gone meanwhile.
-    pub(crate) fn fill(mut self, session: Arc<Session>) -> Result<(), Arc<Session>> {
+    /// Opens `session` in this place. It comes back if the editor has gone meanwhile or no longer
+    /// wants it.
+    pub(crate) fn fill(
+        mut self,
+        session: Arc<Session>,
+        awaited: Option<&Awaited>,
+    ) -> Result<(), Arc<Session>> {
         let mut state = locked(&self.chats.0);
-        if state.closed {
+        if state.closed || awaited.is_some_and(Awaited::is_called_off) {
             drop(state);
             return Err(session);
         }
@@ -66,8 +88,29 @@ impl Chats {
         locked(&self.0).open.get(id).cloned()
     }
 
+    /// Notes that the saved chat `id` is about to be opened. Only the reader of the connection
+    /// calls this, so whatever the editor asks for later finds it.
+    pub(crate) fn await_chat(&self, id: &Value) -> Awaited {
+        let awaited = Awaited {
+            id: id.as_str().unwrap_or_default().to_owned(),
+            is_called_off: Arc::default(),
+        };
+        let mut state = locked(&self.0);
+        // Of the others only those are left that somebody still opens.
+        state
+            .awaited
+            .retain(|one| Arc::strong_count(&one.is_called_off) > 1);
+        state.awaited.push(awaited.clone());
+        awaited
+    }
+
+    /// Takes the chat `id` out, also one that is only being opened: that one never appears.
     pub(crate) fn remove(&self, id: &str) -> Option<Arc<Session>> {
-        locked(&self.0).open.remove(id)
+        let mut state = locked(&self.0);
+        for one in state.awaited.iter().filter(|one| one.id == id) {
+            one.is_called_off.store(true, Ordering::Relaxed);
+        }
+        state.open.remove(id)
     }
 
     /// Takes all of them out for good.
@@ -96,14 +139,19 @@ impl Chats {
         })
     }
 
-    /// A place for the saved chat `id` of the project at `root`. If it is open already, as when a
-    /// view was closed and comes back, that one makes way and is returned, unless it is working.
+    /// A place for the saved chat that is `awaited`, of the project at `root`. If it is open
+    /// already, as when a view was closed and comes back, that one makes way and is returned,
+    /// unless it is working.
     pub(crate) fn place_of(
         self: &Arc<Self>,
-        id: &str,
+        awaited: &Awaited,
         root: &Path,
     ) -> Result<(Place, Option<Arc<Session>>), RpcError> {
+        let id = awaited.id.as_str();
         let mut state = locked(&self.0);
+        if awaited.is_called_off() {
+            return Err(RpcError::cancelled());
+        }
         if let Some(open) = state.open.get(id) {
             if open.root != root {
                 let project = open.root.display().to_string();

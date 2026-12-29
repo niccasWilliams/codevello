@@ -117,6 +117,9 @@ is answering already is not refused for this, nor does it lose its turn:
 **Each chat has its own** mode, approvals "for the session", chosen model, waiting messages, commands
 in the background and MCP servers. The servers are started once per open chat and end with it, so
 open a chat only when it is shown. `session/close` stops what belongs to that chat and nothing else.
+A chat that is closed or deleted while `session/load` or `session/resume` is under way does not open,
+and that request is answered with the error `-32800`. If a chat that is open cannot be opened again,
+say because of a mistake in the configuration, it stays as it was.
 
 **All chats share** the connections with their keys and lists of models, the settings, and the
 sign-ins. A change is told to each open chat under its own `sessionId`. When an endpoint asks one chat
@@ -127,7 +130,11 @@ to wait, for up to 20 seconds, the others wait as well before they ask the same 
 A change is written only if the file still holds what the shown difference began with. If another chat
 or anybody else changed it while the question was open, the call ends as `failed`, and the model is
 told to read the file again. A whole file is not replaced if it is no longer what the chat has seen of
-it, nor, where nobody is asked, if the chat has never read it. `changes/undo` leaves such a file alone.
+it, nor if the chat has not read all of it, in any mode: the call ends as `failed`, and the model is
+told which lines are missing. `changes/undo` leaves such a file alone.
+
+The model sees `[REDACTED]` in the place of a credential. A change that would write this into a file
+that does not say so itself is refused the same way, in any mode.
 
 If another open chat has to do with the file, the approval says so in `toolCall._meta`, and so does the
 question about [unsaved text](#unsaved-files):
