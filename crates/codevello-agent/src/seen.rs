@@ -43,7 +43,7 @@ impl SeenFiles {
         match self.is_known(&change.absolute_path, before) {
             Some(true) => None,
             Some(false) => Some(
-                "was changed by somebody else since you last saw it, so it was not replaced. Read \
+                "was changed since you last saw it, so it was not replaced. Read \
                  it again and keep what is new in it.",
             ),
             None => unasked.then_some(

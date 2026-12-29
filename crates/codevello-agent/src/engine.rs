@@ -1038,33 +1038,7 @@ impl AgentEngine {
                 // Read-only results are never released on a pending approval.
                 Some(reason) => ToolOutcome::blocked(&reason),
             },
-            Staged::Write(pending) => {
-                let change = pending.change();
-                if replaces {
-                    if let Some(why) = self.seen.objection(&change, approval.is_none()) {
-                        let content = format!("`{}` {why}", pending.display_path);
-                        return ToolOutcome::failed(content, "Not what was read");
-                    }
-                }
-                let kind = ApprovalKind::FileWrite {
-                    diff: pending.diff.clone(),
-                };
-                let shown = Some(change.clone());
-                let approved = self.approved(approval, call, kind, shown, events).await;
-                // Typed while the question was open.
-                if approved && self.unsaved_text(&target).await.is_some() {
-                    let content = format!(
-                        "`{target}` was edited meanwhile and is not saved, so the change was not \
-                         made. Read it again and repeat the change."
-                    );
-                    return ToolOutcome::failed(content, "Unsaved changes").with_change(pending);
-                }
-                let outcome = write_outcome(&pending, approved);
-                if !outcome.is_error {
-                    self.seen.changed(&change, replaces);
-                }
-                outcome.with_change(pending)
-            }
+            Staged::Write(pending) => self.write(pending, replaces, approval, call, events).await,
             Staged::Shell {
                 command,
                 timeout,
@@ -1096,6 +1070,43 @@ impl AgentEngine {
             Staged::Background { ids, wait, stop } => self.ask_background(&ids, wait, stop).await,
             Staged::Ask { question, options } => ask(&call.id, question, options, events).await,
         }
+    }
+
+    /// Makes a change to a file, once the policy and the user let it through. `replaces` says
+    /// that the model wrote the whole file and not only the place it wants to change.
+    async fn write(
+        &self,
+        pending: PendingFileWrite,
+        replaces: bool,
+        approval: Option<String>,
+        call: &ToolCall,
+        events: &Events,
+    ) -> ToolOutcome {
+        let change = pending.change();
+        let path = &pending.display_path;
+        if replaces {
+            if let Some(why) = self.seen.objection(&change, approval.is_none()) {
+                return ToolOutcome::failed(format!("`{path}` {why}"), "Not what was read");
+            }
+        }
+        let kind = ApprovalKind::FileWrite {
+            diff: pending.diff.clone(),
+        };
+        let shown = Some(change.clone());
+        let approved = self.approved(approval, call, kind, shown, events).await;
+        // Typed while the question was open.
+        if approved && self.unsaved_text(path).await.is_some() {
+            let content = format!(
+                "`{path}` was edited meanwhile and is not saved, so the change was not made. \
+                 Read it again and repeat the change."
+            );
+            return ToolOutcome::failed(content, "Unsaved changes").with_change(pending);
+        }
+        let outcome = write_outcome(&pending, approved);
+        if !outcome.is_error {
+            self.seen.changed(&change, replaces);
+        }
+        outcome.with_change(pending)
     }
 
     /// Runs a command the policy and the user let through, and shows what it prints meanwhile.

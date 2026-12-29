@@ -1165,7 +1165,7 @@ enum Adopted<'a> {
 
 /// Opens `session` in its place, or ends it if the editor has gone while it was opened.
 fn settle(place: Place, session: Session) -> Result<(), RpcError> {
-    place.fill(session).map_err(|session| {
+    place.fill(Arc::new(session)).map_err(|session| {
         session.close();
         RpcError::cancelled()
     })

@@ -43,15 +43,14 @@ impl Drop for Place {
 
 impl Place {
     /// Opens `session` in this place. It comes back if the editor has gone meanwhile.
-    pub(crate) fn fill(mut self, session: Session) -> Result<(), Session> {
+    pub(crate) fn fill(mut self, session: Arc<Session>) -> Result<(), Arc<Session>> {
         let mut state = locked(&self.chats.0);
         if state.closed {
             drop(state);
             return Err(session);
         }
         state.opening -= 1;
-        let id = session.id.clone();
-        state.open.insert(id, Arc::new(session));
+        state.open.insert(session.id.clone(), session);
         drop(state);
         self.is_filled = true;
         Ok(())

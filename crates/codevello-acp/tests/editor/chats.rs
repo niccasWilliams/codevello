@@ -202,7 +202,7 @@ async fn a_message_that_waits_keeps_the_place_of_its_chat_and_taking_back_needs_
     let mut answered = Vec::new();
     while answered.len() < 2 {
         let message = editor.read().await;
-        if message.get("method").is_none() {
+        if !editor.shows(&message).await && message.get("method").is_none() {
             assert!(message.get("result").is_some(), "{message}");
             answered.push(message["id"].as_i64().unwrap());
         }
@@ -343,7 +343,7 @@ async fn a_file_written_from_memory_does_not_undo_what_another_chat_wrote() {
     editor.turn(&first, "add the retries").await.result();
     assert_eq!(editor.guide(), "timeout = 60\n", "the change is gone");
     let told = editor.told(5);
-    assert!(told.contains("somebody else"), "{told}");
+    assert!(told.contains("was changed since you last saw it"), "{told}");
 
     // Nor does one that never looked. After reading it may, and then as often as it likes.
     let third = editor.session().await;
@@ -502,6 +502,7 @@ while read -r line; do
   case "$line" in
     *'"initialize"'*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"docs","version":"1"}}' ;;
     *'"tools/list"'*) result='{"tools":[]}' ;;
+    *'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown"}}\n' "$id"; continue ;;
     *) continue ;;
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
@@ -597,9 +598,8 @@ async fn closing_one_chat_stops_its_commands_and_hanging_up_those_of_all() {
     let mut running = vec![chats[1].1.clone()];
     for name in ["three", "four", "five"] {
         let session = editor.session().await;
-        let mut replies = editor.provider.replies.lock().unwrap();
-        replies.push_back(run(name, false));
-        drop(replies);
+        let reply = run(name, false);
+        editor.provider.replies.lock().unwrap().push_back(reply);
         editor.prompt(&session, "go").await;
         let question = editor.question().await;
         editor.choose(&question, "allow-once").await;
