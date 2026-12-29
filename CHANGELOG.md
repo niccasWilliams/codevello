@@ -62,6 +62,10 @@ Notable changes are listed here. The format follows
   `_meta["codevello/question"]` of the call.
 - A file the model writes as a whole no longer replaces what somebody else, such as another chat, has
   written since the model saw it. The model is told to read it again.
+- Nor does it replace a file the model has read only in part or not at all, also where you are asked.
+  The model is told which lines are missing.
+- A chat that cannot be opened again, for example because of a mistake in the configuration, goes on as
+  it was, with its commands in the background and its MCP servers.
 - Two changes to one file that are approved in the same moment no longer overwrite each other, and a
   new file never replaces one that has appeared meanwhile and cannot be read as text.
 - Saving a connection no longer gives every open chat the same model and reasoning effort.
