@@ -148,6 +148,14 @@ async fn no_chat_waits_for_the_list_and_no_failure_disturbs_one() {
     let session = editor.session().await;
     let answered = editor.turn(&session, "hi").await;
     assert_eq!(answered.result()["stopReason"], "end_turn");
+    // Asked beside the chat, so on a busy machine the answer may be there before the question.
+    let asked = async {
+        while editor.times_listed() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(30), asked).await;
+    waited.expect("the list is asked for");
     assert_eq!(editor.times_listed(), 1);
     let ended = std::time::Instant::now();
     editor.hang_up().await.unwrap();
