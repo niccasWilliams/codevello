@@ -6,8 +6,31 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
+- **The workbench** in VS Code, a tab about the repository, with a strip above the chat for the short
+  form:
+  - A map of what the repository uses and what uses it: components, included files, images, packages
+    and other repositories on the machine.
+  - Its pipeline as the files say, and the runs, jobs and logs of the GitLab server.
+  - Branches: where one stands on the way to the main branch and what comes next. New branch, update,
+    push, merge request and version tag, and a planner for a protected main branch.
+  - Versions that are outdated, do not exist or move by themselves, changed from there or at the line
+    in the pipeline file. A broken version is mended by a new one or replaced step by step.
+  - The environment jobs run in, for a repository or a folder of them, shared with the team if you like.
+  - Every action is shown first, with who notices and how to take it back, and checked again before it
+    runs. [docs/workbench.md](docs/workbench.md) describes the rules and the protocol.
+- Sign-in to a GitLab server with a token that only reads or may also act. It is kept in the
+  credential store and sent to that server only.
+- Help while writing `.gitlab-ci.yml` and the files it includes: templates, inputs, variables and
+  images from all repositories on the machine, the job as GitLab puts it together, and what is certain
+  to fail. Without a model and without the network. `codevello gitlab lsp` serves other editors, see
+  [docs/gitlab.md](docs/gitlab.md).
+- The agent reads the map, the pipelines, the branches and, where you are signed in, the logs, and can
+  suggest a setting or a way of working. It can change none of it. `allow_gitlab_reads = false` keeps it
+  from the server.
 - Images in a message, on all routes: PNG, JPEG, WebP and GIF, in editors and in the terminal as
   `@path`. They stay with the conversation, count in the context view, and are replaced by a note
   once they are far back. `images` of a connection says whether the model sees them, if the program

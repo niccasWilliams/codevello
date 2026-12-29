@@ -4,6 +4,28 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## 0.3.0
+
+- **The workbench**: a tab with a map of what your repository uses and what uses it, its
+  pipeline, its branches, its versions and the environment its jobs run in. A strip above the
+  chat shows the branch, the last pipeline and the next sensible step. Every action is shown
+  before it happens. Open it with **Codevello: Open Workbench**.
+- **Sign in to GitLab** for runs, logs and protected branches, with a token that only reads or
+  may also act.
+- Help while writing GitLab pipelines: suggestions, explanations, links to definitions across
+  repositories, and hints about versions beside the line.
+- Images and files in the chat: pasted, dropped while holding `Shift`, or chosen with a button.
+- The agent keeps long commands running in the background and goes on. They stand above the
+  prompt, each with its output and a way to stop it.
+- A message you write while the agent works reaches it before its next step.
+- Finished steps fold into one line, and questions and approvals are short, with the rest on
+  demand.
+- The context window is always in sight, its length is set there, and compacting is recommended
+  early.
+- **Auto** now runs through and stops for a list of steps: commits, pushes, publishing, throwing
+  work away, deleting outside the project, administrator rights and changes on other machines.
+- The mode **Auto-edit** is gone. Where it was set, **Ask** applies, with a notice.
+
 ## 0.2.1
 
 - The extension is published as a release. The versions before it were pre-releases only, so

@@ -140,7 +140,8 @@ to undo or try again: that is then not offered, and everything else works as bef
 
 - **No telemetry.** The extension collects nothing and contains no code to do so.
 - **No connections of its own.** The extension opens none. The program talks to the model
-  endpoint you configured and to the MCP servers you configured, and to nothing else.
+  endpoint you configured, to the MCP servers you configured and to the GitLab server you signed
+  in to, and to nothing else. Git talks to your remotes when you fetch or push.
 - **Nothing in a workspace you have not trusted.** The program is not started there, in
   the chat or in a terminal, and no quick fix is offered.
 
@@ -165,15 +166,51 @@ to undo or try again: that is then not offered, and everything else works as bef
   whole answer can be copied below it.
 - A question of the agent is answered with the digit of an option, or in your own words.
 - A message sent while an answer is written waits above the prompt, where it can be taken
-  back, and is sent when the answer is done. It never answers an approval or a question,
+  back, and reaches the agent before its next step. It never answers an approval or a question,
   and it is not sent after you stopped the answer: then it is back in the prompt.
+- Images and files are pasted, dropped (from the Explorer while holding `Shift`) or chosen with
+  the button at the prompt. The chat says before you send when the model sees no images.
+- The agent can leave a server, a build or the tests running and go on. Each such command stands
+  above the prompt, with its output and a way to stop it, and ends with the chat.
 - **Stop** or `Esc` ends an answer and everything it started. On an approval `Esc` denies
   it, on a question it skips it.
 - The row of a command shows what the command writes while it runs; open the row to read
   it. Long output is cut in the view.
 - `Ctrl+Alt+C` (`Cmd+Alt+C` on macOS) puts the cursor into the prompt.
 
-## GitLab pipelines
+## The workbench
+
+**Codevello: Open Workbench** shows what the repository of your folder is and hangs on, in a tab
+of its own. A strip above the chat has the short form: the branch and how far it is from its base,
+the last pipeline, and the one step that is sensible next. Without a model the workbench works all
+the same.
+
+- **Map**: the repository in the middle, around it the components, included files, images and
+  packages its pipelines take, and the repositories on your machine that use it. Pick one to see
+  its versions, who depends on it, and whether your build network can reach it.
+- **Pipeline**: stages and jobs as the files say, and how the last run went, with the log of a
+  job. What can be run again or stopped has a button.
+- **Branches**: the way of this repository to its main branch, where your branch has arrived on
+  it, and what to do next: a new branch from a fresh state, an update, a push, a merge request, a
+  version tag. A planner leads to a protected main branch in small steps.
+- **Versions**: what is outdated, does not exist or moves without a change of yours, with the way
+  to change it. A broken version is mended by a new one, or replaced step by step.
+- **Environment**: whether your jobs reach the internet and from where images come. Kept for a
+  whole folder of repositories, for you alone or shared with the team.
+
+**Nothing changes before you have seen it.** Every action first says what would happen, who
+notices and how to take it back, and looks again before it acts. Work of others is never
+overwritten without that being shown, and what others use is replaced only after you typed its name.
+
+Map, branches, versions and environment are read from the files and the Git of your machine.
+Pipelines, logs and protection need a GitLab server: **Sign in to GitLab** takes a token that may
+only read, or one that may also act. It is kept in the credential store of your system and sent to
+that server alone. Repositories on other servers have everything else.
+
+The agent can read the same facts, and suggest a setting or a way of working. It can change none
+of it: a suggestion is a card, and its button opens the usual preview.
+
+## Writing GitLab pipelines
 
 In `.gitlab-ci.yml` and the files it includes, Codevello helps while you type. It works from the
 files on your machine, without a model and without the network, and needs no connection set up.

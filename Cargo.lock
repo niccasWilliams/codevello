@@ -466,7 +466,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "codevello-acp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-agent"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "codevello-auth",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-auth"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "codevello-core",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "directories",
  "dunce",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-forge"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "codevello-core",
  "regex",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-git"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "codevello-core",
  "process-wrap",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-gitlab"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "codevello-core",
  "dunce",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-llm"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-mcp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-repo"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "codevello-core",
  "codevello-gitlab",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-tools"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "codevello-core",
  "ignore",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "codevello-tui"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "codevello-agent",

@@ -1,5 +1,5 @@
 <!-- readme-header:start (generated: the picture follows the repository description and package.json) -->
-<p><picture><source media="(prefers-color-scheme: dark)" srcset=".github/readme/header-dark.svg"><img src=".github/readme/header-light.svg" alt="codevello: Terminal coding agent for your own OpenAI-compatible model endpoint. Version 0.2.1, dependencies 0 at runtime, licence Apache-2.0, language Rust." width="100%"></picture></p>
+<p><picture><source media="(prefers-color-scheme: dark)" srcset=".github/readme/header-dark.svg"><img src=".github/readme/header-light.svg" alt="codevello: Terminal coding agent for your own OpenAI-compatible model endpoint. Version 0.3.0, dependencies 0 at runtime, licence Apache-2.0, language Rust." width="100%"></picture></p>
 <!-- readme-header:end -->
 
 # Codevello
@@ -192,6 +192,16 @@ Conversations are saved while they run and outlive the editor window, by the pro
 project it was held in and in one window at a time. Approvals are not saved: a conversation that
 is opened again asks again. The newest 200 are kept, across all projects and together with those
 of the terminal; `codevello config path` names the directory.
+
+### The workbench
+
+**Codevello: Open Workbench** shows what a repository is and hangs on: a map of the components,
+images, packages and repositories it uses and is used by, its pipeline, the way of its branches to
+the main branch, and versions that are outdated or move by themselves. New branches, updates,
+pushes, merge requests, version tags and changed versions go through a preview that says what
+would happen, who notices and how to take it back. Most of it is read from the files on your
+machine; runs, logs and protection need a sign-in to your GitLab server.
+[docs/workbench.md](docs/workbench.md) has the rules it follows.
 
 ### GitLab pipelines
 
