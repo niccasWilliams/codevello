@@ -156,7 +156,9 @@ jobs:
   npm:
     needs: release
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # npm checks a package for minutes before it hands it out, and the launcher waits for that; see
+    # the script, which gives up earlier than this and says what is missing.
+    timeout-minutes: 45
     # Lets the repository settings restrict who and which tags may reach the publishing token.
     environment: npm
     permissions:
@@ -176,14 +178,14 @@ jobs:
           pattern: dist-*
           merge-multiple: true
       - run: node scripts/build-npm-packages.mjs dist npm-dist
-      - name: Publish platform packages, then the launcher that depends on them
+      - name: Publish platform packages, then the launcher once they can be fetched
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           # A pre-release is published under `next`, so `npm install codevello` keeps the last release.
           dist_tag=latest
           if [[ $GITHUB_REF_NAME == *-* ]]; then dist_tag=next; fi
-          scripts/publish-npm-packages.sh npm-dist "$dist_tag"
+          node scripts/publish-npm-packages.mjs npm-dist "$dist_tag"
 
   # The VS Code extension, once per platform with that platform's binary inside. None of the
   # jobs above needs what follows: a failure here leaves the release and npm as they are.

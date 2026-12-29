@@ -200,19 +200,17 @@ fn npm_packages_match_the_release_targets() {
 }
 
 /// npm says nothing about an optional dependency it cannot find, so a launcher without all of its
-/// packages would install and then not start.
+/// packages would install and then not start. That the script waits for them has tests beside it.
 #[test]
 fn the_launcher_is_published_after_all_platform_packages() {
-    assert!(publish_job("npm").contains("scripts/publish-npm-packages.sh npm-dist"));
-    let script = read("scripts/publish-npm-packages.sh");
+    assert!(publish_job("npm").contains("node scripts/publish-npm-packages.mjs npm-dist"));
+    let script = read("scripts/publish-npm-packages.mjs");
     // A scoped package is private unless told otherwise.
-    assert!(script.contains("--access public"));
-    let platforms = script
-        .find("in \"$packages\"/*/")
-        .expect("platform packages");
-    let held_back = script.find("exit 1").expect("ends on a refusal");
-    let launcher = script.find("\npublish .\n").expect("launcher");
-    assert!(platforms < held_back && held_back < launcher);
+    assert!(script.contains("'--access', 'public'"));
+    let platforms = script.find("await publish(entry)").expect("platforms");
+    let waits = script.find("missing.map(isServed)").expect("waits");
+    let launcher = script.find("await publish(launcher)").expect("launcher");
+    assert!(platforms < waits && waits < launcher);
 }
 
 #[test]
