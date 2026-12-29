@@ -1,0 +1,297 @@
+/* The template: which repository shows how this one should look, and what differs. A
+   difference is a row with what stands on both sides; nothing is hidden behind a click
+   that one needs in order to decide. */
+
+.template-part {
+  gap: var(--s5);
+}
+
+.template-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  padding-bottom: var(--s4);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.template-line > .icon {
+  color: var(--muted);
+}
+
+.template-name {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  min-width: 0;
+}
+
+.template-name strong {
+  font-size: 1.08em;
+  overflow-wrap: anywhere;
+}
+
+.template-name .muted {
+  font-size: var(--small);
+}
+
+.template-forms:empty {
+  display: none;
+}
+
+.template-form h3 {
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.template-form input {
+  width: 100%;
+  max-width: 64ch;
+}
+
+.distance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s4) var(--s6);
+}
+
+.distance-sentence {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s5);
+  font-size: 1.15em;
+}
+
+.distance-sentence .muted {
+  font-size: var(--small);
+}
+
+.distance-sentence.ok .icon {
+  align-self: center;
+  color: var(--ok);
+}
+
+.template-align {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  font-size: var(--small);
+}
+
+.template-align .muted {
+  max-width: 52ch;
+}
+
+.differences {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.difference {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0 var(--s3);
+  padding: var(--s5) 0;
+  border-top: 1px solid var(--line);
+}
+
+.difference-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.difference-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  min-width: 0;
+}
+
+.difference-text {
+  flex: 1 1 28ch;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.diff-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.diff-state .icon {
+  align-self: center;
+  width: 13px;
+  height: 13px;
+  color: var(--warn);
+}
+
+.diff-state.changed .icon {
+  color: var(--muted);
+}
+
+.use {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.use-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+
+.use-bars i {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+
+.use-bars i:nth-child(1) {
+  height: 5px;
+}
+
+.use-bars i:nth-child(2) {
+  height: 8px;
+}
+
+.use-bars i:nth-child(3) {
+  height: 11px;
+}
+
+.use-high {
+  color: var(--fg);
+}
+
+.use-high .use-bars i,
+.use-medium .use-bars i:nth-child(-n + 2),
+.use-low .use-bars i:nth-child(1) {
+  background: var(--fg);
+}
+
+.difference-why {
+  font-size: var(--small);
+  max-width: 84ch;
+}
+
+.evidence-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3) var(--s6);
+  font-size: var(--small);
+}
+
+.evidence-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  padding-left: var(--s4);
+  border-left: 2px solid var(--line-strong);
+}
+
+.evidence-text {
+  overflow-wrap: anywhere;
+}
+
+.difference-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.difference-comment .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+}
+
+.difference-ways {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+}
+
+.keep-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.keep-form input {
+  flex: 1 1 260px;
+  max-width: 56ch;
+}
+
+.alike {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--small);
+}
+
+.alike li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+}
+
+.alike .icon {
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  color: var(--ok);
+}
+
+.distance-unseen ul {
+  margin: 0;
+  padding-left: var(--s6);
+  font-size: var(--small);
+}
+
+.template-candidates h3 {
+  font-size: 1em;
+  font-weight: 600;
+}
+
+@media (max-width: 620px) {
+  .evidence-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.vscode-high-contrast .use-high .use-bars i,
+.vscode-high-contrast .use-medium .use-bars i:nth-child(-n + 2),
+.vscode-high-contrast .use-low .use-bars i:nth-child(1) {
+  background: var(--vscode-contrastActiveBorder, var(--fg));
+}

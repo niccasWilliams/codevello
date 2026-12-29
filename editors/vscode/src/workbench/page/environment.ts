@@ -10,7 +10,7 @@ import { ORIGIN_WORDS } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
 import { field, input, segmented } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
-import { block, type Part, partHead, reading, type Shell, tag, unread } from './shell';
+import { block, Drawn, type Part, partHead, reading, type Shell, tag, unread } from './shell';
 
 const ORIGIN_SIGN: Readonly<Record<Origin, IconName>> = { private: 'user', shared: 'repo', guessed: 'question' };
 
@@ -47,6 +47,7 @@ export class EnvironmentPart implements Part {
   private old = true;
   private visible = false;
   private seq = 0;
+  private readonly drawn = new Drawn();
   private readonly slot = h('div', { class: 'change-slot' });
 
   private readonly asks = new Asks();
@@ -106,15 +107,19 @@ export class EnvironmentPart implements Part {
       if (seq !== this.seq) {
         return;
       }
-      this.data = data;
-      this.draft = undefined;
-      this.draw();
+      // The same facts again: every question and button stays the one it was.
+      if (this.drawn.changed(data)) {
+        this.data = data;
+        this.draft = undefined;
+        this.draw();
+      }
     } catch (error) {
       if (calledOff(error)) {
         // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
         this.old = true;
       } else if (seq === this.seq) {
         this.data = undefined;
+        this.drawn.forget();
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'the environment'));
       }
     }

@@ -7,7 +7,7 @@ import type { WorkbenchPart } from '../shared/workbenchMessages';
 import type { Strip } from '../shared/workbenchMessages';
 import { RUN_WORDS } from '../shared/workbenchWords';
 import { send } from './api';
-import { button, exact, h, icon, type IconName, set } from './dom';
+import { button, exact, h, icon, type IconName, set, whenReleased } from './dom';
 
 type Stage = Strip['stages'][number];
 
@@ -22,8 +22,21 @@ const RUN_SIGN: Readonly<Record<string, IconName>> = { success: 'check', failed:
 
 export class OverviewStrip {
   readonly element = h('section', { class: 'glance', 'aria-label': 'This repository', hidden: true });
+  private shown = '';
 
+  /** Shows the facts, once no press is under way that a new button would swallow. */
   show(strip: Strip | null): void {
+    whenReleased(() => this.draw(strip));
+  }
+
+  private draw(strip: Strip | null): void {
+    // The strip is sent again whenever something may have changed. With the same facts every
+    // button stays the one it was: one that is replaced under a pointer that is down gets no click.
+    const facts = JSON.stringify(strip);
+    if (facts === this.shown) {
+      return;
+    }
+    this.shown = facts;
     this.element.hidden = strip === null;
     if (strip === null) {
       this.element.replaceChildren();

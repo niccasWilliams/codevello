@@ -2,15 +2,65 @@
 // the program's words, and one button does exactly that. The page writes none of the words
 // that decide something; it only lays them out, and says in place how it went.
 
-import type { ActionRequest, Outcome, Prepared } from '../../shared/workbench';
-import type { Failure } from '../../shared/workbenchMessages';
+import type { ActionRequest, Outcome, Place, Prepared, Task } from '../../shared/workbench';
+import { type Failure, type Handed, handedOf } from '../../shared/workbenchMessages';
 import { outcome as readOutcome, prepared as readPrepared } from '../../shared/workbenchRead';
-import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
+import { plural } from '../../shared/workbenchWords';
+import { button, copyText, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { Asks, calledOff, failureOf, run as askRun } from './host';
 
 /** How many steps a preview shows without being asked. */
 const FEW_STEPS = 3;
+/** Up to this many tasks are open at once. More are a line each, and open in full when asked. */
+const FEW_TASKS = 2;
+
+/** The last piece of a folder's path: what it is called. */
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter((piece) => piece !== '').pop() ?? path;
+}
+
+const HANDED_WORDS: Readonly<Record<Handed, readonly [IconName, string]>> = {
+  started: ['check', 'A chat of its own is working on it.'],
+  composed: ['chat', 'It stands in the prompt of the chat, unsent. Read it there once more and send it.'],
+  waiting: ['clock', 'No chat was opened for it: this window has one prompt, and it is for this folder. Open its folder and paste the task into the chat there.'],
+};
+
+/**
+ * The tasks of a change, each with every word a chat would be opened with. Nothing of a
+ * prompt is cut or summed up: what an agent is told is read before anything starts.
+ */
+function taskList(tasks: readonly Task[], handed?: readonly Handed[], open?: (place: Place) => void): HTMLElement {
+  const items = tasks.map((task, index) => {
+    const how = handed?.[index];
+    const copy = button('Copy the Task', { class: 'secondary small with-icon' }, () => copyText(copy, task.prompt), icon('copy'), 'Copy the Task');
+    const item = h(
+      'details',
+      { class: `task${how === undefined ? '' : ` ${how}`}` },
+      h('summary', {}, icon('chevron'), h('span', { class: 'task-title' }, ...worded(task.title)), h('span', { class: 'muted task-where', title: task.cwd }, icon('folder'), exact(folderName(task.cwd)))),
+      how !== undefined && h('p', { class: `task-handed ${how}` }, icon(HANDED_WORDS[how][0]), h('span', {}, HANDED_WORDS[how][1])),
+      h('p', { class: 'muted task-cwd' }, 'Works in ', h('code', {}, exact(task.cwd))),
+      h('pre', { class: 'task-prompt', tabindex: '0', 'aria-label': `What the chat is told for: ${task.title}` }, exact(task.prompt)),
+      (task.attachments?.length ?? 0) > 0 && h('p', { class: 'muted task-files' }, 'With these files attached: ', ...(task.attachments ?? []).flatMap((file, at) => [at > 0 && ', ', h('code', {}, exact(file))])),
+      how === 'waiting' && h('div', { class: 'form-actions' }, copy, open !== undefined && button('Open the Folder', { class: 'quiet' }, () => open({ path: task.cwd }))),
+    );
+    item.open = how === undefined ? index < FEW_TASKS || tasks.length <= FEW_TASKS : how !== 'started' && tasks.length <= FEW_TASKS;
+    return h('li', {}, item);
+  });
+  const all = button('Open All', { class: 'link small' }, () => {
+    for (const item of list.querySelectorAll('details')) {
+      item.open = true;
+    }
+  });
+  const list = h('ol', { class: 'task-list' }, ...items);
+  return h(
+    'section',
+    { class: 'change-tasks', 'aria-label': 'Tasks for an agent' },
+    h('h4', {}, icon('chat'), h('span', {}, handed === undefined ? `${plural(tasks.length, 'task')} for an agent, ${tasks.length === 1 ? 'in a chat of its own' : 'each in a chat of its own'}` : plural(tasks.length, 'task')), tasks.length > FEW_TASKS && all),
+    handed === undefined && h('p', { class: 'muted' }, 'No file is changed by this. An agent is told exactly the words below, works in the folder named, and asks before it changes anything there.'),
+    list,
+  );
+}
 
 export interface ChangeHost {
   /** Shows where to sign in, when that is what stands in the way. */
@@ -22,6 +72,8 @@ export interface ChangeHost {
   follow(request: ActionRequest, slot: HTMLElement, folder?: string): void;
   /** Something was changed, wholly or in part: what is shown elsewhere may be old now. */
   moved(): void;
+  /** Opens a place the program named, such as the folder a task is for. */
+  open(place: Place): void;
 }
 
 /** What a refusal is called, where the reason says more than "did not work". */
@@ -203,6 +255,7 @@ export class Change {
       all,
       steps,
       more,
+      (preview.tasks?.length ?? 0) > 0 && taskList(preview.tasks ?? []),
       preview.warnings.length > 0 && h('ul', { class: 'change-warnings' }, ...preview.warnings.map((warning) => h('li', {}, icon('problem'), h('span', {}, ...worded(warning))))),
       h('p', { class: 'change-undo' }, icon('undo'), h('span', {}, ...(preview.undo === null ? [h('strong', {}, 'This cannot be taken back.')] : [h('strong', {}, 'To take it back: '), ...worded(preview.undo)]))),
       blocked !== null && h('div', { class: 'change-blocked', role: 'status' }, status('warn', h('strong', {}, 'Not now: '), ...worded(blocked))),
@@ -264,9 +317,10 @@ export class Change {
     go.classList.add('busy');
     this.element.dataset['state'] = 'running';
     try {
-      const result = readOutcome(await askRun(answer.id, typed));
+      const answered = await askRun(answer.id, typed);
+      const result = readOutcome(answered);
       this.running = false;
-      this.finished(result);
+      this.finished(result, handedOf(answered));
     } catch (error) {
       this.running = false;
       const failure = failureOf(error);
@@ -335,7 +389,7 @@ export class Change {
     this.host.moved();
   }
 
-  private finished(result: Outcome): void {
+  private finished(result: Outcome, handed: readonly Handed[] = []): void {
     this.element.dataset['state'] = 'done';
     const next = result.next;
     const url = result.url;
@@ -355,6 +409,7 @@ export class Change {
         next !== undefined && button(next.label, { class: 'secondary small', title: next.why }, () => this.host.follow(next.action, this.slot, this.folder)),
         button('Close', { class: 'icon-btn change-close' }, () => this.close(), icon('cross')),
       ),
+      (result.tasks?.length ?? 0) > 0 && taskList(result.tasks ?? [], (result.tasks ?? []).map((_, index) => handed[index] ?? 'waiting'), (place) => this.host.open(place)),
     );
     this.host.moved();
     this.done(result);
