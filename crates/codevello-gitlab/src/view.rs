@@ -341,7 +341,21 @@ pub fn redacted(text: &str) -> String {
     static GITLAB: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\bgl[a-z]{2,8}-[A-Za-z0-9_.\-]{16,}").expect("the pattern is valid")
     });
+    // `https://name:password@host` and `https://token@host`. A variable in there is no secret.
+    static IN_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(://(?:[^\s/@:]*:)?)[^\s/@:$][^\s/@:]*@").expect("the pattern is valid")
+    });
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"://[^\s/@:]{1,15}@").expect("the pattern is valid"));
     let text = GITLAB.replace_all(text, HIDDEN);
+    let text = IN_ADDRESS.replace_all(&text, |found: &regex::Captures| {
+        // `ssh://git@host` only says who asks.
+        if NAME.is_match(&found[0]) {
+            found[0].to_owned()
+        } else {
+            format!("{}{HIDDEN}@", &found[1])
+        }
+    });
     SecretRedactor::new().redact(&text)
 }
 
@@ -362,6 +376,18 @@ mod tests {
             ("API_KEY", "x1"),
         ] {
             assert_eq!(shown(name, value), HIDDEN, "{name}");
+        }
+        let hidden = format!("git::https://ci:{HIDDEN}@git.example.com/a?ref=v1");
+        let address = "git::https://ci:hunter2@git.example.com/a?ref=v1";
+        assert_eq!(redacted(address), hidden);
+        let token = redacted("https://0123456789abcdef0@git.example.com/a");
+        assert_eq!(token, format!("https://{HIDDEN}@git.example.com/a"));
+        for fine in [
+            "ssh://git@git.example.com/a",
+            "https://ci:${TOKEN}@git.example.com/a",
+            "https://git.example.com/@group/a",
+        ] {
+            assert_eq!(redacted(fine), fine);
         }
         let form = ["glpat", "abcdefghij0123456789"].join("-");
         assert!(

@@ -169,3 +169,17 @@ async fn both_maps_answer_and_nonsense_is_refused() {
     let unknown = json!({ "kind": "repo.nothing" });
     assert!(editor.act(unknown).await.is_err());
 }
+
+#[tokio::test]
+async fn the_terraform_of_a_repository_answers() {
+    let mut editor = Editor::start().await;
+    let empty = editor.ask("repo/terraform", json!({})).await.unwrap();
+    assert_eq!(empty["modules"], json!([]));
+    let file = editor.work().join("shop/storefront/main.tf");
+    fs::write(file, "resource \"azurerm_subnet\" \"a\" {}\n").unwrap();
+    let answer = editor.ask("repo/terraform", json!({})).await.unwrap();
+    let stack = &answer["modules"][0];
+    assert_eq!(stack["id"], "stack:git.example.com/shop/storefront");
+    assert_eq!(stack["roleCertainty"], "guessed");
+    assert_eq!(stack["groups"][0]["types"][0]["type"], "azurerm_subnet");
+}

@@ -573,6 +573,8 @@ name = "codevello-forge"
 version = "0.3.0"
 dependencies = [
  "codevello-core",
+ "codevello-terraform",
+ "futures-util",
  "regex",
  "reqwest",
  "serde",
@@ -655,6 +657,7 @@ version = "0.3.0"
 dependencies = [
  "codevello-core",
  "codevello-gitlab",
+ "codevello-terraform",
  "dunce",
  "regex",
  "serde",

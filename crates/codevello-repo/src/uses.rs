@@ -20,6 +20,9 @@ pub enum UseKind {
     Include,
     Package,
     Image,
+    /// Of Terraform, like the next one.
+    Module,
+    Provider,
     /// Starts a pipeline there. On the map only: it names a branch, not a version.
     Trigger,
 }
@@ -31,6 +34,8 @@ impl UseKind {
             Self::Include => "include",
             Self::Package => "package",
             Self::Image => "image",
+            Self::Module => "module",
+            Self::Provider => "provider",
             Self::Trigger => "trigger",
         }
     }
@@ -54,6 +59,17 @@ pub(crate) enum Target {
     },
     Image {
         address: String,
+    },
+    /// A module of Terraform in a registry.
+    Module {
+        host: String,
+        namespace: String,
+        name: String,
+        system: String,
+    },
+    /// A provider of Terraform: `hashicorp/azurerm`.
+    Provider {
+        source: String,
     },
 }
 
@@ -89,6 +105,14 @@ impl Edit {
     }
 }
 
+/// The lock file of the folder a provider is used in.
+#[derive(Debug, Clone)]
+pub(crate) struct Lock {
+    pub is_there: bool,
+    /// The version it holds.
+    pub held: Option<String>,
+}
+
 /// A use as it is written.
 #[derive(Debug, Clone)]
 pub(crate) struct Raw {
@@ -106,6 +130,8 @@ pub(crate) struct Raw {
     pub edit: Option<Edit>,
     /// Images only: where all of the address stands.
     pub whole: Option<Range<usize>>,
+    /// Providers only, where Terraform is run. A module others call has no lock file.
+    pub lock: Option<Lock>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -137,6 +163,8 @@ pub struct VersionUse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub written: Option<String>,
     pub pin: Pin,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newest: Option<String>,
     pub state: State,
@@ -356,6 +384,84 @@ fn judge_image(written: Option<&str>, elsewhere: &[String]) -> Judged {
     }
 }
 
+/// Whether `written` is one version and no range.
+fn exact(written: &str) -> Option<Version> {
+    let text = written.trim_start_matches('=').trim();
+    let is_plain = text.starts_with(|c: char| c.is_ascii_digit() || c == 'v');
+    Version::parse(text).filter(|_| is_plain && !text.contains([',', ' ']))
+}
+
+/// A module from a registry. No lock file holds its version, so a range is taken anew each time.
+fn judge_module(written: Option<&str>, target: Option<&Facts>) -> Judged {
+    let versions = target.map(|target| target.versions_of(None, None));
+    let versions = versions.unwrap_or_default();
+    let used = written.and_then(exact);
+    let offered = offered(versions, used.as_ref());
+    let newest = offered.first();
+    let (pin, state) = match (written, &used) {
+        (None, _) => (Pin::Latest, State::Moving),
+        (_, Some(used)) if versions.iter().any(|one| same_release(one, used)) => {
+            (Pin::Tag, compare(&used.tag, versions).state)
+        }
+        (_, Some(_)) if versions.is_empty() => (Pin::Tag, State::Unknown),
+        (_, Some(_)) => (Pin::Tag, State::Missing),
+        (Some(range), None) => {
+            let admitted = newest.and_then(|newest| admits(range, newest));
+            let state = if admitted == Some(false) {
+                State::Outdated
+            } else {
+                State::Moving
+            };
+            (Pin::Range, state)
+        }
+    };
+    let bare = |version: &&Version| version.bare().to_owned();
+    Judged {
+        pin,
+        state,
+        newest: newest.map(bare),
+        available: offered.iter().take(MAX_AVAILABLE).map(bare).collect(),
+    }
+}
+
+/// A provider. No registry is asked: `elsewhere` are the versions that repositories on this
+/// machine have.
+fn judge_provider(written: Option<&str>, lock: Option<&Lock>, elsewhere: &[String]) -> Judged {
+    let versions = versions_in(elsewhere);
+    let used = written.and_then(exact);
+    let pin = match (written, &used) {
+        (None, _) => Pin::None,
+        (_, Some(_)) => Pin::Tag,
+        _ => Pin::Range,
+    };
+    let held = lock.and_then(|lock| lock.held.as_deref());
+    let admitted =
+        |version: &Version| written.is_none_or(|spec| admits(spec, version) != Some(false));
+    let state = match (lock, held) {
+        (Some(_), Some(held)) => match Version::parse(held) {
+            Some(version) if admitted(&version) => compare(held, &versions).state,
+            Some(_) => State::Missing,
+            None => State::Unknown,
+        },
+        (Some(Lock { is_there: true, .. }), None) => State::Missing,
+        (Some(_), None) if used.is_none() => State::Moving,
+        _ if written.is_none() => State::Unknown,
+        _ => match (&used, offered(&versions, None).first()) {
+            (Some(used), _) => compare(&used.tag, &versions).state,
+            (None, Some(newest)) if !admitted(newest) => State::Outdated,
+            (None, Some(_)) => State::Current,
+            _ => State::Unknown,
+        },
+    };
+    let offered = offered(&versions, held.and_then(Version::parse).as_ref());
+    Judged {
+        pin,
+        state,
+        newest: offered.first().map(|version| version.tag.clone()),
+        available: tags(&offered),
+    }
+}
+
 pub(crate) fn judge(snapshot: &Snapshot, from: &Facts, raw: &Raw) -> Judged {
     let written = raw.written.as_deref();
     match &raw.target {
@@ -365,6 +471,12 @@ pub(crate) fn judge(snapshot: &Snapshot, from: &Facts, raw: &Raw) -> Judged {
             judge_reference(written, snapshot.target(from, raw), Some(name))
         }
         Target::Project { .. } => judge_reference(written, snapshot.target(from, raw), None),
+        Target::Module { .. } => judge_module(written, snapshot.target(from, raw)),
+        Target::Provider { source } => judge_provider(
+            written,
+            raw.lock.as_ref(),
+            snapshot.provider_versions(source),
+        ),
     }
 }
 
@@ -403,6 +515,7 @@ pub(crate) fn describe(snapshot: &Snapshot, facts: &Facts, id: String, raw: &Raw
         name: raw.name.clone(),
         written: raw.written.clone(),
         pin: judged.pin,
+        locked: raw.lock.as_ref().and_then(|lock| lock.held.clone()),
         newest: judged.newest,
         state: judged.state,
         available: judged.available,

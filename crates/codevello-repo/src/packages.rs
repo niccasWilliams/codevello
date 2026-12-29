@@ -124,6 +124,7 @@ impl Taken<'_> {
             is_internal: false,
             edit: None,
             whole: None,
+            lock: None,
         }
     }
 

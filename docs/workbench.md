@@ -171,7 +171,7 @@ Terraform everywhere here.
 
 | `role` | What it is | How it is told |
 |---|---|---|
-| `stack` | A folder Terraform is run in | `read`: it has a backend or a lock file. `guessed`: it sets up a provider, or nothing else in the repository calls it and the repository has no modules for others |
+| `stack` | A folder Terraform is run in | `read`: it has a backend or a lock file. `guessed`: nothing in the repository calls it, and it sets up a provider or has no inputs |
 | `module` | A folder others call | `read`: another folder calls it. `guessed`: it is below `modules/`, or has inputs and no provider of its own |
 | `example` | Shows how a module is used | It is below `examples/` |
 
@@ -191,7 +191,12 @@ environment it is `guessed`.
 
 **Remote state** becomes an edge `state` on the map, from the stack that reads to the one that
 writes, also across repositories. It is `read` if backend and name of the state agree word for
-word, and `guessed` if a variable is part of it or something that would tell is not written.
+word, and `guessed` if a variable is part of it or something that would tell is not written. If the
+address is that of a state on GitLab, the project in it leads to the repository, `guessed` as well.
+
+The map of a repository has all its stacks and modules. The map of a folder leaves out modules that a
+repository only calls itself: what they take from elsewhere hangs on the stack, and its `resources`
+count theirs too.
 
 **What is never part of an answer**: values of `.tfvars` files, settings of a backend other than
 the name of the state, and the default of a variable that is sensitive or whose name says that it
@@ -225,6 +230,10 @@ the best source counts:
 | `json` | An artifact with the output of `terraform show -json` | Everything |
 | `log` | The text of `terraform plan` in the job log | The same, as far as the log goes |
 | `counts` | The report for `artifacts:reports:terraform` | Numbers only. What is replaced counts as created and deleted |
+
+Servers from 18.8 on list the files of a job, and every JSON file whose name sounds like a plan is
+tried. On older ones it has to be `plan.json`, `tfplan.json` or `plan-full.json` at the top. The output
+of `terraform plan -json`, one JSON object a line, is not understood.
 
 A report can only be downloaded if the job lists the file under `artifacts:paths` as well. `notes`
 says so, and names everything else that could not be read.

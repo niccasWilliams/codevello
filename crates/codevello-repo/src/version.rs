@@ -212,7 +212,7 @@ fn admits_one(clause: &str, version: &Version) -> Option<bool> {
         ">" => not_below && !same,
         "<" => !not_below,
         "<=" => !not_below || same,
-        "~=" => not_below && shared(wanted.numbers.len().saturating_sub(1).max(1)),
+        "~=" | "~>" => not_below && shared(wanted.numbers.len().saturating_sub(1).max(1)),
         "~" => not_below && shared(wanted.numbers.len().min(2)),
         "^" => {
             // The first number that is not zero may not change.
@@ -302,6 +302,9 @@ mod tests {
             ("~1.2", "1.2.9", Some(true)),
             ("~1.2.3", "1.3.0", Some(false)),
             ("~=1.2", "1.9", Some(true)),
+            ("~> 1.2", "1.9.0", Some(true)),
+            ("~> 1.2.3", "1.3.0", Some(false)),
+            (">= 1.2, < 2.0.0", "2.0.0", Some(false)),
             ("~=1.2.3", "1.3.0", Some(false)),
             (">=1.2,<2", "1.9.0", Some(true)),
             (">= 1.2 < 2", "2.0.0", Some(false)),

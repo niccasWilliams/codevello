@@ -6,6 +6,16 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Terraform** in the workbench, read from the files and without running it:
+  - The map shows where Terraform is run, the modules that are used there, and which stack reads the
+    state of which, across the repositories of a folder.
+  - Versions of modules and providers that are outdated, do not exist or move by themselves, changed
+    like any other version.
+  - What a plan in a GitLab pipeline would change, with a warning before something that holds data
+    is deleted or replaced. Values are never shown.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

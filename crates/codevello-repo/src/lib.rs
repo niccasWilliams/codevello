@@ -16,6 +16,7 @@ mod packages;
 mod pipeline;
 mod plan;
 mod store;
+mod terraform;
 mod uses;
 mod version;
 mod when;
@@ -33,6 +34,7 @@ pub use overview::{overview, Overview};
 pub use pipeline::{pipeline, WrittenPipeline};
 pub use plan::{Plan, Step};
 pub use store::{Private, Trouble, PRIVATE_FILE};
+pub use terraform::{terraform, Terraform};
 pub use uses::{
     consumers, versions, Consumer, Pin, State, Takes, UseKind, User, VersionUse, Versions,
 };

@@ -4,6 +4,7 @@ use crate::environment::{is_public_index, read_shared, Shared, Traces};
 use crate::files::{find, Kind, Stamps};
 use crate::model::{join, tidy, Certainty, RepositoryKind};
 use crate::packages::{self, Manifest, Published};
+use crate::terraform::{Gathered, Written as Terraform};
 use crate::uses::{Edit, Raw, Target, UseKind};
 use crate::version::{parts_in, versions_in, Version};
 use codevello_gitlab::git::RefKind;
@@ -49,6 +50,7 @@ pub struct Facts {
     pub(crate) remote: Vec<(String, String, usize)>,
     /// A file that fixes the versions of packages, and has to follow when one is changed.
     pub(crate) lock_files: Vec<String>,
+    pub(crate) terraform: Terraform,
 }
 
 /// What is collected on the way through the files.
@@ -65,6 +67,7 @@ struct Scan {
     has_proxy: bool,
     readme: Option<String>,
     lock_files: Vec<String>,
+    terraform: Gathered,
 }
 
 impl Facts {
@@ -87,6 +90,9 @@ impl Facts {
         }
         let tags = repo.as_ref().map(|repo| repo.git.ref_names(RefKind::Tag));
         let tags = tags.unwrap_or_default();
+        let terraform = scan.terraform.read();
+        scan.seen.has_infrastructure |= !terraform.tree.units.is_empty();
+        scan.seen.has_shared_infrastructure = terraform.is_shared();
         let mut uses = scan.uses;
         let mut published = Vec::new();
         let mut description = None;
@@ -96,6 +102,7 @@ impl Facts {
             description = description.or(manifest.description);
             scan.indexes.extend(manifest.indexes);
         }
+        uses.extend(terraform.uses());
         packages::mark_scopes(&mut uses, &scan.scopes);
         uses.truncate(MAX_USES);
         let seen = Evidence {
@@ -116,7 +123,7 @@ impl Facts {
             root: root.to_owned(),
             repo,
             stamps: found.stamps,
-            cut_short: found.cut_short,
+            cut_short: found.cut_short || terraform.cut_short,
             kind,
             certainty,
             description: description.filter(|text| !text.is_empty()),
@@ -130,6 +137,7 @@ impl Facts {
             artifacts: scan.artifacts,
             remote: scan.remote,
             lock_files: scan.lock_files,
+            terraform,
         }
     }
 
@@ -222,6 +230,8 @@ struct Evidence {
     has_docker: bool,
     has_manifest: bool,
     has_infrastructure: bool,
+    /// All of it is made for other repositories to call.
+    has_shared_infrastructure: bool,
 }
 
 /// What a repository is. `Read` only where a file says it in so many words.
@@ -244,6 +254,10 @@ fn kind_of(seen: &Evidence) -> (RepositoryKind, Certainty) {
         Evidence {
             components: 1.., ..
         } if !is_app => (Component, Guessed),
+        Evidence {
+            has_shared_infrastructure: true,
+            ..
+        } if !is_app => (Library, Guessed),
         Evidence {
             has_infrastructure: true,
             ..
@@ -328,6 +342,7 @@ impl Scan {
                 let Some(text) = read() else { return };
                 self.uses.extend(base_images(&text, path));
             }
+            Kind::Terraform(kind) => self.terraform.add(&full, path, kind),
             Kind::Marker => match name.as_str() {
                 "readme.md" if at_root => {
                     self.readme = read().and_then(|text| first_paragraph(&text));
@@ -335,9 +350,6 @@ impl Scan {
                 "readme.md" => {}
                 _ if name.contains("lock") => self.lock_files.push(path.to_owned()),
                 "chart.yaml" | "kustomization.yaml" | "ansible.cfg" => {
-                    self.seen.has_infrastructure = true;
-                }
-                _ if Path::new(&name).extension().is_some_and(|end| end == "tf") => {
                     self.seen.has_infrastructure = true;
                 }
                 _ => self.seen.has_manifest = true,
@@ -374,6 +386,7 @@ impl Scan {
             self.seen.publishes |= PUBLISH.is_match(line);
             self.has_proxy |= PROXY.is_match(line);
         }
+        self.terraform.named(path, &source.text);
         let mut reader = Reader {
             workspace,
             site,
@@ -449,6 +462,7 @@ impl Reader<'_> {
             is_internal: true,
             edit: None,
             whole: None,
+            lock: None,
         }
     }
 
@@ -676,6 +690,7 @@ fn image_use(image: &str, whole: Option<std::ops::Range<usize>>, path: &str) -> 
         // A variable in the name may bring a tag along.
         edit: edit.filter(|_| !name.contains('$')),
         whole,
+        lock: None,
     }
 }
 

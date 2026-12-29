@@ -8,8 +8,9 @@ use crate::server::{Host, Server};
 use codevello_git::{guide, Strategy};
 use codevello_repo::{
     change_version, consumers, environment, map, overview, pipeline, private_rules, rules_from,
-    save_rules, share_profile, versions, Certainty, Consumer, Environment, Error, Index, Layer,
-    Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot, Takes, To,
+    save_rules, share_profile, terraform, versions, Certainty, Consumer, Environment, Error, Index,
+    Layer, Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot, Takes,
+    To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -139,7 +140,16 @@ pub(super) async fn handle(
     action: &str,
     request: Value,
 ) -> Result<Value, RpcError> {
-    if !["environment", "overview", "pipeline", "map", "versions"].contains(&action) {
+    if ![
+        "environment",
+        "overview",
+        "pipeline",
+        "map",
+        "versions",
+        "terraform",
+    ]
+    .contains(&action)
+    {
         return Err(unknown("repo", action));
     }
     let asked: Asked = params(request)?;
@@ -165,6 +175,7 @@ pub(super) async fn handle(
             "overview" => answer(overview(&INDEX, &snapshot, here)),
             "pipeline" => answer(pipeline(&INDEX, &snapshot, &here)),
             "map" => answer(map(&snapshot, &private, Scope::Repository, None)),
+            "terraform" => answer(terraform(&snapshot)),
             _ => answer(versions(&snapshot)),
         }
     })
