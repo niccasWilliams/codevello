@@ -96,8 +96,14 @@ export class Asks {
   }
 }
 
-export function run(previewId: string, typed?: string): Promise<unknown> {
-  return ask((id) => ({ type: 'run', id, preview: previewId, ...(typed === undefined ? {} : { typed }) }));
+/** `again` opens a chat also for a task that has one open already. */
+export function run(previewId: string, typed?: string, again = false): Promise<unknown> {
+  return ask((id) => ({ type: 'run', id, preview: previewId, ...(typed === undefined ? {} : { typed }), ...(again ? { again: true } : {}) }));
+}
+
+/** What would become of the tasks of a change that is shown, as things are now. Nothing changes by it. */
+export function ahead(previewId: string): Promise<unknown> {
+  return ask((id) => ({ type: 'ahead', id, preview: previewId }));
 }
 
 export function signIn(host: string, token: string): Promise<unknown> {

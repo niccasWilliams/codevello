@@ -505,6 +505,32 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await shot('workbench-task-started-dark', SIZE);
   await click('.change .change-close');
 
+  // ----- a task that has its chat is not started a second time by the same button -----
+
+  const handedTo = api.controller.list().find((chat) => /Bring|line/i.test(chat.title))?.key;
+  assert.ok(handedTo !== undefined);
+  const handedRuns = starts();
+  await click('.template-align .primary');
+  await until('the way to the chat of the task', async () => (await text('.change .form-actions .primary')) === 'Show the Chat');
+  assert.match(await text('.change .tasks-ahead'), /This task has a chat that is open\./, 'said above the task, which is longer than the window');
+  assert.match(await text('li > .task-handed.already'), /A chat is open on this task already\./);
+  assert.equal(await text('.change .form-actions .change-again'), 'Start a Second Chat', 'starting it once more is a second choice, and is named as that');
+  await shot('workbench-task-has-chat-dark', SIZE);
+  await click('.change .form-actions .primary');
+  await until('the chat of the task in front', () => api.controller.chat === api.controller.byKey(handedTo));
+  assert.equal(starts(), handedRuns, 'leading to the chat starts nothing');
+  assert.equal(api.controller.list().filter((chat) => /Bring|line/i.test(chat.title)).length, 1, 'and no second chat is opened');
+  // Once its chat is closed, the task can be handed over again: the page asks when it is come back to.
+  await until('the chat of the task to be done', () => api.controller.list().some((chat) => chat.key === handedTo && chat.state !== 'running' && chat.state !== 'waiting' && chat.commands === 0), 60_000);
+  await vscode.commands.executeCommand('codevello.closeChat', handedTo);
+  assert.equal(api.controller.byKey(handedTo), undefined);
+  await read(`win.dispatchEvent(new Event('focus'))`);
+  await until('the button to start it again', async () => (await text('.change .form-actions .primary')) === 'Start Chat');
+  assert.equal(await count('.change .change-again') + (await count('.change .task-handed')), 0);
+  assert.equal(starts(), handedRuns);
+  await click('.change .form-actions .quiet');
+  await until('the look to be put away', async () => (await count('.change')) === 0);
+
   // ----- something of the map in other repositories: a task for each, and no chat in a folder that is not open -----
 
   await tab('Map');
@@ -527,6 +553,16 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   // One decision in sight: what would happen stands where the form stood.
   assert.equal(await read<string>(`win.getComputedStyle(doc.querySelector('.install-form')).display`), 'none');
   assert.equal(await count('.install-body > .change-slot > .change'), 1);
+  // Before the press: the button counts the chat that would start. The task that gets none
+  // says why, with what to do about it beside it.
+  assert.equal(await text('.change .form-actions .primary'), 'Start 1 of 2 Chats');
+  assert.match(await text('.change .tasks-ahead'), /1 of 2 tasks starts with the button\. 1 task gets no chat from here\./);
+  assert.equal(await count('li > .task-handed.started'), 1);
+  assert.match(await text('li > .task-handed.waiting'), /No chat opens for it from here: its folder is not open in this window/);
+  assert.equal(await read<number>(`[...doc.querySelectorAll('li > .task-ways button')].filter((el) => /Open the Folder|Copy the Task/.test(el.textContent)).length`), 2);
+  assert.equal(api.controller.list().some((chat) => /lint/i.test(chat.title)), false, 'looking opens no chat');
+  await shot('workbench-install-ahead-dark', SIZE);
+  await inEveryLook('workbench-install-ahead');
   await click('.change button.primary');
   await until('the tasks to be handed on', async () => (await count('.change-done')) === 1, 60_000);
   // The other repository is not open in this window: no chat may work on it from here.

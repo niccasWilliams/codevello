@@ -40,9 +40,15 @@ export interface Ports {
   saved(paths: readonly string[]): Promise<boolean>;
   /**
    * Opens a chat for each task, and says for each how far that got. The user has read every
-   * one of them in the preview of the change that made them.
+   * one of them in the preview of the change that made them. `again` also for a task that
+   * has a chat open already.
    */
-  startChats(tasks: readonly Task[]): Promise<readonly Handed[]>;
+  startChats(tasks: readonly Task[], again?: boolean): Promise<readonly Handed[]>;
+  /**
+   * What `startChats` would make of each task right now, with nothing opened. Optional: a
+   * host that cannot say promises nothing, and the answer after the press says how it went.
+   */
+  chatsAhead?(tasks: readonly Task[]): Promise<readonly Handed[]>;
 }
 
 /** What `actions/run` answers the page: the outcome, and how each of its tasks reached a chat. */
@@ -265,7 +271,9 @@ export class Desk {
       case 'preview':
         return this.flight(message.id, (calledOff) => this.preview(message.request, message.in, calledOff));
       case 'run':
-        return this.answer(message.id, this.run(message.preview, message.typed));
+        return this.answer(message.id, this.run(message.preview, message.typed, message.again === true));
+      case 'ahead':
+        return this.answer(message.id, this.ahead(message.preview));
       case 'signIn':
         return this.answer(message.id, this.signIn(message.host, message.token));
       case 'signOut':
@@ -325,7 +333,34 @@ export class Desk {
         this.waiting.delete(oldest.value);
       }
     }
-    return answer;
+    const ahead = await this.wouldStart(answer.preview.tasks ?? []);
+    return ahead === undefined ? answer : { ...answer, ahead };
+  }
+
+  /**
+   * What would become of the tasks of a change that was shown, as things are in the window
+   * right now: asked again whenever the page comes back to it.
+   */
+  private async ahead(id: string): Promise<unknown> {
+    const kept = this.waiting.get(id);
+    if (kept === undefined) {
+      throw expired();
+    }
+    return { ahead: (await this.wouldStart(kept.preview.tasks ?? [])) ?? [] };
+  }
+
+  /** Never in the way of a look: where the window cannot say, the page promises nothing. */
+  private async wouldStart(tasks: readonly Task[]): Promise<readonly Handed[] | undefined> {
+    if (tasks.length === 0 || this.ports.chatsAhead === undefined) {
+      return undefined;
+    }
+    try {
+      const ahead = await this.ports.chatsAhead(tasks);
+      return ahead.length === tasks.length ? ahead : undefined;
+    } catch (error) {
+      this.ports.log(`what would become of the tasks could not be said: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
   }
 
   /**
@@ -333,7 +368,7 @@ export class Desk {
    * kept here, never from the page: a change that is blocked is not asked for, and one that
    * replaces something goes on only with the name typed exactly.
    */
-  private async run(id: string, typed: string | undefined): Promise<unknown> {
+  private async run(id: string, typed: string | undefined, again = false): Promise<unknown> {
     const kept = this.waiting.get(id);
     const preview = kept?.preview;
     if (kept === undefined || preview === undefined) {
@@ -358,7 +393,7 @@ export class Desk {
     try {
       const done = outcome(await this.call('actions/run', { id, ...(careful ? { confirm: typed } : {}) }, kept.cwd === undefined ? {} : { cwd: kept.cwd }));
       this.note(done);
-      return await this.hand(done, preview.tasks ?? []);
+      return await this.hand(done, preview.tasks ?? [], again);
     } finally {
       // Also when it failed: a change of several steps may have made some of them.
       this.ports.changed();
@@ -369,7 +404,7 @@ export class Desk {
    * Opens the chats of a change that makes tasks. Only a task the preview showed word for
    * word is opened: what the user did not read starts nothing.
    */
-  private async hand(done: Outcome, shown: readonly Task[]): Promise<Ran> {
+  private async hand(done: Outcome, shown: readonly Task[], again: boolean): Promise<Ran> {
     const same = (one: Task, other: Task): boolean => one.title === other.title && one.prompt === other.prompt && one.cwd === other.cwd && JSON.stringify(one.attachments ?? []) === JSON.stringify(other.attachments ?? []);
     const { tasks: all, ...rest } = done;
     // Each one that was shown is opened once, however often the answer names it.
@@ -386,7 +421,7 @@ export class Desk {
     }
     let handed: readonly Handed[];
     try {
-      handed = await this.ports.startChats(tasks);
+      handed = await this.ports.startChats(tasks, again);
     } catch (error) {
       this.ports.log(`the chats could not be opened: ${error instanceof Error ? error.message : String(error)}`);
       handed = [];

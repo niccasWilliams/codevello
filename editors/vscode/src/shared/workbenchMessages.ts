@@ -81,8 +81,14 @@ export type FromWorkbench =
   | { readonly type: 'preview'; readonly id: number; readonly request: ActionRequest; readonly in?: string }
   /** Calls off a `read` or a `preview` nobody waits for any more. A change that runs is not called off. */
   | { readonly type: 'cancel'; readonly id: number }
-  /** Makes the change that was shown. `typed` is the name the user typed, where one is asked for. */
-  | { readonly type: 'run'; readonly id: number; readonly preview: string; readonly typed?: string }
+  /**
+   * Makes the change that was shown. `typed` is the name the user typed, where one is asked for.
+   * `again` opens a chat also for a task that has one open already: said only by the button
+   * that names exactly that.
+   */
+  | { readonly type: 'run'; readonly id: number; readonly preview: string; readonly typed?: string; readonly again?: boolean }
+  /** Asks once more what would become of the tasks of a change that was shown: chats close, folders open. */
+  | { readonly type: 'ahead'; readonly id: number; readonly preview: string }
   | { readonly type: 'signIn'; readonly id: number; readonly host: string; readonly token: string }
   | { readonly type: 'signOut'; readonly id: number; readonly host: string }
   /** Opens the page of the server where a token is made. */
@@ -210,7 +216,10 @@ export type Intent =
   /** The form for a new repository from the template. */
   | { readonly kind: 'startRepository' };
 
-/** How a task of an outcome reached a chat. */
+/**
+ * How a task of an outcome reached a chat. Before the button is pressed, the same words say
+ * what would become of it right now: see `aheadOf`.
+ */
 export interface Handed {
   /**
    * `started`: a chat of its own works on it. `composed`: it stands unsent in the prompt of a
@@ -225,21 +234,40 @@ export interface Handed {
    * could be opened.
    */
   readonly why?: 'elsewhere' | 'busy' | 'full';
+  /**
+   * A chat that was opened for this very task is still open, and `chat` names it: no second
+   * one is opened beside it, unless that is asked for in so many words.
+   */
+  readonly already?: true;
 }
 
 const HANDED_STATES = ['started', 'composed', 'waiting'] as const;
 const HANDED_WHYS = ['elsewhere', 'busy', 'full'] as const;
 
-/** How the tasks of an outcome reached a chat, as the host says it beside the outcome. */
-export function handedOf(value: unknown): Handed[] {
-  const given = isRecord(value) ? value['handed'] : undefined;
+function handedIn(value: unknown, field: 'handed' | 'ahead'): Handed[] {
+  const given = isRecord(value) ? value[field] : undefined;
   return (Array.isArray(given) ? (given as unknown[]) : []).map((one): Handed => {
     const said = isRecord(one) ? one : {};
     const state = HANDED_STATES.find((known) => known === said['state']) ?? 'waiting';
     const why = HANDED_WHYS.find((known) => known === said['why']);
     const chat = said['chat'];
-    return { state, ...(typeof chat === 'string' && chat !== '' && chat.length <= MAX_TITLE_CHARS && state !== 'waiting' ? { chat } : {}), ...(why === undefined ? {} : { why }) };
+    const named = typeof chat === 'string' && chat !== '' && chat.length <= MAX_TITLE_CHARS && state !== 'waiting';
+    // Only a chat that is named can be led to: without one, the task is not said to have a chat.
+    return { state, ...(named ? { chat } : {}), ...(why === undefined ? {} : { why }), ...(named && said['already'] === true ? { already: true as const } : {}) };
   });
+}
+
+/** How the tasks of an outcome reached a chat, as the host says it beside the outcome. */
+export function handedOf(value: unknown): Handed[] {
+  return handedIn(value, 'handed');
+}
+
+/**
+ * What would become of the tasks of a change if its button were pressed right now, as the host
+ * says it beside the preview. Empty where the host said nothing: then nothing is promised.
+ */
+export function aheadOf(value: unknown): Handed[] {
+  return handedIn(value, 'ahead');
 }
 
 export type ToWorkbench =
@@ -314,8 +342,10 @@ export function fromWorkbench(value: unknown): FromWorkbench | undefined {
       return hasId ? { type: 'cancel', id } : undefined;
     case 'run': {
       const { preview, typed } = value;
-      return hasId && short(preview) && preview !== '' ? { type: 'run', id, preview, ...(short(typed) ? { typed } : {}) } : undefined;
+      return hasId && short(preview) && preview !== '' ? { type: 'run', id, preview, ...(short(typed) ? { typed } : {}), ...(value['again'] === true ? { again: true } : {}) } : undefined;
     }
+    case 'ahead':
+      return hasId && short(value['preview']) && value['preview'] !== '' ? { type: 'ahead', id, preview: value['preview'] } : undefined;
     case 'signIn': {
       const { host, token } = value;
       return hasId && short(host) && host !== '' && short(token) && token.trim() !== '' ? { type: 'signIn', id, host, token } : undefined;

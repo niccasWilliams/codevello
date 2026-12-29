@@ -161,10 +161,20 @@ so it is sent at once, in a chat of its own that works in the folder of the task
 - A program that holds one chat takes one task into the prompt of that chat, unsent, and only if the
   chat is in the folder of the task.
 
+- A task that has a chat open gets no second one from the same button. The preview leads to that
+  chat instead, and starting it once more is a second button that says so. A task is the same one by
+  its folder and its title. Once the chat is closed, the task can be handed over again.
+
 How a chat is opened is behind one interface, `TaskChats` in
 `editors/vscode/src/workbench/taskChats.ts`. `start(tasks)` answers for each task with its `state`
 (`started`, `composed` or `waiting`), the `chat` that came of it and, where it is not at work, `why`
-(`elsewhere`, `busy` or `full`). The page shows this beside each task, with a way to its chat.
+(`elsewhere`, `busy` or `full`); `already` marks a task whose chat was open before. The page shows
+this beside each task, with a way to its chat.
+
+`ahead(tasks)` answers the same before the button is pressed, from the same rules and with nothing
+opened. The preview says beside each task whether it would start, counts on its button only the chats
+that would, and has no button to start where no task would reach a chat. It asks again whenever the
+page is come back to; the answer after the press is what happened, whatever was said before.
 Actions that change files take no `targets`: there is no change to many repositories that nobody looked
 at one by one.
 

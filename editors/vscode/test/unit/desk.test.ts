@@ -366,6 +366,49 @@ test('a change names other repositories only by folders the program named', asyn
   assert.deepEqual(program.calls.at(-1)?.params['targets'], [CWD, '/work/shop/storefront']);
 });
 
+test('beside a look at a change with tasks stands what would start right now, and it can be asked again', async () => {
+  let open = [CWD];
+  const asked: string[] = [];
+  const { ask, did } = desk(
+    {},
+    {
+      chatsAhead: (tasks) => Promise.resolve(tasks.map((task) => (open.includes(task.cwd) ? { state: 'started' as const } : { state: 'waiting' as const, why: 'elsewhere' as const }))),
+      startChats: (tasks, again) => {
+        asked.push(`start ${tasks.length}${again === true ? ' again' : ''}`);
+        return Promise.resolve(tasks.map(() => ({ state: 'started' as const })));
+      },
+    },
+  );
+  await ask({ type: 'read', method: 'repo/map', params: { scope: 'folder' } });
+  const install = { kind: 'repo.install', module: 'component:lint', inputs: { level: 'strict' }, targets: [CWD, '/work/shop/basket-service'] };
+  const shown = (await ask({ type: 'preview', request: install })).result as Prepared & { ahead?: unknown };
+  assert.deepEqual(shown.ahead, [{ state: 'started' }, { state: 'waiting', why: 'elsewhere' }]);
+  // The other folder was opened since: the same look is asked about again, and nothing is opened by it.
+  open = [CWD, '/work/shop/basket-service'];
+  assert.deepEqual((await ask({ type: 'ahead', preview: shown.id })).result, { ahead: [{ state: 'started' }, { state: 'started' }] });
+  assert.deepEqual(asked, []);
+  // Starting once more is passed on only when the page said so.
+  await ask({ type: 'run', preview: shown.id, again: true });
+  const next = (await ask({ type: 'preview', request: install })).result as Prepared;
+  await ask({ type: 'run', preview: next.id });
+  assert.deepEqual(asked, ['start 2 again', 'start 2']);
+  // A look that was used up has nothing to say any more.
+  assert.equal((await ask({ type: 'ahead', preview: shown.id })).failure?.reason, 'expired');
+  assert.equal(did.filter((line) => line.startsWith('log ')).length, 0);
+});
+
+test('a window that cannot say what would start is not in the way of the look', async () => {
+  const { ask, did } = desk({}, { chatsAhead: () => Promise.reject(new Error('no chats here')) });
+  await ask({ type: 'read', method: 'repo/map', params: { scope: 'folder' } });
+  const shown = (await ask({ type: 'preview', request: { kind: 'repo.install', module: 'component:lint', inputs: { level: 'strict' }, targets: [CWD] } })).result as Prepared & { ahead?: unknown };
+  assert.equal(shown.preview.tasks?.length, 1);
+  assert.equal(shown.ahead, undefined, 'nothing is promised');
+  assert.equal(did.some((line) => /could not be said: no chats here/.test(line)), true);
+  // A change without tasks is not asked about at all.
+  const plain = (await ask({ type: 'preview', request: { kind: 'git.fetch' } })).result as Prepared & { ahead?: unknown };
+  assert.equal(plain.ahead, undefined);
+});
+
 test('a chat is opened only for a task the preview showed word for word, and the page hears which chat came of it', async () => {
   const { ask, preview, did } = desk();
   await ask({ type: 'read', method: 'repo/map', params: { scope: 'folder' } });
