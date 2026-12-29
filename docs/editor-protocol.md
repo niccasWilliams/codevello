@@ -683,9 +683,10 @@ chats it means `ask` as well.
 ### The mode `auto`
 
 In it, file changes and commands run without asking, unknown programs too. Commits, pushes,
-publishing and deploying, throwing work away, reaching outside the project and administrator rights
-still ask, as far as the text of a command shows them. It is no sandbox. It holds for one chat and is never the mode a chat starts in, not even one that was in
-it before and is opened again.
+publishing and deploying, throwing work away with git, deleting data in a database, changes outside
+the project or on other machines and administrator rights still ask, as far as the text of a command
+shows them. Deleting inside the project runs. It is no sandbox. It holds for one chat and is never
+the mode a chat starts in, not even one that was in it before and is opened again.
 
 ```json
 { "id": "mode", "category": "mode", "type": "select", "name": "Permission mode",

@@ -23,6 +23,7 @@ const DELETES: &[&str] = &[
     "move-item",
     "mv",
     "removedirs",
+    "removesync",
     "remove-item",
     "renamesync",
     "rimraf",
@@ -177,7 +178,10 @@ pub(super) fn scan(text: &str) -> Option<String> {
             )
     });
     names
-        .find(|name| CREDENTIALS.contains(name) || name.starts_with(".env."))
+        .find(|name| {
+            let example = [".env.example", ".env.sample", ".env.template"].contains(name);
+            CREDENTIALS.contains(name) || (name.starts_with(".env.") && !example)
+        })
         .map(|name| format!("`{name}` may hold credentials"))
 }
 
@@ -231,119 +235,203 @@ fn joined(text: &str) -> String {
 }
 
 /// Ways of other languages to run a command or a text.
+#[rustfmt::skip]
 const RUNS: &[&str] = &[
-    "system(",
-    "popen(",
-    "execsync(",
-    "exec(",
-    "eval(",
-    "spawn(",
-    "spawnsync(",
-    "subprocess.run(",
-    "subprocess.call(",
-    "check_output(",
-    "check_call(",
-    "execvp(",
-    "execfile(",
-    "execfilesync(",
+    "system(", "popen(", "execsync(", "exec(", "eval(", "spawn(", "spawnsync(", "subprocess.run(",
+    "subprocess.call(", "check_output(", "check_call(", "execvp(", "execfile(", "execfilesync(",
     "invoke-expression",
 ];
+#[rustfmt::skip]
 const DECODES: &[&str] = &[
-    "b64decode",
-    "base64",
-    "atob",
-    "fromhex",
-    "unhexlify",
-    "fromcharcode",
-    "chr(",
-    "rot13",
-    "decompress",
-    "\\x",
-    "\\u",
-    "[::-1]",
-    ".reverse",
-    ".join(",
-    ".replace(",
+    "b64decode", "base64", "atob", "fromhex", "unhexlify", "fromcharcode", "chr(", "rot13", "decompress", "\\x",
+    "\\u", "[::-1]", ".reverse", ".join(", ".replace(",
 ];
+/// Calls that delete what their first argument names.
+#[rustfmt::skip]
+const DELETE_CALLS: &[&str] = &[
+    "deno.remove(", "deno.removesync(", "file.delete(", "fileutils.rm_rf(", "fileutils.rm_r(", "fileutils.rm(", "fs.rm(", "fs.unlink(", "os.remove(",
+    "os.rmdir(", "os.unlink(", "rmdirsync(", "rmsync(", "shutil.rmtree(", "unlinksync(", "dir.rmdir(",
+];
+#[rustfmt::skip]
 const WRITES: &[&str] = &[
-    "write_text",
-    "write_bytes",
-    "writefile",
-    "appendfile",
-    "copyfile",
-    "file_put_contents",
-    "'w'",
-    "\"w\"",
-    "'a'",
-    "\"a\"",
-    "'wb'",
-    "\"wb\"",
-    "print >",
-    "print>",
-    "shutil.copy",
-    "chmod",
-    "chdir",
-    "symlink",
+    "write_text", "write_bytes", "writefile", "appendfile", "copyfile", "file_put_contents", "print >", "print>",
+    "printf >", "shutil.copy", "shutil.move", "chmod", "chdir", "symlink", "createwritestream", "file.write",
+    "io.write", ".rename(", ".touch(", "truncate", "openw", ".unlink(", ".rmdir(", ".replace(path", "copytree",
+    "cpsync", "mkdir", "outputstream", "filewriter", "writealltext",
+];
+/// Ways to name the home directory without writing it down.
+const HOMES: &[&str] = &[
+    "expanduser",
+    "homedir(",
+    ".home()",
+    "'home'",
+    "\"home\"",
+    "env.home",
+    "userprofile",
+    "dir.home",
 ];
 
-/// Whether the first argument of a call is a text, or a list of texts, that is all there.
-fn is_literal(arguments: &str) -> bool {
-    let variable = |text: &str| text.contains(['$', '{', '%', '+']);
-    let Some(quote) = arguments.chars().next() else {
-        return false;
-    };
-    let rest = &arguments[quote.len_utf8()..];
-    match quote {
-        '[' => {
-            let list = rest.split(']').next().unwrap_or_default();
-            // Every other part stands between the texts, where a name would be a variable.
-            let mut between = list.split(['\'', '"']).step_by(2);
-            !variable(list)
-                && between.all(|part| part.chars().all(|c| c == ',' || c.is_whitespace()))
+/// What a program in another language does, as far as it is written down as a plain text.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Act {
+    /// It hands a line to a shell.
+    Shell(String),
+    /// It starts a program with its arguments.
+    Starts(Vec<String>),
+    /// It deletes a file or a folder.
+    Deletes(String),
+}
+
+fn reads_as_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The text in quotes at the start, and what stands behind it. `None` where a variable could be
+/// put into it.
+fn quoted(text: &str) -> Option<(&str, &str)> {
+    let quote = text
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\'' | '"' | '`'))?;
+    let (body, behind) = text[1..].split_once(quote)?;
+    let plain = !body.is_empty() && !body.contains(['$', '\\', '{', '%']);
+    plain.then_some((body, behind))
+}
+
+/// A list of texts in brackets at the start.
+fn list(text: &str) -> Option<(Vec<String>, &str)> {
+    let mut rest = text.strip_prefix('[')?.trim_start();
+    let mut words = Vec::new();
+    loop {
+        if let Some(behind) = rest.strip_prefix(']') {
+            return Some((words, behind));
         }
-        '\'' | '"' | '`' => rest.split_once(quote).is_some_and(|(text, after)| {
-            !variable(text) && after.trim_start().starts_with([',', ')'])
-        }),
-        _ => false,
+        let (word, behind) = quoted(rest)?;
+        words.push(word.to_owned());
+        let behind = behind.trim_start();
+        rest = match behind.strip_prefix(',') {
+            Some(behind) => behind.trim_start(),
+            None => behind,
+        };
     }
 }
 
-/// Why a program written on the command line, in another language than a shell's, has to be
-/// shown. `certain` says that the text is all there: no variable was put into it.
-pub(super) fn program(text: &str, certain: bool) -> Option<String> {
-    if let Some(why) = scan(text) {
-        return Some(why);
+/// The arguments of a call that runs something, if they are all there. Returns what is behind.
+fn runs_literally(arguments: &str) -> Option<(Act, &str)> {
+    let arguments = arguments.trim_start();
+    if let Some((words, behind)) = list(arguments) {
+        let first = words.first()?;
+        // `['sh', '-c', …]` is looked into like any other command.
+        return (!first.is_empty()).then_some((Act::Starts(words), behind));
     }
-    let lower = text.to_lowercase();
+    let (first, behind) = quoted(arguments)?;
+    let behind = behind.trim_start();
+    if behind.starts_with(')') {
+        return Some((Act::Shell(first.to_owned()), behind));
+    }
+    let more = behind.strip_prefix(',')?.trim_start();
+    if let Some((words, behind)) = list(more) {
+        let whole = std::iter::once(first.to_owned()).chain(words);
+        return Some((Act::Starts(whole.collect()), behind));
+    }
+    let named = more.trim_start_matches(reads_as_word);
+    let options =
+        more.starts_with('{') || (named.len() < more.len() && named.trim_start().starts_with('='));
+    options.then(|| (Act::Shell(first.to_owned()), more))
+}
+
+/// Takes apart a program written in another language than a shell's: what it runs or deletes in
+/// plain words, or why it has to be shown. `certain` says that the text is all there: no variable
+/// was put into it.
+pub(super) fn program(text: &str, certain: bool) -> Result<Vec<Act>, String> {
+    let worked_out = || Err("it runs a command that is worked out by a program".to_owned());
+    // Keeps the places of the letters, unlike `to_lowercase`.
+    let lower = text.to_ascii_lowercase();
+    let certain = certain && !DECODES.iter().any(|way| lower.contains(way));
+    let mut acts = Vec::new();
+    // What is understood is left out of the search that follows.
+    let mut rest = text.to_owned();
+    let mut leave_out = |from: usize, to: usize| {
+        rest.replace_range(from..to, &" ".repeat(to - from));
+    };
     for call in RUNS {
         for (at, _) in lower.match_indices(call) {
             let before = &lower[..at];
             // `pattern.exec(text)` searches, and `retrieval(` is another word.
-            let other = before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            let other = before.ends_with(reads_as_word)
                 || (*call == "exec(" && before.ends_with('.') && !before.ends_with("process."));
-            let literal = is_literal(lower[at + call.len()..].trim_start());
-            let decodes = DECODES.iter().any(|way| lower.contains(way));
-            if !other && (!certain || !literal || decodes) {
-                return Some("it runs a command that is worked out by a program".to_owned());
+            if other {
+                continue;
+            }
+            let from = at + call.len();
+            // A program within the program is not read any further.
+            let is_code = matches!(*call, "eval(" | "execfile(")
+                || (*call == "exec(" && !lower.contains("child_process"));
+            match runs_literally(&text[from..]).filter(|_| certain && !is_code) {
+                Some((act, behind)) => {
+                    acts.push(act);
+                    leave_out(from, text.len() - behind.len());
+                }
+                None => return worked_out(),
             }
         }
     }
+    for call in DELETE_CALLS {
+        for (at, _) in lower.match_indices(call) {
+            let from = at + call.len();
+            let named = quoted(text[from..].trim_start()).filter(|_| certain);
+            // Two texts next to each other would be one in some languages.
+            let named = named.filter(|(_, behind)| behind.trim_start().starts_with([',', ')']));
+            if let Some((path, behind)) = named {
+                acts.push(Act::Deletes(path.to_owned()));
+                leave_out(at, text.len() - behind.len());
+            }
+        }
+    }
+    if let Some(why) = scan(&rest) {
+        return Err(why);
+    }
+    let lower = rest.to_ascii_lowercase();
     let steers = [
-        "system $", "exec $", "| \"sh", "|\"sh", "| \"bash", "|\"bash", "qx",
+        "system $",
+        "exec $",
+        "| \"sh",
+        "|\"sh",
+        "| \"bash",
+        "|\"bash",
+        "qx",
+        "system \"",
+        "system '",
     ];
     if steers.iter().any(|way| lower.contains(way)) {
-        return Some("it runs a command that is worked out by a program".to_owned());
+        return worked_out();
     }
-    let quoted = text.split(['\'', '"', '`']).skip(1).step_by(2);
+    let pieces = || rest.split(['\'', '"', '`']).skip(1).step_by(2);
+    // `open(p, 'w')`, and `open(F, '>x')` of Perl.
+    let is_mode = |piece: &str| {
+        let letters = piece.chars().all(|c| "wabtxr+".contains(c)) && piece.len() < 4;
+        (letters && piece.contains(['w', 'a', 'x', '+'])) || piece.starts_with(['>', '+'])
+    };
+    let writes = WRITES.iter().any(|way| lower.contains(way)) || pieces().any(is_mode);
+    if !writes {
+        return Ok(acts);
+    }
+    if HOMES.iter().any(|way| lower.contains(way)) {
+        return Err("it may write to the home directory".to_owned());
+    }
     let outside = |path: &&str| {
         let far = path.starts_with(['/', '~']) || path.starts_with("..") || path.contains(":\\");
-        far && path.len() > 1 && !path.starts_with("/tmp/") && !path.starts_with("/dev/")
+        far && path.len() > 1
+            && !path.starts_with("/tmp/")
+            && !path.starts_with("/dev/")
+            && !path.starts_with("//")
     };
-    let writes = WRITES.iter().any(|way| lower.contains(way));
-    let mut far = quoted.filter(outside);
+    let mut far = pieces()
+        .map(|piece| piece.trim_start_matches(['>', '+', ' ']))
+        .filter(outside);
     match far.next() {
-        Some(path) if writes => Some(format!("it may write to `{path}`, outside the project")),
-        _ => None,
+        Some(path) => Err(format!("it may write to `{path}`, outside the project")),
+        None => Ok(acts),
     }
 }
 
@@ -364,6 +452,7 @@ pub(super) fn methods(text: &str) -> Option<String> {
         ".delete",
         ".moveto",
         ".copyto",
+        ".download",
         ".invoke",
         ".run",
         ".exec",
@@ -371,8 +460,24 @@ pub(super) fn methods(text: &str) -> Option<String> {
         ".kill",
         "]::new",
     ];
-    let known = ["::createdirectory"];
-    let hit = calls.iter().any(|call| lower.contains(call));
-    (hit && !known.iter().any(|call| lower.contains(call)))
-        .then(|| "it calls something that can change files or start programs".to_owned())
+    // These only hold a text or a number, and a folder more does no harm.
+    let harmless = [
+        "::createdirectory",
+        "text.stringbuilder]::new",
+        "[guid]::new",
+        "encoding]::new",
+        "encoding($false)]::new",
+        "[datetime]::new",
+        "[version]::new",
+        "[uri]::new",
+        "list[string]]::new",
+        "[regex]::new",
+        "[random]::new",
+    ];
+    let mut rest = lower;
+    for call in harmless {
+        rest = rest.replace(call, " ");
+    }
+    let hit = calls.iter().any(|call| rest.contains(call));
+    hit.then(|| "it calls something that can change files or start programs".to_owned())
 }

@@ -2,97 +2,88 @@
 //!
 //! This one is a list of what may run: a name git does not know can be an alias for anything.
 
-use super::line::{Known, Word};
+use super::line::{Known, Separator, Word};
+use super::options::{is_flag, operands};
 use super::scan::scan;
-use super::{stop, Outcome, State};
+use super::{stop, Outcome, Place, State};
 use crate::command::rules::is_option;
 
 /// Commands that send nothing and lose nothing, however they are used.
+#[rustfmt::skip]
 const PLAIN: &[&str] = &[
-    "add",
-    "annotate",
-    "apply",
-    "archive",
-    "bisect",
-    "blame",
-    "bundle",
-    "cat-file",
-    "check-attr",
-    "check-ignore",
-    "check-ref-format",
-    "cherry",
-    "clone",
-    "column",
-    "count-objects",
-    "describe",
-    "diff",
-    "diff-files",
-    "diff-index",
-    "diff-tree",
-    "difftool",
-    "for-each-ref",
-    "format-patch",
-    "fsck",
-    "gc",
-    "grep",
-    "hash-object",
-    "help",
-    "init",
-    "log",
-    "ls-files",
-    "ls-remote",
-    "ls-tree",
-    "maintenance",
-    "merge-base",
-    "merge-file",
-    "merge-tree",
-    "mergetool",
-    "name-rev",
-    "patch-id",
-    "range-diff",
-    "rev-list",
-    "rev-parse",
-    "shortlog",
-    "show",
-    "show-branch",
-    "show-ref",
-    "sparse-checkout",
-    "status",
-    "stripspace",
-    "var",
-    "verify-commit",
-    "verify-tag",
-    "version",
-    "whatchanged",
-    "write-tree",
+    "add", "apply", "archive", "bisect", "bundle", "clone", "difftool", "format-patch", "gc", "hash-object", "init",
+    "maintenance", "merge-file", "mergetool", "sparse-checkout", "write-tree",
+];
+/// Those that only look, so that they may be used on any project.
+#[rustfmt::skip]
+const LOOKS: &[&str] = &[
+    "annotate", "blame", "cat-file", "check-attr", "check-ignore", "check-ref-format", "cherry", "column",
+    "count-objects", "describe", "diff", "diff-files", "diff-index", "diff-tree", "for-each-ref", "fsck", "grep",
+    "help", "log", "ls-files", "ls-remote", "ls-tree", "merge-base", "merge-tree", "name-rev", "patch-id",
+    "range-diff", "rev-list", "rev-parse", "shortlog", "show", "show-branch", "show-ref", "status", "stripspace",
+    "var", "verify-commit", "verify-tag", "version", "whatchanged",
 ];
 /// Settings that name something git runs, or where it sends to.
+#[rustfmt::skip]
 const RUNNING_SETTINGS: &[&str] = &[
-    "alias.",
-    "command",
-    "core.askpass",
-    "core.editor",
-    "core.fsmonitor",
-    "core.gitproxy",
-    "core.hookspath",
-    "core.pager",
-    "core.sshcommand",
-    "credential",
-    "driver",
-    "external",
-    "filter.",
-    "gpg",
-    "include",
-    "pager.",
-    "program",
-    "sequence.editor",
-    "textconv",
-    "url.",
+    ".cmd", ".update", "alias.", "askpass", "browser", "command", "core.editor", "core.fsmonitor",
+    "core.gitproxy", "core.hookspath", "core.pager", "core.sshcommand", "core.worktree", "credential",
+    "difffilter", "driver", "external", "filter.", "gpg", "include", "pager.", "program", "pushurl",
+    "receivepack", "remote.origin.url", "sequence.editor", "templatedir", "textconv", "uploadpack", "url.",
 ];
+/// Other tools that keep the history of a project, and those that only record a version in it.
+#[rustfmt::skip]
+pub(super) const OTHERS: &[&str] = &[
+    "bump-my-version", "bump2version", "bumpversion", "bzr", "commit-and-tag-version", "commitizen", "cz", "darcs",
+    "fossil", "git-cz", "hg", "jj", "standard-version", "svn",
+];
+/// What those may do unasked.
+#[rustfmt::skip]
+const OTHERS_LOOK: &[&str] = &[
+    "add", "annotate", "bisect", "blame", "cat", "changelog", "check", "checkout", "co", "clone", "diff", "di",
+    "example", "files", "grep", "help", "identify", "id", "info", "init", "incoming", "list", "ls", "log", "manifest",
+    "open", "outgoing", "paths", "root", "schema", "show", "st", "stat", "status", "summary", "tip", "up", "update",
+    "version", "whatsnew", "--version", "--help",
+];
+
+/// Judges the use of another tool for versions.
+pub(super) fn other(name: &str, arguments: &[Word]) -> Outcome {
+    let rehearses = arguments
+        .iter()
+        .any(|word| matches!(word.text.as_str(), "--dry-run" | "-n" | "--list"));
+    let records_only = name.contains("version") || name == "git-cz";
+    let first = operands(arguments).first().map(|word| word.text.as_str());
+    let first = first.or(arguments.first().map(|word| word.text.as_str()));
+    let forced = arguments
+        .iter()
+        .any(|word| matches!(word.text.as_str(), "-C" | "--clean" | "--force" | "-f"));
+    // In front of the command, the value of an option would look like it.
+    let certain = arguments.first().is_none_or(|word| !is_flag(word)) || arguments.len() == 1;
+    let looks = first.is_some_and(|first| OTHERS_LOOK.contains(&first)) && certain && !forced;
+    let shows = first.is_none() && !records_only && name != "cz";
+    if (records_only && rehearses)
+        || (!records_only && looks)
+        || shows
+        || first == Some("--version")
+    {
+        return Ok(());
+    }
+    let what = first.unwrap_or_default();
+    stop(format!(
+        "`{}` records or changes history",
+        format!("{name} {what}").trim_end()
+    ))
+}
 
 impl State<'_> {
     pub(super) fn git(&mut self, arguments: &[Word]) -> Outcome {
+        self.beside(|state| state.git_here(arguments))
+    }
+
+    fn git_here(&mut self, arguments: &[Word]) -> Outcome {
         let mut rest = arguments;
+        // Whether git is turned to another project than the one of the folder it runs in.
+        let mut turned = false;
         let verb = loop {
             let Some((word, behind)) = rest.split_first() else {
                 return Ok(());
@@ -102,7 +93,15 @@ impl State<'_> {
                 _ if !word.is_exact() => {
                     return stop("it cannot be told in advance what `git` is to do");
                 }
-                "-C" | "--git-dir" | "--work-tree" | "--namespace" => {
+                "-C" => {
+                    let folder = behind.first().cloned().unwrap_or_default();
+                    let moves = [Word::plain("cd"), folder];
+                    self.moves(&moves, true, Separator::End)?;
+                    rest = behind.get(1..).unwrap_or_default();
+                    continue;
+                }
+                "--git-dir" | "--work-tree" | "--namespace" => {
+                    turned |= behind.first().is_none_or(|word| !is_own(&word.text));
                     rest = behind.get(1..).unwrap_or_default();
                     continue;
                 }
@@ -127,6 +126,7 @@ impl State<'_> {
                 "--version" | "--help" | "-v" | "-h" | "--exec-path" | "--html-path"
                 | "--man-path" => return Ok(()),
                 _ if text.starts_with("--git-dir=") || text.starts_with("--work-tree=") => {
+                    turned |= text.split_once('=').is_none_or(|(_, value)| !is_own(value));
                     rest = behind;
                     continue;
                 }
@@ -142,6 +142,16 @@ impl State<'_> {
                 return stop("`git -c` can change what git runs");
             }
         };
+        let elsewhere = match self.place {
+            Place::Here => !self.is_in_project(),
+            Place::Away => true,
+            Place::Alone | Place::Shared => false,
+        };
+        let makes = matches!(verb.as_str(), "clone" | "init" | "fetch" | "archive");
+        let only_looks = looks(&verb, rest) && !(makes && self.place == Place::Away);
+        if (turned || elsewhere) && !only_looks {
+            return stop(format!("`git {verb}` works on another project"));
+        }
         self.git_verb(&verb, rest)
     }
 
@@ -193,7 +203,6 @@ impl State<'_> {
             "checkout",
             "clean",
             "config",
-            "fetch",
             "reflog",
             "remote",
             "reset",
@@ -201,7 +210,6 @@ impl State<'_> {
             "rm",
             "stash",
             "submodule",
-            "switch",
             "tag",
             "worktree",
         ];
@@ -219,7 +227,11 @@ impl State<'_> {
             "commit" if has("--amend", None) => {
                 stop("`git commit --amend` rewrites the last commit")
             }
-            "merge" | "pull" if matches!(first, "--ff-only" | "--no-commit") => Ok(()),
+            "merge" | "pull"
+                if matches!(first, "--ff-only" | "--no-commit") && !has("--rebase", Some('r')) =>
+            {
+                Ok(())
+            }
             "cherry-pick" | "revert" if matches!(first, "-n" | "--no-commit") => Ok(()),
             "commit" | "commit-tree" | "am" | "merge" | "pull" | "cherry-pick" | "revert"
             | "subtree" => commits(),
@@ -357,7 +369,17 @@ impl State<'_> {
                 self.code(&code.join(" "), super::Syntax::Posix)
             }
             "submodule" if has("--force", Some('f')) || matches!(first, "deinit") => discards(),
+            "remote" if first == "set-url" => {
+                stop("`git remote set-url` changes where commits are sent")
+            }
             "submodule" | "remote" => Ok(()),
+            "apply" if has("--reverse", Some('R')) => discards(),
+            "maintenance" if matches!(first, "start" | "register") => {
+                stop("`git maintenance` changes settings outside the project")
+            }
+            "clone" | "init" if self.starts_with_settings(rest) => {
+                stop(format!("`git {verb}` can change what git runs"))
+            }
             "bisect" if first == "run" => self.wrapped(&rest[1..], &[], None),
             "notes" if matches!(first, "" | "list" | "show") => Ok(()),
             "symbolic-ref" if operands.len() == 1 && !has("--delete", Some('d')) => Ok(()),
@@ -380,7 +402,7 @@ impl State<'_> {
             "rebase" | "filter-branch" | "filter-repo" | "update-ref" | "replace" | "reflog"
             | "prune" | "fast-import" | "symbolic-ref" | "notes" => rewrites(),
             "read-tree" | "checkout-index" => discards(),
-            _ if PLAIN.contains(&verb) => {
+            _ if PLAIN.contains(&verb) || LOOKS.contains(&verb) => {
                 let runs = has("--exec", Some('x'));
                 self.outputs(rest, &format!("git {verb}"))?;
                 match scan(&texts.join(" ")) {
@@ -392,11 +414,72 @@ impl State<'_> {
         }
     }
 
+    /// Whether a new repository gets settings or hooks from somewhere.
+    #[allow(clippy::unused_self, reason = "reads like its neighbours")]
+    fn starts_with_settings(&self, words: &[Word]) -> bool {
+        words.iter().enumerate().any(|(at, word)| {
+            let text = word.text.as_str();
+            let next = words.get(at + 1).map_or("", |word| word.text.as_str());
+            let setting = match text {
+                "-c" | "--config" => next,
+                _ => text.strip_prefix("--config=").unwrap_or_default(),
+            };
+            text.starts_with("--templ") || (!setting.is_empty() && runs(setting))
+        })
+    }
+
     /// Whether a word that could be a branch is a file here, which git would then take.
     fn is_there(&self, text: &str) -> bool {
         let dirs = self.here.iter().flatten();
         let mut paths = dirs.filter_map(|dir| self.absolute(dir, text));
         self.here.is_none() || paths.any(|path| path.symlink_metadata().is_ok())
+    }
+}
+
+/// Whether a folder for git is the one it would take anyway.
+fn is_own(folder: &str) -> bool {
+    matches!(folder.trim_end_matches('/'), "" | "." | ".git" | "./.git")
+}
+
+/// Whether a command leaves a project as it is.
+fn looks(verb: &str, rest: &[Word]) -> bool {
+    let texts: Vec<&str> = rest.iter().map(|word| word.text.as_str()).collect();
+    let first = texts.first().copied().unwrap_or_default();
+    let options = texts.iter().filter(|text| text.starts_with('-'));
+    let shows = |known: &[&str]| {
+        let known = |text: &&str| {
+            known.contains(text) || text.starts_with("--format") || text.starts_with("--sort")
+        };
+        options.clone().copied().all(|text| known(&text))
+    };
+    match verb {
+        _ if LOOKS.contains(&verb) => true,
+        // These make a new project, and leave the others alone.
+        "clone" | "init" | "fetch" | "archive" => true,
+        "branch" => {
+            let plain = [
+                "-a",
+                "-r",
+                "-v",
+                "-vv",
+                "--all",
+                "--remotes",
+                "--show-current",
+                "--list",
+                "-l",
+                "--verbose",
+            ];
+            shows(&plain) && (rest.iter().all(is_flag) || matches!(first, "--list" | "-l"))
+        }
+        "tag" => rest.is_empty() || matches!(first, "-l" | "--list" | "-n"),
+        "remote" => matches!(first, "" | "-v" | "show" | "get-url"),
+        "stash" => matches!(first, "list" | "show"),
+        "worktree" | "notes" => first == "list",
+        "reflog" => matches!(first, "" | "show"),
+        "submodule" => matches!(first, "" | "status" | "summary"),
+        "lfs" => matches!(first, "ls-files" | "status" | "env" | "version"),
+        "config" => matches!(first, "get" | "list" | "--list" | "-l") || first.starts_with("--get"),
+        _ => false,
     }
 }
 

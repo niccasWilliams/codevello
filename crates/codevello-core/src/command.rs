@@ -64,38 +64,88 @@ pub(crate) fn assess(
     parts.iter().map(|part| place.check(part)).collect()
 }
 
-/// Tools and options that rewrite files of the project as their everyday use.
+/// Tools that rewrite files of the project as their everyday use, and commands of git that do.
 const FORMATS: &[&str] = &[
-    "--fix",
-    "--in-place",
-    "--write",
-    "-i",
-    "-w",
     "autopep8",
     "black",
+    "checkout",
     "clang-format",
     "fmt",
     "format",
     "gofmt",
     "isort",
+    "merge",
+    "pull",
+    "restore",
     "rustfmt",
+    "stash",
+    "switch",
+];
+/// Options of builders, checkers and test runners that change no file of the project.
+#[rustfmt::skip]
+const HARMLESS: &[&str] = &[
+    "--all", "--all-features", "--all-targets", "--benches", "--bin", "--bins", "--cache", "--check",
+    "--color", "--configuration", "--continue", "--dir", "--doc", "--example", "--examples", "--exact", "--ext",
+    "--exclude", "--features", "--filter", "--frozen", "--grep", "--help", "--if-present", "--ignored", "--info",
+    "--jobs", "--lf", "--lib", "--locked", "--max-warnings", "--maxfail", "--message-format", "--no-build",
+    "--no-cov", "--no-daemon", "--no-default-features", "--no-deps", "--no-emit", "--no-fail-fast", "--no-fund",
+    "--no-restore", "--nocapture", "--noEmit", "--nologo", "--offline", "--package", "--parallel", "--passWithNoTests",
+    "--prefix", "--pretty", "--profile", "--project", "--quiet", "--recursive", "--release", "--reporter", "--run",
+    "--runInBand", "--show-output", "--silent", "--stacktrace", "--target", "--tb", "--test", "--test-threads",
+    "--testNamePattern", "--testPathPattern", "--tests", "--verbose", "--version", "--watch", "--watchAll",
+    "--workspace", "--workspaces",
+    "-C", "-D", "-F", "-V", "-am", "-bench", "-count", "-cover", "-g", "-h", "-j", "-k", "-m", "-n", "-p", "-pl", "-q", "-r",
+    "-race", "-run", "-s", "-short", "-t", "-tags", "-timeout", "-v", "-vet", "-vv", "-x", "-version",
+];
+/// Words in the names of scripts that only build and check.
+#[rustfmt::skip]
+const HARMLESS_SCRIPTS: &[&str] = &[
+    "a11y", "all", "api", "app", "audit", "bench", "browser", "build", "bundle", "check", "ci", "circular", "client",
+    "compile", "coverage", "deps", "dev", "docs", "e2e", "exec", "headless", "integration", "jest", "js", "lint", "ls",
+    "node", "prod", "run", "sanity", "serve", "server", "smoke", "spec", "start", "storybook", "styles", "t", "test",
+    "tests", "ts", "tsc", "type", "typecheck", "types", "ui", "unit", "verify", "vitest", "watch", "web",
 ];
 
 /// Says why a command may change files in a way nobody is shown, unless it is an everyday one
-/// that does not. What a test or a build does inside cannot be told.
+/// that does not. What a test or a build does inside cannot be told, but an option or a script
+/// that is not known to be harmless is not taken for one.
 pub(crate) fn changes_no_files(
     command: &str,
     syntax: Syntax,
     policy: &PolicyEngine,
 ) -> Result<(), String> {
     let actions = assess(command, syntax, policy)?;
-    let formats = |word: &str| FORMATS.contains(&word.split('=').next().unwrap_or(word));
-    let mut words = command.split(|c: char| c.is_whitespace() || matches!(c, ';' | ':' | '/'));
-    if let Some(word) = words.find(|word| formats(word)) {
-        return Err(format!("`{word}` rewrites files"));
-    }
     if actions.iter().any(|action| writes(action)) {
         return Err("it creates, moves or deletes files".to_owned());
+    }
+    let mut words = command.split(|c: char| c.is_whitespace() || matches!(c, ';' | ':' | '/'));
+    if let Some(word) = words.find(|word| FORMATS.contains(word)) {
+        return Err(format!("`{word}` rewrites files"));
+    }
+    for part in split(command, syntax)? {
+        let words: Vec<&str> = part.words.iter().map(|word| word.text.as_str()).collect();
+        let only_reads = words.first().is_some_and(|name| rules::only_reads(name));
+        let unknown = |word: &&&str| {
+            let name = word.split('=').next().unwrap_or(word);
+            let name = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            name.len() > 1 && name.starts_with('-') && !HARMLESS.contains(&name) && *name != *"--"
+        };
+        if let Some(option) = words.iter().find(unknown).filter(|_| !only_reads) {
+            return Err(format!("nobody has checked what `{option}` writes"));
+        }
+    }
+    let runners = ["bun", "just", "make", "npm", "pnpm", "task", "yarn"];
+    for action in actions {
+        let Some((runner, names)) = action.split_first() else {
+            continue;
+        };
+        let mut parts = names
+            .iter()
+            .flat_map(|name| name.split(|c: char| !c.is_alphanumeric()));
+        let unknown = parts.find(|part| !part.is_empty() && !HARMLESS_SCRIPTS.contains(part));
+        if let Some(part) = unknown.filter(|_| runners.contains(&runner.as_str())) {
+            return Err(format!("a script named `{part}` may rewrite files"));
+        }
     }
     Ok(())
 }

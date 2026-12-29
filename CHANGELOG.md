@@ -27,11 +27,14 @@ Notable changes are listed here. The format follows
 
 - The permission mode `auto` runs file changes and commands without asking, unknown programs too. It
   now works from a list of what it stops for: commits, pushes, publishing and deploying, throwing
-  work away, deleting or overwriting outside the project, administrator rights, and lines that hide
-  what they run. An approval in it is for one time. It is still chosen for one session at a time and
+  work away with git, deleting data in a database, changing other machines, deleting or overwriting
+  outside the project, administrator rights, and lines that hide what they run. Deleting inside the
+  project runs. An approval in it is for one time. It is still chosen for one session at a time and
   still no sandbox, see [SECURITY.md](SECURITY.md).
 - `require_diff_confirmation` is off by default. Switched on, by the user or the organisation, it has
   every file change shown and confirmed in `auto` too. It no longer turns that mode off.
+- More files count as run by other programs and always ask, such as `.githooks`, `lefthook.yml`,
+  `.mcp.json` and `*.code-workspace`. Templates such as `.env.example` are no longer protected.
 
 ### Removed
 

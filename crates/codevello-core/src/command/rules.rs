@@ -108,6 +108,13 @@ const TEXT_ONLY: &[&str] = &[
     "write-output",
 ];
 
+/// Whether a program only looks at files, whatever it is given, and git with it: which of its
+/// commands count as everyday ones is decided with each of them.
+pub(super) fn only_reads(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == "git" || READERS.contains(&name.as_str()) || CMDLETS.contains(&name.as_str())
+}
+
 /// Test runners, linters and formatters that work on the project they are started in.
 pub(super) const DEV_TOOLS: &[&str] = &[
     "actionlint",

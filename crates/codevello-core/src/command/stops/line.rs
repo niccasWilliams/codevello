@@ -5,7 +5,9 @@
 //! variable or a substitution yields is carried along as unknown.
 
 use super::super::Syntax;
-use super::{Halt, Outcome, State};
+use super::options::plain_name;
+use super::{extent, programs::is_judged, Halt, Outcome, State};
+use std::collections::VecDeque;
 
 /// How much is certain about a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +18,8 @@ pub(super) enum Known {
     OneOf,
     /// The name of some file below a folder of the project.
     Listed,
+    /// The name of any file of the project that is not hidden, so that all of them are meant.
+    Whole,
     /// A variable or another command decides.
     No,
 }
@@ -36,6 +40,8 @@ pub(super) struct Word {
     pub string: bool,
     /// It holds a `{` outside quotes.
     braces: bool,
+    /// From here on the text is certain, though what stands before it may not be.
+    pub tail: usize,
 }
 
 /// The word with each of the values [`EACH`] stands for in it.
@@ -104,6 +110,7 @@ impl Default for Word {
             quoted: false,
             string: false,
             braces: false,
+            tail: 0,
         }
     }
 }
@@ -114,6 +121,10 @@ pub(super) enum Feed {
     Text(String),
     /// Names of files below a folder of the project.
     Listed,
+    /// Names of all files of the project that are not hidden.
+    Whole,
+    /// What a file holds.
+    File,
     Unknown,
 }
 
@@ -164,6 +175,11 @@ pub(super) struct Line<'a, 's> {
     after: Separator,
     piped: Option<Feed>,
     open: usize,
+    /// How many `case` are open, and whether the next word is one of their patterns.
+    cases: usize,
+    pattern: bool,
+    /// What the last command prints.
+    output: Feed,
 }
 
 impl<'a, 's> Line<'a, 's> {
@@ -178,6 +194,9 @@ impl<'a, 's> Line<'a, 's> {
             after: Separator::End,
             piped: None,
             open: 0,
+            cases: 0,
+            pattern: false,
+            output: Feed::Unknown,
         }
     }
 
@@ -201,11 +220,14 @@ impl<'a, 's> Line<'a, 's> {
         there
     }
 
-    pub fn run(mut self) -> Outcome {
+    /// Judges all commands, and says what the last one prints.
+    pub fn run(mut self) -> Result<Feed, Halt> {
+        self.state.spend(self.text.len())?;
         while let Some(c) = self.next() {
             let starts = self.word.is_none();
             match c {
-                ' ' | '\t' | '\r' => self.end_word(),
+                ' ' | '\t' | '\r' => self.end_word()?,
+                '\n' | '|' | '(' | ')' if self.is_posix() && self.in_pattern(c)? => {}
                 '\n' => self.end(Separator::End)?,
                 '#' if starts => {
                     while self.peek().is_some_and(|c| c != '\n') {
@@ -215,10 +237,14 @@ impl<'a, 's> Line<'a, 's> {
                 '<' if !self.is_posix() && self.peek() == Some('#') => {
                     while self.next().is_some_and(|c| c != '#' || !self.takes('>')) {}
                 }
-                ',' if !self.is_posix() => self.end_word(),
+                ',' if !self.is_posix() => self.end_word()?,
                 ';' => {
-                    while self.takes(';') || (self.is_posix() && self.takes('&')) {}
+                    let mut clause = false;
+                    while self.takes(';') || (self.is_posix() && self.takes('&')) {
+                        clause = true;
+                    }
                     self.end(Separator::End)?;
+                    self.pattern = clause && self.cases > 0;
                 }
                 '|' if self.takes('|') => self.end(Separator::Or)?,
                 '|' => {
@@ -238,12 +264,56 @@ impl<'a, 's> Line<'a, 's> {
                 ')' => {
                     self.end(Separator::Close)?;
                     self.open = self.open.saturating_sub(1);
+                    self.state.closes();
                 }
                 '>' | '<' => self.redirect(c)?,
                 _ => self.push(c)?,
             }
         }
-        self.end(Separator::End)
+        self.end(Separator::End)?;
+        if self.pattern {
+            return Err(Halt::Unreadable);
+        }
+        Ok(self.output)
+    }
+
+    /// Whether `c` belongs to the patterns of a `case`, where it separates no commands.
+    fn in_pattern(&mut self, c: char) -> Result<bool, Halt> {
+        self.end_word()?;
+        let words = &self.command.words;
+        let is = |word: &Word, text: &str| !word.quoted && word.text == text;
+        if self.pattern {
+            if words.first().is_some_and(|word| is(word, "esac")) {
+                self.pattern = false;
+                return Ok(false);
+            }
+        } else {
+            let steers = [
+                "!", "do", "elif", "else", "if", "then", "until", "while", "{",
+            ];
+            let begins = words
+                .iter()
+                .position(|word| word.quoted || !steers.contains(&word.text.as_str()));
+            let head = &words[begins.unwrap_or(words.len())..];
+            let is_case = head.first().is_some_and(|word| is(word, "case"))
+                && head.iter().skip(1).any(|word| is(word, "in"));
+            if !is_case {
+                return Ok(false);
+            }
+            // `if` and its relatives in front of it are open as well.
+            let opens = |word: &&Word| matches!(word.text.as_str(), "if" | "until" | "while" | "{");
+            let before = &words[..begins.unwrap_or_default()];
+            self.state.nested += 1 + before.iter().filter(opens).count();
+            self.command = Command::default();
+            self.cases += 1;
+            self.pattern = true;
+        }
+        if c == ')' {
+            self.command = Command::default();
+            self.pattern = false;
+            self.after = Separator::End;
+        }
+        Ok(true)
     }
 
     /// Adds one character, or all that a quote or a `$` begins, to the current word.
@@ -268,11 +338,20 @@ impl<'a, 's> Line<'a, 's> {
             '@' if !posix && matches!(self.peek(), Some('\'' | '"')) => self.here_string()?,
             '@' if !posix && matches!(self.peek(), Some('(' | '{')) => {}
             '(' if !posix => {
-                let body = self.balanced(c)?;
+                let body = self.balanced(c, false)?;
+                let word = self.word.as_ref().or(self.command.words.last());
+                let alone = self.command.words.len() + usize::from(self.word.is_some()) == 1;
+                if alone && word.is_some_and(|word| word.text.eq_ignore_ascii_case("foreach")) {
+                    self.end_word()?;
+                    self.goes_through(&body)?;
+                }
                 self.substitute(&body)?;
             }
             '{' if !posix => {
-                let body = self.balanced(c)?;
+                let body = self.balanced(c, false)?;
+                if self.after == Separator::Pipe {
+                    self.state.each_item(self.piped.as_ref());
+                }
                 self.state.aside(&body)?;
                 self.word.get_or_insert_default().text.push_str(BLOCK);
             }
@@ -286,6 +365,24 @@ impl<'a, 's> Line<'a, 's> {
         Ok(())
     }
 
+    /// `foreach ($x in …)`: what `$x` stands for in the block behind it.
+    fn goes_through(&mut self, body: &str) -> Outcome {
+        let lower = body.to_ascii_lowercase();
+        let Some((at, _)) = lower.match_indices(" in ").next() else {
+            return Ok(());
+        };
+        let name = lower[..at].trim();
+        let Some(name) = name
+            .strip_prefix('$')
+            .filter(|name| name.chars().all(is_name))
+        else {
+            return Ok(());
+        };
+        let feed = self.state.aside(&body[at + 4..])?;
+        self.state.takes_from(name, &feed);
+        Ok(())
+    }
+
     fn literal(&mut self, c: char) {
         let word = self.word.get_or_insert_default();
         word.quoted = true;
@@ -293,7 +390,9 @@ impl<'a, 's> Line<'a, 's> {
     }
 
     fn unknown(&mut self) {
-        self.word.get_or_insert_default().known = Known::No;
+        let word = self.word.get_or_insert_default();
+        word.known = Known::No;
+        word.tail = word.text.len();
     }
 
     /// Begins a quoted text, which may be any part of a word.
@@ -404,43 +503,13 @@ impl<'a, 's> Line<'a, 's> {
     }
 
     /// The text up to the bracket that closes the one just read.
-    fn balanced(&mut self, opened: char) -> Result<String, Halt> {
-        let closes = if opened == '(' { ')' } else { '}' };
+    fn balanced(&mut self, opened: char, quoted: bool) -> Result<String, Halt> {
         let start = self.at;
-        let mut depth = 1;
-        while let Some(c) = self.next() {
-            match c {
-                '\\' if self.is_posix() => self.at += 1,
-                '`' if !self.is_posix() => self.at += 1,
-                '\'' | '"' => self.skip_quoted(c),
-                _ if c == opened => depth += 1,
-                _ if c == closes => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let body: String = self.text[start..self.at - 1].iter().collect();
-                        // A bracket behind the pattern of a `case` closes nothing.
-                        let mut words = body.split(|c: char| !c.is_ascii_alphanumeric());
-                        return if words.any(|word| word == "case") {
-                            Err(Halt::Unreadable)
-                        } else {
-                            Ok(body)
-                        };
-                    }
-                }
-                _ => {}
-            }
-        }
-        Err(Halt::Unreadable)
-    }
-
-    fn skip_quoted(&mut self, quote: char) {
-        let escape = if self.is_posix() { '\\' } else { '`' };
-        while let Some(c) = self.next() {
-            if c == quote {
-                return;
-            }
-            self.at += usize::from(quote == '"' && c == escape);
-        }
+        let end = extent::closing(&self.text, start, opened, quoted, self.is_posix())
+            .ok_or(Halt::Unreadable)?;
+        self.at = end + 1;
+        self.state.spend(end - start)?;
+        Ok(self.text[start..end].iter().collect())
     }
 
     /// What `$` begins. Text that is known is put in, everything else leaves the word unknown.
@@ -448,12 +517,12 @@ impl<'a, 's> Line<'a, 's> {
         match self.peek() {
             Some('(') => {
                 self.at += 1;
-                let body = self.balanced('(')?;
+                let body = self.balanced('(', quoted)?;
                 self.substitute(&body)
             }
             Some('{') => {
                 self.at += 1;
-                let body = self.balanced('{')?;
+                let body = self.balanced('{', quoted)?;
                 if let Some((name, end)) = without_ending(&body).filter(|_| self.is_posix()) {
                     let shorten = |value: Word| {
                         let text = value.text.strip_suffix(end).unwrap_or(&value.text);
@@ -462,12 +531,10 @@ impl<'a, 's> Line<'a, 's> {
                     let values = self.state.value(name);
                     let values: Option<Vec<Word>> =
                         values.map(|values| values.into_iter().map(shorten).collect());
-                    self.insert(values.as_deref(), quoted);
-                    return Ok(());
+                    return self.insert(values.as_deref(), quoted);
                 }
                 if !body.is_empty() && body.chars().all(is_name) {
-                    self.variable(&body, quoted);
-                    return Ok(());
+                    return self.variable(&body, quoted);
                 }
                 self.unknown();
                 self.state.expanded(&body).map(drop)
@@ -506,15 +573,20 @@ impl<'a, 's> Line<'a, 's> {
                     self.at += 1;
                     name.push(c);
                 }
-                self.variable(&name, quoted);
-                Ok(())
+                self.variable(&name, quoted)
             }
             Some('?') if !self.is_posix() => {
                 self.at += 1;
                 self.unknown();
                 Ok(())
             }
-            Some('@' | '*' | '#' | '?' | '$' | '!' | '-') if self.is_posix() => {
+            // The number of a process or of an outcome.
+            Some('#' | '?' | '$' | '!') if self.is_posix() => {
+                self.at += 1;
+                self.literal('0');
+                Ok(())
+            }
+            Some('@' | '*' | '-') if self.is_posix() => {
                 self.at += 1;
                 self.unknown();
                 Ok(())
@@ -526,7 +598,7 @@ impl<'a, 's> Line<'a, 's> {
         }
     }
 
-    fn variable(&mut self, name: &str, quoted: bool) {
+    fn variable(&mut self, name: &str, quoted: bool) -> Outcome {
         let posix = self.is_posix();
         if !posix {
             let assigns = !quoted && self.word.is_none() && self.command.words.is_empty();
@@ -538,31 +610,57 @@ impl<'a, 's> Line<'a, 's> {
             if assigns && sign {
                 self.at = ahead + 1;
                 self.command.assigns = Some(name.to_lowercase());
-                return;
+                return Ok(());
             }
             if matches!(name.to_lowercase().as_str(), "null" | "true" | "false") {
                 name.chars().for_each(|c| self.literal(c));
-                return;
+                return Ok(());
             }
             // `$x.Name` and `$x[0]` are something else than `$x`.
-            if !quoted && matches!(self.peek(), Some('.' | '[')) {
+            if !quoted && matches!(self.peek(), Some('.' | '[')) && !self.names_file(name) {
                 self.unknown();
-                return;
+                return Ok(());
             }
         }
         let values = self.state.value(name);
-        self.insert(values.as_deref(), quoted);
+        self.insert(values.as_deref(), quoted)
+    }
+
+    /// `$_.FullName` of a listed file is that file. Goes past the property then.
+    fn names_file(&mut self, name: &str) -> bool {
+        let values = self.state.value(name).unwrap_or_default();
+        let listed = |word: &Word| matches!(word.known, Known::Listed | Known::Whole);
+        if values.is_empty() || !values.iter().all(listed) {
+            return false;
+        }
+        let behind: String = self.text[self.at..]
+            .iter()
+            .skip(1)
+            .take_while(|c| is_name(**c))
+            .collect();
+        let is_file = ["fullname", "name", "pspath"].contains(&behind.to_lowercase().as_str())
+            && !matches!(
+                self.text.get(self.at + 1 + behind.len()),
+                Some('.' | '[' | '(')
+            );
+        if is_file {
+            self.at += 1 + behind.len();
+        }
+        is_file
     }
 
     /// Puts what a variable can stand for into the word.
-    fn insert(&mut self, values: Option<&[Word]>, quoted: bool) {
+    fn insert(&mut self, values: Option<&[Word]>, quoted: bool) -> Outcome {
         let posix = self.is_posix();
         match values {
             Some([value]) => {
-                self.word.get_or_insert_default().quoted |= quoted;
+                self.state.spend(value.text.len())?;
+                let word = self.word.get_or_insert_default();
+                word.quoted |= quoted;
+                let whole = word.text.is_empty() && word.known == Known::Exactly;
                 for c in value.text.chars() {
                     if posix && !quoted && c.is_ascii_whitespace() {
-                        self.end_word();
+                        self.end_word()?;
                     } else {
                         self.word.get_or_insert_default().text.push(c);
                     }
@@ -570,7 +668,9 @@ impl<'a, 's> Line<'a, 's> {
                 let word = self.word.get_or_insert_default();
                 word.glob |= value.glob && !(quoted && posix);
                 if value.known != Known::Exactly {
-                    word.known = value.known;
+                    // Behind another text, the name of a file is something else.
+                    word.known = if whole { value.known } else { Known::No };
+                    word.tail = word.text.len();
                 }
             }
             Some(values) if self.each.is_empty() => {
@@ -581,6 +681,7 @@ impl<'a, 's> Line<'a, 's> {
             }
             _ => self.unknown(),
         }
+        Ok(())
     }
 
     /// Judges what runs inside `$(…)`, backticks or a block, and puts its result into the word
@@ -592,25 +693,46 @@ impl<'a, 's> Line<'a, 's> {
             word.text.push_str(&text);
             return Ok(());
         }
+        let whole = self.word.as_ref().is_none_or(|word| word.text.is_empty());
         self.unknown();
         // `$((…))` calculates; only what is substituted in it runs.
-        if self.is_posix() && body.starts_with('(') && body.ends_with(')') {
-            return self.state.expanded(body).map(drop);
+        let inner = body
+            .strip_prefix('(')
+            .and_then(|body| body.strip_suffix(')'));
+        if let Some(inner) = inner.filter(|inner| self.is_posix() && extent::calculates(inner)) {
+            return self.state.expanded(inner).map(drop);
         }
-        self.state.aside(body)
+        let known = match self.state.aside(body)? {
+            Feed::Listed => Known::Listed,
+            Feed::Whole => Known::Whole,
+            _ => return Ok(()),
+        };
+        if whole {
+            let word = self.word.get_or_insert_default();
+            (word.known, word.tail) = (known, 0);
+            word.text.push_str(BLOCK);
+        }
+        Ok(())
     }
 
     fn open(&mut self) -> Outcome {
         if self.takes('(') {
+            let start = self.at;
             if self.word.is_none() && self.command.words.is_empty() {
-                let body = self.balanced('(')?;
-                self.takes(')');
-                return self.state.expanded(&body).map(drop);
+                let body = self.balanced('(', false).unwrap_or_default();
+                if self.takes(')') && extent::calculates(&body) {
+                    // A plain `sh` may know no calculation here and run it instead.
+                    if looks_like_command(&body) {
+                        self.state.aside(&body)?;
+                    }
+                    return self.state.expanded(&body).map(drop);
+                }
             }
-            self.at -= 1;
+            self.at = start - 1;
         }
         self.end(Separator::Open)?;
         self.open += 1;
+        self.state.opens()?;
         Ok(())
     }
 
@@ -623,9 +745,9 @@ impl<'a, 's> Line<'a, 's> {
         if self.word.as_ref().is_some_and(is_stream) {
             self.word = None;
         }
-        self.end_word();
+        self.end_word()?;
         if self.is_posix() && self.takes('(') {
-            let body = self.balanced('(')?;
+            let body = self.balanced('(', false)?;
             self.state.aside(&body)?;
             self.unknown();
             return Ok(());
@@ -663,9 +785,13 @@ impl<'a, 's> Line<'a, 's> {
             return Ok(());
         }
         let indented = self.takes('-');
-        let end = self.target()?;
-        let body = self.document(&end.text, indented);
-        let word = if end.quoted {
+        let (end, behind) = extent::delimiter(&self.text, self.at).ok_or(Halt::Unreadable)?;
+        let quoted = self.text[self.at..behind]
+            .iter()
+            .any(|c| matches!(c, '\'' | '"' | '\\'));
+        self.at = behind;
+        let body = self.document(&end, indented)?;
+        let word = if quoted {
             Word::plain(&body)
         } else {
             self.state.expanded(&body)?
@@ -675,21 +801,15 @@ impl<'a, 's> Line<'a, 's> {
     }
 
     /// Takes the lines of a here document out of the text; they begin behind the current line.
-    fn document(&mut self, end: &str, indented: bool) -> String {
-        let here = self.at;
-        while let Some(c) = self.next() {
-            match c {
-                '\n' => break,
-                '\\' => self.at += 1,
-                '\'' | '"' => self.skip_quoted(c),
-                _ => {}
-            }
-        }
-        let start = self.at.min(self.text.len());
+    fn document(&mut self, end: &str, indented: bool) -> Result<String, Halt> {
+        let line = extent::line_end(&self.text, self.at).ok_or(Halt::Unreadable)?;
+        let start = (line + 1).min(self.text.len());
         let mut body = String::new();
         let mut at = start;
-        while at < self.text.len() {
-            let rest = &self.text[at..];
+        loop {
+            // Without its last line, what follows could be commands just as well.
+            let rest = self.text.get(at..).filter(|rest| !rest.is_empty());
+            let rest = rest.ok_or(Halt::Unreadable)?;
             let length = rest.iter().position(|c| *c == '\n').unwrap_or(rest.len());
             let line: String = rest[..length].iter().collect();
             at = (at + length + 1).min(self.text.len());
@@ -704,12 +824,12 @@ impl<'a, 's> Line<'a, 's> {
             body.push_str(line);
             body.push('\n');
         }
+        self.state.spend((self.text.len() - start) / 16)?;
         self.text.drain(start..at);
-        self.at = here;
-        body
+        Ok(body)
     }
 
-    /// The word behind `<<` or `<<<`, which has to be a single one.
+    /// The word behind `<<<`, which has to be a single one.
     fn target(&mut self) -> Result<Word, Halt> {
         let mut targets = self.targets()?;
         match targets.pop() {
@@ -741,17 +861,18 @@ impl<'a, 's> Line<'a, 's> {
         Ok(for_each(word, &each))
     }
 
-    fn end_word(&mut self) {
+    fn end_word(&mut self) -> Outcome {
         let Some(word) = self.word.take() else {
-            return;
+            return Ok(());
         };
         let each = std::mem::take(&mut self.each);
         if word.text.is_empty() && !word.quoted && word.known == Known::Exactly {
-            return;
+            return Ok(());
         }
+        self.state.spend(each.len() * (word.text.len() + 1))?;
         for word in for_each(word, &each) {
             if self.is_posix() && word.braces {
-                let texts = braces(&word.text, 0);
+                let texts = self.state.braces(&word.text)?;
                 self.command
                     .words
                     .extend(texts.into_iter().map(|text| Word {
@@ -762,10 +883,19 @@ impl<'a, 's> Line<'a, 's> {
                 self.command.words.push(word);
             }
         }
+        Ok(())
     }
 
     fn end(&mut self, separator: Separator) -> Outcome {
-        self.end_word();
+        self.end_word()?;
+        if self.pattern {
+            // Only `esac` ends the patterns of a `case` without a bracket.
+            let ends = |word: &Word| !word.quoted && word.text == "esac";
+            if !self.command.words.first().is_some_and(ends) {
+                return Err(Halt::Unreadable);
+            }
+            self.pattern = false;
+        }
         let mut command = std::mem::take(&mut self.command);
         let after = std::mem::replace(&mut self.after, separator);
         let piped = self.piped.take();
@@ -778,6 +908,8 @@ impl<'a, 's> Line<'a, 's> {
             let pattern =
                 separator == Separator::Close && self.open == 0 && command.words.len() == 1;
             if !pattern {
+                let ends = |word: &Word| !word.quoted && word.text == "esac";
+                self.cases -= usize::from(self.cases > 0 && command.words.iter().any(ends));
                 output = self.state.judge(command, after, separator)?;
             }
         } else if command.called && separator != Separator::End {
@@ -785,6 +917,8 @@ impl<'a, 's> Line<'a, 's> {
         }
         if separator == Separator::Pipe {
             self.piped = Some(output);
+        } else {
+            self.output = output;
         }
         self.state.moved_on(separator);
         Ok(())
@@ -792,6 +926,7 @@ impl<'a, 's> Line<'a, 's> {
 
     /// Reads all of it as if it stood in double quotes, except that quotes mean nothing.
     pub fn into_document(mut self) -> Result<Word, Halt> {
+        self.state.spend(self.text.len())?;
         self.word = Some(Word::default());
         while let Some(c) = self.next() {
             self.quoted_char(c)?;
@@ -808,35 +943,62 @@ pub(super) fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The words `a{b,c}` stands for in the shells that know this.
-fn braces(text: &str, depth: usize) -> Vec<String> {
-    let whole = || vec![text.to_owned()];
+/// The parts of the first `{b,c}` in a word, each with all that stands around it.
+fn parts(text: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = text.chars().collect();
-    let Some(open) = chars.iter().position(|c| *c == '{') else {
-        return whole();
-    };
-    let (mut level, mut cuts) = (0, vec![open]);
-    let mut close = None;
-    for (at, c) in chars.iter().enumerate().skip(open) {
-        match c {
-            '{' => level += 1,
-            '}' => level -= 1,
-            ',' if level == 1 => cuts.push(at),
-            _ => {}
+    let mut from = 0;
+    loop {
+        let open = from + chars[from..].iter().position(|c| *c == '{')?;
+        let (mut level, mut cuts, mut close) = (0, vec![open], None);
+        for (at, c) in chars.iter().enumerate().skip(open) {
+            match c {
+                '{' => level += 1,
+                '}' => level -= 1,
+                ',' if level == 1 => cuts.push(at),
+                _ => {}
+            }
+            if level == 0 {
+                close = Some(at);
+                break;
+            }
         }
-        if level == 0 {
-            close = Some(at);
-            break;
-        }
+        let Some(close) = close.filter(|_| cuts.len() > 1) else {
+            from = open + 1;
+            continue;
+        };
+        cuts.push(close);
+        let part = |range: std::ops::Range<usize>| chars[range].iter().collect::<String>();
+        let (before, behind) = (part(0..open), part(close + 1..chars.len()));
+        let whole = |cut: &[usize]| format!("{before}{}{behind}", part(cut[0] + 1..cut[1]));
+        return Some(cuts.windows(2).map(whole).collect());
     }
-    let Some(close) = close.filter(|_| cuts.len() > 1 && depth < 4) else {
-        return whole();
-    };
-    cuts.push(close);
-    let part = |range: std::ops::Range<usize>| chars[range].iter().collect::<String>();
-    let (before, behind) = (part(0..open), part(close + 1..chars.len()));
-    cuts.windows(2)
-        .map(|cut| format!("{before}{}{behind}", part(cut[0] + 1..cut[1])))
-        .flat_map(|text| braces(&text, depth + 1))
-        .collect()
+}
+
+impl State<'_> {
+    /// The words `a{b,c}` stands for in the shells that know this.
+    fn braces(&self, text: &str) -> Result<Vec<String>, Halt> {
+        let mut open = VecDeque::from([text.to_owned()]);
+        let mut found = Vec::new();
+        while let Some(text) = open.pop_front() {
+            self.spend(8 + text.len() * (1 + text.matches('{').count() / 4))?;
+            match parts(&text) {
+                Some(parts) => parts
+                    .into_iter()
+                    .rev()
+                    .for_each(|part| open.push_front(part)),
+                None => found.push(text),
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Whether what stands in `((…))` reads like a command rather than a calculation.
+fn looks_like_command(body: &str) -> bool {
+    let words: Vec<&str> = body.split_whitespace().take(2).collect();
+    let is_word = |word: &str| word.starts_with(|c: char| c.is_ascii_alphabetic());
+    match words.as_slice() {
+        [first, second] => is_judged(&plain_name(first)) || (is_word(first) && is_word(second)),
+        _ => false,
+    }
 }

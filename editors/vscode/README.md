@@ -60,9 +60,10 @@ Three modes decide how often you are asked:
 - **Read-only**: reading and searching. File changes are refused; every shell command asks.
 - **Ask** (default): every file change is shown as a diff and waits for you. A shell command
   asks until you allow it for the session.
-- **Auto**: file changes and commands run without asking. Commits, publishing, throwing work
-  away, reaching outside the project and administrator rights still ask, as far as the text of
-  a command shows them; this is no sandbox. It is never one press away: the
+- **Auto**: file changes and commands run without asking, deleting inside the project too.
+  Commits, publishing, throwing work away with git, changes outside the project and
+  administrator rights still ask, as far as the text of a command shows them; this is no
+  sandbox. It is never one press away: the
   warning of the program is shown first and has to be confirmed. While it is on, a line above
   the prompt says so and switches it off. It holds for the chat it was switched on in.
 
