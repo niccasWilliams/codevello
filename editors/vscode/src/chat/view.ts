@@ -90,11 +90,17 @@ export class ChatView implements vscode.WebviewViewProvider {
     } else {
       this.page.hold(message);
     }
-    // First the view, then the message: a cursor set in a page that is not in front does not stay.
+    // Without the focus, which the page takes itself. The editor says that it is done before it
+    // gives the focus, and gives it to the frame around the page: late, it takes it from the page.
     this.revealing = true;
-    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    await vscode.commands.executeCommand(`${VIEW_ID}.focus`, { preserveFocus: true });
     this.revealing = false;
     this.page?.deliver();
+  }
+
+  /** Has the editor give the view the focus, with the window it is in. */
+  async raise(): Promise<void> {
+    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
   }
 
   /** The page ran its script and reported in, which a broken bundle or policy prevents. */

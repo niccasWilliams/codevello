@@ -106,7 +106,7 @@ export class ChatPage {
       return this.held ? undefined : this.deliver();
     }
     if (message.type === 'arrived') {
-      return this.chats.arrived(message.ask);
+      return this.chats.arrived(message.ask, message.focused);
     }
     if (message.type === 'draft') {
       // What was written belongs to the chat it was written in, also when the page shows another by now.

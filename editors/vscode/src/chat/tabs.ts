@@ -95,7 +95,7 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
       this.tabs.delete(chat);
       tab?.panel.dispose();
     } else if (tab === undefined) {
-      this.adopt(chat, vscode.window.createWebviewPanel(TAB_TYPE, 'Chat', { viewColumn: vscode.ViewColumn.Active, preserveFocus: false }, { enableFindWidget: true }));
+      this.adopt(chat, vscode.window.createWebviewPanel(TAB_TYPE, 'Chat', { viewColumn: vscode.ViewColumn.Active, preserveFocus: true }, { enableFindWidget: true }));
     }
   }
 
@@ -140,17 +140,18 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
   }
 
   /** Brings the tab of a chat to the front, opening it if it has none, and tells its page. */
-  async reveal(chat: ChatController, message: ToView): Promise<void> {
+  reveal(chat: ChatController, message: ToView): void {
     this.set(chat, true);
     const tab = this.tabs.get(chat);
     tab?.page.hold(message);
-    tab?.panel.reveal(undefined, false);
-    // First the tab, then the message, as in the side bar. The editor does not say when it is
-    // done with a tab, but it does for a command.
-    if (await this.inFront(chat)) {
-      await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
-    }
+    // Without the focus, as in the side bar: the page takes it, and nothing else does after it.
+    tab?.panel.reveal(undefined, true);
     tab?.page.deliver();
+  }
+
+  /** Has the editor give the tab of a chat the focus, with the window it is in. */
+  raise(chat: ChatController): void {
+    this.tabs.get(chat)?.panel.reveal(undefined, false);
   }
 
   /**

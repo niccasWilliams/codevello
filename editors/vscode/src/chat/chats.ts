@@ -48,8 +48,10 @@ export interface Surfaces {
   side(chat: ChatController | undefined): void;
   /** Opens a tab for a chat, or closes the one it has. */
   tab(chat: ChatController, open: boolean): void;
-  /** Brings the place of a chat to the front and tells its page something that must not be lost. */
+  /** Brings the place of a chat to the front, without the focus, and tells its page something that must not be lost. */
   reveal(chat: ChatController, message: ToView): Promise<void>;
+  /** Gives the place of a chat the focus, for a page that cannot take it: its window is not in front. */
+  raise(chat: ChatController): void;
   /** Whether the page of a chat is in front of the user right now. */
   inSight(chat: ChatController): boolean;
   /** Whether the tab of a chat is what the editor's commands act on, once it had a moment to get there. */
@@ -120,7 +122,7 @@ export class Chats implements vscode.Disposable {
   /** Commands the program named for a session nobody here knows yet. */
   private readonly early = new Map<string, string[]>();
   /** The chat the user went to last, until its page has the focus or a list was opened. */
-  private going: { readonly ask: number; readonly there: Promise<void>; readonly arrived: () => void } | undefined;
+  private going: { readonly chat: ChatController; readonly ask: number; readonly there: Promise<void>; readonly arrived: () => void } | undefined;
   private wentTo = 0;
   /** How many lists were opened, to see whether one was since. */
   private lists = 0;
@@ -670,7 +672,7 @@ export class Chats implements vscode.Disposable {
     const ask = ++this.wentTo;
     let arrived = (): void => undefined;
     const there = new Promise<void>((done) => (arrived = done));
-    this.going = { ask, there, arrived };
+    this.going = { chat, ask, there, arrived };
     await this.surfaces?.reveal(chat, { ...message, ask });
   }
 
@@ -693,10 +695,14 @@ export class Chats implements vscode.Disposable {
   /**
    * A page took the focus. Its word can be here before the window around it knows: a list that
    * opened in between would lose the focus and close, so the news gets a moment to get there.
+   * A page whose window is not in front has no focus to take. Only the editor can change that.
    */
-  arrived(ask: number): void {
+  arrived(ask: number, focused: boolean): void {
     const going = this.going;
     if (going?.ask === ask) {
+      if (!focused) {
+        this.surfaces?.raise(going.chat);
+      }
       setTimeout(going.arrived, SETTLED_MS);
     }
   }
