@@ -314,7 +314,11 @@ impl Client {
             }
         })?;
         if !response.status().is_success() {
-            return Err(self.failure(response, true).await);
+            return Err(match self.failure(response, true).await {
+                // A proxy that lost patience, or a server that stumbled after it was done.
+                ForgeError::Server(why) => ForgeError::Unanswered(why),
+                error => error,
+            });
         }
         // The status says that it was done; the body only tells more.
         let body = self.body(response).await.unwrap_or_default();
