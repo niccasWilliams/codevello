@@ -217,6 +217,16 @@ test('no connection runs behind a box that is not one of its ends', async () => 
   for (const closed of [false, true]) {
     assert.deepEqual(behindBoxes(layout(chain(240, closed), { folded: new Map([0, 1, 2, 3, 4, 5, 6].map((index) => [`repository:group${index}`, false])) })), [], closed ? 'a circle' : 'a chain');
   }
+  // What bows out at the left edge lies inside the picture, so the frame cuts nothing off.
+  for (const laid of [folded, layout(chain(240, true), { folded: new Map([0, 1, 2, 3, 4, 5, 6].map((index) => [`repository:group${index}`, false])) })]) {
+    const bows = laid.edges.filter((edge) => edge.path[0] === edge.path[6] && edge.path.length === 8);
+    assert.ok(bows.length > 0, 'something bows');
+    for (const edge of bows) {
+      const reach = ((edge.path[0] ?? 0) + 3 * (edge.path[2] ?? 0) + 3 * (edge.path[4] ?? 0) + (edge.path[6] ?? 0)) / 8;
+      assert.ok(reach > laid.left && reach < laid.left + laid.width, `${edge.id.replace('\u0000', ' to ')} stays in the picture`);
+    }
+    assert.ok(laid.left < 0);
+  }
   // Every connection is whole: it starts at the one box and ends at the other.
   for (const edge of folded.edges) {
     const [from, to] = [folded.nodes.find((node) => node.id === edge.from), folded.nodes.find((node) => node.id === edge.to)];
@@ -269,6 +279,7 @@ test('a huge folder folds into groups, stays quick, and a long chain or a circle
     { from: 'x', to: 'c' },
   ]);
   assert.deepEqual([...depends.dependents('c')].sort(), ['a', 'b', 'x']);
+  assert.deepEqual([...depends.users('c')].sort(), ['b', 'x'], 'who uses it itself is told apart from who depends on it through others');
   assert.deepEqual([...depends.uses('x')], ['c']);
 });
 
