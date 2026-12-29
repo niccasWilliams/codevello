@@ -1382,6 +1382,30 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
 }
 
 /**
+ * A chat is drawn anew with estimated heights, and its rows get their real ones within the same
+ * frame. Then it is as high as it was before, and nothing changed for whoever compares. Mostly
+ * the browser moves the view along, or says that it was scrolled once the rows are there. On a
+ * slow machine it did neither, so here it is kept from both.
+ */
+async function aChatDrawnAnewInOneFrameShowsItsEnd(api: TestApi): Promise<void> {
+  const atEnd = async (): Promise<boolean> => {
+    const now = await shownChat();
+    return now.items === api.controller.items().length && now.overflows && now.atEnd;
+  };
+  await inView("(() => { const sheet = new win.CSSStyleSheet(); sheet.replaceSync('.item { content-visibility: visible !important }'); doc.querySelector('.scroller').style.overflowAnchor = 'none'; win.addEventListener('message', (event) => { if (event.data.type === 'reset') { win.again = event.data; } }); win.drawn = sheet; return 1; })()");
+  await api.controller.receive({ type: 'ready' });
+  await until('the chat to be told again', () => inView<boolean>('win.again !== undefined'));
+  await inView('(doc.adoptedStyleSheets = [win.drawn], 1)');
+  await until('the end with every row drawn', atEnd);
+  await pause(300);
+  await inView("(win.addEventListener('scroll', (event) => event.stopImmediatePropagation(), { capture: true, once: true }), 1)");
+  await inView("(doc.adoptedStyleSheets = [], win.dispatchEvent(new win.MessageEvent('message', { data: win.again })), win.requestAnimationFrame(() => (doc.adoptedStyleSheets = [win.drawn])), 1)");
+  await pause(300);
+  assert.equal(await atEnd(), true, 'the end of a chat that was drawn anew');
+  await inView("(doc.adoptedStyleSheets = [], doc.querySelector('.scroller').style.overflowAnchor = '', 1)");
+}
+
+/**
  * The extension starts over, as it does when the window is reloaded: it finds the chat
  * the window remembered. So it does when the program ends without being asked to.
  */
@@ -1394,6 +1418,7 @@ async function theChatIsBackWhenTheExtensionStartsOver(api: TestApi): Promise<vo
   assert.equal(api.controller.chat, chat);
   assert.deepEqual(told(api), before);
   assert.deepEqual(notices(api), []);
+  await aChatDrawnAnewInOneFrameShowsItsEnd(api);
   const shown = await until('the end of the chat in the view', async () => {
     const now = await shownChat();
     // The prompt comes back with the chat and takes some of its room, for a frame of its end.
@@ -1663,8 +1688,6 @@ async function theCursorIsInThePromptOfAChatThatWasOpened(api: TestApi, first: s
   await command('codevello.closeChat');
   await controller.openChat(first);
   await command('codevello.chatToTab');
-  // The editor looks four times a second whether a page has the focus. Nobody is back sooner.
-  await pause(300);
   await command('codevello.chatToSide');
   await cursorInPrompt('the way back from a tab');
 
@@ -1802,6 +1825,55 @@ const inRow = (title: string): string => cut(title, 22);
  * stopped by the others, each is a press away, and an answer reaches the chat it is given
  * in and no other.
  */
+/**
+ * From the prompt of one chat to another and on writing: with the keyboard in the list above
+ * the chat, with the mouse there, and from the editor's list. Each a few times, without a rest
+ * in between, because what is at stake is the order in which the focus arrives.
+ */
+async function everyWayToAnotherChatLeadsIntoItsPrompt(api: TestApi, rows: readonly (string | undefined)[]): Promise<void> {
+  const command = vscode.commands.executeCommand;
+  const ways = {
+    'the keyboard in the list': async (row: number): Promise<void> => {
+      await command('codevello.chats.focus');
+      await command('list.focusFirst');
+      for (let down = 0; down < row; down += 1) {
+        await command('list.focusDown');
+      }
+      await command('list.select');
+    },
+    'the mouse in the list': async (row: number): Promise<void> => {
+      await page('clickWindow', `.sidebar .pane-body .monaco-list-row[data-index="${row}"]`);
+    },
+    'the list of the editor': async (row: number): Promise<void> => {
+      void command('codevello.openChats');
+      await until('the open chats to choose from', async () => (await listRows())?.length === rows.length);
+      const title = api.controller.list()[row]?.title ?? '';
+      await page('write', title.slice(0, 20));
+      await until('the one that is meant', async () => (await listRows())?.length === 1);
+      await page('press', 'Enter');
+    },
+  };
+  await api.controller.focus();
+  await cursorInPrompt('beginning');
+  for (let round = 0; round < 3; round += 1) {
+    for (const [how, go] of Object.entries(ways)) {
+      for (const row of [0, 1, 2]) {
+        await go(row);
+        await until(`the chat of row ${row} with ${how}`, () => api.controller.chat === rows[row]);
+        await cursorInPrompt(`${how} led to row ${row}, time ${round + 1}`);
+      }
+    }
+    // Whoever goes on to the list before the chat has the focus is not thrown out of it.
+    await command('codevello.showChat', api.controller.list()[round]?.key);
+    void command('codevello.openChats');
+    await until('the open chats', async () => (await listRows())?.length === rows.length);
+    await pause(300);
+    assert.equal((await listRows())?.length, rows.length, `the list is still there, time ${round + 1}`);
+    await page('press', 'Escape');
+    await until('the list to close', async () => (await listRows()) === null);
+  }
+}
+
 async function several(api: TestApi): Promise<void> {
   standInForQuestions();
   await theme('Default Dark Modern');
@@ -1911,14 +1983,9 @@ async function several(api: TestApi): Promise<void> {
   await until('what was written there', async () => (await prompt()) === 'Use the port 5433.');
   step('whatIsWrittenStaysWithItsChat');
 
-  // The list is worked with the keyboard: to the list, down a row, Enter.
-  await vscode.commands.executeCommand('codevello.chats.focus');
-  await vscode.commands.executeCommand('list.focusFirst');
-  await vscode.commands.executeCommand('list.focusDown');
-  await vscode.commands.executeCommand('list.focusDown');
-  await vscode.commands.executeCommand('list.select');
-  await until('the chat of the third row', () => api.controller.chat === working);
-  await until('the cursor in its prompt', () => inView<boolean>("doc.activeElement === doc.querySelector('textarea')"));
+  await everyWayToAnotherChatLeadsIntoItsPrompt(api, [changing, asking, working]);
+  step(everyWayToAnotherChatLeadsIntoItsPrompt.name);
+  assert.equal(api.controller.chat, working);
   // And from anywhere: the list of the editor, with the chat that waits ahead.
   void vscode.commands.executeCommand('codevello.openChats');
   const offered = await until('the open chats to choose from', async () => {
@@ -1979,8 +2046,11 @@ async function several(api: TestApi): Promise<void> {
   const said = await until('the notification', async () => (await signs()).notices.find((notice) => notice.includes('waits for your answer')));
   assert.equal(said, `Codevello waits for your answer in "${inStatus(PROMPTS.edit)}": ${edit.title}`);
   await shot('several-notification', NARROW);
+  await inWindow("[...document.querySelectorAll('.notifications-toasts .monaco-button')].find((entry) => entry.textContent.trim() === 'Show').setAttribute('data-e2e', 'show')");
+  await page('clickWindow', '[data-e2e="show"]');
+  await until('the chat of the notification', () => api.controller.chat === changing);
+  await cursorInPrompt('the notification was pressed');
   await vscode.commands.executeCommand('notifications.clearAll');
-  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit));
   const again = await waitingEdit(api, 1);
   assert.ok(again.approval);
   await api.controller.receive({ type: 'approve', requestId: again.approval.requestId, choice: 'deny' });
@@ -2053,6 +2123,7 @@ async function several(api: TestApi): Promise<void> {
   await type('Use the port 5433.');
   await vscode.commands.executeCommand('codevello.showChat', first);
   await until('the chat that changes', () => api.controller.chat === changing);
+  await until('what was written to reach the window', () => api.controller.byKey(second)?.draft === 'Use the port 5433.');
   const program = api.controller.programId;
   await vscode.commands.executeCommand('codevello.restart');
   await until('another program', () => api.controller.programId !== program && api.controller.frame().blocked === undefined);

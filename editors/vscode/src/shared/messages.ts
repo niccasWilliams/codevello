@@ -24,9 +24,13 @@ export type ToView =
   | { readonly type: 'windowSet'; readonly seq: number; readonly error?: string }
   /** The list of models was asked for again; `error` says why there is no new one. */
   | { readonly type: 'models'; readonly error?: string }
-  | { readonly type: 'focus' }
+  /**
+   * Puts the cursor into the prompt. With `ask` the user went to this chat last, and the page
+   * takes the focus and says so with `arrived`. Without it the cursor waits for the focus.
+   */
+  | { readonly type: 'focus'; readonly ask?: number | undefined }
   /** Puts a request or mentions of files into the prompt, below what is written there. */
-  | { readonly type: 'compose'; readonly request?: string; readonly mentions?: readonly string[] }
+  | { readonly type: 'compose'; readonly request?: string; readonly mentions?: readonly string[]; readonly ask?: number | undefined }
   /** The repository in a few facts above the chat, or `null` while that is not shown. */
   | { readonly type: 'strip'; readonly strip: Strip | null }
   /**
@@ -39,6 +43,8 @@ export type ToView =
 
 export type FromView =
   | { readonly type: 'ready' }
+  /** The page has the focus, as `ask` wanted it. */
+  | { readonly type: 'arrived'; readonly ask: number }
   /** What is written in the prompt and not sent, kept with its chat so it is there after a switch or a reload. */
   | { readonly type: 'draft'; readonly text: string }
   | {
@@ -176,6 +182,8 @@ export function fromView(value: unknown): FromView | undefined {
     case 'dropProblems':
     case 'unqueue':
       return { type: value['type'] };
+    case 'arrived':
+      return typeof value['ask'] === 'number' ? { type: 'arrived', ask: value['ask'] } : undefined;
     case 'draft':
       return typeof value['text'] === 'string' && value['text'].length <= MAX_PROMPT_CHARS ? { type: 'draft', text: value['text'] } : undefined;
     case 'retry':

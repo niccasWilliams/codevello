@@ -140,11 +140,16 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
   }
 
   /** Brings the tab of a chat to the front, opening it if it has none, and tells its page. */
-  reveal(chat: ChatController, message: ToView): void {
+  async reveal(chat: ChatController, message: ToView): Promise<void> {
     this.set(chat, true);
     const tab = this.tabs.get(chat);
     tab?.page.hold(message);
     tab?.panel.reveal(undefined, false);
+    // First the tab, then the message, as in the side bar. The editor does not say when it is
+    // done with a tab, but it does for a command.
+    if (await this.inFront(chat)) {
+      await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    }
     tab?.page.deliver();
   }
 

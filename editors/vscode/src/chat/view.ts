@@ -13,6 +13,8 @@ export class ChatView implements vscode.WebviewViewProvider {
   private page: ChatPage | undefined;
   /** What a page that is not there yet has to get once it runs. */
   private waiting: ToView[] = [];
+  /** The editor is bringing the view to the front, and what the page has to get comes after that. */
+  private revealing = false;
   /** What the strip above the chat shows. A page that comes anew is told again. */
   private strip: Strip | null = null;
   private badge: { value: number; tooltip: string } | undefined;
@@ -37,7 +39,10 @@ export class ChatView implements vscode.WebviewViewProvider {
     this.page = page;
     page.show(this.chats.side);
     for (const message of this.waiting.splice(0)) {
-      page.put(message);
+      page.hold(message);
+    }
+    if (!this.revealing) {
+      page.deliver();
     }
     // A hidden view keeps no page; the next one reports in again.
     view.onDidChangeVisibility(() => {
@@ -78,15 +83,6 @@ export class ChatView implements vscode.WebviewViewProvider {
     this.page?.tellNow({ type: 'strip', strip });
   }
 
-  /** Sends a message that must not be lost: now, or as soon as there is a page to take it. */
-  put(message: ToView): void {
-    if (this.page === undefined) {
-      this.waiting.push(message);
-    } else {
-      this.page.put(message);
-    }
-  }
-
   /** Brings the view to the front and tells its page something that must not be lost. */
   async reveal(message: ToView): Promise<void> {
     if (this.page === undefined) {
@@ -95,7 +91,9 @@ export class ChatView implements vscode.WebviewViewProvider {
       this.page.hold(message);
     }
     // First the view, then the message: a cursor set in a page that is not in front does not stay.
+    this.revealing = true;
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    this.revealing = false;
     this.page?.deliver();
   }
 

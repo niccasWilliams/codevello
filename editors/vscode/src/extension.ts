@@ -94,7 +94,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   controller.use({
     side: () => view.show(),
     tab: (chat, open) => tabs.set(chat, open),
-    reveal: async (chat, message) => (chat.place === 'tab' ? tabs.reveal(chat, message) : view.reveal(message)),
+    reveal: (chat, message) => (chat.place === 'tab' ? tabs.reveal(chat, message) : view.reveal(message)),
     inSight,
     inFront: (chat) => tabs.inFront(chat),
   });

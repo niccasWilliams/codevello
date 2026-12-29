@@ -36,7 +36,7 @@ let asks = 0;
  * Asks the launcher to do something to the editor's window that only a hand or an eye can:
  * press the pointer or a key in the chat view, or read what the view shows.
  */
-export async function page<T = null>(kind: 'picture' | 'click' | 'clickSettings' | 'clickWorkbench' | 'holdWorkbench' | 'release' | 'press' | 'write' | 'read' | 'readSettings' | 'readWorkbench' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
+export async function page<T = null>(kind: 'picture' | 'click' | 'clickWindow' | 'clickSettings' | 'clickWorkbench' | 'holdWorkbench' | 'release' | 'press' | 'write' | 'read' | 'readSettings' | 'readWorkbench' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
   const done = join(ASKED, `${name}.done`);
   // In the next editor of a scenario the count starts again, and an answer of before is not this one.
   rmSync(done, { force: true });

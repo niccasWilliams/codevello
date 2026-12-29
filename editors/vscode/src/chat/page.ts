@@ -35,6 +35,8 @@ export class ChatPage {
   private loaded = false;
   /** What the page has to get once it runs: a page that is hidden or loading hears nothing. */
   private waiting: ToView[] = [];
+  /** What waits is kept until `deliver`, also if the page comes up meanwhile. */
+  private held = false;
   private readonly listener: vscode.Disposable;
 
   constructor(
@@ -99,7 +101,10 @@ export class ChatPage {
       this.loaded = true;
       this.ready();
       this.tell();
-      return this.deliver();
+      return this.held ? undefined : this.deliver();
+    }
+    if (message.type === 'arrived') {
+      return this.chats.arrived(message.ask);
     }
     if (message.type === 'draft') {
       // What was written belongs to the chat it was written in, also when the page shows another by now.
@@ -112,7 +117,7 @@ export class ChatPage {
       if (message.type === 'newChat') {
         void this.chats.newChat();
       } else if (message.type === 'command' && message.name === 'openChats') {
-        this.chats.pick();
+        void this.chats.pick();
       }
       return;
     }
@@ -126,8 +131,7 @@ export class ChatPage {
       .receive(message)
       .catch((error: unknown) => {
         this.log(`the view's request failed: ${error instanceof Error ? error.message : 'unknown error'}`);
-      })
-      .finally(() => this.deliver());
+      });
   }
 
   /** The page went out of sight and with it everything it had drawn; the next one reports in again. */
@@ -142,9 +146,10 @@ export class ChatPage {
 
   /** Hands the page what waits for it, if it is there to take it. */
   deliver(): void {
+    this.held = false;
     if (this.loaded) {
       for (const message of this.waiting.splice(0)) {
-        this.post(message);
+        this.post(this.chats.stillWanted(message));
       }
     }
   }
@@ -156,14 +161,9 @@ export class ChatPage {
     }
   }
 
-  /** Sends a message that must not be lost: now, or as soon as there is a page to take it. */
-  put(message: ToView): void {
-    this.waiting.push(message);
-    this.deliver();
-  }
-
   /** Keeps a message for `deliver`: one that puts the cursor somewhere is of use only once the page is in front. */
   hold(message: ToView): void {
+    this.held = true;
     this.waiting.push(message);
   }
 }

@@ -139,6 +139,21 @@ function payCursor(): void {
   }
 }
 
+/**
+ * The user went to this chat. The editor brings its page to the front, but now and then the
+ * focus stops at the frame around it, so the page takes it, even with no prompt to see yet.
+ */
+function takeFocus(ask: number): void {
+  if (composer.element.hidden) {
+    scroller.focus({ preventScroll: true });
+    cursorOwed = true;
+  } else {
+    cursorOwed = false;
+    composer.focus();
+  }
+  send({ type: 'arrived', ask });
+}
+
 window.addEventListener('focus', payCursor);
 
 // The page can lose the focus and have it back at once: the editor does that when it brings a
@@ -245,9 +260,10 @@ function receive(message: ToView): void {
     case 'models':
       return composer.modelsTold(message.error);
     case 'focus':
-      return cursorInPrompt();
+      return message.ask === undefined ? cursorInPrompt() : takeFocus(message.ask);
     case 'compose':
-      return compose(message.request, message.mentions);
+      compose(message.request, message.mentions);
+      return message.ask === undefined ? undefined : takeFocus(message.ask);
     case 'strip':
       return strip.show(message.strip);
     case 'scale':

@@ -56,6 +56,15 @@ export interface Surfaces {
   inFront(chat: ChatController): Promise<boolean>;
 }
 
+/** What the page of a chat is told when it comes to the front. */
+type Shown = Extract<ToView, { type: 'focus' | 'compose' }>;
+
+/** How long a list waits for a page to take the focus. One that is not there by then gets none. */
+const ARRIVAL_MS = 1000;
+
+/** How long the window may take to learn that a page has the focus. The editor itself looks every 250 ms. */
+const SETTLED_MS = 250;
+
 /** A chat that begins with a task: what the workbench hands over when it asks for one. */
 export interface ChatTask {
   /** What the chat is called while it is open. Among the earlier chats it has the name the program gives it. */
@@ -110,6 +119,11 @@ export class Chats implements vscode.Disposable {
   private clock = 0;
   /** Commands the program named for a session nobody here knows yet. */
   private readonly early = new Map<string, string[]>();
+  /** The chat the user went to last, until its page has the focus or a list was opened. */
+  private going: { readonly ask: number; readonly there: Promise<void>; readonly arrived: () => void } | undefined;
+  private wentTo = 0;
+  /** How many lists were opened, to see whether one was since. */
+  private lists = 0;
   /** The saved chats that are being opened, by their session. */
   private readonly coming = new Map<string, Promise<void>>();
   /** The chats that were open in the program when it went. */
@@ -160,7 +174,7 @@ export class Chats implements vscode.Disposable {
     },
     arrange: (what, chat) => {
       if (what === 'openChats') {
-        this.pick();
+        void this.pick();
       } else {
         void (what === 'toTab' ? this.toTab(chat) : this.toSide(chat));
       }
@@ -548,12 +562,10 @@ export class Chats implements vscode.Disposable {
       await open.wake();
       return shown;
     }
-    const from = this.last;
+    const { last: from, lists } = this;
     if (!this.several || from.blank) {
-      if (await from.become(id)) {
-        await this.show(from);
-      }
-      return;
+      await from.become(id);
+      return this.showLate(from, lists);
     }
     const full = this.full();
     if (full !== undefined) {
@@ -561,9 +573,12 @@ export class Chats implements vscode.Disposable {
     }
     const chat = this.create(from.folder);
     if (await chat.become(id)) {
-      await this.show(chat);
-    } else if (this.open.includes(chat)) {
+      return this.showLate(chat, lists);
+    }
+    if (this.open.includes(chat)) {
       this.forget(chat);
+      // Refused: on with the one that was there.
+      return this.showLate(this.last, lists);
     }
   }
 
@@ -647,14 +662,71 @@ export class Chats implements vscode.Disposable {
   }
 
   /** Brings a chat to the front, where it is, with the cursor in its prompt. */
-  async show(chat: ChatController, message: ToView = { type: 'focus' }): Promise<void> {
+  async show(chat: ChatController, message: Shown = { type: 'focus' }): Promise<void> {
+    this.put(chat);
+    const ask = ++this.wentTo;
+    let arrived = (): void => undefined;
+    const there = new Promise<void>((done) => (arrived = done));
+    this.going = { ask, there, arrived };
+    await this.surfaces?.reveal(chat, { ...message, ask });
+  }
+
+  /** Makes a chat the one that is looked at, and leaves the focus where it is. */
+  private put(chat: ChatController): void {
     this.touched(chat);
     if (chat.place === 'side' && this.sideChat !== chat) {
       this.sideChat = chat;
       this.surfaces?.side(chat);
       this.noteChange();
     }
-    await this.surfaces?.reveal(chat, message);
+  }
+
+  // ----- where the user went last: to a chat, or to a list -----
+  //
+  // The focus comes to a page in several steps between processes, so a page cannot tell
+  // whether it is late. It is decided here: a chat that was asked for takes the focus, a list
+  // opens only once that is done, and what has not begun by then does not begin any more.
+
+  /**
+   * A page took the focus. Its word can be here before the window around it knows: a list that
+   * opened in between would lose the focus and close, so the news gets a moment to get there.
+   */
+  arrived(ask: number): void {
+    const going = this.going;
+    if (going?.ask === ask) {
+      setTimeout(going.arrived, SETTLED_MS);
+    }
+  }
+
+  /** The message as it holds now: a chat the user left for a list since does not take the focus. */
+  stillWanted(message: ToView): ToView {
+    if ((message.type !== 'focus' && message.type !== 'compose') || message.ask === undefined || message.ask === this.going?.ask) {
+      return message;
+    }
+    return { ...message, ask: undefined };
+  }
+
+  /** To be waited for before a list of this extension opens. */
+  async toList(): Promise<void> {
+    this.lists += 1;
+    const going = this.going;
+    if (going !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([going.there, new Promise((done) => (timer = setTimeout(done, ARRIVAL_MS)))]);
+      clearTimeout(timer);
+      if (this.going === going) {
+        this.going = undefined;
+      }
+    }
+  }
+
+  /** Shows a chat that took its time. Whoever opened a list meanwhile keeps the list. */
+  private showLate(chat: ChatController, lists: number): Promise<void> {
+    if (lists === this.lists) {
+      return this.show(chat);
+    }
+    this.put(chat);
+    return Promise.resolve();
   }
 
   /** Moves a chat into a tab of the editor. The side bar goes on with the chat that was looked at before. */
@@ -713,7 +785,8 @@ export class Chats implements vscode.Disposable {
   }
 
   /** The editor's list of the open chats, to go to one with the keyboard from anywhere. */
-  pick(): void {
+  async pick(): Promise<void> {
+    await this.toList();
     const several = this.severalProjects;
     const sign = { waiting: 'bell-dot', running: 'loading~spin', opening: 'loading~spin', idle: 'comment' } as const;
     const rows = this.list().map((chat) => ({
@@ -753,7 +826,7 @@ export class Chats implements vscode.Disposable {
     const from = this.last;
     const folder = task.folder ?? from.folder ?? workspaceFolder();
     if (folder === undefined || !vscode.workspace.isTrusted) {
-      await this.surfaces?.reveal(from, { type: 'focus' });
+      await this.show(from);
       return undefined;
     }
     let chat = from;
