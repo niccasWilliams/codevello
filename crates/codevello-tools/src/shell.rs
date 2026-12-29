@@ -3,6 +3,7 @@
 use crate::output::{CommandOutput, Stream, MAX_OUTPUT_CHARS};
 use crate::process::ProcessTree;
 use codevello_core::environment::SHELL;
+use std::borrow::Cow;
 use std::future::Future;
 use std::path::Path;
 use std::pin::pin;
@@ -149,7 +150,7 @@ fn shell(cwd: &Path, command: &str) -> Command {
     let mut process = Command::new(SHELL.program);
     process
         .args(SHELL.args)
-        .arg(command)
+        .arg(in_utf8(command).as_ref())
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -160,6 +161,31 @@ fn shell(cwd: &Path, command: &str) -> Command {
         }
     }
     process
+}
+
+/// Windows PowerShell writes to a pipe in the code page of old consoles, which turns every umlaut
+/// into a mark that cannot be read. Where a policy forbids the change, the command runs as before.
+const UTF8_OUTPUT: &str =
+    "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; ";
+
+/// `command` with [`UTF8_OUTPUT`] in front on Windows, unless it begins with something that has
+/// to be the first of a script.
+fn in_utf8(command: &str) -> Cow<'_, str> {
+    let start = command.trim_start().to_ascii_lowercase();
+    let first = [
+        "using ",
+        "param",
+        "[cmdletbinding",
+        "begin",
+        "process",
+        "end",
+        "dynamicparam",
+    ];
+    if cfg!(windows) && !first.iter().any(|word| start.starts_with(word)) {
+        Cow::Owned(format!("{UTF8_OUTPUT}{command}"))
+    } else {
+        Cow::Borrowed(command)
+    }
 }
 
 fn is_secret_name(name: &str) -> bool {
@@ -184,6 +210,25 @@ mod tests {
     async fn run(command: &str, timeout: Duration) -> ShellResult {
         let dir = tempdir().unwrap();
         run_shell_command(dir.path(), command, timeout, &output()).await
+    }
+
+    #[tokio::test]
+    async fn umlauts_in_the_output_arrive_and_the_exit_code_stays() {
+        let command = if cfg!(windows) {
+            "Write-Output 'Grüße, 5 €'; cmd /c exit 3; exit $LASTEXITCODE"
+        } else {
+            "echo 'Grüße, 5 €'; exit 3"
+        };
+        let result = run(command, LONG).await;
+        assert_eq!(result.output.trim_end(), "Grüße, 5 €");
+        assert_eq!(result.exit_code, Some(3));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_script_that_must_begin_with_its_parameters_still_runs() {
+        let result = run("param($Name = 'x') Write-Output \"got $Name\"", LONG).await;
+        assert_eq!(result.output.trim_end(), "got x");
     }
 
     #[test]

@@ -82,6 +82,8 @@ Notable changes are listed here. The format follows
 
 ### Fixed
 
+- On Windows, umlauts and other special characters in the output of a command are readable.
+- What a gateway found wrong with a request is shown, instead of the start of the request.
 - A turn no longer ends after 40 rounds of tool calls. Repetition without progress still leads to a
   question.
 - Questions of the model are short: overlong ones go back to it instead of to the user.
