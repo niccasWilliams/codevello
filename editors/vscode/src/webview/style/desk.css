@@ -791,6 +791,15 @@ button.link.place {
   color: var(--fg);
 }
 
+/* A form gives way to the look at what it asked for: one thing to decide at a time. */
+.branch-forms:has(+ .change-slot > .change) {
+  display: none;
+}
+
+.change-all {
+  align-self: flex-start;
+}
+
 .change-age {
   font-size: var(--small);
 }
@@ -960,7 +969,7 @@ button.busy {
 
 .rights {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: var(--s3) var(--s7);
   margin: 0;
   padding: 0;
@@ -969,6 +978,7 @@ button.busy {
 }
 
 .rights li {
+  position: relative;
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
   align-items: start;
@@ -979,6 +989,27 @@ button.busy {
 .rights li > div {
   display: flex;
   flex-direction: column;
+}
+
+.rights-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s3);
+}
+
+.rights-box > .rights {
+  align-self: stretch;
+}
+
+/* Out of sight, not out of reach: a screen reader still reads why each right is asked for. */
+.rights:not(.explained) .right-why {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .rights .icon {
@@ -1805,6 +1836,11 @@ button.busy {
   font-size: var(--small);
 }
 
+.pipe-none {
+  margin: 0;
+  font-size: 0.92em;
+}
+
 .pipe-more {
   flex-basis: 100%;
   font-size: var(--small);
@@ -2347,6 +2383,12 @@ button.busy {
 }
 
 /* High contrast: lines carry what tints carry elsewhere. */
+/* A name in a code chip keeps the chip's own colours: a link colour on it may not be readable. */
+.vscode-high-contrast .row.current .row-name {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .vscode-high-contrast .change,
 .vscode-high-contrast .signin,
 .vscode-high-contrast .branch-form,
@@ -2389,4 +2431,15 @@ button.busy {
   .pulse {
     animation: none;
   }
+}
+
+/* High contrast light gives a code chip a dark ground with one text colour made for it.
+   The workbench tints such chips (a quiet version, a name that is a link), and a tint on
+   that ground cannot be read. So here a chip is a line around the text instead of a fill,
+   and every tint stands on the ground of the page, which it was chosen for. Without
+   weight of its own, so that each tint elsewhere in this sheet still wins. */
+:where(.vscode-high-contrast-light) code {
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line-strong);
 }

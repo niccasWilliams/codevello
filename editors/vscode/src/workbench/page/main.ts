@@ -11,7 +11,7 @@ import { status } from '../../webview/parts';
 import { BranchesPart } from './branches';
 import { showChange } from './change';
 import { EnvironmentPart } from './environment';
-import { keep, kept, post, read, settle } from './host';
+import { failureOf, keep, kept, post, read, settle } from './host';
 import { MapPart } from './map';
 import { PipelinePart } from './pipeline';
 import { findingRow, type Part, type Shell } from './shell';
@@ -46,6 +46,9 @@ function partOf(request: ActionRequest): WorkbenchPart {
   }
   return request.kind.startsWith('gitlab.') && request.kind !== 'gitlab.createMergeRequest' ? 'pipeline' : 'branches';
 }
+
+/** Why a read failed, where that means that what was shown before no longer holds. */
+const GONE: ReadonlySet<string> = new Set(['unsupported', 'no_git', 'no_repository', 'untrusted', 'stopped']);
 
 class Workbench implements Shell {
   private state: WorkbenchState | undefined;
@@ -248,10 +251,13 @@ class Workbench implements Shell {
       return;
     }
     this.refreshing = true;
-    const [about, server] = await Promise.all([read('repo/overview').then(readOverview, () => undefined), read('gitlab/status').then(gitlabStatus, () => undefined)]);
+    // A read that only took too long keeps what was known; one that says there is nothing to
+    // know here, or that the program cannot say, takes the old facts off the page.
+    const gone = (error: unknown): null | undefined => (GONE.has(failureOf(error).reason) ? null : undefined);
+    const [about, server] = await Promise.all([read('repo/overview').then(readOverview, gone), read('gitlab/status').then(gitlabStatus, gone)]);
     this.refreshing = false;
-    this.about = about ?? this.about;
-    this.server = server ?? this.server;
+    this.about = about === null ? undefined : (about ?? this.about);
+    this.server = server === null ? undefined : (server ?? this.server);
     this.drawHead();
     this.drawTabs();
     this.signin.refresh();
