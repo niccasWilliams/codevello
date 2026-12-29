@@ -55,6 +55,8 @@ Notable changes are listed here. The format follows
 ### Fixed
 
 - A press in the workbench of the editor was lost when the page looked again at that moment.
+- A server that connected at the very moment its list was read stayed "Connecting" in the settings of
+  the editor, without its tools, until something else changed.
 - A file that came or changed within a few milliseconds of another one could be missing from the
   workbench until something else changed.
 - A question of the model is shown once in VS Code, with the answer set apart from it, and is kept in

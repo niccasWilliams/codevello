@@ -60,6 +60,10 @@ export class McpServers {
   private readonly feedback = new Feedback();
   /** The list was read at least once, so reading it again changes nothing in sight. */
   private read = false;
+  /** Counts the readings of the list: only the latest one is drawn. */
+  private readings = 0;
+  /** Counts what the program told, to notice an answer that may be older than that. */
+  private changes = 0;
 
   constructor(private readonly canImport: () => boolean, private readonly remote: () => boolean) {}
 
@@ -67,8 +71,20 @@ export class McpServers {
     if (!this.read) {
       reading(this.element, heading('MCP Servers'), 'the servers');
     }
+    this.readings += 1;
+    const asked = this.readings;
     try {
-      const answer = record(await call('mcp/list'));
+      let answer: Record<string, unknown>;
+      let before: number;
+      // A server that connects while the list is on its way is told of before the older list
+      // arrives, and nothing would tell of it again. So the list is then asked for anew.
+      do {
+        before = this.changes;
+        answer = record(await call('mcp/list'));
+        if (asked !== this.readings) {
+          return;
+        }
+      } while (before !== this.changes);
       this.read = true;
       this.servers = list(answer['servers']).map(record);
       this.searched = answer['toolsAreSearched'] === true;
@@ -76,6 +92,9 @@ export class McpServers {
         this.drawList();
       }
     } catch (error) {
+      if (asked !== this.readings) {
+        return;
+      }
       this.element.replaceChildren(heading('MCP Servers'), unread(error, () => void this.load()));
     }
   }
@@ -85,6 +104,7 @@ export class McpServers {
     const said_ = record(params);
     const name = text(said_['name']) ?? '';
     if (method === 'mcp/changed') {
+      this.changes += 1;
       const at = this.servers.findIndex((server) => nameOf(server) === name);
       if (isRecord(said_['server'])) {
         if (at >= 0) {
