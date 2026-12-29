@@ -1,18 +1,18 @@
 //! One turn of the agent, told to the editor as it happens.
 
 use crate::context;
-use crate::prompt::assemble;
+use crate::prompt::{assemble, Assembled};
 use crate::protocol::{
     approval_call, approval_decision, approval_options, diff_content, goes_on, output_content,
     question_answer, question_form, text, tool_kind, unsaved_request, update, ClientFeatures,
 };
-use crate::rpc::Outbox;
+use crate::rpc::{Outbox, RpcError};
 use crate::server::locked;
 use crate::session::{Session, Work};
 use crate::transcript::{self, ROLE_COMPACTION, ROLE_THOUGHT};
 use crate::META_PREFIX;
 use codevello_agent::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Question,
+    AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Prompt, Question,
 };
 use codevello_core::{
     BrandIdentity, ChangeTexts, SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER,
@@ -23,6 +23,10 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 const AGENT_EVENT_BUFFER: usize = 256;
+
+/// Reasons an editor can act on: another model or a repetition without the images.
+const IMAGES_UNSUPPORTED: &str = "images_unsupported";
+const IMAGE_REFUSED: &str = "image_refused";
 
 /// What the reporter of a turn needs besides the session it reports on.
 #[derive(Clone)]
@@ -70,15 +74,27 @@ impl Channel {
     }
 }
 
-/// Runs one turn of `session` and returns why it failed, if it did. Dropped
-/// half-way, as a cancelled turn is, it leaves nothing running.
+/// Why a turn failed.
+pub(crate) struct Failure {
+    pub error: RpcError,
+    /// What does it again.
+    pub again: Work,
+}
+
+/// Runs one turn of `session` and returns why it failed, if it did. Dropped half-way, as a
+/// cancelled turn is, it leaves nothing running. With `without_images` the conversation goes
+/// on without those it has so far.
 pub(crate) async fn run(
     channel: &Channel,
     session: &Session,
     work: Work,
     connection: Connection,
-) -> Option<String> {
+    without_images: bool,
+) -> Option<Failure> {
     let mut engine = session.engine.lock().await;
+    if without_images {
+        engine.leave_out_images();
+    }
     context::count(session, &engine).await;
     let mut reporter = Reporter {
         channel,
@@ -86,14 +102,23 @@ pub(crate) async fn run(
         open: HashMap::new(),
         call: None,
         error: None,
+        refused_images: None,
     };
-    let prompt = if let Work::Prompt(blocks) = work {
-        let prompt = assemble(&engine, &session.root, blocks).await;
-        for refused in &prompt.refused {
-            reporter.notice("warning", "Not attached", refused).await;
+    let prompt = if let Work::Prompt(blocks) = &work {
+        let assembled = assemble(&engine, &session.root, blocks).await;
+        let has_images = !assembled.prompt.images.is_empty() && !without_images;
+        if has_images && connection.sees_images().await == Some(false) {
+            // Nothing was said yet: the user decides before anything is sent.
+            return Some(Failure {
+                error: RpcError::refused(IMAGES_UNSUPPORTED, unseen(session)),
+                again: work,
+            });
         }
-        reporter.prompted(prompt.written, prompt.attached).await;
-        Some(prompt.text)
+        let mut prompt = reporter.prompted(assembled).await;
+        if without_images {
+            prompt.leave_out_images();
+        }
+        Some(prompt)
     } else {
         session.transcript.note(transcript::drop_unfinished);
         None
@@ -111,7 +136,24 @@ pub(crate) async fn run(
         }
     };
     tokio::join!(turn, report);
-    reporter.error
+    let message = reporter.error?;
+    let error = match reporter.refused_images {
+        Some(true) => RpcError::refused(IMAGES_UNSUPPORTED, message),
+        Some(false) => RpcError::refused(IMAGE_REFUSED, message),
+        None => RpcError::failed(message),
+    };
+    Some(Failure {
+        error,
+        again: Work::Resume,
+    })
+}
+
+fn unseen(session: &Session) -> String {
+    let model = session.sight().model;
+    format!(
+        "The model {model} does not see images. Choose another model, or send the message \
+         without them. If the model does see them, set `images` of the connection to `yes`."
+    )
 }
 
 /// Compacts the conversation because the user asked for it, and says what came of it. Dropped
@@ -125,6 +167,7 @@ pub(crate) async fn compact(channel: &Channel, session: &Session, connection: Co
         open: HashMap::new(),
         call: None,
         error: None,
+        refused_images: None,
     };
     if done.after == done.before {
         let body = "The conversation is still too short to gain anything from it.";
@@ -191,6 +234,8 @@ struct Reporter<'a> {
     /// The tool call that is running; approvals and questions belong to it.
     call: Option<String>,
     error: Option<String>,
+    /// Set if images were the reason: because of the model, or because of one image.
+    refused_images: Option<bool>,
 }
 
 impl Reporter<'_> {
@@ -198,8 +243,22 @@ impl Reporter<'_> {
         self.channel.update(self.session, kind, fields).await;
     }
 
-    /// Adds the prompt to the conversation. The first one gives it its title.
-    async fn prompted(&self, written: String, attachments: Vec<String>) {
+    /// Adds the prompt to the conversation, says what is missing in it, and returns what goes
+    /// to the model. The first prompt gives the conversation its title.
+    async fn prompted(&self, assembled: Assembled) -> Prompt {
+        for refused in &assembled.refused {
+            self.notice("warning", "Not attached", refused).await;
+        }
+        for shortened in &assembled.shortened {
+            self.notice("info", "Attached in part", shortened).await;
+        }
+        let Assembled {
+            prompt,
+            written,
+            attached: attachments,
+            ..
+        } = assembled;
+        let images = prompt.images.clone();
         let transcript = &self.session.transcript;
         let untitled = transcript.title().is_none();
         let config = self.session.config();
@@ -211,13 +270,20 @@ impl Reporter<'_> {
             record.mode = Some(mode);
             record.messages.push(SavedMessage {
                 attachments,
+                images: images.clone(),
                 ..SavedMessage::new(ROLE_USER, written)
             });
         });
+        if !images.is_empty() {
+            // Saved first: until then the conversation has no place on the disk.
+            self.channel.save(self.session).await;
+            transcript.keep_images(images).await;
+        }
         if let Some(title) = transcript.title().filter(|_| untitled) {
             let fields = json!({ "title": title });
             self.update("session_info_update", fields).await;
         }
+        prompt
     }
 
     async fn report(&mut self, event: AgentEvent) {
@@ -269,6 +335,7 @@ impl Reporter<'_> {
                     .await;
                 locked(&self.session.usage).last = usage;
             }
+            AgentEvent::ImagesRefused { by_model } => self.refused_images = Some(by_model),
             AgentEvent::Error(message) => {
                 self.error.get_or_insert(message);
             }

@@ -15,8 +15,8 @@ use codevello_core::{
 };
 use codevello_llm::MessageRole::{Assistant, Tool, User};
 use codevello_llm::{
-    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelInfo, Replay, StreamEvent,
-    TokenUsage, ToolCall,
+    ChatRequest, ChatResponse, LlmError, LlmProvider, MessageRole, ModelFacts, ModelInfo, Replay,
+    StreamEvent, TokenUsage, ToolCall,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -32,6 +32,8 @@ use tokio::task::JoinHandle;
 
 #[path = "editor/address.rs"]
 mod address;
+#[path = "editor/images.rs"]
+mod images;
 #[path = "editor/mcp.rs"]
 mod mcp;
 #[path = "editor/models.rs"]
@@ -47,6 +49,10 @@ const PIPE_BYTES: usize = 64 * 1024;
 enum Reply {
     Say(ChatResponse),
     Refuse(&'static str),
+    /// Images are not taken: by the model or, otherwise, this one image.
+    RefuseImages {
+        by_model: bool,
+    },
     /// The connection breaks after some text.
     Break(&'static str),
     /// The model never answers, as a request to a stalled endpoint does not.
@@ -74,6 +80,7 @@ struct Scripted {
     /// How often it was asked for its models.
     listed: AtomicUsize,
     opened: Mutex<Vec<Opened>>,
+    sees_images: Mutex<Option<bool>>,
 }
 
 #[async_trait]
@@ -92,6 +99,14 @@ impl LlmProvider for Scripted {
                     status: 400,
                     message: why.into(),
                 })
+            }
+            Some(Reply::RefuseImages { by_model }) => {
+                let message = "no images".to_owned();
+                if by_model {
+                    *self.sees_images.lock().unwrap() = Some(false);
+                    return Err(LlmError::ImagesUnsupported { message });
+                }
+                return Err(LlmError::ImageRefused { message });
             }
             Some(Reply::Break(text)) => {
                 let _ = tx.send(StreamEvent::TextDelta(text.into())).await;
@@ -113,6 +128,13 @@ impl LlmProvider for Scripted {
             let _ = tx.send(StreamEvent::Usage(response.usage.clone())).await;
         }
         Ok(response)
+    }
+
+    fn facts(&self, _model: &str) -> ModelFacts {
+        ModelFacts {
+            images: *self.sees_images.lock().unwrap(),
+            ..ModelFacts::default()
+        }
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
@@ -248,6 +270,7 @@ impl Editor {
             listing: Mutex::new(Listing::Models(&["small", "large"])),
             listed: AtomicUsize::new(0),
             opened: Mutex::default(),
+            sees_images: Mutex::default(),
         });
         // What the program does on its own would come between the answers a test waits for.
         let org = dir.path().join("org");
@@ -1467,7 +1490,7 @@ async fn text_the_editor_supplies_is_attached_only_for_a_readable_file() {
         embedded("guide.md#L1-L1", "timeout = 31 (unsaved)"),
         embedded(".env", "TOKEN=hidden"),
         { "type": "resource_link", "uri": uri("guide.md"), "name": "guide.md" },
-        { "type": "image", "data": "", "mimeType": "image/png" },
+        { "type": "audio", "data": "", "mimeType": "audio/wav" },
     ]);
 
     let params = json!({ "sessionId": session, "prompt": prompt });
@@ -1482,7 +1505,7 @@ async fn text_the_editor_supplies_is_attached_only_for_a_readable_file() {
         "the linked file is read: {told}"
     );
     assert!(!told.contains("hidden"), "{told}");
-    // One for the protected file, one for the picture, which this agent cannot read.
+    // One for the protected file, one for the recording, which this agent cannot read.
     let notices = turn.updates("notice");
     assert_eq!(notices.len(), 2, "{notices:?}");
     assert_eq!(notices[0]["title"], "Not attached");

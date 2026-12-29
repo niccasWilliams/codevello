@@ -3,6 +3,7 @@
 //! Nobody but the provider knows the exact number, and it reports only the sum. So this is an
 //! estimate, good enough to see what is large.
 
+use crate::images::Sight;
 use codevello_core::ContextSourceKind;
 use codevello_llm::{ChatMessage, MessageRole, ToolDefinition};
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ pub enum ContextPartKind {
     Answers,
     ToolResults,
     AttachedFiles,
+    /// Images that go along with the next request.
+    Images,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +39,10 @@ pub struct ContextPart {
     pub label: String,
     pub path: Option<PathBuf>,
     pub chars: usize,
-    /// Messages, tools or files in it.
+    /// Messages, tools, files or images in it.
     pub count: usize,
+    /// Set for what is not measured by its text.
+    pub counted: Option<usize>,
 }
 
 impl ContextPart {
@@ -48,18 +53,24 @@ impl ContextPart {
             path: None,
             chars: text.chars().count(),
             count: 1,
+            counted: None,
         }
     }
 
     pub fn tokens(&self) -> usize {
-        self.chars.div_ceil(CHARS_PER_TOKEN)
+        self.counted
+            .unwrap_or_else(|| self.chars.div_ceil(CHARS_PER_TOKEN))
     }
 
     pub fn is_conversation(&self) -> bool {
         use ContextPartKind as Kind;
         matches!(
             self.kind,
-            Kind::UserMessages | Kind::Answers | Kind::ToolResults | Kind::AttachedFiles
+            Kind::UserMessages
+                | Kind::Answers
+                | Kind::ToolResults
+                | Kind::AttachedFiles
+                | Kind::Images
         )
     }
 }
@@ -89,8 +100,8 @@ pub(crate) fn tools_part(
 }
 
 /// The parts of a conversation, those that are empty left out. Attached files are counted
-/// apart from the messages that carry them.
-pub fn conversation_parts(messages: &[ChatMessage]) -> Vec<ContextPart> {
+/// apart from the messages that carry them, images with what `sight` takes them for.
+pub fn conversation_parts(messages: &[ChatMessage], sight: &Sight) -> Vec<ContextPart> {
     use ContextPartKind as Kind;
     let empty = |kind, label: &str| ContextPart {
         count: 0,
@@ -124,7 +135,14 @@ pub fn conversation_parts(messages: &[ChatMessage]) -> Vec<ContextPart> {
             }
         }
     }
-    let parts = [user, files, answers, results];
+    let sent = messages.iter().flat_map(|message| &message.images);
+    let costs = sent.map(|image| sight.cost(image)).filter(|cost| *cost > 0);
+    let images = ContextPart {
+        count: costs.clone().count(),
+        counted: Some(costs.sum()),
+        ..empty(Kind::Images, "Images")
+    };
+    let parts = [user, files, images, answers, results];
     parts.into_iter().filter(|part| part.count > 0).collect()
 }
 
@@ -147,8 +165,26 @@ fn attached(text: &str) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images::tests::image;
     use codevello_llm::ToolCall;
     use serde_json::json;
+
+    #[test]
+    fn images_count_as_the_model_does_and_not_where_it_sees_none() {
+        let message = ChatMessage {
+            images: vec![image("a.gif"), image("b.gif")],
+            ..ChatMessage::user("look")
+        };
+        let messages = [message];
+        let sight = |sees| Sight {
+            model: "gpt-4o".into(),
+            sees,
+        };
+        let parts = conversation_parts(&messages, &sight(true));
+        assert_eq!(parts[1].kind, ContextPartKind::Images);
+        assert_eq!((parts[1].count, parts[1].tokens()), (2, 2 * 765));
+        assert_eq!(conversation_parts(&messages, &sight(false)).len(), 1);
+    }
 
     #[test]
     fn a_conversation_is_split_by_who_added_what() {
@@ -168,7 +204,7 @@ mod tests {
             ChatMessage::tool_result("1", "read_file", "12345"),
         ];
 
-        let parts = conversation_parts(&messages);
+        let parts = conversation_parts(&messages, &Sight::default());
 
         let counted: Vec<_> = parts
             .iter()
@@ -185,6 +221,6 @@ mod tests {
             ]
         );
         assert_eq!(parts[3].tokens(), 2);
-        assert_eq!(conversation_parts(&[]), []);
+        assert_eq!(conversation_parts(&[], &Sight::default()), []);
     }
 }

@@ -81,6 +81,7 @@ fn add_conversation(state: &mut AppState) {
                 path: "src/page.rs".to_owned(),
                 lines: 42,
                 bytes: 900,
+                image: None,
             }],
         },
         TimelineItem::Assistant(vec![
@@ -484,6 +485,7 @@ async fn control_characters_are_spelled_out_in_the_conversation_and_below_it() {
                 path: HOSTILE.to_owned(),
                 lines: 1,
                 bytes: 1,
+                image: None,
             }],
         },
         // Thinking, text, a running tool, a failed one with its reason, a result.
@@ -702,7 +704,7 @@ async fn settings_stay_usable_when_the_dialog_is_shorter_than_its_rows() {
     let (mut app, _dir) = app().await;
     app.run_command("/config").await;
     app.on_key(key(KeyCode::Char('e'))).await;
-    for _ in 0..11 {
+    for _ in 0..12 {
         app.on_key(key(KeyCode::Down)).await;
     }
     let screen = render(&app.state, TINY.0, TINY.1);

@@ -206,6 +206,17 @@ pub enum WireApi {
     Responses,
 }
 
+/// Whether a model is sent images.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageInput {
+    /// As far as the endpoint, the name of the model or an earlier refusal tells.
+    #[default]
+    Auto,
+    Yes,
+    No,
+}
+
 /// How long a model reasons before it answers, ordered from least to most.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -282,6 +293,7 @@ pub struct ModelProfile {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub wire_api: WireApi,
+    pub images: ImageInput,
     /// Unset leaves it to the model's default and sends nothing.
     pub reasoning_effort: Option<Effort>,
     /// Longest silence of the endpoint before a request counts as failed.
@@ -318,6 +330,7 @@ impl Default for ModelProfile {
             max_tokens: 8_192,
             temperature: None,
             wire_api: WireApi::default(),
+            images: ImageInput::default(),
             reasoning_effort: None,
             idle_timeout_secs: None,
             thinking: None,
@@ -1036,12 +1049,13 @@ mod tests {
 
     #[test]
     fn a_profile_can_choose_how_a_model_is_asked() {
-        let file = "[profiles.a]\nwire_api = \"responses\"\nreasoning_effort = \"xhigh\"\n\
+        let file = "[profiles.a]\nwire_api = \"responses\"\nimages = \"no\"\nreasoning_effort = \"xhigh\"\n\
                     idle_timeout_secs = 900\n[profiles.b]\nmodel = \"m\"";
         let layers = Layers::new().write("user/config.toml", file);
         let check = |cfg: &AppConfig| {
             let (a, b) = (&cfg.profiles["a"], &cfg.profiles["b"]);
             assert_eq!(a.wire_api, WireApi::Responses);
+            assert_eq!((a.images, b.images), (ImageInput::No, ImageInput::Auto));
             assert_eq!(a.reasoning_effort, Some(Effort::XHigh));
             assert_eq!(a.idle_timeout_secs, Some(900));
             assert_eq!((b.wire_api, b.reasoning_effort), (WireApi::Auto, None));

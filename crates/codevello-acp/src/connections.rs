@@ -148,6 +148,7 @@ fn described(name: &str, profile: &ModelProfile, catalog: &ModelCatalog) -> Valu
         "maxTokens": profile.max_tokens,
         "temperature": profile.temperature,
         "wireApi": profile.wire_api,
+        "images": profile.images,
         "reasoningEffort": profile.reasoning_effort,
         "thinking": profile.thinking,
         "thinkingDisplay": profile.thinking_display,

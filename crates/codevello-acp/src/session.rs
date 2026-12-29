@@ -11,7 +11,7 @@ use crate::transcript::{self, Transcript};
 use crate::turn::Channel;
 use crate::workbench;
 use async_trait::async_trait;
-use codevello_agent::{facts_by_name, AgentEngine, Connection, OpenFiles, SavedHistory};
+use codevello_agent::{facts_by_name, AgentEngine, Connection, OpenFiles, SavedHistory, Sight};
 use codevello_core::{
     knowledge, AppConfig, AuthType, ConfigError, ContextBundle, ContextSourceKind, Effort,
     McpServerConfig, McpTransportConfig, ModelCatalog, ModelProfile, PermissionMode, PolicyEngine,
@@ -125,7 +125,12 @@ impl Saved {
         let claim = store.claim(id)?;
         // Read again: until the claim was granted, its last holder may have written.
         let record = store.load(id, root)?;
-        let history = transcript::history(&record).map_err(|error| store.damaged(id, &error))?;
+        let history = transcript::history(&record);
+        let mut history = history.map_err(|error| store.damaged(id, &error))?;
+        for image in history.images_mut() {
+            // One that is gone is named to the model instead.
+            store.restore_image(id, image);
+        }
         Ok(Self {
             record,
             claim,
@@ -365,6 +370,17 @@ impl Session {
         let settings = self.settings();
         let (_, profile) = settings.config.active_model_profile();
         settings.facts(profile, &profile.model).window
+    }
+
+    /// The model that answers next, and whether images reach it.
+    pub(crate) fn sight(&self) -> Sight {
+        let settings = self.settings();
+        let (_, profile) = settings.config.active_model_profile();
+        let facts = settings.facts(profile, &profile.model);
+        Sight {
+            model: profile.model.clone(),
+            sees: facts.images != Some(false),
+        }
     }
 
     /// The connection of the active profile, opened once and kept while profile and key

@@ -6,14 +6,16 @@ use crate::modal::Modal;
 use crate::state::{new_session, AppState, NoticeLevel, Scroll, TimelineItem, TICK};
 use crate::text::has_unprintable;
 use crate::view;
-use codevello_agent::{AgentEngine, AgentEvent, Connection};
+use codevello_agent::{
+    too_many_images, AgentEngine, AgentEvent, AttachedFileInfo, Connection, Prompt,
+};
 use codevello_auth::SecretStore;
 use codevello_core::clock::local_today;
 use codevello_core::policy::DOCS_ALIAS;
 use codevello_core::{
-    knowledge, AppConfig, AuthType, BrandIdentity, ConfigPaths, ContextBundle, KnowledgeIndex,
-    ModelProfile, PermissionMode, PolicyEngine, SecretRedactor, SecurityFloor, SessionStore,
-    ThemeRegistry,
+    knowledge, AppConfig, AuthType, BrandIdentity, ConfigPaths, ContextBundle, Image,
+    KnowledgeIndex, ModelProfile, PermissionMode, PolicyEngine, SecretRedactor, SecurityFloor,
+    SessionStore, ThemeRegistry,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use codevello_mcp::McpManager;
@@ -88,7 +90,7 @@ pub(crate) struct App {
 
 /// What a turn asks of the agent.
 pub(crate) enum Work {
-    Prompt(String),
+    Prompt(Prompt),
     Compact,
 }
 
@@ -306,13 +308,51 @@ impl App {
             engine.update_context(self.state.context.clone());
             engine.resolve_mentions(&prompt).await
         };
+        let attachments = self.attachable(attachments);
         self.state.record("user", prompt.clone());
         self.state.timeline.push(TimelineItem::User {
             text: prompt,
-            attachments,
+            attachments: attachments.clone(),
         });
         self.state.scroll.follow();
-        self.start(Work::Prompt(enriched));
+        self.start(Work::Prompt(Prompt::new(enriched, &attachments)));
+    }
+
+    /// Leaves out images that cannot go along, and tells why.
+    fn attachable(&mut self, attachments: Vec<AttachedFileInfo>) -> Vec<AttachedFileInfo> {
+        let has_images = attachments.iter().any(|file| file.image.is_some());
+        let facts = has_images.then(|| self.connection().ok().map(|c| c.facts()));
+        let sees = facts.flatten().and_then(|facts| facts.images);
+        let mut images: Vec<Image> = Vec::new();
+        let mut kept = Vec::new();
+        for file in attachments {
+            let problem = match &file.image {
+                None => None,
+                Some(Err(error)) => Some(error.to_string()),
+                Some(Ok(_)) if sees == Some(false) => {
+                    let (_, profile) = self.state.config.active_model_profile();
+                    let model = &profile.model;
+                    Some(format!(
+                        "the model {model} does not see images; choose another one, or set \
+                         `images = \"yes\"` in the connection if it does"
+                    ))
+                }
+                Some(Ok(image)) => {
+                    let problem = too_many_images(&images, image);
+                    images.push(image.clone());
+                    problem
+                }
+            };
+            match problem {
+                None => kept.push(file),
+                Some(why) => {
+                    let body = format!("{}: {why}", file.path);
+                    self.state
+                        .notify(NoticeLevel::Warning, "Not attached", body);
+                }
+            }
+        }
+        kept
     }
 
     /// Hands `work` to the agent as the running turn; its events arrive in the event loop.
@@ -639,6 +679,33 @@ mod tests {
         let changed = app.connection().unwrap();
         assert!(!Arc::ptr_eq(&first.provider, &changed.provider));
         assert_eq!(changed.max_tokens, 99);
+    }
+
+    #[tokio::test]
+    async fn a_mentioned_image_goes_along_only_to_a_model_that_may_see_it() {
+        let gif = b"GIF89a\x08\0\x08\0\0\0\0\x2c\0\0\0\0\x08\0\x08\0\0\x02\x01\0\0\x3b";
+        // (model, whether the image is attached)
+        for (model, attached) in [("gpt-4.1", true), ("gpt-3.5-turbo", false)] {
+            let (mut app, _dir) = test_app().await;
+            let profile = ModelProfile {
+                model: model.into(),
+                ..ModelProfile::default()
+            };
+            app.state.config.profiles.insert("x".into(), profile);
+            app.state.config.active_profile = "x".into();
+            let image = Image::read(gif, Some("shot.gif"));
+            let file = AttachedFileInfo {
+                path: "shot.gif".into(),
+                lines: 0,
+                bytes: 1,
+                image: Some(image),
+            };
+            assert_eq!(app.attachable(vec![file]).len(), usize::from(attached));
+            let told = app.state.timeline.iter().any(
+                |item| matches!(item, TimelineItem::Notice { body, .. } if body.contains(model)),
+            );
+            assert_eq!(told, !attached);
+        }
     }
 
     #[tokio::test]

@@ -549,3 +549,74 @@ fn builds_the_responses_url_for_every_kind_of_base_url() {
         assert_eq!(provider.served_model("m"), model);
     }
 }
+
+fn picture() -> (codevello_core::Image, &'static str) {
+    let gif = b"GIF89a\x01\0\x01\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x01\0\0\x3b";
+    let image = codevello_core::Image::read(gif, Some("dot.gif")).unwrap();
+    (
+        image,
+        "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAACAQAAOw==",
+    )
+}
+
+#[tokio::test]
+async fn an_image_goes_out_beside_the_text_on_both_routes() {
+    let (image, url) = picture();
+    let mut request = request("m");
+    let mut missing: codevello_core::Image =
+        serde_json::from_value(serde_json::to_value(&image).unwrap()).unwrap();
+    missing.name = None;
+    request.messages[0].images = vec![image, missing];
+    request.messages.push(ChatMessage::assistant("A dot."));
+    request.messages.push(ChatMessage::user("What colour?"));
+
+    let server = MockServer::start([greeting()]).await;
+    chat(&provider(&server), request.clone()).await.0.unwrap();
+    let sent = &server.received()[0].body["messages"];
+    assert_eq!(
+        sent[0]["content"],
+        json!([
+            { "type": "image_url", "image_url": { "url": url } },
+            { "type": "text", "text": "hi" },
+        ])
+    );
+    assert_eq!(sent[2]["content"], "What colour?");
+
+    let server = MockServer::start([hello()]).await;
+    chat(&on_responses(&server), request).await.0.unwrap();
+    let sent = &server.received()[0].body["input"];
+    assert_eq!(
+        sent[0]["content"],
+        json!([
+            { "type": "input_image", "image_url": url },
+            { "type": "input_text", "text": "hi" },
+        ])
+    );
+    assert_eq!(sent[2]["content"], "What colour?");
+}
+
+#[tokio::test]
+async fn a_model_that_refuses_images_is_remembered_and_one_bad_image_is_not() {
+    let server = MockServer::start([
+        rejection(400, "Could not process image"),
+        rejection(
+            400,
+            "Invalid content type. image_url is only supported by certain models.",
+        ),
+    ])
+    .await;
+    let provider = provider(&server);
+    let mut request = request("gpt-4.1");
+    request.messages[0].images = vec![picture().0];
+
+    let error = chat(&provider, request.clone()).await.0.unwrap_err();
+    assert!(matches!(error, LlmError::ImageRefused { .. }), "{error}");
+    assert_eq!(provider.facts("gpt-4.1").images, Some(true));
+    let error = chat(&provider, request).await.0.unwrap_err();
+    assert!(
+        matches!(error, LlmError::ImagesUnsupported { .. }),
+        "{error}"
+    );
+    assert_eq!(provider.facts("gpt-4.1").images, Some(false));
+    assert_eq!(server.received().len(), 2, "nothing is sent twice");
+}

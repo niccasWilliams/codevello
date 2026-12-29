@@ -15,6 +15,7 @@
 //! methods under [`EXTENSION_PREFIX`] and advertised at `initialize`, so an editor that does
 //! not know them never has to. `docs/editor-protocol.md` describes them.
 
+mod attach;
 mod changes;
 mod connections;
 mod context;

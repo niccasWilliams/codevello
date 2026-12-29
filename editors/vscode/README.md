@@ -4,10 +4,9 @@ A coding agent for **your own model endpoint**. It reads your project, proposes 
 and runs commands, and it asks first: every file change is a diff you approve, every
 command is shown in full before it runs.
 
-> **Preview.** This is the first public version of the extension. The agent underneath is
-> the same program as the [`codevello`](https://github.com/niccasWilliams/codevello)
-> terminal agent; the editor integration is new. Expect rough edges, and please
-> [report them](https://github.com/niccasWilliams/codevello/issues).
+The agent underneath is the same program as the
+[`codevello`](https://github.com/niccasWilliams/codevello) terminal agent. The extension is
+young: please [report](https://github.com/niccasWilliams/codevello/issues) what does not work.
 
 ![A proposed change waits in the chat while its diff is open in the editor](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/overview.png)
 
@@ -237,7 +236,7 @@ These belong to VS Code and are found in its own settings.
 | `codevello.terminal.addToPath` | Make `codevello` a command in the terminals of VS Code. On by default. |
 | `codevello.gitlab.*` | Help with GitLab pipelines, see above. |
 
-## Known limits of the preview
+## Known limits
 
 - A window shows one chat at a time, and an answer is not written on in a chat you left.
 - Remote workspaces (SSH, containers, WSL) run the program on the remote side, where the

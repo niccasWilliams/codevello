@@ -1,5 +1,6 @@
 //! HTTP plumbing shared by the network providers: client setup, retries, error mapping.
 
+use crate::images;
 use crate::overflow::{is_overflow, named_limit};
 use crate::types::{LlmError, ModelInfo};
 use codevello_core::{
@@ -403,6 +404,7 @@ fn model_info(card: &Value) -> Option<ModelInfo> {
         owned_by: card["owned_by"].as_str().map(str::to_owned),
         context_window: tokens_at(card, &WINDOW_FIELDS),
         efforts,
+        images: images::stated(card),
         tools: parameters.map(|names| names.iter().any(|name| name == "tools")),
     })
 }

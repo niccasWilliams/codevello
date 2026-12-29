@@ -3,9 +3,11 @@
 use crate::prompt::shown;
 use crate::protocol::{text, tool_kind, ClientFeatures};
 use crate::META_PREFIX;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use codevello_agent::SavedHistory;
 use codevello_core::{
-    ChangeTexts, PermissionMode, SavedChange, SavedMessage, SavedToolCall, SavedToolStatus,
+    ChangeTexts, Image, PermissionMode, SavedChange, SavedMessage, SavedToolCall, SavedToolStatus,
     SessionClaim, SessionError, SessionRecord, SessionStore, MAX_CHANGE_BYTES, ROLE_ASSISTANT,
     ROLE_USER,
 };
@@ -113,6 +115,28 @@ impl Transcript {
         let transcript = self.clone();
         let kept = tokio::task::spawn_blocking(move || transcript.keep(texts)).await;
         kept.ok().flatten()
+    }
+
+    /// Keeps the images of a message for when the conversation is opened again. Without them it
+    /// goes on just as well now, so a disk that refuses is no reason to stop.
+    pub(crate) async fn keep_images(self: &Arc<Self>, images: Vec<Image>) {
+        let transcript = self.clone();
+        let keep = move || {
+            let _writing = locked(&transcript.writing);
+            let id = {
+                let state = locked(&transcript.state);
+                if state.deleted || state.claim.is_none() {
+                    return;
+                }
+                state.record.id.clone()
+            };
+            for image in &images {
+                if let Err(error) = transcript.store.keep_image(&id, image) {
+                    tracing::warn!(%error, "an image was not kept");
+                }
+            }
+        };
+        let _ = tokio::task::spawn_blocking(keep).await;
     }
 
     fn keep(&self, texts: ChangeTexts) -> Option<String> {
@@ -303,7 +327,8 @@ fn replayed(
                 .attachments
                 .iter()
                 .map(|uri| json!({ "type": "resource_link", "uri": uri, "name": shown(uri) }));
-            let blocks = written.into_iter().chain(attached);
+            let images = message.images.iter().map(replayed_image);
+            let blocks = written.into_iter().chain(images).chain(attached);
             blocks
                 .map(|block| ("user_message_chunk", chunk(block)))
                 .collect()
@@ -323,6 +348,29 @@ fn replayed(
         }
         _ => Vec::new(),
     }
+}
+
+/// An image of a message, or a sentence in its place if it is no longer there. `_meta` says
+/// which, and what is known about it.
+fn replayed_image(image: &Image) -> Value {
+    let described = json!({
+        "id": image.id,
+        "name": image.name,
+        "width": image.width,
+        "height": image.height,
+        "bytes": image.bytes,
+        "missing": image.data().is_none(),
+    });
+    let mut block = match image.data() {
+        Some(data) => json!({
+            "type": "image",
+            "data": STANDARD.encode(data),
+            "mimeType": image.format.media_type(),
+        }),
+        None => text(&format!("[{image}: no longer stored]")),
+    };
+    block["_meta"] = json!({ format!("{META_PREFIX}image"): described });
+    block
 }
 
 /// A change as `_meta` of its call names it. With an `id` its texts can be asked for.

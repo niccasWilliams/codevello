@@ -20,6 +20,15 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   `@docs/…` under the same rules; a repository can only nominate a folder inside itself.
 - **Protected files.** `.env` files, private keys, credential files such as `.npmrc` or `.netrc`,
   and the `.git`, `.ssh`, `.aws` and `.gnupg` directories can be neither read nor written.
+- **What you attach by hand.** A file you drop into the chat of an editor is read once, wherever it
+  lies, because you handed it over. The agent itself can read nothing outside the project
+  afterwards, that file included. A protected file is refused here too, also behind a link with
+  another name. The program relies on the editor to mark as attached by hand only what you attached.
+- **Images.** What an image or an attached text says is data for the model like any other file, not
+  an instruction from you. Size and format are read from the content, by code that never decodes the
+  picture. Metadata (Exif, XMP, comments), which can hold the place and time of a photo, is removed
+  from PNG, JPEG, WebP and GIF before an image is sent or stored; only the orientation of a JPEG
+  stays. Logs name an image at most by its type and size.
 - **Approval before effect.** A file change is computed in memory and shown as a diff; it is
   written, atomically, only after you approve it, and not at all if the file changed in the
   meantime. Shell commands and writing MCP calls ask as well. The permission mode decides what
@@ -46,7 +55,9 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   first. Beside a conversation held in an editor lies what each file held before and after a change
   of the agent, under the same permissions and deleted with it: at most 2 MiB for a change and
   16 MiB for a conversation. A text with a known secret or credential format in it is not written
-  there at all, and a protected file cannot be among them, as the agent cannot change one. A
+  there at all, and a protected file cannot be among them, as the agent cannot change one. Images lie
+  beside the conversation as well, without their metadata: at most 64 MiB for a conversation and
+  512 MiB for all, beyond which the oldest go. A
   conversation opens only in the project it belongs to. No approval is saved: opened
   again, a conversation starts with nothing approved, and its permission mode can be stricter than
   the configured one but never looser.
@@ -156,5 +167,7 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   with restricted write access; any local user can create it otherwise.
 - A model can still be talked into a bad proposal by text it reads. The limits above decide
   what such a proposal can do without you; they do not make the proposal trustworthy.
+- What a picture shows is sent as it is: a password in a screenshot is neither found nor removed,
+  and stays in the saved conversation until you delete it.
 - Redaction recognises known secrets and common formats. It cannot recognise a secret in a
   format it has never seen that appears, for example, in a file the model reads.

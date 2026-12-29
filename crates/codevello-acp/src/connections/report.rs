@@ -1,6 +1,6 @@
 //! The connection test as the editor shows it: what works, what does not, and what to do.
 
-use crate::options::model_details;
+use crate::options::{known, model_details};
 use codevello_core::{is_exposed, ModelProfile, SecretRedactor, WireApi};
 use codevello_llm::{CheckReport, LlmError, ModelInfo, ToolCheck};
 use serde_json::{json, Value};
@@ -95,6 +95,7 @@ fn details(model: &ModelInfo) -> Value {
         "contextWindow": model.context_window,
         "efforts": model.efforts,
         "tools": model.tools,
+        "images": known(model.images),
     })
 }
 

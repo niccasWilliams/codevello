@@ -7,14 +7,14 @@
 
 use async_trait::async_trait;
 use codevello_agent::{
-    AgentEngine, AgentEvent, ApprovalDecision, ApprovalKind, Compaction, Connection,
+    AgentEngine, AgentEvent, ApprovalDecision, ApprovalKind, Compaction, Connection, Prompt,
 };
 use codevello_core::{
-    BrandIdentity, ContextBundle, ModelProfile, PermissionMode, PolicyEngine, SecretRedactor,
+    BrandIdentity, ContextBundle, Image, ModelProfile, PermissionMode, PolicyEngine, SecretRedactor,
 };
 use codevello_llm::{
-    ChatRequest, ChatResponse, ContextWindow, LlmError, LlmProvider, MessageRole, ModelInfo,
-    Replay, StreamEvent, TokenUsage, ToolCall, WindowSource,
+    ChatRequest, ChatResponse, ContextWindow, LlmError, LlmProvider, MessageRole, ModelFacts,
+    ModelInfo, Replay, StreamEvent, TokenUsage, ToolCall, WindowSource,
 };
 use codevello_mcp::{AuditLogger, McpManager};
 use serde_json::{json, Value};
@@ -31,6 +31,7 @@ enum Reply {
     Say(ChatResponse),
     Fail,
     TooLong,
+    Refuse(LlmError),
 }
 
 /// Plays its replies in order and records every request. Once they are used up it repeats
@@ -39,6 +40,8 @@ enum Reply {
 struct ScriptedProvider {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<ChatRequest>>,
+    /// Whether the model sees images.
+    images: Mutex<Option<bool>>,
 }
 
 #[async_trait]
@@ -53,6 +56,12 @@ impl LlmProvider for ScriptedProvider {
         let response = match self.replies.lock().unwrap().pop_front() {
             Some(Reply::Say(response)) => response,
             Some(Reply::Fail) => return Err(LlmError::Network("scripted failure".into())),
+            Some(Reply::Refuse(error)) => {
+                if matches!(error, LlmError::ImagesUnsupported { .. }) {
+                    *self.images.lock().unwrap() = Some(false);
+                }
+                return Err(error);
+            }
             Some(Reply::TooLong) => {
                 return Err(LlmError::ContextTooLong {
                     message: "maximum context length is 1000 tokens".into(),
@@ -69,6 +78,13 @@ impl LlmProvider for ScriptedProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, LlmError> {
         Ok(Vec::new())
+    }
+
+    fn facts(&self, _model: &str) -> ModelFacts {
+        ModelFacts {
+            images: *self.images.lock().unwrap(),
+            ..ModelFacts::default()
+        }
     }
 }
 
@@ -102,6 +118,7 @@ struct Observed {
     compactions: Vec<Compaction>,
     failed_compactions: Vec<String>,
     errors: Vec<String>,
+    refused_images: Vec<bool>,
     usages: Vec<(TokenUsage, ContextWindow)>,
     answer: String,
     /// Every report of a running command, then what it had printed in the end.
@@ -166,13 +183,13 @@ impl Session {
     }
 
     /// A turn in which nothing goes wrong.
-    async fn turn(&mut self, prompt: &str) -> Observed {
+    async fn turn(&mut self, prompt: impl Into<Prompt>) -> Observed {
         let seen = self.turn_with_errors(prompt).await;
         assert!(seen.errors.is_empty(), "{:?}", seen.errors);
         seen
     }
 
-    async fn turn_with_errors(&mut self, prompt: &str) -> Observed {
+    async fn turn_with_errors(&mut self, prompt: impl Into<Prompt>) -> Observed {
         let (tx, mut rx) = mpsc::channel(32);
         let mut seen = Observed::default();
         let watch = async {
@@ -201,6 +218,7 @@ impl Session {
                     AgentEvent::UsageUpdated { usage, window } => {
                         seen.usages.push((usage, window));
                     }
+                    AgentEvent::ImagesRefused { by_model } => seen.refused_images.push(by_model),
                     AgentEvent::Error(message) => seen.errors.push(message),
                     _ => {}
                 }
@@ -1251,4 +1269,122 @@ done"#;
         assert!(seen.answer.contains("characters omitted"));
         assert!(seen.answer.contains("Ask for less"), "{}", seen.answer);
     }
+}
+
+const GIF: &[u8] = b"GIF89a\x08\0\x08\0\0\0\0\x2c\0\0\0\0\x08\0\x08\0\0\x02\x01\0\0\x3b";
+
+fn with_image(text: &str) -> Prompt {
+    Prompt {
+        text: text.into(),
+        images: vec![Image::read(GIF, Some("shot.gif")).unwrap()],
+    }
+}
+
+/// Names of the images of each message in the last request, and its texts.
+fn last_sent(session: &Session) -> (Vec<usize>, String) {
+    let request = session.requests().pop().unwrap();
+    let images = request.messages.iter().map(|m| m.images.len()).collect();
+    let texts: Vec<_> = request.messages.into_iter().map(|m| m.content).collect();
+    (images, texts[1..].join("\n"))
+}
+
+#[tokio::test]
+async fn an_image_stays_in_the_conversation_and_is_named_to_a_model_that_sees_none() {
+    let mut session = Session::new(PermissionMode::ReadOnly, []);
+    session.turn(with_image("What is wrong here?")).await;
+    session.turn("And below?").await;
+    assert_eq!(last_sent(&session).0, [0, 1, 0, 0]);
+
+    // Another model is chosen in the middle of the conversation, and the first one again.
+    *session.provider.images.lock().unwrap() = Some(false);
+    session.turn("Go on.").await;
+    let (images, texts) = last_sent(&session);
+    assert_eq!(images.iter().sum::<usize>(), 0);
+    assert!(texts.contains("[Image not shown: shot.gif, GIF 8x8. You cannot see images"));
+    *session.provider.images.lock().unwrap() = Some(true);
+    session.turn("Go on.").await;
+    assert_eq!(last_sent(&session).0[1], 1, "nothing was lost meanwhile");
+
+    session.engine.leave_out_images();
+    session.turn("Go on.").await;
+    assert_eq!(last_sent(&session).0.iter().sum::<usize>(), 0);
+}
+
+#[tokio::test]
+async fn a_turn_refused_for_its_images_can_go_on_without_them() {
+    let message = || "no".to_owned();
+    let cases = [
+        (LlmError::ImagesUnsupported { message: message() }, true),
+        (LlmError::ImageRefused { message: message() }, false),
+    ];
+    for (error, by_model) in cases {
+        let mut session = Session::new(PermissionMode::ReadOnly, [Reply::Refuse(error)]);
+        let seen = session.turn_with_errors(with_image("look")).await;
+        assert_eq!(
+            (seen.errors.len(), seen.refused_images),
+            (1, vec![by_model])
+        );
+
+        let (tx, _rx) = mpsc::channel(64);
+        session.engine.resume_turn(&session.connection, tx).await;
+        let (images, texts) = last_sent(&session);
+        assert_eq!(images, [0, 0]);
+        assert!(
+            texts.starts_with("look\n\n[Image not shown: shot.gif"),
+            "{texts}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_mentioned_image_is_attached_and_a_protected_or_foreign_file_is_not() {
+    let session = Session::new(PermissionMode::ReadOnly, []);
+    let outside = tempdir().unwrap();
+    // Named like a text: the content counts.
+    fs::write(session.dir.path().join("shot.txt"), GIF).unwrap();
+    fs::write(session.dir.path().join(".env"), GIF).unwrap();
+    fs::write(outside.path().join("other.gif"), GIF).unwrap();
+    let foreign = outside.path().join("other.gif");
+    let text = format!("See @shot.txt, @.env and @{}", foreign.display());
+
+    let (written, attached) = session.engine.resolve_mentions(&text).await;
+    let prompt = Prompt::new(written, &attached);
+
+    assert_eq!(prompt.text, text, "an image adds no text");
+    assert_eq!((attached.len(), prompt.images.len()), (1, 1));
+    assert_eq!(prompt.images[0].name.as_deref(), Some("shot.txt"));
+}
+
+#[tokio::test]
+async fn a_file_handed_over_is_read_once_and_opens_nothing() {
+    let session = Session::new(PermissionMode::ReadOnly, []);
+    let outside = tempdir().unwrap();
+    let root = dunce::canonicalize(outside.path()).unwrap();
+    for name in ["build.log", ".env"] {
+        fs::write(root.join(name), "TOKEN=1\n").unwrap();
+    }
+    let engine = &session.engine;
+    let file = engine.hand_over(&root.join("build.log")).await.unwrap();
+    assert_eq!(file.shown, "build.log (outside the project)");
+    assert!(!file.in_project);
+    assert_eq!(engine.read_handed_over(&file).unwrap(), b"TOKEN=1\n");
+    // The agent itself still gets nowhere near it.
+    let path = root.join("build.log").display().to_string();
+    engine.attach_supplied(&path, None, "x").await.unwrap_err();
+
+    let refused = engine.hand_over(&root.join(".env")).await.unwrap_err();
+    assert!(refused.contains("protected"), "{refused}");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join(".env"), root.join("notes.txt")).unwrap();
+        engine.hand_over(&root.join("notes.txt")).await.unwrap_err();
+    }
+    let guide = session.dir.path().join("guide.md");
+    let inside = engine.hand_over(&guide).await.unwrap();
+    assert_eq!(
+        (inside.shown.as_str(), inside.in_project),
+        ("guide.md", true)
+    );
+    engine.may_send_text_named(".env.local").await.unwrap_err();
+    engine.may_send_text_named("notes.txt").await.unwrap();
 }

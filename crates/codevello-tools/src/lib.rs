@@ -14,8 +14,8 @@ pub use arguments::{tidied, usage};
 pub use diff::{DiffLine, DiffLineKind, UnifiedDiff};
 pub use error::ToolError;
 pub use files::{
-    prepare_undo, read_file, read_unsaved, text_on_disk, FileChange, FileExcerpt, PendingFileWrite,
-    PendingUndo, ToolOutput,
+    prepare_undo, read_bytes, read_file, read_unsaved, text_on_disk, FileChange, FileExcerpt,
+    PendingFileWrite, PendingUndo, ToolOutput,
 };
 pub use output::{truncate_middle, CommandOutput};
 pub use shell::{run_shell_command, ShellResult};

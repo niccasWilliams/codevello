@@ -205,6 +205,7 @@ impl OpenAiCompatibleProvider {
                 }
             };
             let result = self.http.send(&url, &headers, Some(&body), retries).await;
+            let result = result.map_err(|error| self.recall.learn_refusal(req, error));
             let next = if attempts >= MAX_ADAPTATIONS {
                 None
             } else if detours.chat && shape.route == Route::Responses && is_missing(&result) {
@@ -321,6 +322,7 @@ impl OpenAiCompatibleProvider {
             let facts = self.facts(&model.id);
             model.context_window = facts.window.tokens;
             model.efforts = facts.efforts.unwrap_or_default();
+            model.images = facts.images;
         }
         models
     }
@@ -394,6 +396,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
             Offer::Only(efforts) => Some(efforts),
             Offer::Unknown => None,
         };
+        facts.images = known.sees_images(self.http.profile.images, model);
         facts.api = known.shape.map(|shape| WireApi::from(shape.route));
         facts
     }

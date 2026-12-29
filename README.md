@@ -67,7 +67,8 @@ script can use it as a check.
 
 ## Using it
 
-Type a request and press Enter. Mention files with `@path` to attach them.
+Type a request and press Enter. Mention files with `@path` to attach them,
+screenshots and other images (PNG, JPEG, WebP, GIF) included.
 
 | Key | Action |
 | --- | --- |
@@ -146,8 +147,8 @@ response are not run; the agent is told so and repeats them in smaller steps.
 ## In VS Code
 
 The same agent runs in the side bar of VS Code. The extension
-[Codevello](https://marketplace.visualstudio.com/items?itemName=Niccaswilliams.codevello), a
-preview, contains the program for your platform, so there is nothing to install in a terminal.
+[Codevello](https://marketplace.visualstudio.com/items?itemName=Niccaswilliams.codevello)
+contains the program for your platform, so there is nothing to install in a terminal.
 A change opens in the editor's diff view and waits for your approval there, a command is shown
 in full before it runs, and all changes of an answer open in one view and can be undone. Connections, MCP servers
 and the settings of the program are set up and tested in a settings tab. The chat a folder was
@@ -213,6 +214,7 @@ These settings are optional, because Codevello finds out what they should be:
 | --- | --- |
 | `context_window` | Tokens the model takes. Compaction starts at 80 % of it. |
 | `wire_api` | `"chat"` for `/chat/completions`, `"responses"` for `/responses`. With `"auto"`, the default, a model that refuses one is asked on the other, once, and the answer is remembered while the program runs. Newer OpenAI models take tools and reasoning together only on `/responses`. |
+| `images` | Whether the model sees images: `"yes"` or `"no"`. With `"auto"`, the default, the endpoint, the name of the model and earlier refusals tell. |
 | `reasoning_effort` | How long the model thinks: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The closest level the model knows is sent. Left out, the model decides. |
 | `idle_timeout_secs` | Seconds without a sign of life before a request is given up: 300, or 1200 for Ollama and models on this machine. |
 

@@ -1,8 +1,9 @@
 //! What providers learned about models while talking to them.
 
+use crate::images::{blamed, sees_images};
 use crate::openai::Shape;
-use crate::types::ModelInfo;
-use codevello_core::{Effort, ModelProfile};
+use crate::types::{ChatRequest, LlmError, ModelInfo};
+use codevello_core::{Effort, ImageInput, ModelProfile};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -20,6 +21,22 @@ pub(crate) struct Learned {
     pub(crate) efforts: Option<Vec<Effort>>,
     /// Whether it was asked for the window, with or without success.
     pub(crate) asked: bool,
+    /// Whether it sees images, as the endpoint states it.
+    pub(crate) images: Option<bool>,
+    /// It refused a request because of images, whatever is stated.
+    pub(crate) refused_images: bool,
+}
+
+impl Learned {
+    /// Whether to send images. What the user set for the connection comes first.
+    pub(crate) fn sees_images(&self, setting: ImageInput, model: &str) -> Option<bool> {
+        match setting {
+            ImageInput::Yes => Some(true),
+            ImageInput::No => Some(false),
+            ImageInput::Auto if self.refused_images => Some(false),
+            ImageInput::Auto => self.images.or_else(|| sees_images(model)),
+        }
+    }
 }
 
 /// The part of [`ModelMemory`] that belongs to the endpoint of one profile.
@@ -61,15 +78,28 @@ impl Recall {
     /// Remembers what a model listing says about each model.
     pub(crate) fn learn_listing(&self, models: &[ModelInfo]) {
         for model in models {
-            if model.context_window.is_none() && model.efforts.is_empty() {
+            let silent = model.context_window.is_none()
+                && model.efforts.is_empty()
+                && model.images.is_none();
+            if silent {
                 continue;
             }
             self.learn(&model.id, |known| {
                 known.window = model.context_window.or(known.window);
+                known.images = model.images.or(known.images);
                 if !model.efforts.is_empty() {
                     known.efforts = Some(model.efforts.clone());
                 }
             });
         }
+    }
+
+    /// Notes a model that turned out to see no images, and says so.
+    pub(crate) fn learn_refusal(&self, req: &ChatRequest, error: LlmError) -> LlmError {
+        let error = blamed(&req.messages, error);
+        if matches!(error, LlmError::ImagesUnsupported { .. }) {
+            self.learn(&req.model, |known| known.refused_images = true);
+        }
+        error
     }
 }

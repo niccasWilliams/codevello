@@ -29,8 +29,10 @@ test('the publisher is named once, and the version is that of the program', () =
   assert.equal(manifest['version'], program.version);
 });
 
-test('a first version is marked as a preview', () => {
-  assert.equal(manifest['preview'], true);
+test('it is published as a release', () => {
+  // A preview goes to the pre-release channel. With nothing else there, the button to install
+  // the extension fails: "it has no release version".
+  assert.equal(manifest['preview'], false);
 });
 
 test('it starts nothing in a workspace that is not trusted and keeps its path setting out of workspaces', () => {

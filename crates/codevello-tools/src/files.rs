@@ -8,7 +8,7 @@ use regex::RegexBuilder;
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -186,6 +186,30 @@ fn on_disk(path: &Path) -> Option<String> {
 /// policy about `path`.
 pub fn text_on_disk(path: &Path) -> io::Result<String> {
     load(path)
+}
+
+/// The bytes of a regular file of at most `limit` bytes. The caller has asked the policy about
+/// `path`, or the user has handed the file over.
+pub fn read_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    check_size(path, limit)?;
+    let mut bytes = Vec::new();
+    // It may have grown since.
+    fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn check_size(path: &Path, limit: u64) -> io::Result<()> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    if metadata.len() > limit {
+        let limit = limit / (1024 * 1024);
+        return Err(io::Error::other(format!(
+            "the file is larger than {limit} MiB"
+        )));
+    }
+    Ok(())
 }
 
 /// Reads a text file. Only regular files of bounded size: a FIFO or device would block
@@ -535,6 +559,16 @@ mod tests {
     use super::*;
     use codevello_core::PermissionMode;
     use tempfile::{tempdir, TempDir};
+
+    #[test]
+    fn bytes_come_only_from_a_regular_file_of_bounded_size() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.bin");
+        fs::write(&file, [0, 159, 1]).unwrap();
+        assert_eq!(read_bytes(&file, 3).unwrap(), [0, 159, 1]);
+        read_bytes(&file, 2).unwrap_err();
+        read_bytes(dir.path(), 3).unwrap_err();
+    }
 
     fn workspace(files: &[(&str, &str)]) -> (TempDir, PolicyEngine) {
         let dir = tempdir().unwrap();

@@ -106,7 +106,8 @@ jobs publish these packages, and neither holds back the release or npm:
 | `open-vsx` | when the repository variable `PUBLISH_OPEN_VSX` is `true` | `open-vsx` | the secret `OVSX_PAT` for the first version, the workflow's identity afterwards |
 
 The publisher is named in `editors/vscode/package.json` and nowhere else. While `preview` is
-`true` there, the packages go to the Marketplace's pre-release channel. A tag with a suffix
+`true` there, the packages go to the Marketplace's pre-release channel, where the plain install
+button does not find them. A tag with a suffix
 publishes no extension: both registries take versions of the form `X.Y.Z` only.
 
 The Marketplace can lose packages that arrive while it still checks the first one of a version,

@@ -230,7 +230,17 @@ pub(crate) fn model_details(facts: &ModelFacts) -> Value {
         "contextWindow": facts.window.tokens,
         "contextWindowSource": facts.window.source,
         "efforts": facts.efforts,
+        "images": known(facts.images),
     })
+}
+
+/// `unknown` is not `no`: the endpoint decides then, and what it says is remembered.
+pub(crate) fn known(fact: Option<bool>) -> &'static str {
+    match fact {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    }
 }
 
 /// The models grouped by connection, each group named by the connection and where its
@@ -437,6 +447,7 @@ mod tests {
                 "contextWindow": 200_000,
                 "contextWindowSource": "known_model",
                 "efforts": ["low", "medium", "high"],
+                "images": "yes",
                 "isNew": false,
             })
         );

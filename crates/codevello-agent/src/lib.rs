@@ -5,6 +5,7 @@ mod connection;
 mod engine;
 mod events;
 mod host_tools;
+mod images;
 mod loops;
 mod mcp_tools;
 mod open_files;
@@ -14,12 +15,13 @@ mod thrift;
 mod usage;
 
 pub use connection::{facts_by_name, Connection};
-pub use engine::AgentEngine;
+pub use engine::{too_many_images, AgentEngine, HandedOver, MAX_HANDED_OVER_BYTES};
 pub use events::{
     AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, AttachedFileInfo, Compaction,
     Question, UnsavedFile,
 };
 pub use host_tools::{HostAnswer, HostTool, HostTools};
+pub use images::{Prompt, Sight};
 pub use mcp_tools::{tool_tokens, tools_are_searched};
 pub use open_files::OpenFiles;
 pub use saved::SavedHistory;

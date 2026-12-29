@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 # `system-proxy` makes the client follow the Windows and macOS proxy settings, not only
 # the `HTTPS_PROXY` family of environment variables.
 reqwest = { workspace = true, features = ["system-proxy"] }

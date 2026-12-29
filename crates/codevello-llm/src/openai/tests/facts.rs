@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::check::{check, ToolCheck};
-use codevello_core::Effort;
+use codevello_core::{Effort, ImageInput};
 
 /// A provider for a server at `url`, whose paths start at `/v1`.
 async fn window(
@@ -67,11 +67,12 @@ async fn reads_the_context_window_from_where_each_server_states_it() {
         ),
         (
             Ollama,
-            vec![json(
-                json!({ "models": [{ "name": "m:latest", "context_length": 4_096 }] }),
-            )],
+            vec![
+                json(json!({ "models": [{ "name": "m:latest", "context_length": 4_096 }] })),
+                json(json!({ "parameters": "num_ctx 16384" })),
+            ],
             Some(4_096),
-            "/api/ps",
+            "/api/show",
         ),
         (
             Ollama,
@@ -204,5 +205,68 @@ async fn the_connection_test_tells_answers_and_tool_calls_apart() {
             server.received()[1].body["tools"][0]["function"]["name"],
             "report_ready"
         );
+    }
+}
+
+#[tokio::test]
+async fn servers_say_in_their_own_ways_whether_a_model_sees_images() {
+    use ProviderKind::{Ollama, OpenAiCompatible as Compatible};
+    let json = |body: Value| Reply::json(200, &body);
+    let list = |card: Value| json(json!({ "data": [card] }));
+    let no = || Reply::new(404, "text/plain", "");
+    let loaded = json!({ "models": [{ "name": "m", "context_length": 4_096 }] });
+    let cases = [
+        (
+            Compatible,
+            vec![list(
+                json!({ "id": "m", "context_length": 9, "architecture": { "input_modalities": ["text", "image"] } }),
+            )],
+            Some(true),
+        ),
+        (
+            Compatible,
+            vec![
+                list(json!({ "id": "m" })),
+                list(
+                    json!({ "model_name": "m", "model_info": { "max_input_tokens": 9, "supports_vision": false } }),
+                ),
+            ],
+            Some(false),
+        ),
+        (
+            Compatible,
+            vec![
+                no(),
+                no(),
+                list(json!({ "id": "m", "type": "vlm", "max_context_length": 9 })),
+            ],
+            Some(true),
+        ),
+        (
+            Ollama,
+            vec![
+                json(loaded),
+                json(json!({ "capabilities": ["completion", "vision"] })),
+            ],
+            Some(true),
+        ),
+        (
+            Compatible,
+            vec![list(json!({ "id": "m", "max_model_len": 9 }))],
+            None,
+        ),
+    ];
+    for (provider, replies, images) in cases {
+        let server = MockServer::start(replies).await;
+        let mut profile = ModelProfile {
+            provider,
+            ..profile(&server.url)
+        };
+        let asked = provider_with_key(profile.clone(), Some(KEY));
+        asked.look_up("m").await;
+        assert_eq!(asked.facts("m").images, images);
+        profile.images = ImageInput::No;
+        let told = provider_with_key(profile, Some(KEY));
+        assert_eq!(told.facts("m").images, Some(false), "the setting decides");
     }
 }

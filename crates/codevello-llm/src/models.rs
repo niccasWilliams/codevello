@@ -39,6 +39,7 @@ impl Family {
             .window
             .map_or(WindowSource::Unknown, |_| WindowSource::KnownModel);
         ModelFacts {
+            images: None,
             window: ContextWindow {
                 tokens: self.window,
                 source,
@@ -70,6 +71,18 @@ fn number(text: &str) -> Option<(u32, &str)> {
     Some((digits.parse().ok()?, rest))
 }
 
+/// The version in a name such as `gpt-5.4-mini`, and what follows it. Azure writes 3.5 without
+/// the dot.
+pub(crate) fn gpt_version(name: &str) -> Option<((u32, u32), &str)> {
+    let (major, rest) = number(name.strip_prefix("gpt-")?)?;
+    if major == 35 {
+        return Some(((3, 5), rest));
+    }
+    let minor = rest.strip_prefix('.').and_then(number);
+    let (minor, variant) = minor.unwrap_or((0, rest));
+    Some(((major, minor), variant))
+}
+
 fn gpt(name: &str) -> Option<Family> {
     let version = name.strip_prefix("gpt-")?;
     if version.starts_with("oss") {
@@ -78,17 +91,14 @@ fn gpt(name: &str) -> Option<Family> {
             ..Family::sized(131_072)
         });
     }
-    // Azure writes 3.5 without the dot.
-    if version.starts_with("3.5") || version.starts_with("35") {
+    let ((major, minor), variant) = gpt_version(name)?;
+    if (major, minor) == (3, 5) {
         let reasoning = Some(false);
         return Some(Family {
             reasoning,
             ..Family::sized(16_385)
         });
     }
-    let (major, rest) = number(version)?;
-    let minor = rest.strip_prefix('.').and_then(number);
-    let (minor, variant) = minor.unwrap_or((0, rest));
     if major < 5 {
         return Some(gpt_4(minor, variant));
     }
@@ -184,13 +194,18 @@ fn o_series(name: &str) -> Option<Family> {
     })
 }
 
-fn claude(name: &str) -> Option<Family> {
+/// The version in the name of a Claude model, `(0, 0)` for one that has none.
+pub(crate) fn claude_version(name: &str) -> Option<(u32, u32)> {
     let (_, name) = name.split_once("claude-")?;
-    let parts: Vec<&str> = name.split(['-', '.']).collect();
     // A date follows the version and is not part of it.
-    let numbers = parts.iter().filter_map(|part| part.parse::<u32>().ok());
-    let mut numbers = numbers.take_while(|number| *number < 100);
-    let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    let numbers = name.split(['-', '.']).filter_map(|part| part.parse().ok());
+    let mut numbers = numbers.take_while(|number: &u32| *number < 100);
+    Some((numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)))
+}
+
+fn claude(name: &str) -> Option<Family> {
+    let version = claude_version(name)?;
+    let parts: Vec<&str> = name.split(['-', '.']).collect();
     let is = |family: &str| parts.contains(&family);
     let efforts = match version {
         (0, _) if is("preview") => &[Low, Medium, High, Max],

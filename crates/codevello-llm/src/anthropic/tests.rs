@@ -771,3 +771,35 @@ async fn stops_marking_for_the_cache_once_an_endpoint_rejects_it() {
     assert_eq!(marked, [true, false, false]);
     assert_eq!(sent[1].body["system"], "Be brief.");
 }
+
+#[tokio::test]
+async fn an_image_goes_out_in_front_of_the_text() {
+    let gif = b"GIF89a\x01\0\x01\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x01\0\0\x3b";
+    let mut request = request();
+    request.messages[1].images = vec![Image::read(gif, None).unwrap()];
+    let server = MockServer::start([greeting()]).await;
+    chat(&provider(&server), request).await.0.unwrap();
+    assert_eq!(
+        server.received()[0].body["messages"][0]["content"],
+        json!([
+            { "type": "image", "source": {
+                "type": "base64",
+                "media_type": "image/gif",
+                "data": "R0lGODlhAQABAAAAACwAAAAAAQABAAACAQAAOw==",
+            } },
+            { "type": "text", "text": "hi" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_model_list_says_who_sees_images() {
+    let sees = |id: &str, yes: bool| json!({ "id": id, "capabilities": { "image_input": { "supported": yes } } });
+    let listed = json!({ "data": [sees("claude-opus-5-6", false), sees("house-model", true)] });
+    let server = MockServer::start([Reply::json(200, &listed)]).await;
+    let provider = provider(&server);
+    assert_eq!(provider.facts("claude-opus-5-6").images, Some(true));
+    provider.look_up("house-model").await;
+    assert_eq!(provider.facts("claude-opus-5-6").images, Some(false));
+    assert_eq!(provider.facts("house-model").images, Some(true));
+}

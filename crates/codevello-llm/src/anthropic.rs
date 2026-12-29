@@ -3,6 +3,7 @@
 mod replay;
 
 use crate::http::{self, Http, Retries};
+use crate::images::encoded;
 use crate::memory::{ModelMemory, Recall};
 use crate::models::Family;
 use crate::prefix::Prefix;
@@ -13,7 +14,7 @@ use crate::types::{
     ModelFacts, ModelInfo, Replay, StreamEvent, TokenUsage, ToolCall, ToolDefinition, WindowSource,
 };
 use async_trait::async_trait;
-use codevello_core::{AuthType, Effort, ModelProfile, SecretRedactor, Thinking};
+use codevello_core::{AuthType, Effort, Image, ModelProfile, SecretRedactor, Thinking};
 use replay::Recorder;
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Response, Url};
@@ -196,7 +197,9 @@ impl LlmProvider for AnthropicProvider {
     fn facts(&self, model: &str) -> ModelFacts {
         let mut facts = Family::of(model).facts();
         facts.efforts = Some(self.efforts(model));
-        if let Some(window) = self.recall.of(model).window {
+        let known = self.recall.of(model);
+        facts.images = known.sees_images(self.http.profile.images, model);
+        if let Some(window) = known.window {
             facts.window = ContextWindow {
                 tokens: Some(window),
                 source: WindowSource::Server,
@@ -222,6 +225,7 @@ impl AnthropicProvider {
             let facts = self.facts(&model.id);
             model.context_window = facts.window.tokens;
             model.efforts = facts.efforts.unwrap_or_default();
+            model.images = facts.images;
         }
         models
     }
@@ -259,7 +263,8 @@ impl AnthropicProvider {
                 self.recall
                     .learn(&req.model, |known| known.efforts = Some(Vec::new()));
             } else {
-                return Ok((result?, prefix));
+                let refused = |error| self.recall.learn_refusal(req, error);
+                return Ok((result.map_err(refused)?, prefix));
             }
         }
     }
@@ -364,7 +369,7 @@ fn turns(req: &ChatRequest, prefix: &mut Prefix) -> Vec<Value> {
     for message in &req.messages {
         let (role, blocks): (_, Vec<Value>) = match message.role {
             MessageRole::System => continue,
-            MessageRole::User => ("user", text_block(&message.content).into_iter().collect()),
+            MessageRole::User => ("user", shown(message)),
             MessageRole::Assistant => ("assistant", answer(message, &req.model, prefix.value())),
             MessageRole::Tool => {
                 let (id, result) = (&message.tool_call_id, &message.content);
@@ -399,6 +404,17 @@ fn answer(message: &ChatMessage, model: &str, prefix: u64) -> Vec<Value> {
         .into_iter()
         .chain(calls)
         .collect()
+}
+
+/// The API documentation advises to put images in front of the text about them.
+fn shown(message: &ChatMessage) -> Vec<Value> {
+    let image = |image: &Image| {
+        let (media_type, data) = (image.format.media_type(), encoded(image)?);
+        let source = json!({ "type": "base64", "media_type": media_type, "data": data });
+        Some(json!({ "type": "image", "source": source }))
+    };
+    let images = message.images.iter().filter_map(image);
+    images.chain(text_block(&message.content)).collect()
 }
 
 /// `None` for no text: the API rejects empty text blocks.

@@ -2,8 +2,8 @@
 
 use crate::rpc::RpcError;
 use codevello_core::{
-    boundary_of, AppConfig, AuthType, DataBoundary, Effort, ModelProfile, ProviderKind, Thinking,
-    ThinkingDisplay, WireApi, DEMO_PROFILE,
+    boundary_of, AppConfig, AuthType, DataBoundary, Effort, ImageInput, ModelProfile, ProviderKind,
+    Thinking, ThinkingDisplay, WireApi, DEMO_PROFILE,
 };
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
@@ -56,6 +56,8 @@ pub(crate) struct Draft {
     pub(super) temperature: Change<f32>,
     #[serde(deserialize_with = "change")]
     pub(super) wire_api: Change<WireApi>,
+    #[serde(deserialize_with = "change")]
+    pub(super) images: Change<ImageInput>,
     #[serde(deserialize_with = "change")]
     pub(super) reasoning_effort: Change<Effort>,
     #[serde(deserialize_with = "change")]
@@ -219,6 +221,10 @@ impl Draft {
             &mut profile.wire_api,
             self.wire_api.map(Option::unwrap_or_default),
         );
+        set(
+            &mut profile.images,
+            self.images.map(Option::unwrap_or_default),
+        );
         set(&mut profile.reasoning_effort, self.reasoning_effort);
         set(&mut profile.thinking, self.thinking);
         let display = self.thinking_display.map(Option::unwrap_or_default);
@@ -348,7 +354,7 @@ mod tests {
         let ca = ca.path().to_str().unwrap();
         let all = draft(json!({
             "name": "team", "label": "Team", "authType": "custom_header", "authHeaderName": "X-Key",
-            "contextWindow": 200_000, "maxTokens": 16_000, "temperature": 0.2, "wireApi": "responses",
+            "contextWindow": 200_000, "maxTokens": 16_000, "temperature": 0.2, "wireApi": "responses", "images": "no",
             "reasoningEffort": "high", "thinking": "adaptive", "thinkingDisplay": "omitted",
             "idleTimeoutSecs": 900, "caCertPath": ca, "allowInsecureHttp": true,
             "extraHeaders": { "X-Team": "blue" }, "dataBoundary": "internal",
@@ -363,6 +369,7 @@ mod tests {
             (Some(0.2), Some(900))
         );
         assert_eq!(full.wire_api, WireApi::Responses);
+        assert_eq!(full.images, ImageInput::No);
         assert_eq!(full.reasoning_effort, Some(Effort::High));
         assert_eq!(full.ca_cert_path.as_deref(), Some(ca));
         assert_eq!(full.extra_headers["X-Team"], "blue");
@@ -373,7 +380,7 @@ mod tests {
 
         let reset = draft(json!({
             "name": "team", "authHeaderName": null, "contextWindow": null, "maxTokens": null,
-            "temperature": null, "wireApi": null, "reasoningEffort": null, "thinking": null,
+            "temperature": null, "wireApi": null, "images": null, "reasoningEffort": null, "thinking": null,
             "thinkingDisplay": null, "idleTimeoutSecs": null, "caCertPath": "", "extraHeaders": {},
             "authType": "bearer", "allowInsecureHttp": false, "dataBoundary": "external", "label": "",
         }));

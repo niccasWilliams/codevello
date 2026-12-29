@@ -10,6 +10,7 @@ way to reach them, and no file of a project changes what they do.
 - [Conventions](#conventions)
 - [Connections and models](#connections-and-models)
 - [Options and usage of a session](#options-and-usage-of-a-session)
+- [Images and files in a message](#images-and-files-in-a-message)
 - [Trying a failed request again](#trying-a-failed-request-again)
 - [Modes and approvals](#modes-and-approvals)
 - [File changes](#file-changes)
@@ -28,7 +29,8 @@ way an editor has to know about.
 
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
-  "changes": 1, "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1, "mcp": 1, "mcpImport": 1,
+  "changes": 1, "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1,
+  "images": 1, "mcp": 1, "mcpImport": 1,
   "modelDiscovery": 1, "modelRefresh": 1, "retry": 1, "settings": 1
 } } } }
 ```
@@ -67,6 +69,7 @@ know in an answer.
 | `no_oauth`, `sign_in_failed`, `cancelled` | About a sign-in. |
 | `invalid_json`, `unsupported` | About an import; `invalid_json` may have `line` and `column`. |
 | `folder_not_found`, `file` | About a path. |
+| `images_unsupported`, `image_refused` | A prompt failed because of its [images](#a-model-that-sees-no-images). |
 
 An error without a `reason` is one of the protocol, such as an unknown session (`-32002`), or about
 a field of a connection (`-32602`), where the message says which.
@@ -101,12 +104,12 @@ the fields below `builtIn`, `rename`, `delete` and `activate`, and the `checks` 
     "managed": false,
     "modelDetails": [
       { "id": "gpt-5", "contextWindow": 400000, "contextWindowSource": "known_model",
-        "efforts": ["minimal", "low", "medium", "high"], "isNew": false },
+        "efforts": ["minimal", "low", "medium", "high"], "images": "yes", "isNew": false },
       { "id": "our-model", "contextWindow": null, "contextWindowSource": "unknown", "efforts": null,
-        "isNew": false }],
+        "images": "unknown", "isNew": false }],
     "authType": "bearer", "authHeaderName": null,
     "contextWindow": null, "maxTokens": 8192, "temperature": null,
-    "wireApi": "auto", "reasoningEffort": null,
+    "wireApi": "auto", "images": "auto", "reasoningEffort": null,
     "thinking": null, "thinkingDisplay": "summarized",
     "idleTimeoutSecs": null, "effectiveIdleTimeoutSecs": 300,
     "caCertPath": null, "allowInsecureHttp": false,
@@ -121,6 +124,8 @@ the fields below `builtIn`, `rename`, `delete` and `activate`, and the `checks` 
   [Models found by the program](#models-found-by-the-program).
 - `modelDetails` says what is known: `contextWindowSource` is `server`, `configured`, `known_model`
   or `unknown`. `efforts` is `null` where nobody knows, and empty for a model that has none.
+  `images` is `yes`, `no` or `unknown`: whether the model sees images. `images` of the connection is
+  the setting, `auto`, `yes` or `no`, which decides over everything the program finds out.
 - `null` in `contextWindow`, `temperature`, `reasoningEffort`, `thinking` and `idleTimeoutSecs`
   means nothing is set. `effectiveIdleTimeoutSecs` is what then applies.
 - `extraHeaders` has names only, since a value can be a credential.
@@ -138,9 +143,10 @@ call. Saves nothing. Takes up to a minute, or five for a local model that has to
 ```json
 { "status": "ok", "ok": true, "error": null, "warning": null, "suggestion": null,
   "models": ["gpt-5"],
-  "modelDetails": [{ "id": "gpt-5", "contextWindow": 400000, "efforts": null, "tools": null }],
+  "modelDetails": [{ "id": "gpt-5", "contextWindow": 400000, "efforts": null, "tools": null,
+                     "images": "yes" }],
   "model": { "contextWindow": 400000, "contextWindowSource": "server",
-             "efforts": ["minimal", "low", "medium", "high"] },
+             "efforts": ["minimal", "low", "medium", "high"], "images": "yes" },
   "modelList": { "source": "server", "status": "listed", "message": null },
   "api": "responses",
   "checks": [
@@ -199,7 +205,7 @@ the one in use, also in the open chats.
 
 A field left out stays as it is, except `authType`: without it, a connection that has no key is
 saved with `none`, and one that has a key with a way to send it. `null` goes back to the default,
-for `authHeaderName`, `contextWindow`, `maxTokens`, `temperature`, `wireApi`, `reasoningEffort`,
+for `authHeaderName`, `contextWindow`, `maxTokens`, `temperature`, `wireApi`, `images`, `reasoningEffort`,
 `thinking`, `thinkingDisplay`, `idleTimeoutSecs` and `caCertPath`. The other fields are `provider`,
 `baseUrl`, `model`, `label`, `apiVersion`, `authType`, `dataBoundary` and `allowInsecureHttp`.
 `extraHeaders` is the complete set; `null` as a value keeps the one that is stored.
@@ -219,6 +225,7 @@ adds names to the list.
 | `authType` | `none`, `bearer`, `api_key_header`, `custom_header` |
 | `dataBoundary` | `local`, `internal`, `external` |
 | `wireApi` | `auto`, `chat`, `responses` |
+| `images` | `auto`, `yes`, `no` |
 | `reasoningEffort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 | `thinking`, `thinkingDisplay` | `adaptive`, `extended`; `summarized`, `omitted` (Anthropic only) |
 | `contextWindow`, `maxTokens` | from 1,000; from 16 |
@@ -355,7 +362,7 @@ it, `thought_level` (its category has the same name):
       { "value": "team::gpt-5", "name": "gpt-5",
         "_meta": { "codevello/model": { "contextWindow": 400000, "contextWindowSource": "known_model",
                                          "efforts": ["minimal", "low", "medium", "high"],
-                                         "isNew": false } } }] }] },
+                                         "images": "yes", "isNew": false } } }] }] },
   { "id": "thought_level", "category": "thought_level", "type": "select", "name": "Reasoning effort",
     "currentValue": "default",
     "options": [{ "value": "default", "name": "Model default", "description": "The model decides" },
@@ -388,6 +395,106 @@ has said what the model takes. So always draw what the last message lists.
   percentage.
 - `cachedTokens` are part of `inputTokens`, `reasoningTokens` of `outputTokens`. All four are missing
   right after a conversation was opened again and after compacting.
+
+## Images and files in a message
+
+The capabilities say that a prompt can have images and how large they may be. Scale an image down
+before sending it; the program does not, it only refuses what is too large.
+
+```json
+{ "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true, "_meta": {
+  "codevello/images": { "mimeTypes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+    "maxCount": 10, "maxBytes": 3750000, "maxTotalBytes": 5500000,
+    "maxSide": 8000, "suggestedSide": 2048 },
+  "codevello/files": { "maxBytes": 8388608, "maxChars": 48000, "maxTotalChars": 200000 } } } }
+```
+
+- Bytes are those of the image itself, not of its Base64 text. `maxBytes` is for one image,
+  `maxTotalBytes` and `maxCount` for all of a message.
+- `suggestedSide` is the longer side in pixels beyond which most models see nothing more. `maxSide`
+  is refused above.
+- One message of the protocol, attachments included, can have 8 MiB.
+- For a file, `maxBytes` is the most that is read, `maxChars` the most of it that reaches the model
+  and `maxTotalChars` the most of all files of a message.
+
+### The blocks
+
+```json
+{ "sessionId": "sess_1", "prompt": [
+  { "type": "text", "text": "Why does the build fail?" },
+  { "type": "image", "mimeType": "image/png", "data": "iVBORw0…", "uri": "attachment:///Screenshot.png" },
+  { "type": "resource_link", "uri": "file:///home/me/build.log", "name": "build.log",
+    "_meta": { "codevello/byHand": true } },
+  { "type": "resource", "resource": { "uri": "attachment:///notes.csv", "text": "a;b\n1;2\n" } }] }
+```
+
+| What the user did | Block |
+|---|---|
+| pasted or dropped an image | `image`. `uri` is optional; its last segment is the name of the image |
+| dropped or chose a file with a path | `resource_link` with `_meta` `"codevello/byHand": true`. The program reads it |
+| selected lines of a file | the same with `#L10-L20` at the end of `uri` |
+| dropped something without a path | `resource` with `text` or, unread, `blob` (Base64) |
+| pasted a long text, or has a buffer without a file | `resource` with `text` |
+| attached a file with changes that are not saved | `resource` with its `file:` address, `text` and `"codevello/byHand": true` in the `_meta` of the block |
+
+- For what has no path, use an address such as `attachment:///build.log` or `untitled:Untitled-1`.
+  The last segment is the name the model reads; encode it as in any address.
+- `codevello/byHand` is for exactly what the user attached. Such a file may lie outside the project.
+  Nothing else follows from it: the agent itself still cannot read it. Leave the mark out for what
+  the editor adds on its own, such as the open file; then only files of the project are taken, and a
+  `resource_link` is read as `@path`.
+- What a file is depends on its content, never on its name or `mimeType`. An SVG is text. An image
+  among the files becomes an image of the message.
+- Protected files (`.env`, keys and the like) are refused, by name for a text without a file. So are
+  PDF, Office and other binary files. The rest of the message is sent, and there is a notice
+  "Not attached" for each, such as `report.pdf: PDF files cannot be read yet. …`.
+- A longer text goes along in part, with a notice "Attached in part" (severity `info`): of a log the
+  errors with what surrounds them and the end, of any other text the first lines. The model is told
+  which lines it has. To send others, attach the file with a range of lines.
+- Metadata of an image, such as the place a photo was taken at, is removed before it is sent or
+  stored.
+
+### A model that sees no images
+
+`images` in `_meta["codevello/model"]` of the model in use is `yes`, `no` or `unknown`. It can change
+after a turn, with a `config_option_update`. Warn for `no` while the user still writes; `unknown` can
+be sent. A prompt with images then fails in one of two ways:
+
+```json
+{ "code": -32602, "message": "The model small does not see images. Choose another model, or …",
+  "data": { "reason": "images_unsupported" } }
+```
+
+- `images_unsupported`: the model is known to see none, so nothing was sent, or the endpoint has just
+  said so, which is remembered while the program runs.
+- `image_refused`: the endpoint did not take one of these images. The model may well see others.
+
+Both can be repeated like any [failed request](#trying-a-failed-request-again): after another model
+was chosen, with the images, or without them:
+
+```json
+{ "sessionId": "sess_1", "prompt": [],
+  "_meta": { "codevello/retry": true, "codevello/withoutImages": true } }
+```
+
+`codevello/withoutImages` puts a short note in the place of every image the model would get, those
+of earlier messages included. The chat keeps showing them. It works with a new message as well.
+
+### Images later on
+
+Older images are left out of later requests, with a note in their place: when a conversation goes on
+for long, has more than ten, or is short of room. `session/load` sends them all the same, as
+`user_message_chunk` with the `messageId` of the text they belong to:
+
+```json
+{ "sessionUpdate": "user_message_chunk", "messageId": "msg_0", "content": {
+  "type": "image", "mimeType": "image/png", "data": "iVBORw0…", "_meta": { "codevello/image": {
+    "id": "9f86d081…", "name": "Screenshot.png", "width": 1280, "height": 720, "bytes": 48211,
+    "missing": false } } } }
+```
+
+An image that is no longer stored comes as a `text` block with the same `_meta` and `"missing": true`.
+Other attachments come as `resource_link` with the address they had, without their content.
 
 ## Trying a failed request again
 
@@ -979,7 +1086,7 @@ step. `sessionId` is required.
   `teamInstructions`, `environment`, `knowledgeIndex`, `projectRules`, `personalNotes`,
   `repository`,
   `mcpServers` (the list of servers), `builtinTools`, `mcpTools` (one per server, or one for the
-  search), `userMessages`, `attachedFiles`, `answers` or `toolResults`.
+  search), `userMessages`, `attachedFiles`, `images`, `answers` or `toolResults`.
 
 ## Compacting
 

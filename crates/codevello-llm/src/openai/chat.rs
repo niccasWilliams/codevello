@@ -1,6 +1,7 @@
 //! The wire format of `/chat/completions`.
 
 use super::shape::{Shape, Stream};
+use crate::images::data_url;
 use crate::turn::{count, text, Turn};
 use crate::types::{ChatMessage, ChatRequest, LlmError, TokenUsage, ToolCall, ToolDefinition};
 use codevello_core::Effort;
@@ -87,9 +88,24 @@ async fn absorb(delta: &Value, turn: &mut Turn<'_>) {
     }
 }
 
+/// Plain text unless there are images, because some gateways know no other form.
+fn content(message: &ChatMessage) -> Value {
+    let images = message.images.iter().filter_map(data_url);
+    let mut parts: Vec<Value> = images
+        .map(|url| json!({ "type": "image_url", "image_url": { "url": url } }))
+        .collect();
+    if parts.is_empty() {
+        return json!(message.content);
+    }
+    if !message.content.is_empty() {
+        parts.push(json!({ "type": "text", "text": message.content }));
+    }
+    parts.into()
+}
+
 fn message(message: &ChatMessage) -> Value {
     // `MessageRole` serialises to the role names of the wire format.
-    let mut wire = json!({ "role": message.role, "content": message.content });
+    let mut wire = json!({ "role": message.role, "content": content(message) });
     if let Some(id) = &message.tool_call_id {
         wire["tool_call_id"] = json!(id);
     }

@@ -9,6 +9,7 @@ pub mod context;
 pub mod endpoint;
 pub mod environment;
 pub mod fsutil;
+pub mod image;
 pub mod knowledge;
 pub mod policy;
 pub mod redact;
@@ -20,13 +21,14 @@ pub use brand::BrandIdentity;
 pub use catalog::{Answer, ListStatus, ModelCatalog, ModelListing};
 pub use clock::UtcTime;
 pub use config::{
-    AppConfig, AuthType, ConfigError, ConfigLayers, ConfigPaths, DataBoundary, Effort, Layer,
-    McpServerConfig, McpTransportConfig, ModelProfile, OAuthConfig, ProviderKind, SeasonalEffect,
-    SecurityFloor, Thinking, ThinkingDisplay, UserPreferences, WireApi, DEFAULT_PROFILE,
-    DEMO_PROFILE,
+    AppConfig, AuthType, ConfigError, ConfigLayers, ConfigPaths, DataBoundary, Effort, ImageInput,
+    Layer, McpServerConfig, McpTransportConfig, ModelProfile, OAuthConfig, ProviderKind,
+    SeasonalEffect, SecurityFloor, Thinking, ThinkingDisplay, UserPreferences, WireApi,
+    DEFAULT_PROFILE, DEMO_PROFILE,
 };
 pub use context::{ContextBundle, ContextSource, ContextSourceKind, DEFAULT_INSTRUCTIONS};
 pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback, same_origin};
+pub use image::{Image, ImageError, ImageFormat};
 pub use knowledge::KnowledgeIndex;
 pub use policy::{
     PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk, AUTO_MODE_WARNING,
