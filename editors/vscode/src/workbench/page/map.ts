@@ -137,6 +137,7 @@ export class MapPart implements Part {
   private seq = 0;
   private readonly drawn = new Drawn();
   private readonly laidDrawn = new Drawn();
+  private readonly captionDrawn = new Drawn();
 
   private readonly body = h('div', { class: 'map-body' });
   private readonly stage = h('div', { class: 'map-stage', tabindex: '0', role: 'application', 'aria-roledescription': 'map' });
@@ -739,13 +740,16 @@ export class MapPart implements Part {
    */
   private drawCaption(): void {
     if (this.inside.isOpen) {
+      this.captionDrawn.forget();
       set(this.caption, ...this.inside.caption());
       return;
     }
     const id = this.pointed ?? this.selected;
     const placed = id === undefined ? undefined : this.laid?.nodes.find((entry) => entry.id === id);
     if (id === undefined || placed === undefined) {
-      set(this.caption, h('span', { class: 'muted caption-rest' }, 'Point at a box to read it in full. Pick it to see what depends on it.'));
+      if (this.captionDrawn.changed('rest')) {
+        set(this.caption, h('span', { class: 'muted caption-rest' }, 'Point at a box to read it in full. Pick it to see what depends on it.'));
+      }
       return;
     }
     const { node, group } = placed;
@@ -756,6 +760,11 @@ export class MapPart implements Part {
         ? [plural(group.count, ofRepositories ? 'repository' : 'entry', ofRepositories ? 'repositories' : 'entries'), 'pick it to unfold']
         : [[KIND_WORD[node?.kind ?? 'repository'], node?.version ?? ''].filter((part) => part !== '').join(' '), users > 0 ? `used by ${users}` : '', uses > 0 ? `takes from ${uses}` : ''];
     const picked = id === this.selected;
+    // The line is asked for whenever the picture moves. Its buttons stay the ones they were
+    // as long as it says the same: a press on one of them must not meet a new one.
+    if (!this.captionDrawn.changed(id, picked, node?.kind, node?.label ?? group?.label, facts, this.hasInside(id))) {
+      return;
+    }
     set(
       this.caption,
       icon(KIND_SIGN[node?.kind ?? 'group']),

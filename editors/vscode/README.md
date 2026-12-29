@@ -253,8 +253,10 @@ that server alone. Repositories on other servers have everything else.
 
 Installing, bringing in line and starting a repository are **tasks for an agent**. The preview
 shows every task with each word the agent is told, and the folder it works in, before anything
-starts. The task for the open folder is then put into the prompt of the chat for you to send; a
-task for another folder waits in the workbench with its text to copy.
+starts. Then each task gets a chat of its own, which works in that folder and in no other, and
+the workbench leads to each of them. A task for a folder the window does not have open starts
+nothing: the workbench offers to open the folder and to copy the task. If more chats would
+answer than can at once, the task stands unsent in the prompt of its chat.
 
 The agent can read the same facts, and suggest a setting or a way of working. It can change none
 of it: a suggestion is a card, and its button opens the usual preview.

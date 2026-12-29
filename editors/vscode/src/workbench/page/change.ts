@@ -5,7 +5,7 @@
 import type { ActionRequest, Outcome, Place, Prepared, Task } from '../../shared/workbench';
 import { type Failure, type Handed, handedOf } from '../../shared/workbenchMessages';
 import { outcome as readOutcome, prepared as readPrepared } from '../../shared/workbenchRead';
-import { plural } from '../../shared/workbenchWords';
+import { plural, tasksSaid } from '../../shared/workbenchWords';
 import { button, copyText, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { Asks, calledOff, failureOf, run as askRun } from './host';
@@ -405,12 +405,17 @@ export class Change {
     this.element.dataset['state'] = 'done';
     const next = result.next;
     const url = result.url;
+    const tasks = result.tasks ?? [];
+    const how = tasks.map((_, index): Handed => handed[index] ?? { state: 'waiting' });
+    // Where tasks were made, what counts is whether a chat has them: that is said, not assumed.
+    const said = tasks.length === 0 ? undefined : tasksSaid(how);
+    const short = said !== undefined && said.tone !== 'ok';
     this.draw(
       h(
         'div',
-        { class: 'change-done', role: 'status' },
-        h('span', { class: 'done-ring' }, tick()),
-        h('span', { class: 'change-done-text' }, ...worded(result.text)),
+        { class: `change-done${short ? ' partly' : ''}`, role: 'status' },
+        short ? h('span', { class: 'state warn' }, icon('clock')) : h('span', { class: 'done-ring' }, tick()),
+        h('span', { class: 'change-done-text' }, ...(said === undefined ? worded(result.text) : [said.text])),
         button('Copy this text', { class: 'icon-btn' }, (event) => {
           const at = event.currentTarget as HTMLElement;
           void navigator.clipboard.writeText(result.text).then(() => {
@@ -421,7 +426,7 @@ export class Change {
         next !== undefined && button(next.label, { class: 'secondary small', title: next.why }, () => this.host.follow(next.action, this.slot, this.folder)),
         button('Close', { class: 'icon-btn change-close' }, () => this.close(), icon('cross')),
       ),
-      (result.tasks?.length ?? 0) > 0 && taskList(result.tasks ?? [], (result.tasks ?? []).map((_, index): Handed => handed[index] ?? { state: 'waiting' }), this.host),
+      tasks.length > 0 && taskList(tasks, how, this.host),
     );
     this.host.moved();
     this.done(result);

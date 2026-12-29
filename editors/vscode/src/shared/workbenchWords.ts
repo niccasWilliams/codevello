@@ -1,6 +1,7 @@
 // How the workbench says things: a version that moves, a run that waits, a guess. One place,
 // so that the same fact reads the same in the strip, in the tab and beside a line of code.
 
+import type { Handed } from './workbenchMessages';
 import type { Certainty, Origin, PlanStep, RunState, StrategyPlan, VersionUse } from './workbench';
 
 /** How a version is held, in words somebody new to pipelines understands. */
@@ -266,4 +267,17 @@ export function nextStep(plan: StrategyPlan): PlanStep | undefined {
   const open = (id: string): boolean => plan.steps.some((step) => step.id === id && step.state !== 'done');
   const waiting = plan.steps.filter((step) => step.state !== 'done');
   return waiting.find((step) => !(step.after ?? []).some(open)) ?? waiting[0];
+}
+
+/** What became of the tasks of a change, in one sentence, and whether all of them are with a chat. */
+export function tasksSaid(handed: readonly Handed[]): { readonly text: string; readonly tone: 'ok' | 'warn' } {
+  const started = handed.filter((how) => how.state === 'started').length;
+  const composed = handed.filter((how) => how.state === 'composed').length;
+  const waiting = handed.length - started - composed;
+  const parts = [
+    started > 0 ? (started === 1 ? 'A chat is working on ' + (handed.length === 1 ? 'it' : '1 task') : `${started} chats are working, one on each task`) : '',
+    composed > 0 ? `${composed === 1 && handed.length === 1 ? 'It stands' : plural(composed, 'task') + (composed === 1 ? ' stands' : ' stand')} unsent in the prompt of ${composed === 1 ? 'a chat' : 'chats'}` : '',
+    waiting > 0 ? (handed.length === 1 ? 'No chat was opened for it' : `${plural(waiting, 'task')} got no chat`) : '',
+  ].filter((part) => part !== '');
+  return { text: `${parts.join('. ')}.`, tone: composed + waiting > 0 ? 'warn' : 'ok' };
 }

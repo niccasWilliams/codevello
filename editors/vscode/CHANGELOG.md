@@ -34,7 +34,11 @@ version. What changed in the program is in the
   line, and a new repository is started from the template.
 - **Use It in a Repository**, from the map: who uses a component, a package or a Terraform module,
   what it needs, its newest version and whether jobs reach it, for one repository or several.
-- Tasks for an agent are shown in full before anything starts.
+- Tasks for an agent are shown in full before anything starts. Each then gets a chat of its own
+  in the folder it is for, and the workbench leads to every one of them.
+- A press in the workbench is no longer lost when the page looks again at that moment, as after a
+  file was saved or when the window comes back: nothing on it is made anew for the same facts,
+  and what the program answers waits while the pointer is down.
 
 ## 0.3.1
 

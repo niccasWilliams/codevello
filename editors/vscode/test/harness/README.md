@@ -10,7 +10,10 @@ What the stand-in is like is said in the address:
 
 | Address | Shows |
 |---|---|
-| `workbench.html?part=pipeline` | a part: `map`, `pipeline`, `branches`, `versions`, `environment` |
+| `workbench.html?part=pipeline` | a part: `map`, `pipeline`, `branches`, `versions`, `template`, `environment` |
+| `workbench.html?theme=light` | the colours of a light theme; `hc` is high contrast |
+| `workbench.html?open=["/work/shop/basket-service"]` | folders the window has open beside the checkout service: a task for one of them gets a chat |
+| `workbench.html?mayAnswer=1&mayOpen=2` | how many chats may answer at once, and how many can be opened; `chats=one` is a program with one chat |
 | `workbench.html?standin={"signedIn":false}` | signed out of GitLab |
 | `workbench.html?standin={"huge":300}` | a folder with 300 repositories |
 | `workbench.html?standin={"resources":2000}` | about 2000 Terraform resources in `shop/infrastructure`, beside the usual 45 of the checkout service |

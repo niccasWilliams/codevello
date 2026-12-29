@@ -1794,3 +1794,13 @@ details.plan-group[open] > summary > .icon,
     transition: none;
   }
 }
+
+/* Tasks were made, and not every one of them is with a chat: said as it is, not as done. */
+.change-done.partly > .state {
+  flex: none;
+  display: inline-flex;
+}
+
+.task-chat {
+  margin: var(--s2) 0 var(--s3) var(--s2);
+}

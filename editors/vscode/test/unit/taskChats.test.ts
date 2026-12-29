@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Task } from '../../src/shared/workbench';
 import { handedOf, partOfAction } from '../../src/shared/workbenchMessages';
 import { type ChatWays, taskChats } from '../../src/workbench/taskChats';
+import { tasksSaid } from '../../src/shared/workbenchWords';
 
 const HERE = process.platform === 'win32' ? 'C:\\work\\shop\\checkout-service' : '/work/shop/checkout-service';
 const THERE = process.platform === 'win32' ? 'C:\\work\\shop\\storefront' : '/work/shop/storefront';
@@ -88,6 +89,17 @@ test('what the host says about a task is read strictly: an unknown word means it
   ]);
   assert.deepEqual(handedOf({ text: 'Done.' }), []);
   assert.deepEqual(handedOf(undefined), []);
+});
+
+test('what became of the tasks is said as it is, and never as done when a task has no chat', () => {
+  assert.deepEqual(tasksSaid([{ state: 'started', chat: 'c1' }]), { text: 'A chat is working on it.', tone: 'ok' });
+  assert.deepEqual(tasksSaid([{ state: 'started' }, { state: 'started' }]), { text: '2 chats are working, one on each task.', tone: 'ok' });
+  assert.deepEqual(tasksSaid([{ state: 'waiting', why: 'elsewhere' }]), { text: 'No chat was opened for it.', tone: 'warn' });
+  assert.deepEqual(tasksSaid([{ state: 'composed', chat: 'c1' }]), { text: 'It stands unsent in the prompt of a chat.', tone: 'warn' });
+  assert.deepEqual(tasksSaid([{ state: 'started' }, { state: 'composed', why: 'busy' }, { state: 'composed', why: 'busy' }, { state: 'waiting', why: 'elsewhere' }]), {
+    text: 'A chat is working on 1 task. 2 tasks stand unsent in the prompt of chats. 1 task got no chat.',
+    tone: 'warn',
+  });
 });
 
 test('a change is shown in the part where its result is seen', () => {

@@ -150,12 +150,21 @@ template's folder: what it needs of it is quoted.
 With `targets`, one preview has a task for each repository, and says for which there is nothing to do.
 
 The extension for VS Code shows every task of a preview in full, and after `actions/run` opens a chat
-only for a task that the preview showed word for word. How a chat is opened is behind one interface,
-`TaskChats` in `editors/vscode/src/workbench/taskChats.ts`: `start(tasks)` answers for each task with
-`started` (a chat of its own works on it), `composed` (it stands unsent in the prompt of the chat of
-this window) or `waiting`. Until a chat of its own can be opened, `askCodevello` puts the task for the
-open folder into the prompt and lets the others wait; the workbench then offers their text to copy and
-their folder to open.
+only for a task that the preview showed word for word. The user has read it and pressed the button,
+so it is sent at once, in a chat of its own that works in the folder of the task, its `cwd`.
+
+- A chat works in a folder the window has open and in no other. A task for another folder gets no
+  chat: the workbench says so and offers to open that folder and to copy the task.
+- As many chats answer at once as the program allows. A task above that gets its chat too, with the
+  task unsent in its prompt.
+- Once no further chat can be opened, the tasks that are left wait, and their text can be copied.
+- A program that holds one chat takes one task into the prompt of that chat, unsent, and only if the
+  chat is in the folder of the task.
+
+How a chat is opened is behind one interface, `TaskChats` in
+`editors/vscode/src/workbench/taskChats.ts`. `start(tasks)` answers for each task with its `state`
+(`started`, `composed` or `waiting`), the `chat` that came of it and, where it is not at work, `why`
+(`elsewhere`, `busy` or `full`). The page shows this beside each task, with a way to its chat.
 Actions that change files take no `targets`: there is no change to many repositories that nobody looked
 at one by one.
 
