@@ -148,7 +148,8 @@ export class Inside {
         return;
       }
       const again = (old: TerraformModule): TerraformModule | undefined => data.modules.find((module) => module.id === old.id);
-      const trail = this.trail.map(again);
+      // Read again before the first answer was there, or after it failed: then nothing was found yet.
+      const trail = this.trail.length === 0 ? [data.modules.find((module) => module.id === id)] : this.trail.map(again);
       this.data = data;
       this.trail = trail.every((module): module is TerraformModule => module !== undefined) ? trail : trail[0] === undefined ? [] : [trail[0]];
       this.group = this.module?.groups.find((group) => group.id === this.group?.id);

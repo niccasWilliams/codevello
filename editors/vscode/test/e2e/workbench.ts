@@ -8,6 +8,7 @@ import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
+import type { Program } from '../../src/workbench/desk';
 import { HOST, PIPELINE_FILE, PIPELINE_TEXT, StandIn } from '../standin/workbench';
 import type { Tools as Base } from './gitlab';
 
@@ -208,6 +209,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   // Another program takes the place of one that still owes its answers. What the page shows
   // afterwards is said by the new one, the head included: what the one before still owed is
   // neither waited for nor taken for news.
+  await read(`(() => { win.addEventListener('message', (event) => { if (event.data?.type === 'state') { win.e2eState = event.data.state; } }); return true; })()`);
   const owed = ['repo/overview', 'gitlab/status', 'repo/map'];
   const owedBefore = owed.map(calls);
   standin.set({ delay: 4000 });
@@ -218,8 +220,53 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   // Soon, and not when the window happens to come to the front again half a minute later.
   await until('the head as the new program says it', async () => (await text('.wb-gitlab')) === 'Sign in to GitLab', 10_000);
   await until('the map of the new program', async () => (await count('.map-svg .node')) >= 10 && (await count('.wb-panel .state.busy')) === 0);
-  api.workbench.useProgram(standin);
+
+  // The program ends in the middle of its answers and is started again, as after a crash, an
+  // update or a changed setting. The page hears of it as it does then: the state says that the
+  // program is gone, what was still asked ends as stopped, and the state says that it is back.
+  // Whatever waited is asked again by itself: the head, the map, and what was being opened in it.
+  let held: { readonly method: string; readonly end: () => void }[] | undefined;
+  const ending: Program = {
+    call: (method, params, calledOff) => {
+      const waiting = held;
+      if (waiting === undefined) {
+        return standin.call(method, params, calledOff);
+      }
+      return new Promise((_, failed) => waiting.push({ method, end: () => failed(Object.assign(new Error('The agent ended.'), { name: 'ConnectionClosed' })) }));
+    },
+  };
+  const isHeld = (...methods: string[]): boolean => methods.every((method) => held?.some((one) => one.method === method) === true);
+  api.workbench.useProgram(ending);
   await until('the head of the program that is put back', async () => (await text('.wb-gitlab')) === 'robin.example');
+  const stack = '.map-svg .node.kind-stack.prod';
+  await until('the stack of the checkout service', async () => (await count(stack)) >= 1 && (await count('.wb-panel .state.busy')) === 0);
+  await click(stack);
+  await until('the stack to be picked before the program ends', async () => (await text('.map-caption .caption-name')) === 'infra');
+  held = [];
+  api.workbench.stale();
+  await until('the page to ask for its head and its map', () => isHeld(...owed));
+  await press('Look Inside', '.map-caption');
+  await until('the page to ask for the inside of the stack', () => isHeld('repo/terraform'));
+  const state = await read<Record<string, unknown>>('win.e2eState');
+  assert.equal(state['usable'], true);
+  const tell = (now: Record<string, unknown>): Promise<boolean> => read<boolean>(`(win.dispatchEvent(new win.MessageEvent('message', { data: { type: 'state', state: ${JSON.stringify(now)} } })), true)`);
+  await tell({ ...state, usable: false, why: 'Codevello is starting\u2026' });
+  const unanswered = held;
+  held = undefined;
+  for (const one of unanswered) {
+    one.end();
+  }
+  await until('the page to say that the program is starting', async () => (await count('.wb-unusable')) === 1);
+  await tell(state);
+  await until('the inside of the stack once the program is back', async () => (await count('.district')) >= 3);
+  await until('the head once the program is back', async () => (await text('.wb-title h1')) === 'shop/checkout-service' && (await text('.wb-gitlab')) === 'robin.example');
+  assert.equal(await count('.wb-panel .state.busy'), 0, 'nothing is left waiting for a program that is back');
+  await read(`doc.querySelector('.district button').focus()`);
+  await tools.key('Escape');
+  await until('the map once the program is back', async () => (await count('.inside-crumbs')) === 0 && (await count('.map-svg .node')) >= 10);
+  await read(`doc.querySelector('.map-stage').focus()`);
+  await tools.key('Escape');
+  await until('nothing picked after the program came back', async () => (await count('.node.sel')) === 0);
 
   // A press takes its time. A refresh that arrives while the pointer is down must not cost
   // the click: the press ends on the element it began on. In every part.
@@ -293,7 +340,6 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
 
   // ----- Terraform: on the map, one step further in, and with a plan laid over it -----
 
-  const stack = '.map-svg .node.kind-stack.prod';
   await until('the stack of the checkout service on the map', async () => (await count(stack)) >= 1);
   assert.ok((await count('.map-svg .node.kind-module')) >= 2, 'the modules it calls are drawn');
   assert.ok((await count('.map-svg .node.kind-stack.guessed')) >= 1, 'a stack that is only guessed looks guessed');

@@ -308,6 +308,11 @@ class Workbench implements Shell {
       }
       this.at = state.path;
       this.terraforms.clear();
+      // A program that came up anew may know what the one before did not, and what was asked
+      // of the one before is answered by nobody: every part reads again when it is shown.
+      for (const each of WORKBENCH_PARTS) {
+        this.parts[each].stale();
+      }
       set(this.root, this.head, this.signin.element, this.chats, this.notes, this.tabs, this.panel);
       this.drawHead();
       this.drawTabs();
@@ -319,7 +324,8 @@ class Workbench implements Shell {
       this.panel.setAttribute('aria-labelledby', `wb-tab-${part}`);
       // The parts ask for what is known about the repository, so that comes first.
       void this.refresh().then(() => {
-        if (this.visible) {
+        // The program may have gone away again meanwhile: then nothing is asked of it until it is back.
+        if (this.visible && this.state?.usable === true) {
           this.parts[this.current].show();
         }
         if (next?.intent !== undefined) {
