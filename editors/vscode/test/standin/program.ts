@@ -37,6 +37,7 @@ const greeting = {
   agentInfo: { name: 'codevello', title: 'Codevello', version: '0.0.0' },
   agentCapabilities: {
     loadSession: true,
+    promptCapabilities: { image: true, embeddedContext: true, _meta: { 'codevello/files': { maxBytes: 8388608 } } },
     sessionCapabilities: { close: {}, list: {}, delete: {} },
     _meta: { 'codevello/extensions': { chats: 1, ...OFFERED }, 'codevello/chats': { maxOpen: 12, maxRunning: 4 } },
   },
