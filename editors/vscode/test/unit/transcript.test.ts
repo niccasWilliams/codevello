@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { join, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { MAX_DETAIL_CHARS, Transcript } from '../../src/chat/transcript';
@@ -554,13 +554,15 @@ test('images of a chat that is opened again belong to their message, and one tha
   chunk({ type: 'text', text: 'Why is the total cut off?' });
   chunk({ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=', _meta: { 'codevello/image': { id: '9f86', name: 'Screenshot.png', width: 1280, height: 720, bytes: 48_211, missing: false } } });
   chunk({ type: 'text', text: '[image no longer stored]', _meta: { 'codevello/image': { id: 'aa11', name: 'old.png', missing: true } } });
-  chunk({ type: 'resource_link', uri: 'file:///w/build.log', name: 'build.log' });
+  // A path of this system: on Windows one without a drive is none.
+  const file = resolve('/w/build.log');
+  chunk({ type: 'resource_link', uri: pathToFileURL(file).href, name: 'build.log' });
   const [item, ...rest] = log.snapshot();
   assert.equal(rest.length, 0);
   assert.ok(item?.kind === 'user');
   // The note in the place of the image that is gone is no text of the user.
   assert.equal(item.text, 'Why is the total cut off?');
-  assert.deepEqual(item.attached, ['/w/build.log']);
+  assert.deepEqual(item.attached, [file]);
   assert.equal(item.pictures?.length, 2);
   const [shown, gone] = item.pictures ?? [];
   assert.deepEqual({ ...shown, id: '' }, { id: '', name: 'Screenshot.png', width: 1280, height: 720, bytes: 48_211 });

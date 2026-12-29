@@ -78,8 +78,10 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # On every platform: code behind `cfg(windows)` is seen by no other lint run.
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      # Also after a lint: a platform nobody has at hand should tell all it knows in one run.
+      - if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast
 
   # The VS Code extension: its own checks, then a real VS Code on every platform with the
   # program built from this commit. The run opens a session, lets a change wait for approval,

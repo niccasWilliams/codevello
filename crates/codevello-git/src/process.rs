@@ -11,8 +11,6 @@ use tokio::process::Command;
 const MAX_OUTPUT: u64 = 48 * 1024 * 1024;
 /// Of what a program complains about, the end says why.
 const MAX_COMPLAINT: usize = 64 * 1024;
-/// How long Git may take to remove its lock files after it was asked to stop.
-const GRACE: Duration = Duration::from_secs(3);
 /// How long output is still read after the program itself has ended: something a hook left
 /// running in the background can hold the pipe open for ever.
 const LEFTOVER: Duration = Duration::from_secs(2);
@@ -122,11 +120,14 @@ async fn read(pipe: Option<impl AsyncRead + Unpin>, most: u64) -> io::Result<Vec
 
 #[cfg(unix)]
 mod tree {
-    use super::GRACE;
     use rustix::process::{kill_process_group, Pid, Signal};
     use std::io::Result;
     use std::process::ExitStatus;
+    use std::time::Duration;
     use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+
+    /// How long Git may take to remove its lock files after it was asked to stop.
+    const GRACE: Duration = Duration::from_secs(3);
 
     /// A process group of its own, so that a hook or `ssh` ends together with Git.
     pub(super) struct Tree {
