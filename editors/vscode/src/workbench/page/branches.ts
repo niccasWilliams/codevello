@@ -538,7 +538,12 @@ export class BranchesPart implements Part {
     const guessed = strategy?.origin === 'guessed';
     const signedIn = this.shell.gitlab()?.signedIn === true;
     if (this.planOpen) {
-      return set(this.element, this.planner.element);
+      // The plan draws itself. It is put in place once and then left alone, so that the keys
+      // and what is being read stay where they are when something else on the page changes.
+      if (this.planner.element.parentElement !== this.element || this.element.childElementCount !== 1) {
+        set(this.element, this.planner.element);
+      }
+      return;
     }
     // Another way of working is offered in passing, and only by a program that can plan one.
     const plan = this.planner.known;
