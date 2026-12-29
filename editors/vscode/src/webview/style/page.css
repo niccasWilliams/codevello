@@ -438,6 +438,11 @@ body {
   opacity: 1;
 }
 
+/* The chosen one keeps its fill under the pointer: its text is made for that ground only. */
+.segmented button[aria-checked='true']:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
+}
+
 /* In high contrast every button has the same ground and line: the chosen one is told by a
    stronger line and weight, not by a fill that is not there. */
 .vscode-high-contrast .segmented button[aria-checked='true'] {
