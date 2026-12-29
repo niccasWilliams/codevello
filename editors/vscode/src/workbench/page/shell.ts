@@ -11,7 +11,8 @@ import { post } from './host';
 
 export interface Shell extends ChangeHost {
   /** Shows a change in `slot`; `done` runs once it was made. Everything else looks again by itself. */
-  change(request: ActionRequest, slot: HTMLElement, done?: (outcome: Outcome) => void): void;
+  /** `folder` is another repository the change is for; only a step of a plan names one. */
+  change(request: ActionRequest, slot: HTMLElement, done?: (outcome: Outcome) => void, folder?: string): void;
   open(place: Place): void;
   gitlab(): GitlabStatus | undefined;
   overview(): Overview | undefined;

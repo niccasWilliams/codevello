@@ -10,7 +10,7 @@ import { isLive, plural, RUN_WORDS, seconds, since } from '../../shared/workbenc
 import { button, exact, h, icon, worded, set } from '../../webview/dom';
 import { openMenu } from '../../webview/menu';
 import { status } from '../../webview/parts';
-import { failureOf, read } from './host';
+import { Asks, calledOff, failureOf } from './host';
 import { findings, nothing, type Part, partHead, placeLink, reading, runState, type Shell, tag, unread } from './shell';
 
 /** How often a run that is going on is asked for again. */
@@ -42,6 +42,8 @@ export class PipelinePart implements Part {
   private readonly bar = h('div', { class: 'pipe-bar' });
   private readonly side = h('aside', { class: 'pipe-log', 'aria-live': 'polite' });
 
+  private readonly asks = new Asks();
+
   constructor(private readonly shell: Shell) {}
 
   show(): void {
@@ -51,12 +53,25 @@ export class PipelinePart implements Part {
     } else {
       this.poll(0);
     }
+    if (this.openJob !== undefined && this.log === undefined && this.logFailure === undefined && this.asks.size === 0) {
+      this.readLog(this.openJob);
+    }
   }
 
   hide(): void {
     this.visible = false;
     clearTimeout(this.timer);
     this.timer = undefined;
+    this.leave();
+  }
+
+  /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
+  private leave(): void {
+    if (this.asks.size > 0) {
+      this.seq += 1;
+      this.old = true;
+      this.asks.drop();
+    }
   }
 
   stale(): void {
@@ -84,9 +99,12 @@ export class PipelinePart implements Part {
     }
     let written: WrittenPipeline;
     try {
-      written = writtenPipeline(await read('repo/pipeline'));
+      written = writtenPipeline(await this.asks.read('repo/pipeline'));
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.shown = undefined;
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'pipelines'));
       }
@@ -96,9 +114,13 @@ export class PipelinePart implements Part {
     let runs: readonly PipelineRun[] = [];
     let runsFailure: Failure | undefined;
     try {
-      runs = pipelineRuns(await read('gitlab/pipelines', { limit: 20 }));
+      runs = pipelineRuns(await this.asks.read('gitlab/pipelines', { limit: 20 }));
     } catch (error) {
-      runsFailure = failureOf(error);
+      if (calledOff(error)) {
+        this.old = true;
+      } else {
+        runsFailure = failureOf(error);
+      }
     }
     if (seq !== this.seq) {
       return;
@@ -122,7 +144,7 @@ export class PipelinePart implements Part {
     }
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      read('gitlab/pipeline', { id }).then(
+      this.asks.read('gitlab/pipeline', { id }).then(
         (answer) => {
           const detail = pipelineDetail(answer);
           if (detail === undefined || this.runId !== id) {
@@ -135,7 +157,7 @@ export class PipelinePart implements Part {
           }
         },
         (error: unknown) => {
-          if (this.runId === id && this.shown !== undefined) {
+          if (this.runId === id && this.shown !== undefined && !calledOff(error)) {
             this.shown = { ...this.shown, runsFailure: failureOf(error) };
             this.draw();
           }
@@ -304,7 +326,11 @@ export class PipelinePart implements Part {
     this.log = undefined;
     this.logFailure = undefined;
     this.draw();
-    read('gitlab/log', { job }).then(
+    this.readLog(job);
+  }
+
+  private readLog(job: number): void {
+    this.asks.read('gitlab/log', { job }).then(
       (answer) => {
         if (this.openJob === job) {
           this.log = jobLog(answer);
@@ -312,7 +338,8 @@ export class PipelinePart implements Part {
         }
       },
       (error: unknown) => {
-        if (this.openJob === job) {
+        // Called off because the part was left: it is asked again when the part comes back.
+        if (this.openJob === job && !calledOff(error)) {
           this.logFailure = failureOf(error);
           this.drawLog();
         }
@@ -324,7 +351,7 @@ export class PipelinePart implements Part {
   private more(job: number, from: number, lines: number, at: HTMLButtonElement): void {
     at.disabled = true;
     at.classList.add('busy');
-    read('gitlab/log', { job, from, lines }).then(
+    this.asks.read('gitlab/log', { job, from, lines }).then(
       (answer) => {
         const log = this.log;
         if (log === undefined || this.openJob !== job) {
@@ -334,10 +361,12 @@ export class PipelinePart implements Part {
         this.log = { ...log, sections };
         this.drawLog();
       },
-      () => {
+      (error: unknown) => {
         at.disabled = false;
         at.classList.remove('busy');
-        at.textContent = 'Could not read these lines. Try again';
+        if (!calledOff(error)) {
+          at.textContent = 'Could not read these lines. Try again';
+        }
       },
     );
   }

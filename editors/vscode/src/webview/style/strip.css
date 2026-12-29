@@ -207,16 +207,23 @@ span.glance-chip {
 }
 
 .glance-next {
-  gap: var(--s4);
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
 }
 
 .glance-next button {
   flex: none;
 }
 
+/* The reason is read whole: beside the button where there is room for it, below it in a
+   narrow side bar, on two lines at most. */
 .glance-why {
+  display: -webkit-box;
+  flex: 1 1 24ch;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  line-height: 1.35;
 }

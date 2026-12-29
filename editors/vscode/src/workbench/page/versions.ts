@@ -11,7 +11,7 @@ import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
 import { openMenu } from '../../webview/menu';
 import { field, input, segmented, status } from '../../webview/parts';
 import { nextVersion } from './branches';
-import { failureOf, keep, kept, read } from './host';
+import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { block, nothing, type Part, partHead, placeLink, reading, type Shell, tag, unread } from './shell';
 
 const KIND: Readonly<Record<VersionUse['kind'], readonly [string, IconName]>> = {
@@ -48,6 +48,8 @@ export class VersionsPart implements Part {
   private readonly slot = h('div', { class: 'change-slot' });
   private readonly rescue = h('div', { class: 'change-slot' });
 
+  private readonly asks = new Asks();
+
   constructor(private readonly shell: Shell) {}
 
   show(): void {
@@ -59,6 +61,16 @@ export class VersionsPart implements Part {
 
   hide(): void {
     this.visible = false;
+    this.leave();
+  }
+
+  /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
+  private leave(): void {
+    if (this.asks.size > 0) {
+      this.seq += 1;
+      this.old = true;
+      this.asks.drop();
+    }
   }
 
   stale(): void {
@@ -103,8 +115,8 @@ export class VersionsPart implements Part {
       set(this.element, this.head(), reading('the versions'));
     }
     try {
-      const data = readVersions(await read('repo/versions'));
-      const [refs, git] = await Promise.all([read('gitlab/refs').then(protectedRefs, () => undefined), read('git/status').then(gitStatus, () => undefined)]);
+      const data = readVersions(await this.asks.read('repo/versions'));
+      const [refs, git] = await Promise.all([this.asks.read('gitlab/refs').then(protectedRefs, () => undefined), this.asks.read('git/status').then(gitStatus, () => undefined)]);
       if (seq !== this.seq) {
         return;
       }
@@ -112,7 +124,10 @@ export class VersionsPart implements Part {
       this.draw();
       this.follow();
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.data = undefined;
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'versions'));
       }
