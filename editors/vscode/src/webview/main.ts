@@ -140,6 +140,16 @@ function payCursor(): void {
 }
 
 window.addEventListener('focus', payCursor);
+
+// The page can lose the focus and have it back at once: the editor does that when it brings a
+// page to the front that is there already. A cursor that was in the prompt is there again then.
+let left: EventTarget | null = null;
+window.addEventListener('focusout', (event) => {
+  left = event.target;
+  // Only a page that loses the focus as a whole says so in the same breath.
+  setTimeout(() => (left = null), 0);
+});
+window.addEventListener('blur', () => (cursorOwed ||= left instanceof HTMLTextAreaElement));
 // Whoever presses something here, or goes on with the keyboard, has chosen a place for the cursor.
 window.addEventListener('pointerdown', () => (cursorOwed = false), true);
 window.addEventListener('keydown', (event) => (cursorOwed &&= event.key !== 'Tab'), true);

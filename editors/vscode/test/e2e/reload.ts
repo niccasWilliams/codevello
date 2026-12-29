@@ -46,6 +46,8 @@ async function theTabIsBackWithItsChat(): Promise<void> {
   assert.equal(await inView<string>("doc.querySelector('textarea').value"), UNSENT);
   // The chat is in its tab, for the extension as well: there it is shown, and nothing opens a second one.
   await vscode.commands.executeCommand('codevello.focus');
+  // The editor takes the focus from the page for a moment to give it back.
+  await pause(300);
   await cursorInPrompt('going to the chat in its tab');
   assert.equal(chatTabs().length, 1);
   assert.equal(chatTabs()[0]?.isActive, true);

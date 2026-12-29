@@ -700,9 +700,12 @@ async function aMessageSentDuringATurnIsReadByItOrBeginsTheNext(api: TestApi): P
 
   // Taken back in the view, it is in the prompt again and the turn goes on.
   await asked(api, PROMPTS.hang);
+  // As above: sent before the model is asked, it would be read with the first request.
+  await pause(400);
   await type('Then tidy up.');
   await press('button.send.add');
   await until('the message to wait', () => waiting().includes('Then tidy up.'));
+  await until('it above the prompt', async () => (await inView<number>("doc.querySelectorAll('.queued-row').length")) === 1);
   await press('.queued-row button');
   await until('its text back in the prompt', async () => (await prompt()) === 'Then tidy up.');
   await until('nothing to wait', () => waiting().length === 0);
@@ -1648,6 +1651,10 @@ async function theCursorIsInThePromptOfAChatThatWasOpened(api: TestApi, first: s
   await command('workbench.action.focusActiveEditorGroup');
   await command('codevello.focus');
   await cursorInPrompt('the command for the chat');
+  await command('codevello.focus');
+  // The editor takes the focus from the page for a moment to give it back.
+  await pause(300);
+  await cursorInPrompt('the same command in the chat');
   await command('codevello.newChat');
   await cursorInPrompt('beginning a new chat');
   await controller.openWith({ title: 'Failed job unit', prompt: 'The job `unit` failed.' });
