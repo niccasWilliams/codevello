@@ -55,3 +55,7 @@ export const type = (text: string): Promise<string> =>
   inView<string>(
     `(() => { const input = doc.querySelector('textarea'); input.value = ${JSON.stringify(text)}; input.dispatchEvent(new win.Event('input')); return input.value; })()`,
   );
+
+/** Waits until whoever types writes into the prompt of the chat: the page has the focus, and the prompt has it there. */
+export const cursorInPrompt = (after: string): Promise<boolean> =>
+  until(`the cursor in the prompt after ${after}`, () => inView<boolean>("doc.hasFocus() && doc.activeElement === doc.querySelector('textarea')"), 10_000);
