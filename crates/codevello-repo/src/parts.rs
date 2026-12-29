@@ -9,6 +9,7 @@ use crate::model::{join, tidy, Certainty, Place};
 use crate::packages::Ecosystem;
 use crate::pipeline::place;
 use crate::quote::without_secrets;
+use crate::terraform;
 use crate::tools::{settings, Settings, Tool, TOOLS};
 use crate::uses::{judge, listed, Pin, State, Target, UseKind};
 use crate::version::Version;
@@ -17,6 +18,7 @@ use codevello_gitlab::pipeline::parts as documents;
 use codevello_gitlab::source::{read_text, Source};
 use codevello_gitlab::view::{shown, View, ENTRY};
 use codevello_gitlab::yaml::Span;
+use codevello_terraform::environment::By;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -35,11 +37,15 @@ pub enum Aspect {
     Include,
     Release,
     Package,
+    Module,
+    Provider,
     Image,
     Versions,
     Branches,
     Tool,
     Stages,
+    Backend,
+    Environments,
     Job,
     File,
     Folder,
@@ -53,11 +59,15 @@ impl Aspect {
             Self::Include => "include",
             Self::Release => "release",
             Self::Package => "package",
+            Self::Module => "module",
+            Self::Provider => "provider",
             Self::Image => "image",
             Self::Versions => "versions",
             Self::Branches => "branches",
             Self::Tool => "tool",
             Self::Stages => "stages",
+            Self::Backend => "backend",
+            Self::Environments => "environments",
             Self::Job => "job",
             Self::File => "file",
             Self::Folder => "folder",
@@ -149,6 +159,8 @@ pub(crate) struct Parts {
     pub entry: Option<Place>,
     /// Kinds of packages it has at all.
     pub ecosystems: BTreeSet<&'static str>,
+    /// Folders Terraform is run in.
+    pub stacks: usize,
 }
 
 impl Parts {
@@ -303,6 +315,7 @@ pub(crate) fn parts(index: &Index, snapshot: &Snapshot, facts: &Facts, way: Opti
     }
     drop(workspace);
     from_packages(snapshot, facts, &mut parts);
+    from_terraform(snapshot, facts, &mut parts);
     from_images(facts, &mut parts);
     from_versions(facts, way, &mut parts);
     from_files(facts, &mut parts);
@@ -516,6 +529,115 @@ fn from_packages(snapshot: &Snapshot, facts: &Facts, parts: &mut Parts) {
         part.list = vec![ecosystem.word().to_owned()];
         parts.list.push(part);
     }
+}
+
+/// What its stacks have in common with those of others: versions, where the state is, and what
+/// tells environments apart. Which resources they make is their own business.
+fn from_terraform(snapshot: &Snapshot, facts: &Facts, parts: &mut Parts) {
+    for (id, raw) in listed(snapshot, facts) {
+        let (aspect, server, why) = match (&raw.target, raw.kind) {
+            (Target::Module { host, .. }, _) => (
+                Aspect::Module,
+                Some(host.clone()),
+                "What is improved there reaches this repository with a new version.",
+            ),
+            (Target::Project { host, .. }, UseKind::Module) => (
+                Aspect::Module,
+                host.clone(),
+                "What is improved there reaches this repository with a new version.",
+            ),
+            (Target::Provider { .. }, _) => (
+                Aspect::Provider,
+                None,
+                "Shared modules need a provider that is recent enough.",
+            ),
+            _ => continue,
+        };
+        let what = if aspect == Aspect::Module {
+            "module"
+        } else {
+            "provider"
+        };
+        let said = format!("Uses the {what} {}", tidy(&raw.name, MAX_WORDS));
+        let mut part = Part::new(aspect, &raw.name, said, why);
+        if aspect == Aspect::Module {
+            let judged = judge(snapshot, facts, raw);
+            part.moves = matches!(judged.pin, Pin::None | Pin::Latest | Pin::Branch);
+        }
+        part.version.clone_from(&raw.written);
+        part.server = server;
+        part.usage = raw.edit.as_ref().map(|_| id);
+        part.place = Some(Place::inside(&facts.root, &raw.path, raw.line));
+        let number = |part: &Part| part.version.as_deref().and_then(number_of);
+        let known = parts.list.iter().position(|one| {
+            one.aspect == aspect && one.name == part.name && one.server == part.server
+        });
+        // Of several stacks the one that is furthest behind counts.
+        match known {
+            Some(at) if number(&part) < number(&parts.list[at]) && number(&part).is_some() => {
+                parts.list[at] = part;
+            }
+            Some(_) => {}
+            None => parts.list.push(part),
+        }
+    }
+    let stacks: Vec<_> = terraform::stacks(facts).collect();
+    parts.stacks = stacks.len();
+    let mut kinds = BTreeSet::new();
+    let mut place = None;
+    for backend in stacks
+        .iter()
+        .filter_map(|unit| unit.module.backend.as_ref())
+    {
+        kinds.insert(tidy(&backend.keeps.kind, 60));
+        place = place.or(Some(&backend.at));
+    }
+    if let Some(at) = place {
+        let kinds: Vec<_> = kinds.into_iter().collect();
+        let mut part = Part::new(
+            Aspect::Backend,
+            "kind",
+            format!("Keeps its state in {}", kinds.join(", ")),
+            "Everybody works with the same state, and two cannot change it at once.",
+        );
+        part.place = Some(Place::inside(&facts.root, &at.path, at.line));
+        part.list = kinds;
+        parts.list.push(part);
+    }
+    let environments = || stacks.iter().flat_map(|unit| &unit.environments);
+    let ways: BTreeSet<_> = environments().map(|one| one.by).collect();
+    if !ways.is_empty() {
+        let ways: Vec<_> = ways.into_iter().map(told_apart).collect();
+        let mut part = Part::new(
+            Aspect::Environments,
+            "layout",
+            format!("Tells environments apart by {}", ways.join(" and ")),
+            "Who knows one repository knows where to change something for one environment.",
+        );
+        part.place = environments()
+            .find_map(|one| one.at.as_ref())
+            .map(|at| Place::inside(&facts.root, &at.path, at.line));
+        if !environments().all(|one| one.is_read) {
+            part.certainty = Certainty::Guessed;
+        }
+        part.list = ways.into_iter().map(str::to_owned).collect();
+        parts.list.push(part);
+    }
+}
+
+fn told_apart(by: By) -> &'static str {
+    match by {
+        By::Folder => "a folder for each",
+        By::Variables => "files of variables",
+        By::Workspace => "workspaces",
+        By::Backend => "settings of the backend",
+    }
+}
+
+/// The version in a text such as `~> 3.90`.
+fn number_of(text: &str) -> Option<Version> {
+    let bare = text.trim_start_matches(['^', '~', '=', '>', ' ']);
+    Version::of_tag(bare).map(|(_, version)| version)
 }
 
 /// Images by their address, each with the lowest version that is used of it.

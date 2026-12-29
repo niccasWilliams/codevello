@@ -55,6 +55,9 @@ pub struct Call {
     pub version: Option<Written>,
     /// Where a version can be added to one that has none: the offset, and what goes before it.
     pub new_version: Option<(usize, String)>,
+    /// What it is given by name, and where that comes from: `var.region`. A value that stands
+    /// there itself is not kept.
+    pub gives: Vec<(String, Option<String>)>,
     pub at: At,
 }
 
@@ -640,8 +643,35 @@ fn call(source: &Parsed, name: &str, body: &Body, at: At) -> Option<Call> {
         from,
         version,
         new_version,
+        gives: gives(source, body),
         at,
     })
+}
+
+/// The arguments of a call that are not Terraform's own.
+fn gives(source: &Parsed, body: &Body) -> Vec<(String, Option<String>)> {
+    let own = [
+        "source",
+        "version",
+        "count",
+        "for_each",
+        "providers",
+        "depends_on",
+    ];
+    let given = body
+        .attributes
+        .iter()
+        .filter(|one| !own.contains(&one.name.as_str()));
+    let given = given.map(|one| {
+        let raw = source.raw(&one.value);
+        let is_reference = raw.contains('.')
+            && raw.starts_with(|c: char| c.is_ascii_alphabetic())
+            && raw
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_-.[]*".contains(c));
+        (one.name.clone(), is_reference.then_some(raw))
+    });
+    given.take(MAX_USES).collect()
 }
 
 /// The end of the line `source = …` stands on, and a `version = "` to go on a line of its own.

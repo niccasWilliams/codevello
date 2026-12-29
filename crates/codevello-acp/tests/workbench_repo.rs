@@ -364,3 +364,39 @@ async fn the_terraform_of_a_repository_answers() {
     assert_eq!(stack["roleCertainty"], "guessed");
     assert_eq!(stack["groups"][0]["types"][0]["type"], "azurerm_subnet");
 }
+
+#[tokio::test]
+async fn a_module_of_terraform_is_always_handed_over() {
+    let mut editor = Editor::start().await;
+    let work = editor.work();
+    for (path, text) in [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (
+            ".git/config",
+            "[remote \"origin\"]\n\turl = git@git.example.com:platform/tf-hub.git\n",
+        ),
+        ("main.tf", "variable \"name\" {}\n"),
+    ] {
+        let path = work.join("platform/tf-hub").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let module = "module:git.example.com/platform/tf-hub";
+    let ask = |kind: &str| json!({ "kind": kind, "module": module, "roots": [work] });
+    let about = json!({ "module": module, "roots": [work] });
+    let about = editor.ask("repo/module", about).await.unwrap();
+    assert_eq!(
+        (&about["kind"], &about["direct"]),
+        (&json!("terraform"), &json!(false))
+    );
+    let error = editor.ask("actions/preview", ask("repo.addInclude")).await;
+    let error = error.unwrap_err();
+    assert!(
+        error["message"].as_str().unwrap().contains("repo.install"),
+        "{error}"
+    );
+    let shown = editor.ask("actions/preview", ask("repo.install")).await;
+    let task = &shown.unwrap()["preview"]["tasks"][0];
+    let prompt = task["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Do not run `terraform apply`"), "{prompt}");
+}

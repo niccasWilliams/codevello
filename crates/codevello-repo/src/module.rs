@@ -1,5 +1,5 @@
-//! What it takes to use something of another repository here: a component, a file to include, or a
-//! package. Everything is found out from the repositories on this machine and how they use it.
+//! What it takes to use something of another repository here: a component, a file to include, a
+//! package, or a module of Terraform. Everything is found out from the repositories on this machine and how they use it.
 
 use crate::change::{check, needs_quotes};
 use crate::environment::{is_public_index, Environment, Internet, Rules};
@@ -10,6 +10,7 @@ use crate::packages::{key, Ecosystem};
 use crate::parts::{has_manifest, written_includes, Aspect, Excerpt, Written};
 use crate::plan::{editable, replace, Plan, Step};
 use crate::quote::without_secrets;
+use crate::terraform::{self, NamedModule};
 use crate::uses::{listed, Target, UseKind};
 use crate::version::{offered, Version};
 use crate::Error;
@@ -27,9 +28,9 @@ use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
 const MAX_AVAILABLE: usize = 40;
-const MAX_USERS: usize = 100;
+pub(crate) const MAX_USERS: usize = 100;
 const MAX_FILES: usize = 100;
-const MAX_NAMED: usize = 5;
+pub(crate) const MAX_NAMED: usize = 5;
 /// Values of a pipeline that are compared before giving up.
 const MAX_COMPARED: usize = 1_000_000;
 
@@ -48,6 +49,7 @@ pub enum ModuleKind {
     Component,
     Include,
     Package,
+    Terraform,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -92,6 +94,9 @@ pub struct ModuleInput {
     pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usual: Option<String>,
+    /// Terraform only: its value is a secret.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +142,9 @@ pub struct ModuleAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub files: Vec<String>,
+    /// Terraform only: how a call names it, without a version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,6 +169,9 @@ pub struct ModuleAnswer {
     /// Hosts its package comes from.
     #[serde(skip)]
     pub(crate) indexes: Vec<String>,
+    /// The folders of this repository that a module of Terraform can be called from.
+    #[serde(skip)]
+    pub(crate) stacks: Vec<String>,
 }
 
 impl ModuleAnswer {
@@ -189,6 +200,11 @@ enum Id {
         ecosystem: Ecosystem,
         key: String,
     },
+    Terraform {
+        host: Option<String>,
+        path: String,
+        folder: String,
+    },
 }
 
 /// Whether `text` is a path or name as projects, files and packages have it, so that it can stand
@@ -207,7 +223,7 @@ fn parse(id: &str) -> Result<Id, Error> {
     let nothing = || {
         let id = tidy(id, 120);
         Error::Invalid(format!(
-            "`{id}` cannot be used elsewhere. Choose a component, a package, or a repository with a remote."
+            "`{id}` cannot be used elsewhere. Choose a component, a package, a module, or a repository with a remote."
         ))
     };
     let (kind, rest) = id.split_once(':').ok_or_else(nothing)?;
@@ -233,6 +249,18 @@ fn parse(id: &str) -> Result<Id, Error> {
         "repository" => {
             let (host, project) = on_host(rest).ok_or_else(nothing)?;
             Ok(Id::Project { host, project })
+        }
+        "module" => {
+            let (place, folder) = rest.split_once("//").unwrap_or((rest, ""));
+            let (host, path) = on_host(place).ok_or_else(nothing)?;
+            if !folder.is_empty() && !is_path(folder) {
+                return Err(nothing());
+            }
+            Ok(Id::Terraform {
+                host,
+                path,
+                folder: folder.to_owned(),
+            })
         }
         "package" => {
             let (ecosystem, name) = rest.split_once(':').ok_or_else(nothing)?;
@@ -296,17 +324,27 @@ pub fn module(
             None,
         ),
         Id::Package { ecosystem, key } => package(snapshot, environment, wanted, ecosystem, &key),
+        Id::Terraform { host, path, folder } => terraform::module(
+            snapshot,
+            environment,
+            wanted,
+            &NamedModule {
+                host: host.as_deref(),
+                path: &path,
+                folder: &folder,
+            },
+        ),
     }
 }
 
 /// The versions somebody can choose from, newest first, and how sure they are.
-struct Known {
-    newest: Option<String>,
-    available: Vec<String>,
-    certainty: Certainty,
+pub(crate) struct Known {
+    pub newest: Option<String>,
+    pub available: Vec<String>,
+    pub certainty: Certainty,
 }
 
-fn versions(source: Option<&Facts>, name: Option<&str>, used: &[String]) -> Known {
+pub(crate) fn versions(source: Option<&Facts>, name: Option<&str>, used: &[String]) -> Known {
     let tags = source.map(|source| source.versions_of(name, None));
     let tags = tags.unwrap_or_default();
     let mut found: Vec<Version> = tags.to_vec();
@@ -338,7 +376,7 @@ fn versions(source: Option<&Facts>, name: Option<&str>, used: &[String]) -> Know
 }
 
 /// The newest first; what cannot be compared last.
-fn sort_users(users: &mut [ModuleUser]) {
+pub(crate) fn sort_users(users: &mut [ModuleUser]) {
     let version = |user: &ModuleUser| {
         let version = user.version.as_deref()?;
         let bare = version.trim_start_matches(['^', '~', '=', '>', ' ']);
@@ -513,6 +551,7 @@ fn included(
             .and_then(|source| source.description.clone()),
         file,
         files,
+        source: None,
         version,
         newest: known.newest,
         available: known.available,
@@ -531,6 +570,7 @@ fn included(
         excerpt: None,
         jobs: Vec::new(),
         indexes: Vec::new(),
+        stacks: Vec::new(),
     };
     let mut images = Vec::new();
     let mut stages = Vec::new();
@@ -698,6 +738,7 @@ fn described(input: &Input, users: &[ModuleUser]) -> ModuleInput {
             .map(|one| tidy(one, 100))
             .collect(),
         usual: usual(users, &input.name),
+        sensitive: false,
     }
 }
 
@@ -713,11 +754,12 @@ fn as_others_do(users: &[ModuleUser]) -> Vec<ModuleInput> {
         default: None,
         options: Vec::new(),
         usual: usual(users, name),
+        sensitive: false,
     });
     inputs.collect()
 }
 
-fn overall(reasons: Vec<Reason>) -> Reach {
+pub(crate) fn overall(reasons: Vec<Reason>) -> Reach {
     let has = |state| reasons.iter().any(|reason| reason.state == state);
     let state = if has(Reached::No) {
         Reached::No
@@ -1166,6 +1208,7 @@ fn package(
             .and_then(|source| source.description.clone()),
         file: None,
         files: Vec::new(),
+        source: None,
         version,
         newest,
         available: known.available.iter().map(bare).collect(),
@@ -1185,6 +1228,7 @@ fn package(
         excerpt: None,
         jobs: Vec::new(),
         indexes,
+        stacks: Vec::new(),
     })
 }
 

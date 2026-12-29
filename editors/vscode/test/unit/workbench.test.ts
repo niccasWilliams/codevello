@@ -126,6 +126,11 @@ test('a template, a distance and a module read whole, and what is not said is th
   assert.deepEqual([module.direct, module.reach.state, module.inputsComplete, module.versionCertainty], [false, 'unknown', false, 'guessed']);
   assert.deepEqual(module.users[0]?.inputs, { stage: 'test' });
   assert.equal(moduleAnswer({ id: 'x', kind: 'virus', name: 'x' }), undefined);
+  const hub = moduleAnswer({ id: 'module:x', kind: 'terraform', name: 'hub', source: 'git::https://git.example.com/platform/hub.git', inputs: [{ name: 'key', sensitive: true }, { name: 'size', sensitive: 'no' }] });
+  assert.equal(hub?.source, 'git::https://git.example.com/platform/hub.git');
+  assert.deepEqual(hub.inputs.map((input) => input.sensitive), [true, undefined]);
+  const backend = { ...one, aspect: 'backend' };
+  assert.equal(distance({ template, differences: [backend] })?.differences[0]?.aspect, 'backend');
 });
 
 test('a task counts only whole, in the preview and in what comes of it', () => {

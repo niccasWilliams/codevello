@@ -260,9 +260,30 @@ impl Sides<'_> {
             return self.missing(there);
         };
         let changed = match there.aspect {
-            Aspect::Component | Aspect::Include | Aspect::Package | Aspect::Image => {
-                Self::version(there, here)
-            }
+            Aspect::Component
+            | Aspect::Include
+            | Aspect::Package
+            | Aspect::Module
+            | Aspect::Provider
+            | Aspect::Image => Self::version(there, here),
+            Aspect::Backend if there.list != here.list => Some((
+                Standing::Changed,
+                Use::Medium,
+                format!(
+                    "The state is kept in {}, in the template in {}.",
+                    quoted(&here.list.join(", ")),
+                    quoted(&there.list.join(", "))
+                ),
+            )),
+            Aspect::Environments if there.list != here.list => Some((
+                Standing::Changed,
+                Use::Low,
+                format!(
+                    "Environments are told apart by {}, in the template by {}.",
+                    here.list.join(" and "),
+                    there.list.join(" and ")
+                ),
+            )),
             Aspect::Check => loosened(there, here),
             Aspect::Tool if there.version.is_some() => Self::version(there, here),
             Aspect::Tool => set_differently(there, here),
@@ -435,7 +456,14 @@ impl Sides<'_> {
                     format!("The package {} is not used.", quoted(name)),
                 )
             }
-            Aspect::Image | Aspect::Branches => return Compared::Silent,
+            Aspect::Module | Aspect::Backend | Aspect::Environments => {
+                // Where nothing runs Terraform, how it is run is no difference.
+                if self.here.stacks == 0 {
+                    return Compared::Silent;
+                }
+                missing_in_stacks(there)
+            }
+            Aspect::Image | Aspect::Branches | Aspect::Provider => return Compared::Silent,
             Aspect::Versions => (Use::Medium, "There are no version tags.".to_owned()),
             Aspect::Tool => {
                 let name = there.said.split(" is set up").next().unwrap_or_default();
@@ -498,7 +526,10 @@ impl Sides<'_> {
         let bare = |text: &str| Version::of_tag(text).map(|(_, version)| version);
         let is_major =
             matches!((bare(&now), bare(&wanted)), (Some(a), Some(b)) if a.is_major_jump(&b));
-        let is_shared = matches!(there.aspect, Aspect::Component | Aspect::Include);
+        let is_shared = matches!(
+            there.aspect,
+            Aspect::Component | Aspect::Include | Aspect::Module
+        );
         let usefulness = if is_major && is_shared {
             Use::High
         } else {
@@ -535,6 +566,25 @@ impl Sides<'_> {
                 "label": format!("Change to {}", tidy(&to, 40)),
             })
         })
+    }
+}
+
+/// What the stacks of a repository lack.
+fn missing_in_stacks(there: &Part) -> (Use, String) {
+    match there.aspect {
+        Aspect::Module => {
+            let name = quoted(&there.name);
+            (Use::Low, format!("The module {name} is not called."))
+        }
+        Aspect::Backend => (
+            Use::High,
+            "No stack says where its state is kept. It then stays on the machine that runs Terraform, and nobody else has it.".to_owned(),
+        ),
+        _ => {
+            let ways = there.list.join(" and ");
+            let text = format!("Nothing tells environments apart, the template does so by {ways}.");
+            (Use::Low, text)
+        }
     }
 }
 
