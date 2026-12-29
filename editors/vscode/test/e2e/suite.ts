@@ -2633,7 +2633,9 @@ const README_WIDE = { width: 1280, height: 860, scale: 2, withoutTitle: true };
  * Not a test: the pictures for the README. A change in a small project that waits for
  * approval with its diff open, three chats of which one waits for an answer, and the plan
  * of a merge request laid over the map. `CODEVELLO_E2E_SHOTS=art npm run test:e2e -- readme`
- * writes `art/overview.png`, `art/chats.png` and `art/plan.png`.
+ * writes `art/overview.png`, `art/chats.png` and `art/plan.png`. The map keeps the shape of
+ * the window it is first seen in, so the last one wants a screen of at least 2560 by 1800
+ * pixels (`xvfb-run -s "-screen 0 2560x1800x24"`).
  */
 async function readme(api: TestApi): Promise<void> {
   assert.ok(SHOTS, 'name a folder for the picture in CODEVELLO_E2E_SHOTS');
@@ -2670,12 +2672,17 @@ async function readme(api: TestApi): Promise<void> {
   await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.question));
   await until('the question in the view', async () => (await inView<number>("doc.querySelectorAll('.item.question .option').length")) === 2);
   await until('the three chats in the list', async () => (await chatLines()).length === 3);
+  // The question itself in sight, above its answers.
+  await inView<boolean>("(doc.querySelector('.item.question').scrollIntoView({ block: 'start' }), true)");
   await pause(1200);
   await shot('chats', README_SIZE);
 
   // The plan of a merge request over the map, from a stand-in that answers as a program with
   // a GitLab server would: an invented landscape, and nothing leaves the machine.
+  // The map arranges itself for the room it is first seen in and keeps that shape, so the
+  // side bar is closed before it is opened, not for the picture only.
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  await vscode.commands.executeCommand('workbench.action.closeSidebar');
   await vscode.commands.executeCommand('codevello.openWorkbench');
   await until('the workbench page', () => api.workbench.isLoaded);
   api.workbench.useProgram(new StandIn({ now: Date.now() }));
@@ -2685,9 +2692,17 @@ async function readme(api: TestApi): Promise<void> {
   await until('the plans to choose from', async () => (await drawn('.menu .menu-item')) >= 2);
   await page('clickWorkbench', '.menu .menu-item');
   await until('the plan over the map', async () => (await drawn('.map-over .over-fold')) === 1 && (await drawn('.map-svg .node .node-plan')) >= 1, 20_000);
-  await page('clickWorkbench', '.map-svg .node.kind-stack.prod');
+  // The window of a run is small and the picture is taken larger: the stack is pressed where
+  // it is, in the page, and not where a pointer would have to find it.
+  await page(
+    'readWorkbench',
+    "(() => { const node = doc.querySelector('.map-svg .node.kind-stack.prod'); const box = node.getBoundingClientRect(); const at = { bubbles: true, button: 0, pointerId: 1, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }; node.dispatchEvent(new win.PointerEvent('pointerdown', at)); node.dispatchEvent(new win.PointerEvent('pointerup', at)); return true; })()",
+  );
   await until('the stack to be picked', async () => (await drawn('.map-svg .node.sel')) === 1);
-  await vscode.commands.executeCommand('workbench.action.closeSidebar');
+  await page('readWorkbench', `(doc.querySelector('button[aria-label="Show everything"]').click(), true)`);
+  // The pointer rests where nothing answers to it, and the tools of the map are the first line.
+  await page('clickWorkbench', '.wb-title h1');
+  await page('readWorkbench', "(() => { const panel = doc.querySelector('.wb-panel'); panel.scrollTop += doc.querySelector('.map-tools').getBoundingClientRect().top - panel.getBoundingClientRect().top - 8; return true; })()");
   await pause(1200);
   await shot('plan', README_WIDE);
   console.log('  ok  readme');
