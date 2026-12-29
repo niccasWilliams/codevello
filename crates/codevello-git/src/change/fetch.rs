@@ -58,9 +58,10 @@ impl Change for Fetch {
         let remote = found.unwrap_or_default();
         // Tags come by themselves below. Left to the settings of the remote, they could be
         // replaced or removed here.
-        let mut arguments = vec!["-c", "fetch.pruneTags=false", "fetch", "--no-tags"];
+        let mut arguments = vec!["fetch", "--no-tags", "--no-prune-tags"];
         arguments.push(if self.prune { "--prune" } else { "--no-prune" });
         arguments.extend(["--no-recurse-submodules", &remote]);
+        arguments.extend(desk.repo.fetches_beside_tags(&remote));
         let done = desk.repo.act(&arguments, FETCH_LIMIT).await?;
         if !done.ok() {
             return Err(from_server(&done.err));

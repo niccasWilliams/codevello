@@ -466,6 +466,21 @@ impl Repo {
         found.map(|one| one.value.as_str())
     }
 
+    /// What the remote is set to fetch, without the lines about tags. Empty if there are none, so
+    /// that the settings count as they are.
+    pub(crate) fn fetches_beside_tags(&self, remote: &str) -> Vec<&str> {
+        let key = format!("remote.{remote}.fetch");
+        let all = self.settings.iter().filter(|one| one.key == key);
+        let (tags, others): (Vec<&str>, Vec<&str>) = all
+            .map(|one| one.value.as_str())
+            .partition(|spec| spec.contains(":refs/tags/"));
+        if tags.is_empty() {
+            Vec::new()
+        } else {
+            others
+        }
+    }
+
     pub(crate) fn upstream(&self, branch: &str) -> Option<Upstream> {
         let remote = self.setting(&format!("branch.{branch}.remote"))?;
         let merge = self.setting(&format!("branch.{branch}.merge"))?;
