@@ -204,13 +204,44 @@
   color: var(--muted);
 }
 
-.over-plans {
+.over-ways {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s5);
+  margin-left: auto;
+}
+
+/* One line that is always there, and the plans one by one when asked for: the picture
+   below is what one came for, and it keeps its place. */
+.over-fold > summary {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.over-fold > summary:hover {
+  color: var(--fg);
+}
+
+.over-fold > .fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding-top: var(--s3);
+}
+
+.over-plans,
+.over-notes {
   display: flex;
   flex-direction: column;
   gap: var(--s1);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.over-notes li {
+  overflow-wrap: anywhere;
 }
 
 .over-plans li {

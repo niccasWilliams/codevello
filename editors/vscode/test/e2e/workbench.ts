@@ -296,6 +296,13 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.match(await text('.map-over'), /would lose data/);
   assert.match(await text('.map-over'), /not the one checked out here/, 'a plan of another commit says so');
   assert.match(await text('.map-over'), /only the numbers|Not all of it could be read/, 'what could not be read is said');
+  // The strip is one line above the picture; the plans and the notes are a press away, and a
+  // name in a note is set as a name, not between the marks that say so.
+  assert.equal(await count('.map-over .over-fold:not([open])'), 1, 'the lines of the plans are folded');
+  assert.ok((await count('.map-over .over-plans > li')) >= 2, 'every plan has a line');
+  assert.ok((await count('.map-over .over-notes code')) >= 1, 'a name in a note is set as one');
+  assert.doesNotMatch(await text('.map-over'), /`/);
+  assert.ok((await read<number>(`doc.querySelector('.map-over').getBoundingClientRect().height`)) < 110, 'the strip leaves the room to the map');
   await shot('workbench-terraform-plan-map-dark', SIZE);
   await press('Read the Plan', '.map-over');
   await until('the plan in the pipeline part', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Pipeline') && (await count('.planned .plan-card')) >= 3, 20_000);
