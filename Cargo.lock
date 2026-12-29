@@ -479,6 +479,7 @@ dependencies = [
  "codevello-llm",
  "codevello-mcp",
  "codevello-repo",
+ "codevello-terraform",
  "codevello-tools",
  "dunce",
  "futures-util",

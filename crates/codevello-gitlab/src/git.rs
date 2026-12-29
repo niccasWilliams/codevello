@@ -121,6 +121,15 @@ impl Git {
         Some(name.to_owned())
     }
 
+    /// The commit that is checked out.
+    pub fn head(&self) -> Option<String> {
+        if let Some(branch) = self.branch() {
+            return self.read_ref(&format!("refs/heads/{branch}"));
+        }
+        let head = read_text(&self.dir.join("HEAD"), MAX_CONFIG_BYTES)?;
+        Some(head.trim().to_owned()).filter(|id| is_commit_id(id))
+    }
+
     /// The default branch as the remote named it when the repository was cloned.
     pub fn default_branch(&self) -> Option<String> {
         self.remotes().iter().find_map(|remote| {

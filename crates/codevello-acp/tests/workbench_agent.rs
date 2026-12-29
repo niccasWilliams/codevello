@@ -737,3 +737,127 @@ async fn sharing_takes_the_chosen_strategy_along_unless_it_is_left_out() {
         (&json!("shared"), &json!("Main only"))
     );
 }
+
+const STACK: &str = "terraform {\n  required_version = \">= 1.9\"\n  backend \"azurerm\" {\n    access_key = \"invented-secret-0123\"\n  }\n}\n\
+    resource \"azurerm_mssql_database\" \"orders\" {\n  name = \"invented-secret-0123\"\n}\n\
+    module \"net\" {\n  source   = \"git::https://git.example.com/platform/tf-modules.git//net?ref=v1.0.0\"\n  password = \"invented-secret-0123\"\n}\n\
+    variable \"password\" {\n  sensitive = true\n  default   = \"invented-secret-0123\"\n}\n";
+
+#[tokio::test]
+async fn the_model_reads_terraform_without_a_value() {
+    let remote = "https://git.example.com/platform/app.git";
+    let files = [
+        ("envs/prod/main.tf", STACK),
+        ("modules/web/main.tf", "variable \"size\" {}\n"),
+    ];
+    let mut chat = Chat::start(remote, &files, "").await;
+    let text = chat
+        .call("repository", json!({ "view": "terraform" }))
+        .await;
+    for words in [
+        "- stack envs/prod",
+        "state in azurerm",
+        "Terraform >= 1.9",
+        "calls net from",
+        "(v1.0.0); envs/prod/main.tf:",
+        "modules/web",
+        "Only a plan says what it would change",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(!text.contains("input password"), "{text}");
+    let asked = json!({ "view": "terraform", "name": "orders" });
+    let near = chat.call("repository", asked).await;
+    assert!(
+        near.contains("azurerm_mssql_database.orders; envs/prod/main.tf:7"),
+        "{near}"
+    );
+    assert!(
+        near.contains("input password, secret") && !near.contains("modules/web"),
+        "{near}"
+    );
+    let asked = json!({ "view": "terraform", "name": "nothing-like-it" });
+    let none = chat.call("repository", asked).await;
+    assert!(none.contains("has a name like that"), "{none}");
+    for text in [text, near] {
+        assert!(!text.contains("invented-secret"), "{text}");
+    }
+}
+
+/// The project, with a whole plan for production and only the numbers of another.
+fn with_plans(request: &Request) -> Answer {
+    let job = |id: u64, name: &str| {
+        json!({ "id": id, "name": name, "stage": "plan", "status": "success",
+            "commit": { "id": NEXT }, "artifacts": [{ "file_type": "archive" }, { "file_type": "terraform" }],
+            "web_url": "https://git.example.com/j/1" })
+    };
+    let secret = "invented-secret-0123";
+    match request.what().trim_start_matches("GET /projects/") {
+        "7/pipelines/40/jobs" => ok(json!([job(10, "plan:prod"), job(11, "plan:dev")])),
+        "7/pipelines/40/trigger_jobs" => ok(json!([])),
+        "7/merge_requests/3" => {
+            ok(json!({ "sha": NEXT, "head_pipeline": { "id": 40, "project_id": 7, "sha": NEXT } }))
+        }
+        "7/jobs/10/artifacts/tree" => {
+            ok(json!([{ "type": "file", "path": "plan.json", "size": 100 }]))
+        }
+        "7/jobs/10/artifacts/plan.json" => ok(json!({
+            "format_version": "1.2", "complete": true, "resource_changes": [{
+                "address": "azurerm_mssql_database.orders", "mode": "managed", "type": "azurerm_mssql_database",
+                "change": { "actions": ["delete", "create"], "before": { "collation": secret, "name": "a" },
+                    "after": { "collation": "b", "name": "a" }, "replace_paths": [["collation"]] }
+            }, {
+                "address": "azurerm_subnet.web", "mode": "managed", "type": "azurerm_subnet",
+                "change": { "actions": ["update"], "before": { "tags": secret }, "after": { "tags": "b" } }
+            }],
+        })),
+        "7/jobs/11/artifacts/plan.json" => ok(json!({ "create": 0, "update": 0, "delete": 0 })),
+        _ => project(request),
+    }
+}
+
+#[tokio::test]
+async fn the_model_reads_a_plan_with_what_speaks_against_trusting_it() {
+    let fake = Fake::start(with_plans);
+    let remote = format!("{}/platform/app.git", fake.url());
+    let mut chat = Chat::start(&remote, &[("main.tf", STACK)], "").await;
+    chat.sign_in(&fake).await;
+    for asked in [
+        json!({}),
+        json!({ "id": 40 }),
+        json!({ "merge_request": 3 }),
+    ] {
+        let mut asked = asked;
+        asked["view"] = json!("terraform_plan");
+        let text = chat.call("gitlab", asked).await;
+        for words in [
+            "of pipeline 40, for commit bbbbbbbb. That is NOT the commit checked out here",
+            "- plan:prod (job 10 success; environment prod, PRODUCTION, by its name): 1 replace, 1 update; 1 DANGEROUS",
+            "replace azurerm_mssql_database.orders; DANGER: ",
+            "replaced because of collation",
+            "update azurerm_subnet.web; tags",
+            "): no change seen",
+            "INCOMPLETE: there may be more changes.",
+        ] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        assert!(!text.contains("invented-secret"), "{text}");
+        assert!(text.starts_with("<server_text"), "{text}");
+    }
+    let asked = json!({ "view": "terraform_plan", "name": "subnet" });
+    let text = chat.call("gitlab", asked).await;
+    assert!(
+        text.contains("azurerm_subnet.web") && !text.contains("orders"),
+        "{text}"
+    );
+    assert!(fake.changes().is_empty(), "{:?}", fake.changes());
+
+    let (mut chat, _fake) = signed_in("").await;
+    let text = chat
+        .call("gitlab", json!({ "view": "terraform_plan" }))
+        .await;
+    assert!(
+        text.contains("does not mean that nothing would change"),
+        "{text}"
+    );
+}

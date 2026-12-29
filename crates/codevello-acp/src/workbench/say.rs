@@ -1,6 +1,10 @@
 //! Answers of the workbench as text for the model: complete sentences where a word would be
 //! read wrongly, otherwise as few tokens as it takes, and never more than one page.
 
+mod terraform;
+
+pub(super) use terraform::{plans, terraform};
+
 use codevello_forge::{JobLog, MergeRequest, PipelineDetail, PipelineRun, ProtectedRefs};
 use codevello_git::guide::{self, GuidePlan};
 use codevello_git::{

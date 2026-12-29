@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
-pub use answer::{terraform, Terraform};
+pub use answer::{terraform, Terraform, TerraformUnit};
 pub(crate) use module::{module, Named as NamedModule};
 
 /// Read of one repository, all files together.

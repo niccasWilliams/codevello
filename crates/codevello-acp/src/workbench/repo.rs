@@ -188,7 +188,7 @@ pub(super) async fn handle(
     server.roots.note(root, &asked.roots);
     let (action, cwd) = (action.to_owned(), root.to_owned());
     let config = server.host.paths.user_dir.clone();
-    blocking(move || {
+    let mut answer = blocking(move || {
         let private = private_rules(&config);
         if action == "map" && asked.scope == Some(MapScope::Folder) {
             let folder = asked.folder.as_deref().map(real_folder).transpose()?;
@@ -211,7 +211,9 @@ pub(super) async fn handle(
             _ => answer(versions(&snapshot)),
         }
     })
-    .await
+    .await?;
+    server.host.redactor.redact_json(&mut answer);
+    Ok(answer)
 }
 
 /// Who takes something from a repository, and whether it is made for that.
@@ -314,7 +316,7 @@ pub(super) async fn tell(
     }
     let (roots, config) = (server.roots.of(root), server.host.paths.user_dir.clone());
     let (view, cwd, name) = (view.to_owned(), root.to_owned(), name.map(str::to_owned));
-    blocking(move || {
+    let text = blocking(move || {
         let private = private_rules(&config);
         let snapshot = look(&cwd, roots, &private);
         let here = environment(&private, snapshot.own());
@@ -328,10 +330,12 @@ pub(super) async fn tell(
                 name,
             ),
             "versions" => say::versions(&versions(&snapshot), root, name),
+            "terraform" => say::terraform(&terraform(&snapshot), root, name),
             _ => return Err(RpcError::invalid_params("there is no such `view`")),
         })
     })
-    .await
+    .await?;
+    Ok(server.host.redactor.redact(&text))
 }
 
 /// Looks at what `kind` would do, without doing it. `kind` comes without the area in front.
