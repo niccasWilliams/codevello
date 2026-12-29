@@ -50,12 +50,43 @@ const SETTINGS: &[&str] = &[
     "--conditions", "--tsconfig", "--config", "-W", "-X", "-I", "-d", "-S",
 ];
 
+/// `osascript` can make any other program do something.
+pub(super) fn steers_programs(name: &str, arguments: &[Word]) -> Outcome {
+    let signs = [
+        "administrator privileges",
+        "do shell script",
+        "to delete",
+        "empty trash",
+        "to restart",
+    ];
+    let tells = |word: &Word| {
+        let text = word.text.to_lowercase();
+        signs.iter().any(|sign| text.contains(sign))
+    };
+    if name == "osascript" && arguments.iter().any(tells) {
+        return stop("`osascript` steers other programs");
+    }
+    Ok(())
+}
+
 impl State<'_> {
+    /// `python -m zipfile -e a.zip folder`.
+    fn unpacks(&mut self, name: &str, words: &[Word]) -> Outcome {
+        let is_module = words
+            .first()
+            .is_some_and(|word| matches!(word.text.as_str(), "zipfile" | "tarfile"));
+        let extracts = words
+            .iter()
+            .any(|word| matches!(word.text.as_str(), "-e" | "--extract"));
+        match words.last().filter(|_| is_module && extracts) {
+            Some(folder) => self.receives(folder, name),
+            None => Ok(()),
+        }
+    }
+
     /// Judges a program in another language by what it says in plain words.
     fn program_text(&mut self, name: &str, text: &str, certain: bool) -> Outcome {
-        databases::loses(text)
-            .filter(|_| text.contains("execute(") || text.contains("query("))
-            .map_or(Ok(()), stop)?;
+        databases::loses_in_code(text).map_or(Ok(()), stop)?;
         self.spend(text.len() * 4)?;
         for act in take_apart(text, certain).or_else(stop)? {
             match act {
@@ -128,6 +159,7 @@ impl State<'_> {
                 if let Some(tool) = words.first_mut().filter(|word| word.text == "awscli") {
                     *tool = Word::plain("aws");
                 }
+                self.unpacks(name, &words)?;
                 return self.program(&words, None).map(drop);
             }
             let takes_code = (!is_python(name) && CODE_OPTIONS.contains(&text))
@@ -208,7 +240,10 @@ impl State<'_> {
                 publishes(name, &arguments[at + 1..])
             }
             _ => match input {
-                Some(Feed::Text(text)) => self.program_text(name, &text.clone(), true),
+                Some(Feed::Text(text)) => {
+                    self.understood = true;
+                    self.program_text(name, &text.clone(), true)
+                }
                 // As if the file were run.
                 Some(Feed::File) | None => Ok(()),
                 Some(_) => stop(format!(

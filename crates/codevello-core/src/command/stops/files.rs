@@ -55,6 +55,21 @@ pub(super) const REMOVERS: &[&str] = &[
     "split",
 ];
 
+/// Cmdlets that write to the files they are given.
+pub(super) const WRITERS: &[&str] = &[
+    "ac",
+    "add-content",
+    "copy-item",
+    "cpi",
+    "export-csv",
+    "new-item",
+    "ni",
+    "out-file",
+    "sc",
+    "set-content",
+    "tee-object",
+];
+
 /// Programs that pack one file each and put the result beside it.
 const PACKERS: &[&str] = &["bunzip2", "bzip2", "gunzip", "gzip", "unxz", "xz", "zstd"];
 
@@ -172,9 +187,12 @@ impl State<'_> {
                     return stop("`xcrun` sends an app to the store");
                 }
             }
-            "expand-archive" | "export-csv" | "epcsv" | "export-clixml" | "compress-archive"
-            | "start-bitstransfer" => {
-                let at = usize::from(!matches!(name, "export-csv" | "epcsv" | "export-clixml"));
+            "start-transcript" => return self.puts_files("out-file", arguments).map(|()| true),
+            _ if name.starts_with("export-") || name == "epcsv" => {
+                return self.puts_files("out-file", arguments).map(|()| true);
+            }
+            "expand-archive" | "compress-archive" | "start-bitstransfer" => {
+                let at = 1;
                 let named = arguments
                     .iter()
                     .any(|word| word.text.to_lowercase().starts_with("-dest"));
@@ -320,13 +338,26 @@ impl State<'_> {
             for value in values(arguments, long, short) {
                 let text = value.text.as_str();
                 let path = text.starts_with(['/', '~', '.']) || text.contains(['/', '\\']);
-                let always = COMPILERS.contains(&name);
+                let always = COMPILERS.contains(&name) || name == "sort";
                 if (path || always) && !text.contains("://") {
                     self.puts(&value, name)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Whether a cmdlet takes the files it changes from what comes in, and nobody knows those.
+    pub(super) fn lacks_files(&self, name: &str, arguments: &[Word], input: Option<&Feed>) -> bool {
+        let takes = matches!(
+            name,
+            "set-content" | "sc" | "add-content" | "ac" | "set-item" | "si"
+        );
+        let unknown = !matches!(input, None | Some(Feed::Listed | Feed::Text(_)));
+        self.syntax == Syntax::PowerShell
+            && takes
+            && unknown
+            && operands(&without_manners(arguments)).is_empty()
     }
 
     /// Programs every operand of which is deleted, moved, overwritten or gets other permissions.
@@ -345,7 +376,12 @@ impl State<'_> {
             }
             _ => false,
         };
-        let files: Vec<&Word> = operands(arguments)
+        let own = if windows {
+            without_manners(arguments)
+        } else {
+            arguments.to_vec()
+        };
+        let files: Vec<&Word> = operands(&own)
             .into_iter()
             .filter(|word| !switch(word))
             .collect();
@@ -396,7 +432,9 @@ impl State<'_> {
                 self.receives(&folder, name)?;
             }
         }
-        if files.is_empty() && !matches!(input, None | Some(Feed::Listed)) && windows {
+        // Behind a pipe, the only name is where the files go.
+        let fed = files.is_empty() || (moves && files.len() == 1);
+        if fed && !matches!(input, None | Some(Feed::Listed)) && windows {
             return stop(format!(
                 "it cannot be told in advance what `{name}` acts on"
             ));
@@ -454,6 +492,9 @@ impl State<'_> {
             "sc" | "set-content" | "add-content" | "ac" | "out-file" | "new-item" | "ni"
             | "set-item" | "si" => self.sets_content(name, arguments),
             "ln" | "mklink" => self.links(name, arguments),
+            "sftp" if arguments.iter().any(|word| word.text.starts_with("-b")) => {
+                stop("`sftp` is given commands that may change another machine")
+            }
             "rsync" | "scp" | "sftp" => self.sends(name, arguments),
             "cp" | "install" if self.syntax == Syntax::Posix => {
                 let given = read(arguments, if name == "cp" { COPY } else { INSTALL });
@@ -610,7 +651,14 @@ impl State<'_> {
             named.extend(files.first().map(|word| (*word).clone()));
         }
         if let Some(text) = arguments.iter().find(|word| word.text.contains(' ')) {
-            self.texts.push(text.text.clone());
+            match named.first() {
+                Some(file) if file.is_exact() => self.written.push(super::Written {
+                    file: file.text.replace('\\', "/"),
+                    text: text.text.clone(),
+                    whole: false,
+                }),
+                _ => self.texts.push(text.text.clone()),
+            }
         }
         named.iter().try_for_each(|file| self.receives(file, name))
     }
@@ -665,6 +713,18 @@ impl State<'_> {
 
     /// `Start-Process git -ArgumentList push`.
     pub(super) fn started(&mut self, arguments: &[Word]) -> Outcome {
+        let known = arguments
+            .iter()
+            .any(|word| is_judged(&plain_name(&word.text)));
+        if known && arguments.iter().any(|word| word.known != Known::Exactly) {
+            return stop("it cannot be told in advance what `Start-Process` runs");
+        }
+        if arguments
+            .iter()
+            .any(|word| word.text.to_lowercase().ends_with(".msi"))
+        {
+            return stop("`Start-Process` installs a program");
+        }
         let lower: Vec<String> = arguments
             .iter()
             .map(|word| word.text.to_lowercase())
@@ -688,6 +748,37 @@ impl State<'_> {
         self.behind(&command)?;
         self.program(&command, None).map(drop)
     }
+}
+
+/// The arguments of a cmdlet without the options that name no file, and their values.
+fn without_manners(arguments: &[Word]) -> Vec<Word> {
+    let manners = [
+        "-erroraction",
+        "-errorvariable",
+        "-warningaction",
+        "-exclude",
+        "-include",
+        "-filter",
+        "-newname",
+        "-value",
+        "-encoding",
+        "-stream",
+        "-credential",
+        "-informationaction",
+    ];
+    let mut kept = Vec::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        let option = word.text.to_lowercase();
+        let is_manner = matches!(option.as_str(), "-ea" | "-ev" | "-wa")
+            || (option.len() > 3 && manners.iter().any(|name| name.starts_with(&option)));
+        if is_manner {
+            words.next();
+        } else {
+            kept.push(word.clone());
+        }
+    }
+    kept
 }
 
 /// `tar czf x.tgz src` in the form with dashes: each letter that takes a value takes the next

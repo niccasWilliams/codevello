@@ -1,7 +1,7 @@
 //! Containers: what is sent to a registry, what is run in them, and what they see of this
 //! machine.
 
-use super::line::{Known, Word};
+use super::line::{Feed, Known, Word};
 use super::options::{before_dashes, front, is_flag, operands, plain_name, texts, values, Shape};
 use super::{publish, stop, Outcome, Place, Spot, State};
 
@@ -81,7 +81,12 @@ const GROUPS: &[&str] = &[
 ];
 
 impl State<'_> {
-    pub(super) fn container(&mut self, name: &str, arguments: &[Word]) -> Outcome {
+    pub(super) fn container(
+        &mut self,
+        name: &str,
+        arguments: &[Word],
+        input: Option<&Feed>,
+    ) -> Outcome {
         let takes = |option: &str| takes_value(OWN, option);
         let (own, at) = front(arguments, &takes);
         let mut rest = &arguments[at..];
@@ -132,7 +137,7 @@ impl State<'_> {
         self.deletes_data(name, group, verb, behind)?;
         match verb {
             "run" | "exec" | "create" if matches!(group, "" | "container" | "compose") => {
-                self.runs_in(name, verb, behind)
+                self.runs_in(name, (group, verb), behind, input)
             }
             "cp" => {
                 let target = operands(behind).last().copied().cloned();
@@ -175,6 +180,7 @@ impl State<'_> {
                 !LOOKS.contains(&verb)
             }
             (_, "trust") => verb != "inspect",
+            (_, "plugin") => !LOOKS.contains(&verb),
             (_, "context") => !matches!(verb, "ls" | "list" | "inspect" | "show" | ""),
             (_, "buildx") if verb == "imagetools" => !texts.starts_with(&["inspect"]),
             _ => matches!(verb, "push" | "deploy" | "publish"),
@@ -222,7 +228,14 @@ impl State<'_> {
     }
 
     /// `docker run` and its relatives: the options, then the image, then the command.
-    fn runs_in(&mut self, name: &str, verb: &str, words: &[Word]) -> Outcome {
+    /// What comes in is for that command.
+    fn runs_in(
+        &mut self,
+        name: &str,
+        (group, verb): (&str, &str),
+        words: &[Word],
+        input: Option<&Feed>,
+    ) -> Outcome {
         let takes = |option: &str| takes_value(RUN, option);
         let (given, at) = front(words, &takes);
         for word in words[..at]
@@ -254,15 +267,29 @@ impl State<'_> {
             return Ok(());
         };
         let entry = given.values(&["--entrypoint"]);
+        if group == "compose" && verb == "run" {
+            // The name of a service often says what it is there for.
+            publish::telling(&image.text)?;
+        }
+        if let (Some(Feed::Text(text)), []) = (input, command) {
+            // What the image makes of it, nobody can say.
+            super::scan::scan(text).map_or(Ok(()), stop)?;
+        }
+        let input = input.cloned();
         self.elsewhere(place, |state| {
             (state.here, state.been) = (None, None);
             if let Some(entry) = entry.first() {
                 let mut whole = vec![entry.clone()];
                 whole.extend_from_slice(command);
-                return state.program(&whole, None);
+                return state.program(&whole, input);
+            }
+            if image.known == Known::OneOf {
+                // `"node:$v"` in a loop: each of these words is the image once.
+                let more = command.iter().take_while(|word| word.known == Known::OneOf);
+                return state.program(&command[more.count()..], input);
             }
             if !image.is_exact() {
-                return state.program(command, None);
+                return state.program(command, input);
             }
             // The image of a tool runs that tool with the words behind it.
             let tool = image.text.split('@').next().unwrap_or_default();
@@ -272,17 +299,17 @@ impl State<'_> {
             if verb != "exec" && (publish::is_known(tool) || tool == "git") {
                 let mut whole = vec![Word::plain(tool)];
                 whole.extend_from_slice(command);
-                state.program(&whole, None)?;
+                state.program(&whole, input.clone())?;
                 if !super::programs::is_judged(
                     &command
                         .first()
                         .map(|word| plain_name(&word.text))
                         .unwrap_or_default(),
                 ) {
-                    return Ok(super::Feed::Unknown);
+                    return Ok(Feed::Unknown);
                 }
             }
-            state.program(command, None)
+            state.program(command, input)
         })
         .map(drop)
     }

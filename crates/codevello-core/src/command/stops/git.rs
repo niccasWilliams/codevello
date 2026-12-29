@@ -12,7 +12,7 @@ use crate::command::rules::is_option;
 #[rustfmt::skip]
 const PLAIN: &[&str] = &[
     "add", "apply", "archive", "bisect", "bundle", "clone", "difftool", "format-patch", "gc", "hash-object", "init",
-    "maintenance", "merge-file", "mergetool", "sparse-checkout", "write-tree",
+    "maintenance", "merge-file", "update-index", "mergetool", "sparse-checkout", "write-tree",
 ];
 /// Those that only look, so that they may be used on any project.
 #[rustfmt::skip]
@@ -319,7 +319,9 @@ impl State<'_> {
                 let forced = options.iter().any(|option| {
                     !option.starts_with("--") && option.contains(['D', 'M', 'C', 'f'])
                 });
+                let remotes = has("--delete", Some('d')) && has("--remotes", Some('r'));
                 if forced
+                    || remotes
                     || options
                         .iter()
                         .any(|option| option.starts_with("--fo") && !option.starts_with("--format"))
@@ -335,6 +337,16 @@ impl State<'_> {
                 stop("`git tag` deletes or replaces a tag")
             }
             "tag" => Ok(()),
+            "update-index" => {
+                let own = |option: &&str| {
+                    option.starts_with("--chmod") || matches!(*option, "--refresh" | "--add" | "-q")
+                };
+                if options.iter().all(own) {
+                    Ok(())
+                } else {
+                    stop("`git update-index` can hide changes or drop files from the index")
+                }
+            }
             "fetch" => {
                 let forced =
                     has("--force", Some('f')) || texts.iter().any(|text| text.starts_with('+'));
@@ -369,6 +381,12 @@ impl State<'_> {
                 self.code(&code.join(" "), super::Syntax::Posix)
             }
             "submodule" if has("--force", Some('f')) || matches!(first, "deinit") => discards(),
+            "remote" if matches!(first, "rm" | "remove") => {
+                stop("`git remote remove` forgets the branches of the other side")
+            }
+            "bundle" if first == "create" => operands
+                .get(1)
+                .map_or(Ok(()), |file| self.puts(file, "git bundle")),
             "remote" if first == "set-url" => {
                 stop("`git remote set-url` changes where commits are sent")
             }

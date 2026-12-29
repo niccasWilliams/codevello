@@ -16,6 +16,7 @@ mod git;
 mod languages;
 mod line;
 mod machines;
+mod net;
 mod options;
 mod places;
 mod programs;
@@ -30,11 +31,12 @@ mod wrappers;
 use super::{Syntax, MOVES};
 use crate::policy::PolicyEngine;
 use line::{is_name, Command, Feed, Known, Line, Separator, Word};
-use options::base_name;
+use options::{base_name, operands};
 use places::{settle, Place, Spot};
 use scan::scan;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -66,10 +68,24 @@ pub(crate) fn find(command: &str, syntax: Syntax, policy: &PolicyEngine) -> Opti
     if command.chars().count() > MAX_CHARS {
         return Some("it is too long to be checked".to_owned());
     }
+    guarded(|| judged(command, syntax, policy))
+}
+
+/// Whatever goes wrong while a line is judged ends in a question: neither the program nor the
+/// rules may give way to a line made to break them.
+fn guarded(judge: impl FnOnce() -> Option<String>) -> Option<String> {
+    std::panic::catch_unwind(AssertUnwindSafe(judge))
+        .unwrap_or_else(|_| Some("it cannot be judged".to_owned()))
+}
+
+fn judged(command: &str, syntax: Syntax, policy: &PolicyEngine) -> Option<String> {
     let command = normal(command, syntax);
     let mut state = State::new(&command, syntax, policy);
     let outcome = Line::new(&command, &mut state).run();
-    match outcome.and_then(|_| state.written_and_run()) {
+    let outcome = outcome
+        .and_then(|_| state.written_and_run())
+        .and_then(|()| state.second_look(&command));
+    match outcome {
         Ok(()) => None,
         Err(Halt::Stop(why)) => Some(why),
         Err(Halt::Unreadable) => Some(
@@ -84,6 +100,7 @@ fn normal(command: &str, syntax: Syntax) -> String {
     if syntax == Syntax::Posix {
         return command.to_owned();
     }
+    let command = command.replace("\r\n", "\n");
     let plain = |c: char| match c {
         '\u{2013}'..='\u{2015}' => '-',
         '\u{2018}'..='\u{201b}' => '\'',
@@ -125,6 +142,8 @@ struct State<'a> {
     values: HashMap<String, Vec<Word>>,
     /// Variables set within the current chain of `&&`.
     in_chain: Vec<String>,
+    /// Variables set within brackets, conditions or loops, and how deep.
+    in_nested: Vec<(usize, String)>,
     /// How many `if`, loops and functions are open.
     nested: usize,
     /// Where the shell could be at each bracket around commands that is open: behind it, it is
@@ -139,6 +158,10 @@ struct State<'a> {
     written: Vec<Written>,
     /// Names of files, and of modules, that stand behind a program that may run them.
     mentioned: HashSet<String>,
+    /// Names of files that a shell or the system runs.
+    executed: HashSet<String>,
+    /// The text handed to the command was judged as the program it is.
+    understood: bool,
     /// Something was run already that may have changed what lies where.
     ran: bool,
     /// What comes through the pipe was fetched from elsewhere.
@@ -173,6 +196,7 @@ impl<'a> State<'a> {
             been: dirs,
             values: HashMap::new(),
             in_chain: Vec::new(),
+            in_nested: Vec::new(),
             nested: 0,
             outer: Vec::new(),
             captured: false,
@@ -180,6 +204,8 @@ impl<'a> State<'a> {
             handed: Vec::new(),
             written: Vec::new(),
             mentioned: HashSet::new(),
+            executed: HashSet::new(),
+            understood: false,
             ran: false,
             fetching: false,
             fetched: HashSet::new(),
@@ -221,13 +247,47 @@ impl<'a> State<'a> {
             let stem = name.split('.').next().unwrap_or_default();
             self.mentioned.contains(&name) || self.mentioned.contains(&format!("{stem}.*"))
         };
-        let run = self.written.iter().filter(|written| {
-            self.runs_any || is_read_by_builds(&written.file) || mentioned(&written.file)
-        });
-        let run: Vec<&str> = run.map(|written| written.text.as_str()).collect();
-        scan(&texts)
-            .or_else(|| scan(&run.join(" ")))
-            .map_or(Ok(()), stop)
+        let mut run = String::new();
+        for written in &self.written {
+            let file = written.file.as_str();
+            let base = base_name(file).to_lowercase();
+            if is_prose(file) && !self.executed.contains(&base) && !self.mentioned.contains(&base) {
+                continue;
+            }
+            if is_read_by_builds(file) {
+                self.built(file, &written.text)?;
+            } else if self.runs_any || mentioned(file) {
+                run.push_str(&written.text);
+                run.push(' ');
+            }
+        }
+        scan(&texts).or_else(|| scan(&run)).map_or(Ok(()), stop)
+    }
+
+    /// What a build takes from a file it reads by its name: only the parts that are asked for.
+    fn built(&self, file: &str, text: &str) -> Outcome {
+        self.spend(text.len())?;
+        let name = base_name(file).to_lowercase();
+        let asked = |target: &str| self.mentioned.contains(&target.to_lowercase());
+        let part = if name.contains("makefile") {
+            asked_targets(text, &asked)
+        } else if name == "package.json" {
+            asked_scripts(text, &asked)
+        } else if name.contains("docker") {
+            // What it deletes is in the image.
+            return scan::scan_commands(text).map_or(Ok(()), stop);
+        } else {
+            text.to_owned()
+        };
+        if part.len() < text.len() || name.contains("makefile") {
+            // Within the project, a target such as `clean` may delete.
+            let far = |word: &&str| word.starts_with(['/', '~']) || word.starts_with("..");
+            let words = || part.split(|c: char| c.is_whitespace() || "\"',;&|".contains(c));
+            if !(scan::deletes(&part) && words().any(|word| far(&word) || word.starts_with('$'))) {
+                return scan::scan_commands(&part).map_or(Ok(()), stop);
+            }
+        }
+        scan(&part).map_or(Ok(()), stop)
     }
 
     /// Judges a line that runs beside this one, in a substitution or a block, and says what the
@@ -270,6 +330,7 @@ impl<'a> State<'a> {
         self.runs_unseen |= state.runs_unseen;
         self.runs_any |= state.runs_any;
         self.ran |= state.ran;
+        self.executed.extend(state.executed);
         self.fetched.extend(state.fetched);
         self.fills_database |= state.fills_database;
         self.linked_out |= state.linked_out;
@@ -307,6 +368,7 @@ impl<'a> State<'a> {
         let plain = |name: &str| name.trim_start_matches("./").to_owned();
         let wanted = plain(&file.text);
         self.mentioned.insert(base_name(&wanted).to_lowercase());
+        self.executed.insert(base_name(&wanted).to_lowercase());
         self.runs_unseen = true;
         self.not_fetched(file)?;
         let same = |written: &Written| plain(&written.file) == wanted;
@@ -320,6 +382,18 @@ impl<'a> State<'a> {
         if !written.whole || !is_shell {
             return Ok(());
         }
+        // The script knows its own name.
+        let named = file
+            .text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+        let text = if named {
+            ["${BASH_SOURCE[0]}", "${BASH_SOURCE}", "$BASH_SOURCE", "$0"]
+                .iter()
+                .fold(text, |text, sign| text.replace(sign, &file.text))
+        } else {
+            text
+        };
         self.code(&text, Syntax::Posix)?;
         self.written.retain(|written| !same(written));
         Ok(())
@@ -349,6 +423,7 @@ impl<'a> State<'a> {
         let Some(outer) = self.outer.pop() else {
             return;
         };
+        self.leaves(self.level());
         self.been = match (self.been.take(), outer) {
             (Some(mut been), Some(outer)) => {
                 been.extend(outer);
@@ -387,8 +462,14 @@ impl<'a> State<'a> {
         if words.is_empty() && command.assigns.is_none() {
             return Ok(Feed::Unknown);
         }
-        if command.input.is_none() && !command.reads.is_empty() {
+        if command.input.is_none() && !command.reads.is_empty() && !words.is_empty() {
             command.input = Some(Feed::File);
+            let read = command
+                .reads
+                .iter()
+                .filter(|_| !programs::TEXT.contains(&words[0].text.as_str()));
+            let read = read.map(|file| base_name(&file.text).to_lowercase());
+            self.mentioned.extend(read);
         }
         let mut texts = std::mem::take(&mut self.handed);
         let mark = self.texts.len();
@@ -398,11 +479,22 @@ impl<'a> State<'a> {
         } else {
             self.judge_posix(&words, command, after, before)?
         };
+        if std::mem::take(&mut self.understood) {
+            texts.clear();
+        }
         texts.extend(self.texts.drain(mark..));
         let first = words.first().map(|word| word.text.to_lowercase());
         let first = first.unwrap_or_default();
         self.captured |= first == "exec" && !writes.is_empty();
         self.fetches(&first, &words, &writes, before);
+        let (mut writes, mut output) = (writes, output);
+        if first == "tee" {
+            // `tee run.sh > /dev/null <<EOF`.
+            writes.extend(operands(&words[1..]).into_iter().cloned());
+            if let ([text], false) = (texts.as_slice(), words.iter().any(options::is_flag)) {
+                output = Feed::Text(text.clone());
+            }
+        }
         if !writes.is_empty() {
             // What was written before may be copied under another name.
             let names = words
@@ -455,7 +547,15 @@ impl<'a> State<'a> {
             return;
         }
         let top = self.nested == 0 && self.outer.is_empty() && !self.captured;
-        match writes {
+        // `tee run.sh > /dev/null` writes to one file as well.
+        let seen = |word: &&Word| {
+            !matches!(
+                word.text.as_str(),
+                "/dev/null" | "/dev/stderr" | "/dev/stdout"
+            )
+        };
+        let writes: Vec<&Word> = writes.iter().filter(seen).collect();
+        match writes.as_slice() {
             [file] if file.is_exact() => {
                 let known = match output {
                     Feed::Text(text) => Some(text.clone()),
@@ -547,12 +647,32 @@ impl<'a> State<'a> {
             scan::methods(&word.text).map_or(Ok(()), stop)?;
         }
         let is_value = words.first().is_some_and(|word| word.string) && !command.called;
-        if is_value {
+        if is_value && command.assigns.is_none() {
             self.texts.push(text(words));
+        }
+        if let Some((first, rest)) = words.split_first().filter(|_| !is_value) {
+            // `Remove-Item @options` takes its arguments from a table.
+            let splats = |word: &Word| {
+                let name = word.text.strip_prefix('@').filter(|_| !word.quoted);
+                name.is_some_and(|name| !name.is_empty() && name.chars().all(is_name))
+            };
+            let name = options::plain_name(&first.text);
+            let judged = programs::is_judged(&name) || files::WRITERS.contains(&name.as_str());
+            if judged && rest.iter().any(splats) {
+                return stop(format!(
+                    "it cannot be told in advance what `{name}` acts on"
+                ));
+            }
         }
         if let Some(name) = &command.assigns {
             let value = match words {
                 [value] if is_value => vec![value.clone()],
+                // `'bin', 'obj'`.
+                [_, _, ..]
+                    if is_value && words.iter().all(|word| word.string && word.is_exact()) =>
+                {
+                    words.to_vec()
+                }
                 _ => Vec::new(),
             };
             self.set(name, value, after, before)?;
@@ -594,23 +714,30 @@ impl<'a> State<'a> {
         let mut reversed = false;
         while let Some((first, rest)) = words.split_first() {
             match first.text.as_str() {
-                "if" | "while" | "until" | "{" => self.nested += 1,
-                "fi" | "done" | "}" => self.nested = self.nested.saturating_sub(1),
-                "esac" => {
-                    self.nested = self.nested.saturating_sub(1);
+                "while" | "until" => {
+                    self.begins_loop()?;
+                    self.nested += 1;
                 }
-                "then" | "else" | "elif" | "do" | "time" | "coproc" => {}
+                "if" | "{" => self.nested += 1,
+                "fi" | "done" | "}" | "esac" => {
+                    self.nested = self.nested.saturating_sub(1);
+                    self.leaves(self.level());
+                }
+                "else" | "elif" => self.leaves(self.level().saturating_sub(1)),
+                "then" | "do" | "time" | "coproc" => {}
                 "!" => reversed = true,
                 "case" => {
                     self.nested += 1;
                     return Ok((&[], reversed));
                 }
                 "for" | "select" => {
+                    self.begins_loop()?;
                     if let Some((name, values)) = rest.split_first() {
-                        let values = match values.split_first() {
+                        let mut values = match values.split_first() {
                             Some((first, values)) if first.text == "in" => values.to_vec(),
                             _ => Vec::new(),
                         };
+                        all_of(&mut values);
                         self.set(&name.text, values, Separator::End, Separator::End)?;
                     }
                     self.nested += 1;
@@ -629,19 +756,31 @@ impl<'a> State<'a> {
 
     /// `… | while read -r f`: each time the name of one of the files that come in.
     fn reads_names(&mut self, words: &[Word], input: Option<&Feed>) {
+        let fills = matches!(words.first(), Some(word) if matches!(word.text.as_str(), "mapfile" | "readarray"));
         let known = match input {
             Some(Feed::Listed) => Known::Listed,
             Some(Feed::Whole) => Known::Whole,
-            _ => return,
+            _ => {
+                // Some other text from here on.
+                if let [first, .., name] = words {
+                    if first.text == "read" || fills {
+                        self.values.remove(&name.text);
+                    }
+                }
+                return;
+            }
         };
         let [first, .., name] = words else {
             return;
         };
         let set = format!("{}=", name.text);
-        let once = self.source.matches("read ").count() == 1 && !self.source.contains(&set);
-        if first.text == "read" && once && name.text.chars().all(is_name) {
+        let once = !self.source.contains(&set) || self.sets_in_turn(&name.text);
+        if (first.text == "read" || fills) && once && name.text.chars().all(is_name) {
             let word = Word::unsure("{}", known);
             self.values.insert(name.text.clone(), vec![word]);
+            if self.level() > 0 {
+                self.in_nested.push((self.level(), name.text.clone()));
+            }
         }
     }
 
@@ -737,6 +876,13 @@ impl<'a> State<'a> {
     }
 }
 
+/// In a list, the word for each value of another list says no less than one that is written down.
+fn all_of(values: &mut [Word]) {
+    for word in values.iter_mut().filter(|word| word.known == Known::OneOf) {
+        word.known = Known::Exactly;
+    }
+}
+
 /// `NAME=value`, also with `+=`.
 fn assignment(text: &str) -> Option<(&str, &str)> {
     let (name, value) = text.split_once('=')?;
@@ -758,6 +904,126 @@ fn setting(name: &str, value: &str) -> Outcome {
         Some(why) if names_command.iter().any(|part| name.contains(part)) => stop(why),
         _ => Ok(()),
     }
+}
+
+/// Text for people, which no program runs because it is told its name.
+fn is_prose(file: &str) -> bool {
+    let name = base_name(file).to_lowercase();
+    [".md", ".mdx", ".txt", ".rst", ".adoc"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
+/// The recipes of the targets somebody asks for, with those they need. Without one, the first.
+fn asked_targets(text: &str, asked: &dyn Fn(&str) -> bool) -> String {
+    let mut rules: Vec<(Vec<&str>, Vec<&str>, String)> = Vec::new();
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, _, recipe)) = rules.last_mut() {
+                recipe.push_str(line);
+                recipe.push('\n');
+            }
+            continue;
+        }
+        match line.split_once(':') {
+            Some((names, needs)) if !line.starts_with('#') && !needs.starts_with('=') => {
+                if line.starts_with(".PHONY") {
+                    continue;
+                }
+                let needs = needs.split_once(';').map_or(needs, |(needs, recipe)| {
+                    out.push_str(recipe);
+                    needs
+                });
+                rules.push((
+                    names.split_whitespace().collect(),
+                    needs.split_whitespace().collect(),
+                    String::new(),
+                ));
+            }
+            // Variables, and what the shell is asked for them.
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    let mut wanted: Vec<&str> = rules
+        .iter()
+        .flat_map(|(names, ..)| names.iter().copied())
+        .filter(|name| asked(name))
+        .collect();
+    if wanted.is_empty() {
+        wanted.extend(
+            rules
+                .first()
+                .iter()
+                .flat_map(|(names, ..)| names.iter().copied()),
+        );
+    }
+    let mut taken = vec![false; rules.len()];
+    while let Some(name) = wanted.pop() {
+        for ((names, needs, recipe), taken) in rules.iter().zip(&mut taken) {
+            let is_it = names.contains(&name) || names.iter().any(|name| name.contains('%'));
+            if is_it && !*taken {
+                *taken = true;
+                out.push_str(recipe);
+                wanted.extend(needs);
+            }
+        }
+    }
+    out
+}
+
+/// The scripts of a `package.json` that somebody asks for, with those they name, and those that
+/// run on their own.
+fn asked_scripts(text: &str, asked: &dyn Fn(&str) -> bool) -> String {
+    let own = [
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepare",
+        "prepublish",
+        "pretest",
+        "test",
+        "posttest",
+    ];
+    let mut rest: Vec<(&str, &str)> = Vec::new();
+    let mut out = String::new();
+    for part in text.split(['\n', ',', '{']) {
+        let name = part.trim_start_matches(|c: char| c.is_whitespace() || c == '"');
+        let name = name.split('"').next().unwrap_or_default();
+        let around = name
+            .strip_prefix("pre")
+            .or_else(|| name.strip_prefix("post"));
+        // The rest of a script that holds a comma has no name of its own.
+        if own.contains(&name) || asked(name) || around.is_some_and(asked) || !part.contains("\":")
+        {
+            out.push_str(part);
+            out.push('\n');
+        } else {
+            rest.push((name, part));
+        }
+    }
+    // `"x": "npm run y"`. Each round takes at least one more, and a few are enough.
+    for _ in 0..8 {
+        let words: HashSet<String> = out
+            .split(|c: char| c.is_whitespace() || "\"',;&|()".contains(c))
+            .map(str::to_owned)
+            .collect();
+        let (taken, left): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|(name, _)| words.contains(*name));
+        rest = left;
+        if taken.is_empty() {
+            return out;
+        }
+        for (_, part) in taken {
+            out.push_str(part);
+            out.push('\n');
+        }
+    }
+    text.to_owned()
 }
 
 /// Files a build reads by their name, without anybody saying so.

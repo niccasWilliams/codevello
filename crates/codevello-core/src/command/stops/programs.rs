@@ -2,7 +2,7 @@
 
 use super::containers::CONTAINERS;
 use super::files::REMOVERS;
-use super::languages::{is_python, INTERPRETERS};
+use super::languages::{is_python, steers_programs, INTERPRETERS};
 use super::line::{Feed, Known, Word, BLOCK};
 use super::options::{base_name, is_flag, joined, operands, plain_name, texts, values};
 use super::runners::{BUILDERS, SCRIPT_RUNNERS};
@@ -80,8 +80,11 @@ pub(super) fn is_judged(name: &str) -> bool {
         "hatch",
         "flit",
         "ssh",
+        "autossh",
+        "mosh",
     ];
     let lists = [
+        BUILDERS,
         SHELLS,
         WRAPPERS,
         INTERPRETERS,
@@ -100,7 +103,55 @@ pub(super) fn is_judged(name: &str) -> bool {
         || more.contains(&name)
 }
 
+/// Programs that look at files, and run or send nothing of what those say.
+#[rustfmt::skip]
+pub(super) const CHECKERS: &[&str] = &[
+    "actionlint", "alex", "cspell", "dotenv-linter", "glow", "hadolint", "htmlhint", "jsonlint", "kubeconform",
+    "kubeval", "lychee", "markdownlint", "markdownlint-cli2", "mdformat", "prettier", "remark", "shellcheck",
+    "shellharden", "shfmt", "sqlfluff", "sqlfmt", "taplo", "textlint", "typos", "vale", "xmllint", "yamllint",
+];
+/// Stands for all that a function is given, `"$@"`.
+pub(super) const ARGUMENTS: &str = "$@";
+
 impl State<'_> {
+    /// Whether the line defines functions that run what they are given: `run() { "$@"; }`.
+    fn passes_on(&self) -> bool {
+        self.syntax == Syntax::Posix
+            && self.source.match_indices("\"$@\"").any(|(at, _)| {
+                let before = self.source[..at].trim_end_matches([' ', '\t']);
+                before.ends_with(['{', '\n', ';', '&', '|', '!'])
+                    || [" do", " then", " time", " else"]
+                        .iter()
+                        .any(|word| before.ends_with(word))
+            })
+            && self.source.contains("()")
+    }
+
+    /// Editors that are told in the line what to change.
+    fn edits(&mut self, name: &str, arguments: &[Word], fed: bool) -> Outcome {
+        let told = fed
+            || matches!(name, "ed" | "ex")
+            || arguments.iter().any(|word| {
+                word.text.starts_with("-c")
+                    || word.text.contains("batch")
+                    || word.text.starts_with("-e")
+            });
+        if !told {
+            return Ok(());
+        }
+        for word in arguments.iter().filter(|word| !is_flag(word)) {
+            let far = word.text.starts_with(['/', '~']) || word.text.starts_with("..");
+            // `:!` and `system()` start programs.
+            if word.text.contains('!') && !word.text.contains("wq!") && !word.text.contains("q!") {
+                return stop(format!("`{name}` is told to run another program"));
+            }
+            if far {
+                self.writes(word, name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Judges a program with its arguments and says what it prints.
     pub(super) fn program(&mut self, words: &[Word], input: Option<Feed>) -> Result<Feed, Halt> {
         let length: usize = words.iter().map(|word| word.text.len() + 1).sum();
@@ -113,6 +164,9 @@ impl State<'_> {
 
     /// The name of a program. It has to be certain, but not where it lies: `"$JAVA_HOME/bin/java"`.
     fn name(&self, first: &Word) -> Result<String, Halt> {
+        if first.guessed {
+            return stop("the name of the program is worked out while it runs");
+        }
         let is_test = matches!(first.text.as_str(), "[" | "[[" | "?");
         let certain = if first.known == Known::Exactly {
             &first.text
@@ -139,8 +193,15 @@ impl State<'_> {
         if first.text == BLOCK && first.known == Known::Exactly {
             return Ok(Feed::Unknown);
         }
+        if first.text == ARGUMENTS && self.passes_on() {
+            // What it is given was judged where the function is called.
+            return Ok(Feed::Unknown);
+        }
         let name = self.name(first)?;
         let name = name.as_str();
+        if self.passes_on() && self.source.contains(&format!("{name}()")) {
+            self.program(arguments, None)?;
+        }
         if self.place == Place::Away {
             machines::only_looks(name, arguments)?;
         }
@@ -161,14 +222,32 @@ impl State<'_> {
         if name != "find" {
             self.names_credentials(name, arguments)?;
         }
-        if let Some(Feed::Text(text)) = &input {
+        let reads_code = is_python(name) || INTERPRETERS.contains(&name) || SHELLS.contains(&name);
+        if let Some(Feed::Text(text)) = input.as_ref().filter(|_| !reads_code) {
             self.texts.push(text.clone());
         }
         self.databases(name, arguments, input.as_ref())?;
+        steers_programs(name, arguments)?;
+        if name == "lerna" {
+            let words = operands(arguments);
+            let at = arguments.iter().position(|word| word.text == "exec");
+            match (words.first().map(|word| word.text.as_str()), at) {
+                (Some("exec"), Some(at)) => self.each_package(&arguments[at + 1..])?,
+                (Some("run"), _) => words
+                    .get(1)
+                    .map_or(Ok(()), |script| publish::telling(&script.text))?,
+                _ => {}
+            }
+        }
+        if CONTAINERS.contains(&name) {
+            self.container(name, arguments, input.as_ref())?;
+            self.outputs(arguments, name)?;
+            return Ok(Feed::Unknown);
+        }
         if name == "aws" && self.downloads(arguments)? {
             return Ok(Feed::Unknown);
         }
-        if let Some(judged) = publish::judge(name, arguments) {
+        if let Some(judged) = publish::judge(name, arguments, self.place == super::Place::Away) {
             return judged.map(|()| Feed::Unknown);
         }
         self.dispatch(name, first, arguments, input)
@@ -213,8 +292,25 @@ impl State<'_> {
             "." if self.syntax == Syntax::PowerShell => return self.program(arguments, input),
             "." | "source" => self.sourced(arguments)?,
             "wsl" => {
-                let command = arguments.iter().position(|word| !is_flag(word));
-                let command = &arguments[command.unwrap_or(arguments.len())..];
+                let mut at = 0;
+                let mut moved = false;
+                while let Some(word) = arguments.get(at).filter(|word| is_flag(word)) {
+                    match word.text.as_str() {
+                        "-d" | "--distribution" | "-u" | "--user" | "--shell-type" => at += 1,
+                        "--cd" => {
+                            at += 1;
+                            moved = true;
+                        }
+                        "-e" | "--exec" | "--" | "-l" | "--list" | "-v" | "--verbose"
+                        | "--status" | "--version" | "--help" => {}
+                        _ => return stop("`wsl` changes the system"),
+                    }
+                    at += 1;
+                }
+                let command = arguments.get(at..).unwrap_or_default();
+                if moved && !command.is_empty() {
+                    (self.here, self.been) = (None, None);
+                }
                 self.beside(|state| {
                     state.syntax = Syntax::Posix;
                     state.program(command, None)
@@ -233,6 +329,14 @@ impl State<'_> {
             }
             "find" | "fd" | "fdfind" => return self.find(name, arguments),
             "sed" | "gsed" => self.sed(arguments)?,
+            "sftp" if input.is_some() => {
+                return stop("`sftp` is given commands that may change another machine");
+            }
+            _ if self.lacks_files(name, arguments, input.as_ref()) => {
+                return stop(format!(
+                    "it cannot be told in advance what `{name}` acts on"
+                ));
+            }
             "?" | "where-object" => {
                 let passes = matches!(input, Some(Feed::Listed | Feed::Whole));
                 return Ok(input.filter(|_| passes).unwrap_or(Feed::Unknown));
@@ -253,7 +357,7 @@ impl State<'_> {
             "kill" if arguments.len() > 1 && arguments.iter().any(|word| word.text == "-1") => {
                 return stop("`kill -1` ends every program");
             }
-            "dotnet" => self.dotnet(arguments)?,
+            "dotnet" | "msbuild" | "dotnet-cake" => self.dotnet(arguments)?,
             "cargo" => self.cargo(arguments)?,
             "go" => {
                 if let [verb, target, ..] = operands(arguments).as_slice() {
@@ -263,7 +367,6 @@ impl State<'_> {
                 }
                 self.runs_unseen = true;
             }
-            _ if CONTAINERS.contains(&name) => self.container(name, arguments)?,
             _ if BUILDERS.contains(&name) => self.builder(name, arguments, input.as_ref())?,
             "rclone" | "s3cmd" | "lftp" if !arguments.iter().any(looks_at_remote) => {
                 return stop(format!("`{name}` can change files on another machine"));
@@ -271,7 +374,15 @@ impl State<'_> {
             _ if first.text.starts_with("/etc/init.d/") => {
                 return stop(format!("`{name}` changes services of the system"));
             }
-            "ssh" => self.remote(arguments, input.as_ref())?,
+            "ssh" | "autossh" | "mosh" => self.remote(arguments, input.as_ref())?,
+            "ed" | "ex" | "vi" | "vim" | "nvim" | "emacs" => {
+                self.edits(name, arguments, input.is_some())?;
+            }
+            "cpx" | "cpy" | "copyfiles" | "ncp" | "cpr" | "cp-cli" => {
+                let files = operands(arguments);
+                let target = files.last().filter(|_| files.len() > 1);
+                target.map_or(Ok(()), |target| self.receives(target, name))?;
+            }
             _ if DEV_TOOLS.contains(&name) => self.formats(name, arguments)?,
             _ => self.unknown(first, name, arguments, input.is_some())?,
         }
@@ -281,7 +392,8 @@ impl State<'_> {
 
     /// Remembers which files a program may run by their name.
     fn mentions(&mut self, name: &str, first: &Word, arguments: &[Word]) {
-        if matches!(name, "chmod" | "git") {
+        let checks = |word: &Word| CHECKERS.contains(&plain_name(&word.text).as_str());
+        if matches!(name, "chmod" | "git") || arguments.iter().chain([first]).any(checks) {
             return;
         }
         let modules = is_python(name) || INTERPRETERS.contains(&name);
@@ -293,6 +405,9 @@ impl State<'_> {
                 if modules {
                     let stem = part.rsplit('.').next().unwrap_or_default();
                     self.mentioned.insert(format!("{stem}.*"));
+                }
+                if super::is_prose(&part) && super::files::WRITERS.contains(&name) {
+                    continue;
                 }
                 self.mentioned.insert(part);
             }
@@ -327,6 +442,14 @@ impl State<'_> {
         }
         if name == "sort" {
             self.outputs(arguments, name)?;
+        }
+        if matches!(name, "pwd" | "get-location" | "gl") {
+            let here = self.current().filter(|_| operands(arguments).is_empty());
+            return Ok(here.map_or(Feed::Unknown, Feed::Text));
+        }
+        let counts = |word: &Word| word.is_exact() && word.text.parse::<u32>().is_ok();
+        if name == "seq" && !arguments.is_empty() && arguments.iter().all(counts) {
+            return Ok(Feed::Text("1".to_owned()));
         }
         let windows_type = name == "type" && self.syntax == Syntax::PowerShell;
         if !NEVER_FILES.contains(&name) || windows_type {
@@ -377,7 +500,13 @@ impl State<'_> {
                 text == long || (!text.starts_with("--") && is_option(text, long, Some(short)))
             })
         };
-        let files = operands(arguments);
+        let cmdlet = self.syntax == Syntax::PowerShell;
+        let (own, narrowed) = if cmdlet {
+            without_filters(arguments)
+        } else {
+            (arguments.to_vec(), false)
+        };
+        let files = operands(&own);
         let paths = files
             .get(usize::from(PATTERN_FIRST.contains(&name))..)
             .unwrap_or_default();
@@ -386,7 +515,6 @@ impl State<'_> {
         match name {
             // Without the hidden ones, so that `.git` is not among them.
             "ls" | "dir" | "gci" | "get-childitem" => {
-                let cmdlet = self.syntax == Syntax::PowerShell;
                 let hidden = if cmdlet {
                     let shows = |word: &Word| {
                         let option = word.text.to_lowercase();
@@ -400,7 +528,13 @@ impl State<'_> {
                     has("--all", 'a') || has("--almost-all", 'A')
                 };
                 let paths = if paths.is_empty() { &here[..] } else { paths };
-                self.listed(paths, hidden)
+                let listed = self.listed(paths, hidden);
+                if narrowed {
+                    // Something particular, as in `-Filter node_modules`.
+                    listed.map(|_| Feed::Listed)
+                } else {
+                    listed
+                }
             }
             "rg" => {
                 let names = has("--files-with-matches", 'l');
@@ -455,6 +589,14 @@ impl State<'_> {
                 Feed::Listed
             }
             ["diff", rest @ ..] if rest.contains(&"--name-only") => Feed::Listed,
+            ["grep", rest @ ..]
+                if rest.iter().any(|text| {
+                    *text == "--files-with-matches"
+                        || (text.starts_with('-') && !text.starts_with("--") && text.contains('l'))
+                }) =>
+            {
+                Feed::Listed
+            }
             _ => Feed::Unknown,
         }
     }
@@ -513,9 +655,23 @@ impl State<'_> {
             "conda",
             "volta",
             "micromamba",
+            "doppler",
+            "op",
+            "infisical",
+            "dotenvx",
+            "chamber",
+            "aws-vault",
+            "envchain",
+            "teller",
+            "sops",
+            "vault-env",
+            "proto",
+            "devbox",
+            "pixi",
+            "flox",
         ];
         if runs.contains(&name) {
-            let verbs = ["run", "exec", "x"];
+            let verbs = ["run", "exec", "x", "r", "develop", "shell", "exec-env"];
             let at = arguments
                 .iter()
                 .position(|word| !is_flag(word))
@@ -527,11 +683,23 @@ impl State<'_> {
             });
             if let Some(at) = at {
                 let command = &arguments[at + 1..];
+                // Behind the dashes, no value of an option can be taken for the command.
+                let own = ["--", "-c", "--command"];
+                let begins = command
+                    .iter()
+                    .position(|word| own.contains(&word.text.as_str()))
+                    .filter(|at| {
+                        !command[..*at]
+                            .iter()
+                            .any(|word| is_judged(&plain_name(&word.text)))
+                    });
+                let command = begins.map_or(command, |at| &command[at + 1..]);
                 if let Some(word) = operands(command).first() {
                     publish::telling(base_name(&word.text))?;
                 }
                 // `direnv exec . make` names a folder first.
-                let folder = usize::from(name == "direnv" && !command.is_empty());
+                let folder =
+                    usize::from(name == "direnv" && begins.is_none() && !command.is_empty());
                 self.wrapped(&command[folder..], &[], None)?;
                 return self.behind(arguments);
             }
@@ -557,6 +725,41 @@ impl State<'_> {
         arguments_scanned(arguments)?;
         self.behind(arguments)
     }
+}
+
+/// The arguments of `Get-ChildItem` without the values of its filters, and whether one of those
+/// asks for something particular that no file of git's has as its name.
+fn without_filters(arguments: &[Word]) -> (Vec<Word>, bool) {
+    let filters = [
+        "-filter",
+        "-include",
+        "-exclude",
+        "-depth",
+        "-attributes",
+        "-erroraction",
+        "-ea",
+    ];
+    let own = [
+        "config", "HEAD", "index", "refs", "objects", "hooks", "logs", "main", "pack", ".git",
+    ];
+    let (mut kept, mut narrowed) = (Vec::new(), false);
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        kept.push(word.clone());
+        let option = word.text.to_lowercase();
+        if option.len() < 3 || !filters.iter().any(|name| name.starts_with(&option)) {
+            continue;
+        }
+        let Some(value) = words.next() else {
+            break;
+        };
+        let asks = "-filter".starts_with(&option) || "-include".starts_with(&option);
+        let hits = own
+            .iter()
+            .any(|name| super::places::fits(&value.text, name));
+        narrowed |= asks && value.known == Known::Exactly && !hits;
+    }
+    (kept, narrowed)
 }
 
 /// Whether a tool for files on other machines only looks at them.
@@ -608,7 +811,20 @@ fn printed(name: &str, arguments: &[Word]) -> Feed {
 /// Whether a program nobody knows is told to publish: by its first word, or by the word behind
 /// that. Further words are more likely names of files.
 pub(super) fn publishes(name: &str, arguments: &[Word]) -> Outcome {
-    let words = operands(arguments);
+    // `--mode release` and `--directory deploy` say how and where.
+    let names = [
+        "--mode",
+        "--directory",
+        "--dir",
+        "--grep",
+        "--config",
+        "--configuration",
+    ];
+    let own: Vec<Word> = (0..arguments.len())
+        .filter(|at| *at == 0 || !names.contains(&arguments[at - 1].text.as_str()))
+        .map(|at| arguments[at].clone())
+        .collect();
+    let words = operands(&own);
     let verbs = [
         "publish",
         "unpublish",
@@ -619,14 +835,22 @@ pub(super) fn publishes(name: &str, arguments: &[Word]) -> Outcome {
         "gh-deploy",
         "hex.publish",
         "destroy",
+        "release",
+        "shipit",
     ];
     // `build deploy` builds what lies in `deploy`.
     let local = [
         "build", "check", "compile", "diff", "format", "generate", "lint", "render", "run", "show",
-        "template", "test", "validate", "view",
+        "template", "test", "tests", "validate", "view", "add", "install", "remove", "log", "logs",
+        "status",
     ];
     let first = words.first().map(|word| word.text.as_str());
     let first_is_local = first.is_some_and(|word| local.contains(&word));
+    // `act -n push` shows what it would do.
+    let rehearses = |word: &Word| matches!(word.text.as_str(), "-n" | "--dry-run" | "--dryrun");
+    if arguments.iter().any(rehearses) {
+        return Ok(());
+    }
     // `prisma db push` brings a database up to date.
     let is_schema = matches!(name, "prisma" | "drizzle-kit");
     let mut hits = words

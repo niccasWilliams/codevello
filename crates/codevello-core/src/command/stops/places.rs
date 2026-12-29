@@ -290,11 +290,30 @@ impl State<'_> {
 
     /// Stops unless a command may put files into the folder, or replace the file, `word` names.
     pub(super) fn receives(&self, word: &Word, verb: &str) -> Outcome {
-        let exact = word.is_exact() && matches!(self.spot(&word.text, true), Spot::Project);
-        if exact && self.holds_free(&word.text) {
+        let exact = word.is_exact() && !matches!(self.spot(&word.text, true), Spot::Free);
+        let is_root = matches!(self.spot(&word.text, true), Spot::Project);
+        if exact && self.holds_free(&word.text) && (is_root || self.is_temporary(&word.text)) {
             return Ok(());
         }
         self.writes(word, verb)
+    }
+
+    /// Whether `text` names a folder for temporary files itself.
+    pub(super) fn is_temporary(&self, text: &str) -> bool {
+        let root = [self.policy.workspace_root().to_path_buf()];
+        let dirs = self.here.as_deref().unwrap_or(&root);
+        dirs.iter().all(|dir| {
+            let path = self.absolute(dir, text);
+            let path = path.and_then(|path| settle(&path, true));
+            path.is_some_and(|path| {
+                path.starts_with(self.policy.workspace_root())
+                    || self
+                        .policy
+                        .temporary_dirs()
+                        .iter()
+                        .any(|known| path.starts_with(known))
+            })
+        })
     }
 
     /// The same for a file named by an option, where `-` and `/dev/null` are none.
