@@ -309,7 +309,13 @@ export class Change {
       go.focus();
     } else if (tasks) {
       this.element.focus({ preventScroll: true });
-      this.element.scrollIntoView({ block: 'start' });
+      // Only the part scrolls: the head of the page above it stays where it is.
+      const panel = this.element.closest<HTMLElement>('.wb-panel');
+      if (panel === null) {
+        this.element.scrollIntoView({ block: 'start' });
+      } else {
+        panel.scrollTop += this.element.getBoundingClientRect().top - panel.getBoundingClientRect().top - 8;
+      }
     } else {
       this.element.focus();
     }
