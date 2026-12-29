@@ -6,6 +6,28 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Several chats at the same time over one connection: up to 12 open and 4 answering. An editor is told
+  the limits, and a refusal says what to do.
+- The approval of a file change names the other open chats that have changed the same file or ask to.
+  [docs/editor-protocol.md](docs/editor-protocol.md#several-chats-at-the-same-time) has the details.
+
+### Changed
+
+- At most 24 commands run in the background in all chats of an editor together, still 8 in each.
+- When an endpoint asks for a short pause, all chats that use the same model there keep to it.
+
+### Fixed
+
+- A file the model writes as a whole no longer replaces what somebody else, such as another chat, has
+  written since the model saw it. The model is told to read it again.
+- Two changes to one file that are approved in the same moment no longer overwrite each other, and a
+  new file never replaces one that has appeared meanwhile and cannot be read as text.
+- Saving a connection no longer gives every open chat the same model and reasoning effort.
+- The MCP servers of a chat end as soon as it is closed, and a chat can be opened again at once, even
+  while an endpoint is still being asked for its models.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
