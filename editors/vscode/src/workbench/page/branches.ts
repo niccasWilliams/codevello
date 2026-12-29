@@ -5,11 +5,11 @@
 import type { ActionRequest, Branch, GitStatus, MergeRequest, ProtectedRefs, StrategyAnswer } from '../../shared/workbench';
 import type { Intent } from '../../shared/workbenchMessages';
 import { branches as readBranches, gitStatus, mergeRequests as readRequests, protectedRefs, strategyAnswer } from '../../shared/workbenchRead';
-import { branchName, nameParts, namePiece, ORIGIN_WORDS, plural, since } from '../../shared/workbenchWords';
+import { branchName, nameParts, namePiece, ORIGIN_WORDS, planProgress, plural, since } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { field, input, segmented, status as statusLine, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
-import { Planner, planProgress } from './plan';
+import { Planner } from './plan';
 import { block, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
 
 type Form = 'branch' | 'request' | 'tag';
@@ -150,6 +150,10 @@ export class BranchesPart implements Part {
     this.wanted = undefined;
     if (intent === undefined) {
       return;
+    }
+    // What is asked for from outside is shown on the page of the branches, not behind the plan.
+    if (this.planOpen) {
+      this.showPlan(false);
     }
     if (intent.kind === 'newBranch') {
       this.asked = { ...(intent.from === undefined ? {} : { from: intent.from }), ...(intent.takeChanges === undefined ? {} : { takeChanges: intent.takeChanges }) };

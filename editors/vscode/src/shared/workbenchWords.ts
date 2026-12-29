@@ -1,7 +1,7 @@
 // How the workbench says things: a version that moves, a run that waits, a guess. One place,
 // so that the same fact reads the same in the strip, in the tab and beside a line of code.
 
-import type { Certainty, Origin, RunState, VersionUse } from './workbench';
+import type { Certainty, Origin, PlanStep, RunState, StrategyPlan, VersionUse } from './workbench';
 
 /** How a version is held, in words somebody new to pipelines understands. */
 export function pinWords(use: Pick<VersionUse, 'pin' | 'written'> & Partial<Pick<VersionUse, 'kind'>>): string {
@@ -246,4 +246,21 @@ export function branchName(template: string, values: Readonly<Record<string, str
     return { name, problem: other.toLowerCase() === name.toLowerCase() ? 'A branch with this name exists already.' : `The branch ${other} stands in the way of this name.` };
   }
   return { name, problem: '' };
+}
+
+/** How far a plan is, in words that count nothing down. */
+export function planProgress(plan: StrategyPlan): string {
+  const all = plan.steps.length;
+  const done = plan.steps.filter((step) => step.state === 'done').length;
+  if (all === 0) {
+    return 'Nothing to do on this way.';
+  }
+  return done === all ? `All ${plural(all, 'step')} are done.` : `${done} of ${plural(all, 'step')} ${done === 1 ? 'is' : 'are'} done.`;
+}
+
+/** The step to look at next: the first one that is open and waits for nothing. */
+export function nextStep(plan: StrategyPlan): PlanStep | undefined {
+  const open = (id: string): boolean => plan.steps.some((step) => step.id === id && step.state !== 'done');
+  const waiting = plan.steps.filter((step) => step.state !== 'done');
+  return waiting.find((step) => !(step.after ?? []).some(open)) ?? waiting[0];
 }

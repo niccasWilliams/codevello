@@ -6,7 +6,7 @@
 import type { Certainty, PlanOption, PlanQuestion, PlanStep, StrategyPlan } from '../../shared/workbench';
 import type { Failure } from '../../shared/workbenchMessages';
 import { planAnswers, strategyPlan } from '../../shared/workbenchRead';
-import { plural, since } from '../../shared/workbenchWords';
+import { nextStep, planProgress, plural, since } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set, worded } from '../../webview/dom';
 import { segmented, status } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
@@ -28,23 +28,6 @@ const KNOWN: Readonly<Record<Certainty, readonly [IconName, string]>> = {
 function known(certainty: Certainty): HTMLElement {
   const [sign, words] = KNOWN[certainty];
   return h('span', { class: `certainty ${certainty}` }, icon(sign), h('span', {}, words));
-}
-
-/** How far a plan is, in words that count nothing down. */
-export function planProgress(plan: StrategyPlan): string {
-  const all = plan.steps.length;
-  const done = plan.steps.filter((step) => step.state === 'done').length;
-  if (all === 0) {
-    return 'Nothing to do on this way.';
-  }
-  return done === all ? `All ${plural(all, 'step')} are done.` : `${done} of ${plural(all, 'step')} ${done === 1 ? 'is' : 'are'} done.`;
-}
-
-/** The step to look at next: the first one that is open and waits for nothing. */
-export function nextStep(plan: StrategyPlan): PlanStep | undefined {
-  const open = (id: string): boolean => plan.steps.some((step) => step.id === id && step.state !== 'done');
-  const waiting = plan.steps.filter((step) => step.state !== 'done');
-  return waiting.find((step) => !(step.after ?? []).some(open)) ?? waiting[0];
 }
 
 export class Planner {
