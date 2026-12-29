@@ -12,7 +12,7 @@ import { openMenu } from '../../webview/menu';
 import { field, input, segmented, status } from '../../webview/parts';
 import { nextVersion } from './branches';
 import { Asks, calledOff, failureOf, keep, kept } from './host';
-import { block, nothing, type Part, partHead, placeLink, reading, type Shell, tag, unread } from './shell';
+import { block, Drawn, nothing, type Part, partHead, placeLink, reading, type Shell, tag, unread } from './shell';
 
 const KIND: Readonly<Record<VersionUse['kind'], readonly [string, IconName]>> = {
   component: ['Components', 'blocks'],
@@ -21,6 +21,12 @@ const KIND: Readonly<Record<VersionUse['kind'], readonly [string, IconName]>> = 
   package: ['Packages', 'box'],
   module: ['Terraform modules', 'blocks'],
   provider: ['Terraform providers', 'plug'],
+};
+
+/** What the two kinds of Terraform are, for somebody who never used it. */
+const ABOUT: Readonly<Partial<Record<VersionUse['kind'], string>>> = {
+  module: 'Building blocks that the stacks here call. A call without a version takes the newest at every init.',
+  provider: 'The plug-ins Terraform talks to a cloud with. What the lock file holds is what runs, whatever range is written.',
 };
 
 const STATE: Readonly<Record<VersionUse['state'], readonly [IconName, string]>> = {
@@ -46,6 +52,7 @@ export class VersionsPart implements Part {
   private old = true;
   private visible = false;
   private seq = 0;
+  private readonly drawn = new Drawn();
   private wanted: string | undefined;
   private readonly slot = h('div', { class: 'change-slot' });
   private readonly rescue = h('div', { class: 'change-slot' });
@@ -122,8 +129,11 @@ export class VersionsPart implements Part {
       if (seq !== this.seq) {
         return;
       }
-      [this.data, this.refs, this.git] = [data, refs, git];
-      this.draw();
+      // The same facts again: every row and button stays the one it was.
+      if (this.drawn.changed(data, refs, git, this.shell.gitlab())) {
+        [this.data, this.refs, this.git] = [data, refs, git];
+        this.draw();
+      }
       this.follow();
     } catch (error) {
       if (calledOff(error)) {
@@ -131,6 +141,7 @@ export class VersionsPart implements Part {
         this.old = true;
       } else if (seq === this.seq) {
         this.data = undefined;
+        this.drawn.forget();
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'versions'));
       }
     }
@@ -304,7 +315,15 @@ export class VersionsPart implements Part {
       this.head(),
       data.uses.length === 0 ? nothing('box', 'This repository takes nothing from elsewhere that has a version.', h('p', { class: 'muted' }, 'Components, included files, images and packages named in the pipeline appear here.')) : summary,
       this.slot,
-      ...kinds.map(({ kind, uses }) => h('section', { class: 'block' }, h('h3', {}, icon(KIND[kind][1]), KIND[kind][0], h('span', { class: 'muted' }, String(uses.length))), h('ul', { class: 'rows' }, ...uses.map((use) => this.row(use))))),
+      ...kinds.map(({ kind, uses }) =>
+        h(
+          'section',
+          { class: 'block', 'data-kind': kind },
+          h('h3', {}, icon(KIND[kind][1]), KIND[kind][0], h('span', { class: 'muted' }, String(uses.length))),
+          ABOUT[kind] !== undefined && h('p', { class: 'muted block-about' }, ABOUT[kind], ' ', button('Show the stacks on the map', { class: 'link' }, () => this.shell.go('map'), 'See them on the map')),
+          h('ul', { class: 'rows' }, ...uses.map((use) => this.row(use))),
+        ),
+      ),
       block(
         `Who uses this repository (${users.length})`,
         users.length === 0
