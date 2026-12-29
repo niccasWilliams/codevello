@@ -16,10 +16,13 @@ test('a window of known length is shown as the share that is used', () => {
 
 test('a window that fills up says so early, and what to do about it', () => {
   const at = (percent: number) => usageShown({ used: percent * 1000, size: 100000 });
-  assert.deepEqual([69, 70, 79, 80, 91, 92, 100].map((percent) => at(percent).level), ['calm', 'near', 'near', 'high', 'high', 'full', 'full']);
-  assert.equal(at(79).advice, undefined);
+  assert.deepEqual([64, 65, 79, 80, 91, 92, 100].map((percent) => at(percent).level), ['calm', 'near', 'near', 'high', 'high', 'full', 'full']);
+  assert.equal(at(64).advice, undefined);
+  assert.equal(at(64).notice, undefined);
+  // Well before the program compacts by itself, it is recommended, with the reason.
+  assert.equal(at(65).notice, 'Context 65% full');
+  assert.match(at(65).advice ?? '', /Later the program does it by itself/);
   assert.equal(at(79).high, false);
-  assert.equal(at(79).notice, undefined);
   assert.match(at(80).advice ?? '', /Compact the conversation/);
   assert.equal(at(80).notice, 'Context 80% full');
   assert.equal(at(80).high, true);

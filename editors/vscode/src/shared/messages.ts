@@ -15,6 +15,8 @@ export type ToView =
   | { readonly type: 'changes'; readonly changes: readonly Change[] }
   | { readonly type: 'files'; readonly seq: number; readonly paths: readonly string[] }
   | { readonly type: 'context'; readonly seq: number; readonly answer: ContextAnswer }
+  /** The length of the context window was saved, or with `error` why it was not. */
+  | { readonly type: 'windowSet'; readonly seq: number; readonly error?: string }
   /** The list of models was asked for again; `error` says why there is no new one. */
   | { readonly type: 'models'; readonly error?: string }
   | { readonly type: 'focus' }
@@ -82,6 +84,10 @@ export type FromView =
   | { readonly type: 'searchFiles'; readonly seq: number; readonly query: string }
   | { readonly type: 'getContext'; readonly seq: number }
   | { readonly type: 'compact' }
+  /** Puts the recommendation to compact away for this chat. */
+  | { readonly type: 'compactLater' }
+  /** Sets how long the context window of the connection in use is; `null` is what the connection says itself. */
+  | { readonly type: 'setWindow'; readonly seq: number; readonly tokens: number | null }
   | { readonly type: 'dropProblems' }
   | { readonly type: 'unqueue' }
   /** Code of an answer, to be put where the cursor is, or at the prompt of a terminal. */
@@ -140,6 +146,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'newChat':
     case 'refreshModels':
     case 'compact':
+    case 'compactLater':
     case 'dropProblems':
     case 'unqueue':
       return { type: value['type'] };
@@ -214,6 +221,11 @@ export function fromView(value: unknown): FromView | undefined {
     case 'modelsSeen': {
       const values = Array.isArray(value['values']) ? value['values'].filter(short) : [];
       return values.length > 0 && values.length <= 500 ? { type: 'modelsSeen', values } : undefined;
+    }
+    case 'setWindow': {
+      const { seq, tokens } = value;
+      const length = tokens === null || (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 1000 && tokens <= 100_000_000);
+      return typeof seq === 'number' && Number.isSafeInteger(seq) && length ? { type: 'setWindow', seq, tokens } : undefined;
     }
     case 'getContext': {
       const { seq } = value;

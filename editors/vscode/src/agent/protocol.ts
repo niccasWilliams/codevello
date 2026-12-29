@@ -382,6 +382,8 @@ export interface ContextPart {
 
 /** What the next request carries besides the new message. */
 export interface ContextReport {
+  /** The connection in use, by its name. */
+  readonly connection?: string;
   readonly model: string;
   /** `undefined` when nobody knows it. */
   readonly window: number | undefined;
@@ -414,7 +416,9 @@ export function contextReport(result: unknown): ContextReport {
     })
     .filter(defined);
   const window = count(answer['contextWindow']);
+  const connection = text(answer['connection']);
   return {
+    ...(connection === undefined || connection === '' ? {} : { connection }),
     model: text(answer['model']) ?? '',
     window: window === undefined || window === 0 ? undefined : window,
     windowSource: text(answer['contextWindowSource']) ?? 'unknown',

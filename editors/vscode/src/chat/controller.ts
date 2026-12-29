@@ -177,6 +177,10 @@ export class ChatController {
   /** Images and files that go with the next prompt. They stay while the view is hidden. */
   private pending: Held[] = [];
   private attachNote: string | undefined;
+  /** The chats in which the recommendation to compact was put away. */
+  private readonly compactLater = new Set<string>();
+  /** The connection the account of the context was last about. */
+  private contextConnection: string | undefined;
   private nextAttachment = 1;
   /** Counts prompts and new chats, so the end of an answer that was left behind changes nothing. */
   private turn = 0;
@@ -264,6 +268,8 @@ export class ChatController {
       canRefreshModels: live && extensions['modelRefresh'] !== undefined,
       canShowContext: live && extensions['context'] !== undefined,
       canCompact: live && this.commands.includes('compact'),
+      ...(this.sessionId !== undefined && this.compactLater.has(this.sessionId) ? { compactLater: true } : {}),
+      canSetWindow: live && extensions['connectionEditing'] !== undefined && extensions['context'] !== undefined && model?.current.startsWith(DEMO_CONNECTION) !== true,
       canOpenChats: this.canOpenChats,
       recent: this.recent,
       demo: model?.current.startsWith(DEMO_CONNECTION) ?? false,
@@ -1087,6 +1093,13 @@ export class ChatController {
         return this.modelsSeen(message.values);
       case 'compact':
         return this.compact();
+      case 'compactLater':
+        if (this.sessionId !== undefined) {
+          this.compactLater.add(this.sessionId);
+        }
+        return this.refresh();
+      case 'setWindow':
+        return this.setWindow(message.seq, message.tokens);
       case 'insertCode':
         return insertCode(message.text, message.where);
       case 'settings':
@@ -1645,9 +1658,29 @@ export class ChatController {
     }
     try {
       const report = contextReport(await this.peer.request(`${EXTENSION_PREFIX}context/get`, { sessionId: session }));
+      this.contextConnection = report.connection;
       this.send({ type: 'context', seq, answer: { report } });
     } catch (error) {
       this.send({ type: 'context', seq, answer: { error: describe(error) } });
+    }
+  }
+
+  /**
+   * Saves how long the context window of the connection in use is. Nothing else of the
+   * connection is touched and it is not chosen anew. Whether it may be set is the program's
+   * call: of a connection the organisation provides it says no, and that is passed on.
+   */
+  private async setWindow(seq: number, tokens: number | null): Promise<void> {
+    const session = this.sessionId;
+    const name = this.contextConnection;
+    if (this.peer === undefined || session === undefined || name === undefined || this.frame().canSetWindow !== true) {
+      return this.send({ type: 'windowSet', seq, error: 'The length cannot be set from here. Open the connection in the settings.' });
+    }
+    try {
+      await this.peer.request(`${EXTENSION_PREFIX}connections/save`, { sessionId: session, activate: false, connection: { name, contextWindow: tokens } });
+      this.send({ type: 'windowSet', seq });
+    } catch (error) {
+      this.send({ type: 'windowSet', seq, error: describe(error) });
     }
   }
 

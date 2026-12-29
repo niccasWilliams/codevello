@@ -31,9 +31,13 @@ export interface UsageShown {
   readonly advice?: string;
 }
 
-/** From here on the indicator is marked: a long answer may no longer fit. */
-export const NEAR_PERCENT = 70;
-/** From here on the chat says so above the prompt and offers to compact. */
+/**
+ * From here on compacting is recommended above the prompt. The program does it by itself
+ * at 80 %, wherever the conversation then stands; this leaves room for a long answer to
+ * end first, and for the user to choose the moment.
+ */
+export const NEAR_PERCENT = 65;
+/** From here on the program compacts by itself where it can. */
 export const HIGH_PERCENT = 80;
 export const FULL_PERCENT = 92;
 
@@ -58,7 +62,9 @@ export function usageShown(usage: Usage): UsageShown {
       ? 'The context window is almost full. Compact the conversation or start a new chat.'
       : level === 'high'
         ? 'The context window is filling up. Compact the conversation to make room.'
-        : undefined;
+        : level === 'near'
+          ? 'Compact now, at a moment that suits you. Later the program does it by itself, in the middle of an answer.'
+          : undefined;
   return {
     text: `${about ? '~' : ''}${percent}%`,
     title: `${about ? 'About ' : ''}${exact} of ${usage.size.toLocaleString('en-US')} tokens of the context window used${about ? ' (estimated)' : ''}`,

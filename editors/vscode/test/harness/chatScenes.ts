@@ -292,6 +292,11 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   risky: scene(risky(), { running: true, runningSince: NOW - 9000, ...(FRAME.mode === undefined ? {} : { mode: { ...FRAME.mode, current: 'auto' } }) }),
   question: scene(questions(), { running: true, runningSince: NOW - 30_000 }),
   'question-plain': scene(plainQuestion(), { running: true, runningSince: NOW - 5000 }),
+  'context-near': scene(finished(), { usage: { used: 85_800, size: 128_000, estimated: false }, canSetWindow: true }),
+  'context-later': scene(finished(), { usage: { used: 85_800, size: 128_000, estimated: false }, compactLater: true, canSetWindow: true }),
+  'context-full': scene(finished(), { usage: { used: 121_000, size: 128_000, estimated: false }, compactLater: true, canSetWindow: true }),
+  'context-unknown': scene(finished().slice(0, 3), { usage: { used: 41_200, size: 0, estimated: true }, canSetWindow: true }),
+  'context-managed': scene(finished().slice(0, 3), { canSetWindow: true }),
   attach: scene(finished().slice(0, 3), { attach: ATTACH, attachments: [SHOT, PHOTO, LOG] }),
   'attach-refused': scene([], { title: '', attach: ATTACH, attachments: [SHOT], attachNote: 'The images of a message can have 5.5 MB together. Send this one with the next message.' }),
   'attach-blind': scene(finished().slice(0, 3), { attach: ATTACH, attachments: [SHOT, LOG], ...(BLIND === undefined ? {} : { model: BLIND }) }),
@@ -314,6 +319,8 @@ export function answerTo(_scene: Scene, message: FromView): ToView[] {
     }
     case 'searchFiles':
       return [{ type: 'files', seq: message.seq, paths: ['src/payment/retry.ts', 'src/payment/charge.ts', 'docs/payments.md'].filter((path) => path.includes(message.query)) }];
+    case 'setWindow':
+      return [_scene === SCENES['context-managed'] ? { type: 'windowSet', seq: message.seq, error: 'The connection `team` is provided by your organisation. Its window cannot be changed here.' } : { type: 'windowSet', seq: message.seq }];
     case 'getContext':
       return [
         {
@@ -321,9 +328,9 @@ export function answerTo(_scene: Scene, message: FromView): ToView[] {
           seq: message.seq,
           answer: {
             report: {
+              connection: 'team',
               model: 'coder-32b',
-              window: 128_000,
-              windowSource: 'server',
+              ...(_scene.frame.usage?.size === 0 ? { window: undefined, windowSource: 'unknown' } : { window: 128_000, windowSource: 'server' }),
               maxOutput: 8192,
               reported: 41_200,
               estimated: 40_100,

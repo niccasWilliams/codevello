@@ -6,7 +6,7 @@ import type { ContextPart } from '../agent/protocol';
 import { share, tokens } from '../shared/format';
 import type { ContextAnswer, Frame } from '../shared/model';
 import { usageShown } from '../shared/usage';
-import { button, h } from './dom';
+import { button, h, worded } from './dom';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const RADIUS = 5.5;
@@ -78,8 +78,61 @@ const SOURCE: Readonly<Record<string, string>> = {
   known_model: 'known for this model',
 };
 
+/** The way to set the length of the window, and how that stands. */
+export interface WindowField {
+  readonly set: (tokens: number | null) => void;
+  readonly saving: boolean;
+  readonly error: string | undefined;
+}
+
+/** The fewest tokens the program takes as the length of a window. */
+const SHORTEST_WINDOW = 1000;
+
+/**
+ * The length of the window, to be set where it is shown. It is saved with the connection,
+ * so it holds for every chat that uses it; what the connection says itself comes back
+ * with one press.
+ */
+function windowField(window: number | undefined, source: string, field: WindowField): HTMLElement {
+  const input = h('input', { type: 'number', min: String(SHORTEST_WINDOW), step: '1000', inputmode: 'numeric', placeholder: 'e.g. 128000', 'aria-label': 'Length of the context window in tokens', value: window === undefined ? '' : String(window) });
+  const wanted = (): number | undefined => {
+    const tokens = Number(input.value);
+    return Number.isSafeInteger(tokens) && tokens >= SHORTEST_WINDOW ? tokens : undefined;
+  };
+  const save = button('Save', { class: 'quiet small', disabled: true }, () => {
+    const tokens = wanted();
+    if (tokens !== undefined) {
+      field.set(tokens);
+    }
+  });
+  const enable = (): void => {
+    save.disabled = field.saving || wanted() === undefined || wanted() === window;
+  };
+  input.addEventListener('input', enable);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      save.click();
+    }
+  });
+  const own = source === 'configured' && button('Use its own', { class: 'link', disabled: field.saving, title: 'Goes back to what the connection or the program knows of the model' }, () => field.set(null));
+  return h(
+    'div',
+    { class: 'window-field' },
+    h('label', { class: 'window-line' }, h('span', { class: 'window-label' }, 'Length'), input, h('span', { class: 'muted' }, 'tokens'), save),
+    h('p', { class: 'context-note' }, field.saving ? 'Saving\u2026' : window === undefined ? 'Nobody says how long it is. Set it, and the share is shown.' : `Now ${SOURCE[source] ?? 'as far as known'}.`, ' ', own),
+    field.error !== undefined && h('p', { class: 'context-error', role: 'alert' }, ...worded(field.error)),
+  );
+}
+
 /** The account of the window, or why there is none. */
-export function contextBody(frame: Frame, answer: ContextAnswer | 'loading' | undefined, compact: () => void, connection: () => void): (HTMLElement | false)[] {
+export function contextBody(
+  frame: Frame,
+  answer: ContextAnswer | 'loading' | undefined,
+  compact: () => void,
+  connection: () => void,
+  field?: WindowField,
+): (HTMLElement | false)[] {
   const usage = frame.usage === undefined ? undefined : usageShown(frame.usage);
   const report = typeof answer === 'object' && 'report' in answer ? answer.report : undefined;
   const window = report?.window ?? (frame.usage !== undefined && frame.usage.size > 0 ? frame.usage.size : undefined);
@@ -104,12 +157,14 @@ export function contextBody(frame: Frame, answer: ContextAnswer | 'loading' | un
     window !== undefined && whole(meter(used, window), usage?.level ?? 'calm'),
     h('p', { class: 'context-note' }, how, cache),
     window === undefined &&
+      !(frame.canSetWindow === true && field !== undefined && report !== undefined) &&
       h(
         'p',
         { class: 'context-note' },
         'The connection does not say how large the window of this model is, so there is no share to show. ',
         frame.canSetUp && button('Set it in the connection', { class: 'link' }, connection),
       ),
+    frame.canSetWindow === true && field !== undefined && report !== undefined && windowField(window, report.windowSource, field),
   );
   const parts = report?.parts ?? [];
   const sent = parts.reduce((total, part) => total + part.tokens, 0);
@@ -137,7 +192,7 @@ export function contextBody(frame: Frame, answer: ContextAnswer | 'loading' | un
     h(
       'div',
       { class: 'context-action' },
-      button('Compact conversation', { class: usage?.high === true ? 'primary' : 'secondary', disabled: frame.running }, compact),
+      button('Compact conversation', { class: usage !== undefined && usage.level !== 'calm' ? 'primary' : 'secondary', disabled: frame.running }, compact),
       h('p', { class: 'context-note' }, frame.running ? 'Possible once this answer is done.' : 'Sums up the older part to make room. What was said stays readable here.'),
     );
   return [head, list, action];

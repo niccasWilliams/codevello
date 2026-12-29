@@ -173,6 +173,8 @@ function receive(message: ToView): void {
       return composer.filesFound(message.seq, message.paths);
     case 'context':
       return composer.contextTold(message.seq, message.answer);
+    case 'windowSet':
+      return composer.windowSet(message.seq, message.error);
     case 'models':
       return composer.modelsTold(message.error);
     case 'focus':

@@ -70,7 +70,7 @@ export class Composer {
   private frame: Frame | undefined;
   /** The list that is open, which follows the chat while it is. */
   private menu: { readonly kind: Kind; readonly menu: Menu } | undefined;
-  private context: { readonly seq: number; readonly body: HTMLElement; readonly place: () => void } | undefined;
+  private context: { readonly seq: number; readonly body: HTMLElement; readonly place: () => void; answer?: ContextAnswer; saving: boolean; error?: string | undefined } | undefined;
   private contextSeq = 0;
   /** What the user switched on or off, by label, so a new selection starts as the setting says. */
   private readonly choice = new Map<string, boolean>();
@@ -160,7 +160,7 @@ export class Composer {
     this.draw('tray', JSON.stringify([frame.attachments, frame.attachNote, this.said]), () => this.drawTray());
     this.enableSubmit();
     this.draw('chips', JSON.stringify([frame.context, frame.autoContext]), () => this.drawChips());
-    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting, this.blind()]), () => this.drawStrips());
+    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting, this.blind(), frame.compactLater]), () => this.drawStrips());
     if (this.menu !== undefined) {
       // The button a list hangs on stays until the list is closed; the list itself follows.
       const select = this.selectOf(this.menu.kind);
@@ -421,16 +421,29 @@ export class Composer {
       );
     }
     const usage = frame?.usage === undefined ? undefined : usageShown(frame.usage);
-    if (usage?.notice !== undefined && frame !== undefined && frame.compacting !== true) {
+    // Compacting is recommended well before the program does it by itself, and only ever
+    // done by the press of the button. A recommendation can be put away for the chat; that
+    // the window is almost full cannot. A program that cannot compact says it as it always did.
+    const urgent = usage?.level === 'full';
+    const early = usage?.level === 'near';
+    const told = usage?.notice !== undefined && (urgent || (frame?.canCompact === true ? frame.compactLater !== true : !early));
+    if (usage?.notice !== undefined && told && frame !== undefined && frame.compacting !== true) {
+      const why = urgent ? 'Almost full: the next answer may not fit' : frame.canCompact ? 'Later the program does it by itself, mid-answer' : 'A new chat starts with an empty window';
       rows.push(
         h(
           'div',
-          { class: `strip ${usage.level}`, role: 'status', 'data-strip': 'context' },
-          icon('problem'),
+          { class: `strip wraps ${usage.level}`, role: 'status', 'data-strip': 'context' },
+          icon(early ? 'info' : 'problem'),
           h('span', { class: 'strip-text', title: usage.advice }, h('strong', {}, usage.notice)),
-          frame.canCompact
-            ? button('Compact', { class: 'quiet small', disabled: frame.running, title: frame.running ? 'Possible once this answer is done' : undefined }, () => send({ type: 'compact' }))
-            : button('New chat', { class: 'quiet small' }, () => send({ type: 'newChat' })),
+          h(
+            'span',
+            { class: 'strip-actions' },
+            frame.canCompact
+              ? button('Compact now', { class: 'quiet small', disabled: frame.running, title: frame.running ? 'Possible once this answer is done' : 'Sums up the older part of the conversation to make room' }, () => send({ type: 'compact' }))
+              : button('New chat', { class: 'quiet small' }, () => send({ type: 'newChat' })),
+            frame.canCompact && !urgent && iconButton('Not in this chat', 'cross', () => send({ type: 'compactLater' }), { class: 'strip-away' }),
+          ),
+          h('span', { class: 'strip-why' }, why),
         ),
       );
     }
@@ -519,7 +532,7 @@ export class Composer {
     this.contextSeq += 1;
     const body = h('div', { class: 'context' });
     const popover = openPopover(anchor, 'Context window', body, () => (this.context = undefined));
-    this.context = { seq: this.contextSeq, body, place: () => popover.place() };
+    this.context = { seq: this.contextSeq, body, place: () => popover.place(), saving: false };
     // What the frame knows is there at once; the parts follow when the program has said them.
     this.contextTold(this.contextSeq, frame.canShowContext ? 'loading' : undefined);
     if (frame.canShowContext) {
@@ -533,6 +546,9 @@ export class Composer {
     if (this.context === undefined || this.context.seq !== seq || frame === undefined) {
       return;
     }
+    if (answer !== undefined && answer !== 'loading') {
+      this.context.answer = answer;
+    }
     const compact = (): void => {
       closeFloating();
       send({ type: 'compact' });
@@ -541,8 +557,38 @@ export class Composer {
       closeFloating();
       send({ type: 'settings', section: 'connections' });
     };
-    set(this.context.body, ...contextBody(frame, answer, compact, connection));
-    this.context.place();
+    const context = this.context;
+    const field = context.body.querySelector<HTMLInputElement>('.window-field input');
+    const typed = field === null ? undefined : { value: field.value, focused: document.activeElement === field };
+    const setWindow = (tokens: number | null): void => {
+      context.saving = true;
+      context.error = undefined;
+      send({ type: 'setWindow', seq, tokens });
+      this.contextTold(seq, undefined);
+    };
+    set(context.body, ...contextBody(frame, answer ?? context.answer, compact, connection, { set: setWindow, saving: context.saving, error: context.error }));
+    const again = context.body.querySelector<HTMLInputElement>('.window-field input');
+    if (again !== null && typed !== undefined && !context.saving) {
+      // What is being typed outlives a frame that arrives meanwhile.
+      again.value = typed.value;
+      if (typed.focused) {
+        again.focus();
+      }
+    }
+    context.place();
+  }
+
+  /** The length of the window was saved, or was not: the account is read again, or the reason shown. */
+  windowSet(seq: number, error: string | undefined): void {
+    if (this.context === undefined || this.context.seq !== seq) {
+      return;
+    }
+    this.context.saving = false;
+    this.context.error = error;
+    if (error === undefined) {
+      send({ type: 'getContext', seq });
+    }
+    this.contextTold(seq, undefined);
   }
 
   private drawControls(): void {
@@ -577,8 +623,9 @@ export class Composer {
       const what = frame.attach.files === undefined ? 'images' : 'files or images';
       nodes.push(iconButton(`Attach ${what}. Or paste them, or drop them here while holding Shift.`, 'clip', () => send({ type: 'command', name: 'attach' }), { class: 'attach' }));
     }
-    if (frame.usage !== undefined) {
-      const shown = usageShown(frame.usage);
+    {
+      // Always there, so the window and its length are found before anything was sent.
+      const shown = frame.usage === undefined ? { text: '', title: 'Nothing in the context window yet', part: 0, level: 'calm' } : usageShown(frame.usage);
       const usage = h(
         'button',
         { type: 'button', class: `usage ${shown.level}`, title: `${shown.title}. Press to see what takes the room.`, 'aria-label': shown.title, 'aria-haspopup': 'dialog', 'aria-expanded': 'false' },

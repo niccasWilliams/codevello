@@ -218,6 +218,10 @@ export interface Frame {
   readonly canShowContext: boolean;
   /** The conversation so far can be summarised to free room. */
   readonly canCompact: boolean;
+  /** The user put the recommendation to compact away for this chat. */
+  readonly compactLater?: boolean;
+  /** The length of the context window can be set for the connection in use, here. */
+  readonly canSetWindow?: boolean;
   /** The program keeps chats, so earlier ones can be listed and opened. */
   readonly canOpenChats: boolean;
   /** The newest other chats of the project, which the empty chat offers. */

@@ -103,12 +103,6 @@
     padding: 0 5px;
   }
 
-  /* The number is left out while all is well, and where the line above the prompt says it. */
-  .usage.calm .usage-text,
-  .usage.high .usage-text,
-  .usage.full .usage-text {
-    display: none;
-  }
 }
 
 @container (max-width: 250px) {
@@ -705,4 +699,74 @@ button.attachment-remove .icon {
   flex-wrap: wrap;
   gap: var(--s2);
   margin-left: auto;
+}
+
+/* Why a strip says what it says: a line of its own, small. */
+.strip-why {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: var(--micro);
+  overflow-wrap: anywhere;
+}
+
+.strip.wraps .strip-actions {
+  align-items: center;
+}
+
+/* A recommendation is no warning. */
+.strip.near {
+  border-left-color: var(--line-strong);
+}
+
+.strip.near > .icon {
+  color: var(--muted);
+}
+
+button.strip-away {
+  width: 22px;
+  height: 22px;
+}
+
+button.strip-away .icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* ----- the length of the window, set where it is shown ----- */
+
+.window-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s2);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.window-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.window-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--fg);
+}
+
+.window-line input {
+  flex: 0 1 92px;
+  min-width: 64px;
+  min-height: 22px;
+  padding: 0 var(--s3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.window-line input::-webkit-outer-spin-button,
+.window-line input::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
 }
