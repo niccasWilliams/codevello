@@ -312,7 +312,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.ok((await count('.map-over .over-plans > li')) >= 2, 'every plan has a line');
   assert.ok((await count('.map-over .over-notes code')) >= 1, 'a name in a note is set as one');
   assert.doesNotMatch(await text('.map-over'), /`/);
-  assert.ok((await read<number>(`doc.querySelector('.map-over').getBoundingClientRect().height`)) < 110, 'the strip leaves the room to the map');
+  assert.ok((await read<number>(`doc.querySelector('.map-over').getBoundingClientRect().height`)) < 120, 'the strip leaves the room to the map');
   await shot('workbench-terraform-plan-map-dark', SIZE);
   await inEveryLook('workbench-terraform-plan-map');
   await press('Read the Plan', '.map-over');

@@ -204,12 +204,28 @@
   color: var(--muted);
 }
 
-.over-ways {
-  flex: none;
+/* The plans unfold over the whole width; the two ways stand at the end of their first line. */
+.over-below {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+}
+
+.over-below > .over-fold {
+  grid-area: 1 / 1 / 2 / -1;
+  min-width: 0;
+}
+
+.over-below > .over-ways {
+  grid-area: 1 / 2;
+  align-self: start;
   display: inline-flex;
   align-items: center;
   gap: var(--s5);
-  margin-left: auto;
+}
+
+.over-fold > summary {
+  min-height: var(--row);
 }
 
 /* One line that is always there, and the plans one by one when asked for: the picture

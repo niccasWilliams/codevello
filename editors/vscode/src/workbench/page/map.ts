@@ -625,10 +625,10 @@ export class MapPart implements Part {
         dangers > 0 && h('span', { class: 'state err' }, icon('problem'), h('span', {}, `${plural(dangers, 'change')} would lose data`)),
         partial && h('span', { class: 'state warn' }, icon('problem'), h('span', {}, 'Not all of it could be read')),
         commit?.other === true && h('span', { class: 'state warn', title: commit.text.replaceAll('`', '') }, icon('problem'), h('span', {}, 'Of commit ', h('code', {}, exact((answer.commit ?? '').slice(0, 8))), ', not the one checked out here')),
-        // The two ways stay side by side, at the end of the line or on one of their own.
-        h('span', { class: 'over-ways' }, open, off),
       ),
-      plans,
+      // The second line: the plans to unfold at its start, the two ways at its end. They keep
+      // that place however long the line above is.
+      h('div', { class: 'over-below' }, plans, h('span', { class: 'over-ways' }, open, off)),
     );
   }
 
