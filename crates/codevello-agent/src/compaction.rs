@@ -67,29 +67,29 @@ fn estimated_tokens(messages: &[ChatMessage]) -> usize {
 /// Replaces the older part of `history` with a summary the model writes, or with one-line
 /// previews when that request fails: whoever asks for compaction wants the room.
 pub(crate) async fn compact(history: &mut Vec<ChatMessage>, connection: &Connection) -> Compaction {
-    if let Ok(done) = try_compact(history, None, connection).await {
+    if let Ok(done) = try_compact(history, &[], connection).await {
         return done;
     }
     let cut = older_messages(history);
     let previews = previews(&history[..cut]);
     Compaction {
         summarised: false,
-        ..replace_older(history, cut, None, &previews)
+        ..replace_older(history, cut, &[], &previews)
     }
 }
 
 /// Like [`compact`], but leaves `history` as it is when the model writes no complete summary.
-/// The message at `prompt` is being worked on: should it lie in the replaced part, it stays
-/// verbatim behind the summary.
+/// The messages at `prompts` are being worked on: those in the replaced part stay verbatim
+/// behind the summary.
 pub(crate) async fn try_compact(
     history: &mut Vec<ChatMessage>,
-    prompt: Option<usize>,
+    prompts: &[usize],
     connection: &Connection,
 ) -> Result<Compaction, LlmError> {
     let cut = older_messages(history);
-    let pinned = prompt.filter(|&at| at < cut);
-    // A summary and the prompt in place of two messages would gain nothing.
-    if cut == 0 || (pinned.is_some() && cut < 3) {
+    let pinned: Vec<usize> = prompts.iter().copied().filter(|&at| at < cut).collect();
+    // A summary and the prompts in place of as many messages would gain nothing.
+    if cut < pinned.len() + 2 {
         return Ok(Compaction {
             before: history.len(),
             after: history.len(),
@@ -98,7 +98,7 @@ pub(crate) async fn try_compact(
         });
     }
     let summary = summarise(connection, &history[..cut]).await?;
-    Ok(replace_older(history, cut, pinned, &summary))
+    Ok(replace_older(history, cut, &pinned, &summary))
 }
 
 /// How many messages at the start may be replaced; 0 when too few to gain from it.
@@ -113,13 +113,13 @@ fn older_messages(history: &[ChatMessage]) -> usize {
 fn replace_older(
     history: &mut Vec<ChatMessage>,
     cut: usize,
-    pinned: Option<usize>,
+    pinned: &[usize],
     summary: &str,
 ) -> Compaction {
     let before = history.len();
-    let replaced = cut - usize::from(pinned.is_some());
+    let replaced = cut - pinned.len();
     let summary = format!("[Summary of {replaced} earlier messages]\n{summary}");
-    let kept = pinned.map(|at| history[at].clone());
+    let kept: Vec<ChatMessage> = pinned.iter().map(|&at| history[at].clone()).collect();
     history.splice(
         ..cut,
         std::iter::once(ChatMessage::user(summary)).chain(kept),

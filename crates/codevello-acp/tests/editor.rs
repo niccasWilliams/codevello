@@ -36,6 +36,8 @@ mod address;
 mod images;
 #[path = "editor/mcp.rs"]
 mod mcp;
+#[path = "editor/meanwhile.rs"]
+mod meanwhile;
 #[path = "editor/models.rs"]
 mod models;
 #[path = "editor/settings.rs"]

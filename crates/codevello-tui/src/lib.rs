@@ -7,6 +7,7 @@ mod input;
 mod layout;
 mod markdown;
 mod modal;
+mod queue;
 mod settings;
 mod state;
 mod style;

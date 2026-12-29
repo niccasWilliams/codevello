@@ -63,7 +63,8 @@ pub(super) fn draw_queue(frame: &mut Frame, area: Rect, state: &AppState, p: &Pa
     let hidden = state.queue.len().saturating_sub(rows);
     let lines = state
         .queue
-        .iter()
+        .texts()
+        .into_iter()
         .take(rows)
         .enumerate()
         .map(|(row, message)| {
@@ -187,6 +188,13 @@ pub(super) fn draw_status_bar(frame: &mut Frame, area: Rect, state: &AppState, p
         profile.model.clone().fg(p.text),
     ];
     let mut right = vec!["  ".into()];
+    let running = state.background.running();
+    if running > 0 {
+        right.extend([
+            format!("{running} in the background").fg(p.accent),
+            separator(),
+        ]);
+    }
     if !state.queue.is_empty() {
         right.extend([
             format!("{} queued", state.queue.len()).fg(p.accent),

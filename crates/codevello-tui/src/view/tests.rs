@@ -106,6 +106,7 @@ fn add_conversation(state: &mut AppState) {
 fn request(kind: ApprovalKind) -> AgentEvent {
     let (responder, _) = oneshot::channel::<ApprovalDecision>();
     AgentEvent::ApprovalRequested(ApprovalRequest {
+        call_id: "call-1".into(),
         tool_name: "run_shell".to_owned(),
         reason: "Shell commands require their own approval.".to_owned(),
         kind,
@@ -466,6 +467,7 @@ async fn control_characters_are_spelled_out_on_every_sheet() {
         description: description.map(str::to_owned),
     };
     app.state.apply(AgentEvent::QuestionAsked(Question {
+        call_id: None,
         question: format!("Use {HOSTILE}?"),
         options: vec![option(HOSTILE, None), option("No", Some(HOSTILE))],
         responder,
@@ -501,7 +503,7 @@ async fn control_characters_are_spelled_out_in_the_conversation_and_below_it() {
     app.state.notify(NoticeLevel::Error, HOSTILE, HOSTILE);
     app.state.busy_since = Some(0);
     app.state.activity = HOSTILE.to_owned();
-    app.state.queue.push_back(HOSTILE.to_owned());
+    app.state.queue.push(HOSTILE.to_owned());
     assert_defused(&roomy_screen(&app), 12);
 
     // The draft, which is sent as it was typed, and a file name in the popup.
@@ -831,7 +833,7 @@ async fn queued_messages_show_above_the_composer_and_in_the_status_bar() {
         "three",
         "four",
     ] {
-        app.state.queue.push_back(message.to_owned());
+        app.state.queue.push(message.to_owned());
     }
     let screen = small_screen(&app);
     assert_shows(
@@ -900,12 +902,12 @@ async fn scrolling_is_bounded_and_only_the_end_follows_new_output() {
 async fn a_failed_compaction_warns_and_leaves_the_queue_alone() {
     let (mut app, _dir) = app().await;
     app.state.busy_since = Some(0);
-    app.state.queue.push_back("then run the tests".to_owned());
+    app.state.queue.push("then run the tests".to_owned());
 
     let why = "The conversation was kept as it is.".to_owned();
     app.state.apply(AgentEvent::CompactionFailed(why));
 
-    assert_eq!(app.state.queue, ["then run the tests"]);
+    assert_eq!(app.state.queue.texts(), ["then run the tests"]);
     assert_eq!(app.state.composer.text, "");
     assert_shows(
         &screen(&app),
@@ -1196,7 +1198,7 @@ async fn every_screen_renders_at_every_size() {
     check(&app, "start");
     add_conversation(&mut app.state);
     app.state.busy_since = Some(0);
-    app.state.queue.push_back("then run the tests".to_owned());
+    app.state.queue.push("then run the tests".to_owned());
     check(&app, "conversation");
     let (request, _decision) = approval_request();
     app.state.apply(AgentEvent::ApprovalRequested(request));
@@ -1232,7 +1234,7 @@ async fn print_key_screens() {
     app.state.busy_since = Some(0);
     app.state.tick = 25;
     app.state.activity = "Edit src/page.rs".to_owned();
-    app.state.queue.push_back("then run the tests".to_owned());
+    app.state.queue.push("then run the tests".to_owned());
     print("Conversation with a queued message", &app, SIZE);
 
     let (request, _decision) = approval_request();
@@ -1250,7 +1252,7 @@ async fn print_key_screens() {
     }
 
     app.state.finish_turn();
-    app.state.queue.clear();
+    app.state.queue.drain();
     app.on_key(key(KeyCode::Char('/'))).await;
     print("Command menu", &app, SIZE);
     app.state.composer.clear();

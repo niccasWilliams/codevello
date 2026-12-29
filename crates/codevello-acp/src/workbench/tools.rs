@@ -90,6 +90,7 @@ fn repository() -> HostTool {
             }),
         ),
         server: None,
+        in_order: false,
     }
 }
 
@@ -118,6 +119,7 @@ fn gitlab_tool(server: String) -> HostTool {
             }),
         ),
         server: Some(server),
+        in_order: false,
     }
 }
 
@@ -161,6 +163,7 @@ fn propose() -> HostTool {
             }),
         ),
         server: None,
+        in_order: true,
     }
 }
 

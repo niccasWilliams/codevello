@@ -4,7 +4,7 @@ use crate::arguments;
 use crate::files::{
     grep_search, list_files, prepare_edit, prepare_write, read_file, read_unsaved, MAX_READ_LINES,
 };
-use crate::{PendingFileWrite, ToolError, ToolOutput};
+use crate::{PendingFileWrite, ToolError, ToolOutput, MAX_LIFETIME};
 use codevello_core::{PolicyEngine, ToolRisk};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,6 +14,10 @@ const DEFAULT_LISTED_FILES: usize = 200;
 const DEFAULT_MATCHES: usize = 60;
 const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 120;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_WAIT_SECS: u64 = 300;
+/// Shorter ones would be asking again and again by another name.
+const MIN_WAIT_SECS: u64 = 10;
+const MAX_WAIT_SECS: u64 = 1_800;
 const MAX_SUMMARY_CHARS: usize = 60;
 /// Fewer than two options is not a choice; more than four no longer fit one glance.
 const ANSWER_OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
@@ -57,6 +61,12 @@ pub enum BuiltinTool {
     RunShell {
         command: String,
         timeout_secs: Option<u64>,
+        background: Option<bool>,
+    },
+    Background {
+        ids: Option<Vec<String>>,
+        wait_secs: Option<u64>,
+        stop: Option<bool>,
     },
     AskUser {
         question: String,
@@ -81,6 +91,13 @@ pub enum Staged {
     Shell {
         command: String,
         timeout: Duration,
+        background: bool,
+    },
+    /// About commands that run in the background; `wait` is zero for a look.
+    Background {
+        ids: Vec<String>,
+        wait: Duration,
+        stop: bool,
     },
     /// Waits for the user; nothing else happens.
     Ask {
@@ -111,14 +128,24 @@ impl BuiltinTool {
 
     pub fn risk(&self) -> ToolRisk {
         match self {
-            // A question changes nothing, so it is allowed in every mode without approval.
+            // A question changes nothing, and a command that may be stopped was started by the
+            // agent itself, so both are allowed in every mode without approval.
             Self::ListFiles { .. }
             | Self::ReadFile { .. }
             | Self::GrepSearch { .. }
+            | Self::Background { .. }
             | Self::AskUser { .. } => ToolRisk::Read,
             Self::EditFile { .. } | Self::WriteFile { .. } => ToolRisk::Write,
             Self::RunShell { .. } => ToolRisk::Shell,
         }
+    }
+
+    /// Whether the call only reads files, so that it may run beside others of its kind.
+    pub fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Self::ListFiles { .. } | Self::ReadFile { .. } | Self::GrepSearch { .. }
+        )
     }
 
     /// The workspace path the call is confined to, if it names one.
@@ -130,7 +157,7 @@ impl BuiltinTool {
             Self::ReadFile { path, .. }
             | Self::EditFile { path, .. }
             | Self::WriteFile { path, .. } => Some(path),
-            Self::RunShell { .. } | Self::AskUser { .. } => None,
+            Self::RunShell { .. } | Self::Background { .. } | Self::AskUser { .. } => None,
         }
     }
 
@@ -152,7 +179,26 @@ impl BuiltinTool {
             Self::GrepSearch { pattern, .. } => format!("Search '{pattern}'"),
             Self::EditFile { path, .. } => format!("Edit {path}"),
             Self::WriteFile { path, .. } => format!("Write {path}"),
+            Self::RunShell {
+                command,
+                background: Some(true),
+                ..
+            } => format!("$ {} (in the background)", shortened(command)),
             Self::RunShell { command, .. } => format!("$ {}", shortened(command)),
+            Self::Background {
+                ids,
+                wait_secs,
+                stop,
+            } => {
+                let what = match (stop, wait_secs) {
+                    (Some(true), _) => "Stop",
+                    (_, Some(0)) => "Look at",
+                    _ => "Wait for",
+                };
+                let ids = ids.as_deref().unwrap_or_default().join(", ");
+                let whom = if ids.is_empty() { "commands" } else { &ids };
+                format!("{what} {} in the background", shortened(whom))
+            }
             Self::AskUser { question, .. } => format!("Ask: {}", shortened(question)),
         }
     }
@@ -219,13 +265,34 @@ impl BuiltinTool {
             Self::RunShell {
                 command,
                 timeout_secs,
-            } => Staged::Shell {
-                command,
-                timeout: Duration::from_secs(
-                    timeout_secs
-                        .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS)
-                        .clamp(1, MAX_SHELL_TIMEOUT_SECS),
-                ),
+                background,
+            } => {
+                let background = background.unwrap_or(false);
+                let (default, most) = if background {
+                    (MAX_LIFETIME.as_secs(), MAX_LIFETIME.as_secs())
+                } else {
+                    (DEFAULT_SHELL_TIMEOUT_SECS, MAX_SHELL_TIMEOUT_SECS)
+                };
+                let timeout = timeout_secs.unwrap_or(default).clamp(1, most);
+                Staged::Shell {
+                    command,
+                    timeout: Duration::from_secs(timeout),
+                    background,
+                }
+            }
+            Self::Background {
+                ids,
+                wait_secs,
+                stop,
+            } => Staged::Background {
+                ids: ids.unwrap_or_default(),
+                wait: Duration::from_secs(match wait_secs {
+                    Some(0) => 0,
+                    seconds => seconds
+                        .unwrap_or(DEFAULT_WAIT_SECS)
+                        .clamp(MIN_WAIT_SECS, MAX_WAIT_SECS),
+                }),
+                stop: stop.unwrap_or(false),
             },
             Self::AskUser { question, options } => ask(question, options)?,
         })
@@ -356,13 +423,26 @@ fn changing_specs() -> Vec<ToolSpec> {
         spec(
             "run_shell",
             "Run a non-interactive command in the workspace root (`sh -c` on Unix, PowerShell \
-             on Windows) and return its exit code and output. To leave a \
-             server running, start it in the background with its output sent to a file: it is \
-             not stopped for you, and nothing it prints after the command ended is returned.",
+             on Windows) and return its exit code and output. With `background` it returns an \
+             id at once and you go on working: for servers, and for builds or tests you need not \
+             wait for. Such a command ends with the chat.",
             &["command"],
             json!({
                 "command": string("Command line to run."),
-                "timeout_secs": integer("Seconds until it is stopped (default 120, at most 600)."),
+                "timeout_secs": integer("Seconds until it is stopped (default 120, at most 600; in the background 4 hours)."),
+                "background": { "type": "boolean", "description": "Default false." },
+            }),
+        ),
+        spec(
+            "background",
+            "Wait for background commands and get their state and new output. Returns once all \
+             of `ids` have ended or, without `ids`, the next one has; you are also told of an \
+             end along with other results. Wait instead of looking again and again.",
+            &[],
+            json!({
+                "ids": { "type": "array", "items": { "type": "string" } },
+                "wait_secs": integer("Default 300, at most 1800; 0 only looks."),
+                "stop": { "type": "boolean", "description": "Stop `ids` instead." },
             }),
         ),
     ]

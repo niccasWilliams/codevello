@@ -23,7 +23,7 @@ use std::path::Path;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SNOWFLAKES: [&str; 5] = ["·", "⋆", "❄", "·", "·"];
-const MAX_POPUP_HEIGHT: u16 = 13;
+const MAX_POPUP_HEIGHT: u16 = 14;
 const DIALOG_WIDTH: u16 = 96;
 const MAX_QUEUE_ROWS: u16 = 3;
 const MAX_COMPOSER_HEIGHT: u16 = 8;
