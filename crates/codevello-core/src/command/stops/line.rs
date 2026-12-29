@@ -8,7 +8,7 @@ use super::super::Syntax;
 use super::options::plain_name;
 use super::programs::{is_judged, ARGUMENTS};
 use super::values::GUESSED;
-use super::{extent, Halt, Outcome, State};
+use super::{extent, stop, Halt, Outcome, State};
 use std::collections::VecDeque;
 
 /// How much is certain about a word.
@@ -46,6 +46,8 @@ pub(super) struct Word {
     pub guessed: bool,
     /// From here on the text is certain, though what stands before it may not be.
     pub tail: usize,
+    /// Up to here the text is certain, if it is not all known.
+    pub gap: usize,
 }
 
 /// The word with each of the values [`EACH`] stands for in it.
@@ -117,6 +119,7 @@ impl Default for Word {
             braces: false,
             guessed: false,
             tail: 0,
+            gap: 0,
         }
     }
 }
@@ -166,6 +169,8 @@ impl Command {
 
 /// Stands in a word for the values of a loop until the word is complete.
 const EACH: char = '\u{1}';
+/// Cmdlets that put a path together.
+const PATH_MAKERS: &[&str] = &["join-path", "resolve-path", "rvpa", "convert-path"];
 /// Stands for a script block of PowerShell, which has been judged by then.
 pub(super) const BLOCK: &str = "{}";
 
@@ -178,6 +183,9 @@ pub(super) struct Line<'a, 's> {
     each: Vec<Word>,
     /// The variable those are from.
     each_of: String,
+    /// The variable of PowerShell the current pipeline is for, what stood in front of it, and
+    /// whether it only puts a path together.
+    assigned: Option<(String, Separator, bool)>,
     command: Command,
     /// What ended the command before.
     after: Separator,
@@ -199,6 +207,7 @@ impl<'a, 's> Line<'a, 's> {
             word: None,
             each: Vec::new(),
             each_of: String::new(),
+            assigned: None,
             command: Command::default(),
             after: Separator::End,
             piped: None,
@@ -359,7 +368,9 @@ impl<'a, 's> Line<'a, 's> {
                     self.end_word()?;
                     self.goes_through(&body)?;
                 }
-                self.substitute(&body)?;
+                if !self.calls_with_path(&body)? {
+                    self.substitute(&body)?;
+                }
             }
             '{' if !posix => {
                 let body = self.balanced(c, false)?;
@@ -377,6 +388,65 @@ impl<'a, 's> Line<'a, 's> {
             }
         }
         Ok(())
+    }
+
+    /// `[System.IO.File]::WriteAllText("$PWD\a.txt", …)` and `$xml.Save("…")`: the first argument is
+    /// the file. Says whether the call was one of the first kind and has been judged by that.
+    fn calls_with_path(&mut self, body: &str) -> Result<bool, Halt> {
+        let Some(word) = &self.word else {
+            return Ok(false);
+        };
+        let called = word.text.to_lowercase();
+        let method = [
+            "writealltext",
+            "appendalltext",
+            "writealllines",
+            "appendalllines",
+        ]
+        .into_iter()
+        .find(|name| {
+            ["[system.io.file]::", "[io.file]::"].iter().any(|class| {
+                called
+                    .strip_suffix(name)
+                    .is_some_and(|text| text.ends_with(class))
+            })
+        });
+        let saves = called
+            .strip_suffix("save")
+            .is_some_and(|text| text.ends_with('.'));
+        if method.is_none() && !saves {
+            return Ok(false);
+        }
+        let first = first_argument(body);
+        let words = self
+            .state
+            .beside(|state| Line::new(first, state).into_words());
+        let file = match words.as_deref() {
+            Ok([file]) if file.is_exact() => file.clone(),
+            // `"$HOME\a.xml"`.
+            _ if saves && self.state.leads_out(first) => {
+                return stop("`Save` writes to a file outside the project");
+            }
+            _ => return Ok(false),
+        };
+        let Some(method) = method else {
+            self.state.puts(&file, "Save")?;
+            return Ok(false);
+        };
+        // The runtime has a current folder of its own, which stays where the shell was started.
+        self.state.puts(&file, "WriteAllText")?;
+        self.state.lies_the_same(&file)?;
+        self.state.aside(body)?;
+        self.state.written.push(super::Written {
+            file: file.text.replace('\\', "/"),
+            text: body.to_owned(),
+            whole: false,
+        });
+        let word = self.word.get_or_insert_default();
+        let start = word.text.len() - method.len();
+        word.text.truncate(start.saturating_sub(2));
+        self.unknown();
+        Ok(true)
     }
 
     /// `foreach ($x in …)`: what `$x` stands for in the block behind it.
@@ -411,6 +481,9 @@ impl<'a, 's> Line<'a, 's> {
 
     fn unknown(&mut self) {
         let word = self.word.get_or_insert_default();
+        if word.known == Known::Exactly {
+            word.gap = word.text.len();
+        }
         word.known = Known::No;
         word.tail = word.text.len();
     }
@@ -699,6 +772,7 @@ impl<'a, 's> Line<'a, 's> {
                 let word = self.word.get_or_insert_default();
                 word.quoted |= quoted;
                 let whole = word.text.is_empty() && word.known == Known::Exactly;
+                let gap = (word.known == Known::Exactly).then(|| word.text.len() + value.gap);
                 for c in value.text.chars() {
                     if posix && !quoted && c.is_ascii_whitespace() {
                         self.end_word()?;
@@ -713,6 +787,7 @@ impl<'a, 's> Line<'a, 's> {
                     // Behind another text, the name of a file is something else.
                     word.known = if whole { value.known } else { Known::No };
                     word.tail = word.text.len();
+                    word.gap = gap.unwrap_or(word.gap);
                 }
             }
             Some(values) if self.each.is_empty() || self.each_of == name => {
@@ -753,7 +828,14 @@ impl<'a, 's> Line<'a, 's> {
         let known = match self.state.aside(body)? {
             Feed::Listed => Known::Listed,
             Feed::Whole => Known::Whole,
-            Feed::Text(text) if self.is_posix() && exact && names_folder(body, &text) => {
+            Feed::Text(text)
+                if exact
+                    && if self.is_posix() {
+                        names_folder(body, &text)
+                    } else {
+                        makes_path(body)
+                    } =>
+            {
                 // `$(cd "$(dirname …)" && pwd)`.
                 let word = self.word.get_or_insert_default();
                 (word.known, word.quoted, word.tail) = (Known::Exactly, true, 0);
@@ -811,7 +893,7 @@ impl<'a, 's> Line<'a, 's> {
     }
 
     /// Reads all of it as words, over any number of lines.
-    fn into_words(mut self) -> Result<Vec<Word>, Halt> {
+    pub(super) fn into_words(mut self) -> Result<Vec<Word>, Halt> {
         self.state.spend(self.text.len())?;
         while let Some(c) = self.next() {
             match c {
@@ -821,6 +903,7 @@ impl<'a, 's> Line<'a, 's> {
                         self.at += 1;
                     }
                 }
+                '(' if !self.is_posix() => self.push(c)?,
                 ';' | '|' | '&' | '<' | '>' | '(' | ')' => return Err(Halt::Unreadable),
                 _ => self.push(c)?,
             }
@@ -1029,6 +1112,11 @@ impl<'a, 's> Line<'a, 's> {
         }
         let mut command = std::mem::take(&mut self.command);
         let after = std::mem::replace(&mut self.after, separator);
+        if let Some(name) = &command.assigns {
+            let first = command.words.first().map(|word| word.text.to_lowercase());
+            let makes = first.is_some_and(|name| PATH_MAKERS.contains(&name.as_str()));
+            self.assigned = Some((name.clone(), after, makes));
+        }
         let piped = self.piped.take();
         let mut output = Feed::Unknown;
         if !command.is_empty() {
@@ -1049,6 +1137,18 @@ impl<'a, 's> Line<'a, 's> {
         if separator == Separator::Pipe {
             self.piped = Some(output);
         } else {
+            if let Some((name, after, makes)) = self.assigned.take() {
+                // `$files = Get-ChildItem src | Where-Object { … }`.
+                let value = match &output {
+                    Feed::Listed => Some(Word::unsure(BLOCK, Known::Listed)),
+                    Feed::Whole => Some(Word::unsure(BLOCK, Known::Whole)),
+                    Feed::Text(text) if makes => Some(Word::plain(text)),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    self.state.set(&name, vec![value], after, separator)?;
+                }
+            }
             self.output = output;
         }
         self.state.moved_on(separator);
@@ -1072,6 +1172,28 @@ impl<'a, 's> Line<'a, 's> {
 
 fn words_empty(command: &Command) -> bool {
     command.words.is_empty()
+}
+
+/// Whether an expression of PowerShell is a single call that puts a path together.
+fn makes_path(body: &str) -> bool {
+    let name = body.split_whitespace().next().unwrap_or_default();
+    PATH_MAKERS.contains(&name.to_lowercase().as_str()) && !body.contains(['|', ';', '\n', '&'])
+}
+
+/// The text up to the first comma that stands in no quotes and brackets.
+fn first_argument(body: &str) -> &str {
+    let (mut quote, mut depth) = (None, 0_usize);
+    for (at, c) in body.char_indices() {
+        match (quote, c) {
+            (Some(open), _) => quote = Some(open).filter(|open| *open != c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => return body[..at].trim(),
+            _ => {}
+        }
+    }
+    body.trim()
 }
 
 /// Whether a substitution goes to a folder that exists and prints its name.

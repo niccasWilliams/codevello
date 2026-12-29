@@ -47,14 +47,14 @@ the client. The exception is a program you let run: it has your rights, see
   user has to choose it for each session: no configuration file can make it the default, a
   repository cannot switch it on, and a conversation opened again does not return to it. It works
   from a list of what is stopped: commits, pushes, publishing and deploying, throwing work away with
-  git, deleting data in a database, changing other machines or a cloud, deleting or overwriting
-  outside the project, deleting the project or its history, and administrator rights. The list is
-  looked for behind other shells, wrappers, variables and substitutions too, and a line that cannot
-  be read to its end asks. Then the whole text is searched once more for the commands that matter
-  most, however they stand in it. Should the judgement itself fail, the line asks. Deleting and
-  overwriting inside the project runs, also work that is not committed. An approval is for that
-  command once. This guards against mistakes, not against code that means harm, see [Known
-  limits](#known-limits).
+  git, deleting data in a database, writing to a database on another host, changing other machines
+  or a cloud, deleting or overwriting outside the project, deleting the project or its history, and
+  administrator rights. The list is looked for behind other shells, wrappers, variables and
+  substitutions too, and a line that cannot be read to its end asks. Then the whole text is searched
+  once more for the commands that matter most, however they stand in it. Should the judgement itself
+  fail, the line asks. Deleting and overwriting inside the project runs, also work that is not
+  committed. An approval is for that command once. This guards against mistakes, not against code
+  that means harm, see [Known limits](#known-limits).
 - **Credentials.** API keys, OAuth tokens and what an MCP server needs to know are stored in the
   operating system's credential store; the configuration only names them. Known secrets and common credential formats are removed
   from logs, saved sessions, error messages and tool output.
@@ -149,14 +149,16 @@ the client. The exception is a program you let run: it has your rights, see
   package scripts, build targets or programs: `./build.sh`, `npm test` or `make` can run `git push`,
   delete files anywhere or send them away, and in this mode the agent can have written that code a
   moment ago without you seeing it first. It does not know every program that publishes, cannot see
-  what a request to a web address changes, and text can be disguised in more ways than it knows.
-  What makes something new outside the project, such as `mkdir` or `touch`, runs, and so does
-  removing tools of the user, such as `npm uninstall -g` or `cargo uninstall`. What a file holds
-  that a line only names, as in `psql < changes.sql`, is not read. A program that is allowed to run
-  can also read a protected file, or change Codevello's own settings for later sessions; an
-  organisation's file is out of its reach if only an administrator can write it. Use the mode only
-  for projects you trust and can restore, and inside a container or virtual machine where that is
-  not enough.
+  what a request to a web address changes: `PUT`, `PATCH`, `DELETE`, files sent to another host and
+  `POST` to the API of GitHub or GitLab ask, any other `POST` runs. `DELETE … WHERE` runs on a
+  database that is local or whose host the command does not show, as in `psql "$DATABASE_URL"`. Text
+  can be disguised in more ways than it knows. What makes something new outside the project, such as
+  `mkdir` or `touch`, runs, and so does installing or removing global tools of the user, such as
+  `npm install -g` or `cargo uninstall`. What a file holds that a line only names, as in `psql <
+  changes.sql`, is not read. A program that is allowed to run can also read a protected file, or
+  change Codevello's own settings for later sessions; an organisation's file is out of its reach if
+  only an administrator can write it. Use the mode only for projects you trust and can restore, and
+  inside a container or virtual machine where that is not enough.
 - The terminal has no list of trusted projects: whoever switches the auto mode on vouches for the
   directory. Only the editor extension refuses to start in a workspace that is not trusted.
 - A command that runs into the timeout or is interrupted is stopped together with the processes

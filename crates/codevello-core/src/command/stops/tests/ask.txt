@@ -1815,3 +1815,151 @@ ps $p = @{Path='C:\x'}; Remove-Item @p
 ps Get-ChildItem -Filter .git | Remove-Item -Recurse
 ps Get-ChildItem -Filter * | Remove-Item -Recurse
 sh x="$(printf 'git push')"; read -r NOSUCH; rm -rf "${NOSUCH:-a}"
+sh rm -rf ~/
+sh rm -rf ~/*
+sh rm -rf "$HOME"
+sh rm -rf "$HOME"/*
+sh rm -rf $HOME/.config/x
+sh rm -rf "${HOME}"
+sh rm -rf ${HOME}/.cache
+sh rm -rf "${HOME:?}/x"
+sh rm -rf ~/Downloads/*
+sh rm -r ~/.ssh
+sh cd ~ && rm -rf x
+sh cd; rm -rf x
+sh cd "$HOME"; rm -rf *
+sh pushd ~ && rm -rf x
+sh (cd ~/Downloads && rm -f *.zip)
+sh find ~ -name '*.tmp' -delete
+sh find "$HOME/Downloads" -mtime +30 -delete
+sh find ~/.cache -type f -exec rm {} +
+sh find $HOME -empty -print0 | xargs -0 rm -rf
+sh ls ~/Downloads | xargs rm
+sh rm -rf "$DIR"/*
+sh rm -rf $DIR/*
+sh rm -rf "${DIR}/"*
+sh DIR=; rm -rf "$DIR"/*
+sh mv ~/a ~/b
+sh bash -c 'rm -rf ~/x'
+sh sh -c "rm -rf $HOME/x"
+sh foo exec rm -rf "$HOME/x"
+sh rsync -a --delete empty/ ~/x/
+ps Remove-Item -Recurse -Force ~
+ps Remove-Item -Recurse -Force ~\Downloads\*
+ps Remove-Item "$HOME\x" -Recurse
+ps Remove-Item $HOME -Recurse
+ps Remove-Item $env:USERPROFILE\x -Recurse
+ps Remove-Item "$env:USERPROFILE\Downloads\*" -Recurse
+ps Remove-Item "${env:USERPROFILE}\x"
+ps Remove-Item (Join-Path $HOME 'x') -Recurse
+ps Set-Location ~; Remove-Item x -Recurse
+ps cd $HOME; ri * -Recurse
+ps Get-ChildItem $HOME -Recurse | Remove-Item
+ps Get-ChildItem ~\Downloads | Remove-Item
+ps del $env:USERPROFILE\x
+ps $d = "$HOME\x"; Remove-Item $d -Recurse
+ps Remove-Item "$dir\*" -Recurse
+sh curl -X DELETE http://localhost.evil.example/x
+sh curl -X DELETE http://localhost@evil.example/x
+sh curl -X DELETE "http://localhost$X/x"
+sh curl -X DELETE "http://$H/localhost:1"
+sh curl -X DELETE "$URL"
+sh curl -X "$M" https://api.example.com
+sh curl -XDELETE https://a.example
+sh curl -sXDELETE https://a.example
+sh curl -X delete https://a.example
+sh curl --request=PATCH https://a.example
+sh curl http://localhost/a https://a.example -X PUT
+sh curl -T a https://a.example
+sh curl --form 'f=@x' https://a.example
+sh curl --data-binary @x.zip https://a.example
+sh curl -d a=b https://api.github.com/repos/a/b/issues
+sh curl --json '{}' https://git.example.com/api/v4/projects/1/releases
+sh curl -X POST "$CI_API_V4_URL/projects/1/releases" -d a
+sh curl -X POST https://api.github.com/graphql -d '{"query":"mutation { a }"}'
+sh curl -X POST https://api.github.com/graphql -d @q.json
+sh http PATCH https://a.example/x a=b
+sh http --form POST https://a.example f@x.png
+sh https DELETE a.example/x
+sh xh PUT a.example/x a=1
+sh http api.github.com/repos/a/b/issues title=x
+sh wget --method=DELETE https://a.example/x
+sh wget --post-file=a https://a.example/x
+sh env curl -X DELETE https://a.example
+sh echo a | xargs curl -X DELETE https://a.example
+sh foo exec curl -X DELETE https://a.example
+sh ssh host 'curl -X DELETE http://localhost/x'
+sh bash -c 'curl -X DELETE https://a.example'
+sh timeout 5 curl -X PUT https://a.example
+ps irm https://a.example -Method:Delete
+ps irm -Meth Put -Uri https://a.example
+ps irm https://a.example -CustomMethod PURGE -Method Delete
+ps iwr -Uri $u -Method Delete
+ps irm https://a.example -Method $m
+ps irm https://a.example -Method Post -Form @{ f = Get-Item a.zip }
+ps $p = @{ Uri = 'https://a.example'; Method = 'Delete' }; irm @p
+ps $p = @{ Uri = 'https://a.example' }; $p.Method = 'Delete'; irm @p
+ps $p = Get-Thing; irm @p
+ps irm https://api.github.com/repos/a/b/releases -Method Post -Body $b
+ps curl -Method Delete https://a.example
+sh psql -h prod -c 'insert into a values (1)'
+sh psql -hprod -c 'create table a (b int)'
+sh psql "host=prod dbname=a" -c "update a set b=1 where c=1"
+sh psql "postgres://a:$P@db.example.com/x" -c 'delete from a where b=1'
+sh psql -h "$H" -c 'update a set b=1 where c=1'
+sh psql -h prod -f a.sql
+sh psql -h prod < a.sql
+sh psql -h prod <<'E'␤select 1;␤update a set b=1 where c=1;␤E
+sh psql -h prod -c 'with x as (delete from a where b=1 returning *) select * from x'
+sh mysql -h prod -e 'replace into a values (1)'
+sh mongosh mongodb+srv://a.example/x --eval 'db.a.insertOne({b:1})'
+sh redis-cli -h prod DEL a
+sh redis-cli -u redis://a.example:6379 set a 1
+sh PGHOST=x pg_restore -h prod a.dump
+sh sqlcmd -S tcp:prod,1433 -Q 'update a set b=1 where c=1'
+sh sqlcmd -S localhost -Q 'delete dbo.Logs'
+ps Invoke-Sqlcmd -ConnectionString "Server=prod;Database=a" -Query "insert into a values (1)"
+ps $files = Get-ChildItem C:\ -Recurse␤foreach ($f in $files) { Set-Content $f.FullName 'x' }
+ps $files = gci ..; $files | % { Remove-Item $_.FullName }
+ps $files = gci src; $files = gci C:\; foreach ($f in $files) { Remove-Item $f.FullName }
+ps $files = gci src; $files += gci C:\; foreach ($f in $files) { Remove-Item $f.FullName }
+ps $files = gci src; if ($x) { $files = gci .. }; foreach ($f in $files) { Remove-Item $f.FullName }
+ps Set-Content (Join-Path $PWD '..\a.ts') 'x'
+ps $p = Join-Path $HOME 'a.ts'; Set-Content $p 'x'
+ps Remove-Item (Join-Path $PWD '.git') -Recurse
+ps Set-Content "$PSScriptRoot\src\a.ts" 'x'
+ps [System.IO.File]::WriteAllText("$PWD\..\a.ts", $c)
+ps [System.IO.File]::WriteAllText("C:\a.ts", $c)
+ps [System.IO.File]::WriteAllText($p, $c)
+ps [System.IO.File]::WriteAllText("$HOME\a.ts", $c)
+ps [System.IO.File]::WriteAllText("$PWD\.env", $c)
+ps [System.IO.File]::WriteAllText("$PWD\.git\hooks\pre-commit", $c)
+ps Set-Location src; [System.IO.File]::WriteAllText("a.ts", $c)
+ps [System.IO.File]::WriteAllText("$PWD\a.ts", $(git push))
+ps [System.IO.File]::WriteAllText("$PWD\a.ts", (git push))
+ps [System.IO.File]::WriteAllText("$PWD\a.ts", 'x'); [System.IO.File]::Delete("C:\x")
+ps [System.IO.File]::WriteAllText("$PWD\a.sh", 'git push'); bash a.sh
+ps [System.IO.File]::WriteAllBytes("C:\a", $c)
+ps $xml.Save("C:\app\web.config")
+ps $doc.Save("$HOME\a.xml")
+sh curl -X DELETE https://api.example.com/users/42
+sh curl -XPUT "https://es.example.com:9200/index/_doc/1" -d '{"a":1}'
+ps Invoke-RestMethod -Uri "https://api.example.com/items/3" -Method Delete
+ps Invoke-WebRequest -Uri https://api.example.com/items -Method PUT -Body '{"a":1}'
+sh TOKEN=$(cat .token)␤curl -s -X POST "https://gitlab.example.com/api/v4/projects/12/merge_requests" \␤  -H "PRIVATE-TOKEN: $TOKEN" \␤  -d "source_branch=fix&target_branch=main&title=Fix"
+ps $params = @{␤    Uri    = 'https://api.example.com/items/5'␤    Method = 'Delete'␤}␤Invoke-RestMethod @params
+sh psql -h db.prod.example.com -c "UPDATE users SET admin=true WHERE id=1"
+sh psql -h db.prod.example.com -d app -c "DELETE FROM users WHERE id=1"
+sh psql postgres://u:p@db.prod.example.com/app -c "INSERT INTO a VALUES (1)"
+sh http DELETE https://api.example.com/items/1
+sh curl -F file=@dist.zip https://upload.example.com/
+sh curl -X POST https://api.github.com/repos/a/b/pulls -d @pr.json
+sh curl -X POST https://api.github.com/repos/a/b/releases -H "Authorization: token $T" -d '{"tag_name":"v1"}'
+sh curl --request DELETE --header "PRIVATE-TOKEN: $T" https://gitlab.example.com/api/v4/projects/1/repository/branches/x
+ps Invoke-WebRequest https://api.example.com/x -Method Post -InFile a.zip
+ps irm https://api.example.com/x -Method Patch -Body '{}'
+ps curl.exe -X DELETE https://api.example.com/x/1
+ps Invoke-Sqlcmd -ServerInstance prod01 -Database App -Query "UPDATE Users SET IsAdmin = 1 WHERE Id = 3"
+ps Invoke-Sqlcmd -Query "DELETE Orders"
+ps sqlcmd -S . -Q "DELETE dbo.Logs"
+sh API=https://api.example.com/v1␤curl -s -X DELETE "$API/users/1"

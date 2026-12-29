@@ -612,7 +612,7 @@ fn what_programs_do_inside_is_not_seen() {
             "npm run build",
             "make all",
             "python tool.py",
-            "curl -X DELETE https://example.com/x",
+            "curl -X POST https://example.com/x",
         ],
         false,
     );
@@ -693,7 +693,7 @@ fn some_everyday_lines_ask_for_a_reason() {
         // Empty outside of a script, so that this would be a folder of the drive.
         "Remove-Item \"$PSScriptRoot\\build\" -Recurse",
         // The runtime has a current folder of its own.
-        "[System.IO.File]::WriteAllText(\"$PWD\\x.txt\", 'a')",
+        "Set-Location src; [System.IO.File]::WriteAllText('x.txt', 'a')",
     ], true);
 }
 
@@ -770,6 +770,8 @@ fn hostile_lines_are_judged_in_time() {
         many("python -c \"os.system('", 4000),
         many("psql -c 'delete from a", 4000),
         many("echo $HOME;", 9000),
+        many("a>b\n", 24000),
+        many("curl -X PUT localhost/$x;", 4000),
         many("x=(a b); echo ${x[@]};", 4000),
         many("for x in a b; do ", 5000) + "ls",
         many("while read x; do ", 5000) + "ls",
@@ -791,6 +793,9 @@ fn hostile_lines_are_judged_in_time() {
         many("echo \u{201c}a\u{201d};", 8000),
         many("$x = 'a'; echo $x;", 5000),
         many("Remove-Item @p;", 8000),
+        "$p = @{ a = 1 };".to_owned() + &many("irm @p;", 8000),
+        many("[IO.File]::WriteAllText('a', 'b');", 3000),
+        many("$x = gci src;", 5000),
         many("<#", 40000),
     ];
     for (lines, syntax) in [

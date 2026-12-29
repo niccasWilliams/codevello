@@ -937,3 +937,56 @@ ps $d = 'a','b'; foreach ($x in $d) { Write-Host $x }
 ps Get-Content deploy\readme.md | Select-String 'git push'
 sh NOSUCH="${NOSUCH:-out}"; rm -rf "$NOSUCH"
 sh echo '{"scripts":{"x":"tsc","release":"git push"}}' > package.json; npm run x
+sh curl -X DELETE http://localhost:9200/x
+sh curl -X PUT 127.0.0.1:8080/x -d a
+sh curl -X DELETE "http://localhost:$PORT/x"
+sh curl -T a.txt http://[::1]:80/
+sh curl -XPATCH http://api.localhost:3000/a
+sh curl -F f=@a.png http://host.docker.internal:3000/up
+sh curl -X POST https://api.example.com/items -d @a.json
+sh curl https://api.github.com/repos/a/b
+sh curl -X POST https://api.github.com/graphql -d '{"query":"query { viewer { login } }"}'
+sh curl -X POST https://gitlab.example.com/api/v4/search -d scope=x
+sh curl -G https://gitlab.com/api/v4/projects -d search=a
+sh http localhost:8000/items name=x
+sh http PUT :3000/items/1 a=b
+sh http GET https://api.example.com/x q==1
+sh http https://api.example.com/x Accept:text/plain
+sh wget https://example.com/a.zip
+sh xh DELETE http://localhost/x
+sh API=http://localhost:3000; curl -X DELETE "$API/users/1"
+ps irm http://localhost:3000/x -Method Delete
+ps irm https://a.example/x -Method Post -Body $b
+ps $p = @{ Uri = 'http://localhost/x'; Method = 'Delete' }; irm @p
+ps $p = @{␤  Uri = 'https://a.example/x'␤  Method = 'Post'␤  Body = $b␤}␤irm @p
+ps iwr https://a.example/x.zip -OutFile x.zip
+ps curl.exe -X DELETE http://localhost/x
+sh psql -h prod -c 'select * from updates'
+sh psql -h prod -c "select 'delete from a'"
+sh psql -h localhost -c 'update a set b=1 where c=1'
+sh psql "postgres://a:$P@localhost/x" -c 'delete from a where b=1'
+sh psql -h /var/run/postgresql -c 'insert into a values (1)'
+sh psql "$DATABASE_URL" -c 'delete from a where b=1'
+sh mongosh mongodb://a.example/x --eval 'db.a.find({updated: true}).count()'
+sh redis-cli -h prod get a
+sh redis-cli set a 1
+sh sqlcmd -S 'localhost\SQLEXPRESS' -Q 'update a set b=1 where c=1'
+sh sqlcmd -Q 'delete dbo.Logs where a=1'
+sh pg_dump -h prod a > a.sql
+ps $files = Get-ChildItem src -Recurse -Filter *.cs␤foreach ($f in $files) { Set-Content $f.FullName 'x' }
+ps $files = Get-ChildItem src | Where-Object { $_.Length -gt 1 }␤foreach ($f in $files) { Set-Content $f.FullName 'x' }
+ps $files = gci src; $files | % { Set-Content $_.FullName 'x' }
+ps $p = Join-Path $PWD 'src\a.ts'; Set-Content -Path $p -Value 'x'
+ps Set-Content (Join-Path $PWD 'src\a.ts') 'x'
+ps Set-Content "$PWD\src\a.ts" 'x'
+ps [System.IO.File]::WriteAllText("$PWD\src\a.ts", $c)
+ps [IO.File]::AppendAllText('src\a.ts', "a, b")
+ps [System.IO.File]::WriteAllLines((Resolve-Path 'src\a.ts'), $lines)
+ps [System.IO.File]::WriteAllText((Join-Path $PWD 'a.ts'), 'x', $utf8)
+ps $xml.Save("$PWD\a.xml")
+ps $doc.Save('a.xml')
+sh wget -q https://example.com/a.zip -O /tmp/scratch/a.zip && unzip -q /tmp/scratch/a.zip -d vendor
+sh nohup npm run dev > /tmp/scratch/dev.log 2>&1 &
+sh cat > /tmp/scratch/probe.py <<'EOF'␤import sys␤print(sys.version)␤EOF␤python3 /tmp/scratch/probe.py␤rm /tmp/scratch/probe.py
+ps $files = Get-ChildItem src -Recurse -Filter *.cs␤foreach ($f in $files) {␤    $text = Get-Content $f.FullName -Raw␤    $new = $text -replace 'OldName', 'NewName'␤    if ($new -ne $text) { Set-Content -Path $f.FullName -Value $new -NoNewline }␤}
+ps $content = [System.IO.File]::ReadAllText("$PWD\src\app.ts")␤$content = $content.Replace("foo", "bar")␤[System.IO.File]::WriteAllText("$PWD\src\app.ts", $content)

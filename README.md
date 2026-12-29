@@ -113,8 +113,11 @@ diffs. Everything runs without a question, unknown programs too, except for:
   the like, also a script or target with such a name, as in `npm run deploy`
 - throwing work away with git: `git reset --hard`, `clean`, `rebase`, `commit --amend`, restoring
   files, deleting branches, tags or stashes by force
-- deleting data in a database: `DROP`, `TRUNCATE`, `DELETE` without `WHERE`, `prisma migrate reset`
-- changing something on another machine, in a cluster or in a cloud; reading there runs
+- deleting data in a database: `DROP`, `TRUNCATE`, `DELETE` without `WHERE` (with one it runs),
+  `prisma migrate reset`; any write to a database on another host that the command names
+- changing something on another machine, in a cluster or in a cloud, requests with `PUT`, `PATCH` or
+  `DELETE` or with a file to another host, and `POST` to the API of GitHub or GitLab. Reading there
+  runs, and so does any other `POST`
 - deleting, moving or overwriting outside the project and the folders for temporary files, and
   deleting the project itself or its `.git`
 - `sudo`, services, package managers of the system, disks, permissions outside the project
@@ -122,16 +125,16 @@ diffs. Everything runs without a question, unknown programs too, except for:
 - protected files such as `.env`, files that editors, shells, agents or git run on their own, such
   as `.vscode` and `.husky`, the knowledge folder, `codevello` itself, and writing MCP calls
 
-Deleting and overwriting files inside the project runs unasked, also work you have not committed. So
-does removing tools you installed for yourself, as with `npm uninstall -g`, `cargo uninstall`, `pipx
-uninstall` or `conda env remove`. An approval in this mode is for one time. It is **no sandbox**:
-these steps are recognised by the text of a command. A script that runs `git push`, or a program
-that deletes files elsewhere, is not seen, and the agent may have written that script a moment
-before. Use the mode with code you trust and can restore. `allow_auto_mode = false` under
-`[security]` turns it off, and `require_diff_confirmation = true` has every file change shown and
-confirmed in it too, and a command runs unasked there only if it is an everyday one not known to
-change files; an organisation can pin both in its file. It is not available in a folder that holds
-your home directory.
+Deleting and overwriting files inside the project runs unasked, also work you have not committed.
+Making something new outside the project, such as a folder with `mkdir`, runs too, and so does
+installing or removing global tools of your user, as with `npm install -g`, `cargo uninstall` or
+`pipx uninstall`. An approval in this mode is for one time. It is **no sandbox**: these steps are
+recognised by the text of a command. A script that runs `git push`, or a program that deletes files
+elsewhere, is not seen, and the agent may have written that script a moment before. Use the mode
+with code you trust and can restore. `allow_auto_mode = false` under `[security]` turns it off, and
+`require_diff_confirmation = true` has every file change shown and confirmed in it too, and a
+command runs unasked there only if it is an everyday one not known to change files; an organisation
+can pin both in its file. It is not available in a folder that holds your home directory.
 
 An approval names the file or the tool in full and shows the whole change or command; text that
 would steer the terminal or hide in it is spelled out as an escape. The sheet answers only after

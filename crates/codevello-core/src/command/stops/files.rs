@@ -83,7 +83,7 @@ const INSTALL: Shape = Shape {
     longs: &["--mode", "--owner", "--group", "--suffix", "--target-directory"],
 };
 #[rustfmt::skip]
-const CURL: Shape = Shape {
+pub(super) const CURL: Shape = Shape {
     letters: "AbcCdDeEFhHKmoPQrtTuUwxXyYz",
     longs: &[
         "--aws-sigv4", "--cacert", "--capath", "--cert", "--cert-type", "--ciphers", "--config", "--connect-timeout",
@@ -98,7 +98,7 @@ const CURL: Shape = Shape {
     ],
 };
 #[rustfmt::skip]
-const WGET: Shape = Shape {
+pub(super) const WGET: Shape = Shape {
     letters: "aoOePitTwQUlADRIXB",
     longs: &[
         "--append-output", "--base", "--body-data", "--body-file", "--directory-prefix", "--execute", "--header",
@@ -217,9 +217,6 @@ impl State<'_> {
 
     fn curls(&mut self, name: &str, arguments: &[Word]) -> Outcome {
         let given = read(arguments, CURL);
-        if given.has(&["-T", "--upload-file"]) {
-            return stop("`curl` sends a file to another machine");
-        }
         let folders = given.values(&["--output-dir"]);
         for folder in &folders {
             self.receives(folder, name)?;
@@ -252,9 +249,6 @@ impl State<'_> {
 
     fn wgets(&mut self, name: &str, arguments: &[Word]) -> Outcome {
         let given = read(arguments, WGET);
-        if given.has(&["--post-file", "--body-file"]) {
-            return stop(format!("`{name}` sends a file to another machine"));
-        }
         for folder in given.values(&["-P", "--directory-prefix"]) {
             self.receives(&folder, name)?;
         }

@@ -153,9 +153,10 @@ pub struct ToolAction {
 /// What everyone who switches [`PermissionMode::Auto`] on has to know.
 pub const AUTO_MODE_WARNING: &str = "File changes and commands now run without asking, also \
     programs nobody checked. Inside the project that includes deleting and overwriting, also work \
-    that is not committed yet. It stops for commits, pushes, publishing and deploying, for git \
-    commands that throw work away, for data deleted in a database, for changes outside the project \
-    or on other machines, and for administrator rights. It recognises these by the text of a \
+    that is not committed yet; making something new outside it, installing global tools, and \
+    requests with POST run too. It stops for commits, pushes, publishing and deploying, for git \
+    commands that throw work away, for a database that is emptied or dropped, for changes outside \
+    the project or on other machines, and for administrator rights. It recognises these by the text of a \
     command and is no sandbox: what a script or program does inside is not seen, and the agent may \
     have written that script a moment before. Use it only with code you trust and can restore. It \
     ends with this session.";

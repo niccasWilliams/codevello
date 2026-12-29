@@ -21,6 +21,7 @@ mod options;
 mod places;
 mod programs;
 mod publish;
+mod requests;
 mod runners;
 mod scan;
 mod search;
@@ -162,6 +163,8 @@ struct State<'a> {
     executed: HashSet<String>,
     /// The text handed to the command was judged as the program it is.
     understood: bool,
+    /// The database a command works on is on another machine.
+    far_database: bool,
     /// Something was run already that may have changed what lies where.
     ran: bool,
     /// What comes through the pipe was fetched from elsewhere.
@@ -206,6 +209,7 @@ impl<'a> State<'a> {
             mentioned: HashSet::new(),
             executed: HashSet::new(),
             understood: false,
+            far_database: false,
             ran: false,
             fetching: false,
             fetched: HashSet::new(),
@@ -658,6 +662,8 @@ impl<'a> State<'a> {
             };
             let name = options::plain_name(&first.text);
             let judged = programs::is_judged(&name) || files::WRITERS.contains(&name.as_str());
+            // What a request is given is looked up there.
+            let judged = judged && !requests::is_known(&name);
             if judged && rest.iter().any(splats) {
                 return stop(format!(
                     "it cannot be told in advance what `{name}` acts on"
@@ -696,7 +702,11 @@ impl<'a> State<'a> {
         if first.known != Known::Exactly && !command.called {
             // Behind the brackets of `param(…)` a command may follow.
             self.behind(words)?;
-            return Ok(Feed::Unknown);
+            return Ok(match (first.known, words.len()) {
+                (Known::Listed, 1) => Feed::Listed,
+                (Known::Whole, 1) => Feed::Whole,
+                _ => Feed::Unknown,
+            });
         }
         let there = self.is_there_now(words, after, before);
         let certain = before == Separator::And && after != Separator::Or;
