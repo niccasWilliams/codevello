@@ -2,7 +2,7 @@
 
 use crate::attach;
 use crate::changes;
-use crate::chats::{Chats, Files, Place, MAX_ANSWERING, MAX_OPEN};
+use crate::chats::{Awaited, Chats, Files, Place, MAX_ANSWERING, MAX_OPEN};
 use crate::commands;
 use crate::connections::{self, Named, Renaming, Submitted, Tested};
 use crate::files;
@@ -219,9 +219,13 @@ impl Server {
         match method {
             "initialize" => self.out.respond(&id, Ok(self.initialize(&params))).await,
             "session/new" => self.opening(id, async move { server.new_session(params).await }),
-            "session/load" => self.opening(id, async move { server.reopen(params, true).await }),
-            "session/resume" => {
-                self.opening(id, async move { server.reopen(params, false).await });
+            "session/load" | "session/resume" => {
+                let awaited = self.chats.await_chat(&params["sessionId"]);
+                let replay = method == "session/load";
+                self.opening(
+                    id,
+                    async move { server.reopen(params, replay, awaited).await },
+                );
             }
             "session/list" => self.later(id, async move { server.list_sessions(params).await }),
             "session/delete" => self.later(id, async move { server.delete_session(params).await }),
@@ -445,7 +449,7 @@ impl Server {
         let mut opened = session_state(&session).await;
         let id = session.id.clone();
         opened["sessionId"] = id.as_str().into();
-        settle(place, session)?;
+        settle(place, session, None)?;
         Ok((id, opened))
     }
 
@@ -455,11 +459,12 @@ impl Server {
         self: &Arc<Self>,
         request: Value,
         replay: bool,
+        awaited: Awaited,
     ) -> Result<(String, Value), RpcError> {
         let SavedSession { session_id, setup } = params(request)?;
         let refused = |error| RpcError::saved_session(&session_id, &error);
         let root = workspace_root(&setup.cwd)?;
-        let (place, commands, files) = self.step_aside(&session_id, &root)?;
+        let (place, commands, files) = self.step_aside(&awaited, &session_id, &root)?;
         let (id, at) = (session_id.clone(), root.clone());
         let saved = self.patiently(move |host| Saved::open(&host.sessions(), &id, &at));
         let saved = saved.await.map_err(refused)?;
@@ -510,7 +515,7 @@ impl Server {
                 .await;
         }
         let state = session_state(&session).await;
-        settle(place, session)?;
+        settle(place, session, Some(&awaited))?;
         Ok((session_id, state))
     }
 
@@ -520,6 +525,7 @@ impl Server {
     /// gone on return: until then it holds the saved conversation.
     fn step_aside(
         &self,
+        awaited: &Awaited,
         id: &str,
         root: &Path,
     ) -> Result<(Place, BackgroundCommands, Files), RpcError> {
@@ -527,7 +533,7 @@ impl Server {
         if !known.map_err(|error| RpcError::saved_session(id, &error))? {
             return Err(RpcError::unknown_session(id));
         }
-        let (place, before) = self.chats.place_of(id, root)?;
+        let (place, before) = self.chats.place_of(awaited, root)?;
         let Some(before) = before else {
             return Ok((place, self.commands.chat(), Files::default()));
         };
@@ -1163,9 +1169,10 @@ enum Adopted<'a> {
     Renamed(&'a Renaming),
 }
 
-/// Opens `session` in its place, or ends it if the editor has gone while it was opened.
-fn settle(place: Place, session: Session) -> Result<(), RpcError> {
-    place.fill(Arc::new(session)).map_err(|session| {
+/// Opens `session` in its place, or ends it if the editor has gone or closed it while it was
+/// opened.
+fn settle(place: Place, session: Session, awaited: Option<&Awaited>) -> Result<(), RpcError> {
+    place.fill(Arc::new(session), awaited).map_err(|session| {
         session.close();
         RpcError::cancelled()
     })
