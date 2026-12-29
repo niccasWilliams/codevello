@@ -37,6 +37,7 @@ cargo test --workspace
 | `codevello-mcp` | MCP client over stdio and streamable HTTP |
 | `codevello-tools` | Built-in tools: file access, search, edits, shell |
 | `codevello-gitlab` | GitLab pipeline files: reading, merging across local repositories, language server |
+| `codevello-terraform` | Terraform: its files, what a plan changes, names and dangers of resource types |
 | `codevello-repo` | What a repository is: environment, map, versions it takes from others |
 | `codevello-git` | Branches: where one stands, the way to the main branch, changes shown before they are made |
 | `codevello-forge` | The API of a GitLab server: pipelines, logs, protection, tags, packages |
