@@ -298,7 +298,7 @@ export class MapPart implements Part {
 
   show(): void {
     if (!this.loaded || this.old) {
-      void this.load();
+      this.again();
     } else {
       this.resized();
     }
@@ -322,13 +322,18 @@ export class MapPart implements Part {
   stale(): void {
     this.old = true;
     if (this.element.isConnected) {
-      void this.load();
-      void this.inside.refresh();
-      this.install.stale();
-      const over = this.over;
-      if (over !== undefined) {
-        void this.layOver(over.of, over.label, true);
-      }
+      this.again();
+    }
+  }
+
+  /** Reads the map again, and with it what is open inside it and laid over it. */
+  private again(): void {
+    void this.load();
+    void this.inside.refresh();
+    this.install.stale();
+    const over = this.over;
+    if (over !== undefined) {
+      void this.layOver(over.of, over.label, true);
     }
   }
 
