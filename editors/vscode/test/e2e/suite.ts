@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
-import { inView, page, pause, type, until } from './asking';
+import { cursorInPrompt, inView, page, pause, type, until } from './asking';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
 import { StandIn } from '../standin/workbench';
@@ -701,9 +701,12 @@ async function aMessageSentDuringATurnIsReadByItOrBeginsTheNext(api: TestApi): P
 
   // Taken back in the view, it is in the prompt again and the turn goes on.
   await asked(api, PROMPTS.hang);
+  // As above: sent before the model is asked, it would be read with the first request.
+  await pause(400);
   await type('Then tidy up.');
   await press('button.send.add');
   await until('the message to wait', () => waiting().includes('Then tidy up.'));
+  await until('it above the prompt', async () => (await inView<number>("doc.querySelectorAll('.queued-row').length")) === 1);
   await press('.queued-row button');
   await until('its text back in the prompt', async () => (await prompt()) === 'Then tidy up.');
   await until('nothing to wait', () => waiting().length === 0);
@@ -1482,7 +1485,7 @@ async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Pro
   await until('the list to close', async () => (await listRows()) === null);
   assert.equal(api.controller.chatTitle, PROMPTS.plain);
   assert.equal(lastText(api), ANSWERS.plain);
-  await until('the cursor is in the prompt', () => inView<boolean>("doc.activeElement === doc.querySelector('textarea')"));
+  await cursorInPrompt('choosing a chat from the list');
   return second;
 }
 
@@ -1622,6 +1625,68 @@ async function aChatThatIsOpenElsewhereIsNotTaken(api: TestApi, first: string, s
   assert.equal(api.controller.chat, first);
 }
 
+/**
+ * Whoever opens a chat can write in it at once, whichever way it was opened. Whoever goes on
+ * to a list instead keeps the list: no cursor that comes late takes the focus from it.
+ */
+async function theCursorIsInThePromptOfAChatThatWasOpened(api: TestApi, first: string, second: string): Promise<void> {
+  const { controller } = api;
+  const command = vscode.commands.executeCommand;
+  await controller.openChat(second);
+  await cursorInPrompt('going to an open chat');
+  await command('codevello.closeChat');
+  await command('codevello.showChat', keyOf(api, PROMPTS.plain));
+  await cursorInPrompt('choosing a row of the open chats');
+  await controller.openChat(second);
+  await cursorInPrompt('opening an earlier chat');
+  const startAgain = async (): Promise<void> => {
+    const { programId, chat } = controller;
+    await command('codevello.restart');
+    await until('the program to be back', () => controller.programId !== programId && controller.greeted && controller.chat === chat && controller.frame().blocked === undefined);
+  };
+  await startAgain();
+  await cursorInPrompt('the program was started again');
+  // Since the start this one is only known by name, and is told again while it is shown.
+  await controller.openChat(first);
+  await cursorInPrompt('going to a chat that is still asleep');
+  await command('workbench.action.focusActiveEditorGroup');
+  await command('codevello.focus');
+  await cursorInPrompt('the command for the chat');
+  await command('codevello.focus');
+  // The editor takes the focus from the page for a moment to give it back.
+  await pause(300);
+  await cursorInPrompt('the same command in the chat');
+  await command('codevello.newChat');
+  await cursorInPrompt('beginning a new chat');
+  await controller.openWith({ title: 'Failed job unit', prompt: 'The job `unit` failed.' });
+  await cursorInPrompt('a request that waits in the prompt');
+  await type('');
+  await command('codevello.closeChat');
+  await controller.openChat(first);
+  await command('codevello.chatToTab');
+  // The editor looks four times a second whether a page has the focus. Nobody is back sooner.
+  await pause(300);
+  await command('codevello.chatToSide');
+  await cursorInPrompt('the way back from a tab');
+
+  for (let n = 0; n < 12; n += 1) {
+    if (n % 3 === 2) {
+      await startAgain();
+    }
+    await controller.openChat(n % 2 === 0 ? second : first);
+    void command('codevello.previousChats');
+    await until('the list', async () => (await listRows())?.length === 2);
+    // Longer than the editor takes to pass the focus on to a page.
+    await pause(300);
+    assert.equal((await listRows())?.length, 2, `the list is still there, time ${n + 1}`);
+    await page('press', 'Escape');
+    await until('the list to close', async () => (await listRows()) === null);
+  }
+  assert.equal(controller.chat, first);
+  await controller.focus();
+  await cursorInPrompt('all of that');
+}
+
 /** A chat is deleted from the list, after a question, and the one on screen as well. */
 async function aChatIsDeletedAfterAQuestion(api: TestApi, first: string, second: string): Promise<void> {
   assert.deepEqual((await api.controller.chats()).map((entry) => entry.id).sort(), [first, second].sort());
@@ -1703,6 +1768,8 @@ async function chats(api: TestApi): Promise<void> {
   step(aChatGoesOnWhileAnotherIsShownAndEndsWhenItIsClosed.name);
   await aChatThatIsOpenElsewhereIsNotTaken(api, before.chat, second);
   step(aChatThatIsOpenElsewhereIsNotTaken.name);
+  await theCursorIsInThePromptOfAChatThatWasOpened(api, before.chat, second);
+  step(theCursorIsInThePromptOfAChatThatWasOpened.name);
   await aChatIsDeletedAfterAQuestion(api, before.chat, second);
   step(aChatIsDeletedAfterAQuestion.name);
   await aNewChatIsStillNewWhenTheExtensionStartsOver(api);

@@ -191,7 +191,7 @@ export class Composer {
   }
 
   /**
-   * Puts a request or mentions of files into the prompt and the cursor behind them. What
+   * Puts a request or mentions of files into the prompt, with the place to write on behind them. What
    * is written there stays, and nothing is sent: that is the user's step.
    */
   compose(request: string | undefined, mentions: readonly string[] = []): void {
@@ -200,7 +200,6 @@ export class Composer {
     this.grow();
     this.closeSuggestions();
     this.enableSubmit();
-    this.input.focus();
     this.input.setSelectionRange(this.input.value.length, this.input.value.length);
     this.input.scrollTop = this.input.scrollHeight;
   }

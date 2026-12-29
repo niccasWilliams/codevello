@@ -19,7 +19,8 @@ const DELETE: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('trash'
  */
 export async function pickChat(controller: Chats): Promise<void> {
   if (!controller.canOpenChats) {
-    void vscode.window.showInformationMessage('This version of the codevello program keeps no chats.');
+    // Before the program said what it can do, nothing is known of its chats.
+    void vscode.window.showInformationMessage(controller.greeted ? 'This version of the codevello program keeps no chats.' : 'The codevello program is not running yet.');
     return;
   }
   const picker = vscode.window.createQuickPick<Row>();

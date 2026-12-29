@@ -104,11 +104,14 @@ function layout(): void {
   }
   const blocked = frame.blocked;
   const returns = transcript.element.hidden && blocked === undefined;
+  // A prompt that is taken out of sight for a moment gets its cursor back with it.
+  cursorOwed ||= blocked !== undefined && composer.element.contains(document.activeElement);
   composer.element.hidden = blocked !== undefined;
   transcript.element.hidden = blocked !== undefined;
   transcript.setRunning(frame.running);
   showBefore(true);
   composer.update(frame);
+  payCursor();
   tick();
   if (returns) {
     // While it was hidden there was no end to scroll to.
@@ -116,8 +119,48 @@ function layout(): void {
   }
 }
 
+/** The cursor belongs in the prompt, and could not be put there yet. */
+let cursorOwed = false;
+
+/**
+ * Puts the cursor into the prompt, now or as soon as it can stay there: while a chat is
+ * opened there is no prompt to see, and a page that is not in front would take the focus
+ * from what the user went to meanwhile, such as a list that then closes.
+ */
+function cursorInPrompt(): void {
+  cursorOwed = true;
+  payCursor();
+}
+
+function payCursor(): void {
+  if (cursorOwed && !composer.element.hidden && document.hasFocus()) {
+    cursorOwed = false;
+    composer.focus();
+  }
+}
+
+window.addEventListener('focus', payCursor);
+
+// The page can lose the focus and have it back at once: the editor does that when it brings a
+// page to the front that is there already. A cursor that was in the prompt is there again then.
+let left: EventTarget | null = null;
+window.addEventListener('focusout', (event) => {
+  left = event.target;
+  // Only a page that loses the focus as a whole says so in the same breath.
+  setTimeout(() => (left = null), 0);
+});
+window.addEventListener('blur', () => (cursorOwed ||= left instanceof HTMLTextAreaElement));
+// Whoever presses something here, or goes on with the keyboard, has chosen a place for the cursor.
+window.addEventListener('pointerdown', () => (cursorOwed = false), true);
+window.addEventListener('keydown', (event) => (cursorOwed &&= event.key !== 'Tab'), true);
+
 let beforeDrawn = '';
 let beforeKind = '';
+
+function compose(request: string | undefined, mentions: readonly string[] = []): void {
+  composer.compose(request, mentions);
+  cursorInPrompt();
+}
 
 /** What stands in place of a conversation: why there is none, or how to begin one. */
 function showBefore(frameChanged = false): void {
@@ -149,12 +192,12 @@ function showBefore(frameChanged = false): void {
   if (frame.blocked !== undefined) {
     before.replaceChildren(blockedPanel(frame.blocked));
   } else if (transcript.empty) {
-    before.replaceChildren(welcome(frame, (request) => composer.compose(request)));
+    before.replaceChildren(welcome(frame, (request) => compose(request)));
   } else {
     before.replaceChildren();
   }
   if (focused) {
-    composer.focus();
+    cursorInPrompt();
   }
 }
 
@@ -202,9 +245,9 @@ function receive(message: ToView): void {
     case 'models':
       return composer.modelsTold(message.error);
     case 'focus':
-      return composer.focus();
+      return cursorInPrompt();
     case 'compose':
-      return composer.compose(message.request, message.mentions);
+      return compose(message.request, message.mentions);
     case 'strip':
       return strip.show(message.strip);
     case 'scale':

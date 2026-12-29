@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as vscode from 'vscode';
-import { inView, page, pause, type, until } from './asking';
+import { cursorInPrompt, inView, page, pause, type, until } from './asking';
 import { handOver } from './handOver';
 import { ANSWERS, PROMPTS } from './model';
 
@@ -33,6 +33,7 @@ async function aChatMovesIntoATab(): Promise<void> {
   // Only one chat page is left to look at then: that of the tab.
   await vscode.commands.executeCommand('workbench.action.closeSidebar');
   await until('the chat in it', async () => (await shown().catch(() => '')).includes(PROMPTS.plain));
+  await cursorInPrompt('moving the chat into a tab');
   await type(UNSENT);
   // What is open is written down a moment after the last change.
   await pause(1500);
@@ -45,7 +46,9 @@ async function theTabIsBackWithItsChat(): Promise<void> {
   assert.equal(await inView<string>("doc.querySelector('textarea').value"), UNSENT);
   // The chat is in its tab, for the extension as well: there it is shown, and nothing opens a second one.
   await vscode.commands.executeCommand('codevello.focus');
-  await pause(500);
+  // The editor takes the focus from the page for a moment to give it back.
+  await pause(300);
+  await cursorInPrompt('going to the chat in its tab');
   assert.equal(chatTabs().length, 1);
   assert.equal(chatTabs()[0]?.isActive, true);
 }
