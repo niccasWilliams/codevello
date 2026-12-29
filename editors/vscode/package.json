@@ -492,8 +492,8 @@
       },
       {
         "command": "codevello.openChats",
-        "key": "ctrl+alt+o",
-        "mac": "cmd+alt+o"
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j"
       }
     ],
     "configuration": {

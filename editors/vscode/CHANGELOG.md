@@ -10,7 +10,7 @@ version. What changed in the program is in the
   nothing: answers are written on, commands in the background go on and approvals wait. Up to
   12 chats can be open and 4 can answer at once.
 - **Open Chats**, above the chat once there is more than one, says in a line what each chat
-  does right now and which one waits for you. `Ctrl+Alt+O` (`Cmd+Alt+O`) leads to any of them.
+  does right now and which one waits for you. `Ctrl+Alt+J` (`Cmd+Alt+J`) leads to any of them.
 - A chat moves into a tab of the editor, from there into a window of its own, and back into
   the side bar. Closing a chat asks first if something still runs in it.
 - The status bar and the notification name the chat that waits, and the icon counts the chats

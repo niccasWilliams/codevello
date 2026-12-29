@@ -141,7 +141,7 @@ that found no room is back in your prompt.
 
 - **Open Chats** appears above the chat once there is more than one. Each row has the title
   and, in a line, what the chat does right now: the step it is at, what it waits for, how many
-  commands run in the background. A press shows the chat. `Ctrl+Alt+O` (`Cmd+Alt+O`) offers
+  commands run in the background. A press shows the chat. `Ctrl+Alt+J` (`Cmd+Alt+J`) offers
   the same list from anywhere, with a chat that waits chosen already.
 - What you wrote in the prompt stays with its chat, and so does what is attached there.
 - A chat can move: **Move Chat into an Editor Tab**, from there **Move Chat into a New
