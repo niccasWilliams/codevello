@@ -66,6 +66,8 @@ Notable changes are listed here. The format follows
 - A list that arrived late no longer closes a form that was opened in the settings meanwhile.
 - A file that came or changed within a few milliseconds of another one could be missing from the
   workbench until something else changed.
+- On Windows, saving a setting or a file no longer fails with "Access is denied" because another
+  program, or Codevello itself, is reading it at that moment.
 - A question of the model is shown once in VS Code, with the answer set apart from it, and is kept in
   full with the chat: a chat that is loaded says what was asked and answered in
   `_meta["codevello/question"]` of the call.

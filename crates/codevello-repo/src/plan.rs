@@ -1,6 +1,7 @@
 //! A change that was looked at and not made yet.
 
 use crate::Error;
+use codevello_core::fsutil::put_in_place;
 use codevello_gitlab::source::read_text;
 use std::fs;
 use std::io::{self, Write};
@@ -82,8 +83,7 @@ pub(crate) fn replace(path: &Path, text: &str) -> io::Result<()> {
         new.as_file().set_permissions(about.permissions())?;
     }
     new.as_file().sync_all()?;
-    new.persist(path)?;
-    Ok(())
+    put_in_place(new, path)
 }
 
 /// Refuses if the file is not what it was when the change was shown.

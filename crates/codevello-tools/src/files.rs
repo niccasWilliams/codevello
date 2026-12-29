@@ -2,6 +2,7 @@
 
 use crate::locate::{Found, Lines};
 use crate::{ToolError, UnifiedDiff};
+use codevello_core::fsutil::put_in_place;
 use codevello_core::{resolve_symlinks, PolicyEngine};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
@@ -91,9 +92,13 @@ impl PendingFileWrite {
         if !still_holds(&self.absolute_path, self.original.as_deref()) {
             return Err(ToolError::Stale(self.display_path.clone()));
         }
-        self.write_atomically().map_err(|source| ToolError::Write {
-            path: self.display_path.clone(),
-            source,
+        self.write_atomically().map_err(|source| {
+            let path = self.display_path.clone();
+            if still_holds(&self.absolute_path, self.original.as_deref()) {
+                ToolError::Write { path, source }
+            } else {
+                ToolError::Stale(path)
+            }
         })
     }
 
@@ -110,8 +115,7 @@ impl PendingFileWrite {
         if let Ok(existing) = fs::metadata(&self.absolute_path) {
             fs::set_permissions(tmp.path(), existing.permissions())?;
         }
-        tmp.persist(&self.absolute_path)?;
-        Ok(())
+        put_in_place(tmp, &self.absolute_path)
     }
 }
 
