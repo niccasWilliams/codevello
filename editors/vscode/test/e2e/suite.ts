@@ -800,6 +800,40 @@ async function aCommandInTheBackgroundIsListedAndStoppedFromTheChat(api: TestApi
   await until('the line to say so', async () => (await line()) === '1 command ended');
 }
 
+/**
+ * A screenshot pasted into the prompt is scaled down in the view, shown before it is sent,
+ * goes to the model with the message and stays in the conversation.
+ */
+async function aPastedImageIsScaledShownAndSent(api: TestApi): Promise<void> {
+  const limits = api.controller.frame().attach;
+  assert.ok(limits !== undefined, 'this program takes images');
+  await inView<boolean>(
+    "(() => { const canvas = doc.createElement('canvas'); canvas.width = 3000; canvas.height = 1500; const pen = canvas.getContext('2d'); pen.fillStyle = '#2b5797'; pen.fillRect(0, 0, 3000, 1500); pen.fillStyle = '#fff'; pen.fillRect(200, 200, 900, 300); canvas.toBlob((blob) => { const data = new win.DataTransfer(); data.items.add(new win.File([blob], 'screenshot.png', { type: 'image/png' })); doc.querySelector('textarea').dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); }, 'image/png'); return true; })()",
+  );
+  const attached = await until('the image above the prompt', () => api.controller.frame().attachments?.[0], 15_000);
+  assert.equal(attached.kind, 'image');
+  assert.equal(attached.name, 'screenshot.png');
+  assert.deepEqual([attached.width, attached.height], [limits.images.suggestedSide, limits.images.suggestedSide / 2], 'scaled down to what the model takes');
+  await until('its preview, which the policy of the view lets through', () => inView<boolean>("(doc.querySelector('.tray .attachment-thumb')?.naturalWidth ?? 0) > 0"));
+  await shot('dark-attached');
+
+  const before = api.controller.items().length;
+  await type(PROMPTS.picture);
+  await press('button.send');
+  await until('the prompt to appear', () => api.controller.items().length > before);
+  await idle(api);
+  const sent = api.controller.items().findLast((item) => item.kind === 'user');
+  assert.ok(sent?.kind === 'user' && sent.pictures?.length === 1, 'the image stays with the message');
+  assert.equal(lastText(api), ANSWERS.pictures(1), 'the model got it');
+  assert.equal(api.controller.frame().attachments, undefined, 'nothing is left above the prompt');
+  await until('the image in the conversation', () => inView<boolean>("(doc.querySelector('.item.user .picture img')?.naturalWidth ?? 0) > 0"));
+  await press('.item.user button.picture');
+  await until('it larger', () => inView<boolean>("doc.querySelector('.lightbox img') !== null"));
+  await shot('dark-picture');
+  await page('press', 'Escape');
+  await until('it to close', () => inView<boolean>("doc.querySelector('.lightbox') === null"));
+}
+
 /** What goes with a prompt by default is a setting; the marks above the prompt follow it. */
 async function theContextThatGoesAlongIsASetting(): Promise<void> {
   const settings = vscode.workspace.getConfiguration('codevello');
@@ -1063,6 +1097,7 @@ async function turn(api: TestApi): Promise<void> {
     theOutputOfARunningCommandGrowsInPlace,
     aMessageSentDuringATurnIsReadByItOrBeginsTheNext,
     aCommandInTheBackgroundIsListedAndStoppedFromTheChat,
+    aPastedImageIsScaledShownAndSent,
     theProgramRunsInATerminalOfTheProject,
     aConnectionIsSavedAndUsedAtOnce,
     aMissingProgramExplainsItselfAndComesBack,
@@ -1775,7 +1810,7 @@ async function theChangesOfAnAnswerAreTakenBack(api: TestApi): Promise<void> {
   const command = await until('the command', () => tools(api).slice(2).find((tool) => tool.approval?.kind === 'command' && tool.approval.outcome === undefined));
   // Where it runs is said, as it is not the project itself.
   assert.match(command.approval?.title ?? '', / in docs$/);
-  await until('the place in the view', async () => (await inView<string | null>("doc.querySelector('.approval-title')?.textContent ?? null"))?.endsWith(' in docs'));
+  await until('the place in the view', async () => (await inView<string | null>("doc.querySelector('.approval-where')?.textContent ?? null")) === 'in docs');
   await bothShots('command-directory');
   await allowNext(api, 2);
   await idle(api);

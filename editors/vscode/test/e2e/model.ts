@@ -33,6 +33,7 @@ export const PROMPTS = {
   read: 'Read me the guide as it is now.',
   taken: 'Which of your changes did I undo?',
   background: 'Start the watcher and leave it running.',
+  picture: 'What is in this picture?',
 } as const;
 
 /** The words a prompt is known by. A prompt may be longer than these, as a pasted text is. */
@@ -50,6 +51,7 @@ const KNOWN = {
   read: 'Read me',
   taken: 'did I undo',
   background: 'leave it running',
+  picture: 'in this picture',
   edit: 'timeout',
 } as const;
 
@@ -80,6 +82,8 @@ export const ANSWERS = {
   rejected: 'Understood. I left the guide as it is.',
   ran: 'All three steps of the release check ran.',
   watching: 'The watcher runs in the background now.',
+  /** To `PROMPTS.picture`: how many images came with the message. */
+  pictures: (images: number): string => `I was sent ${images} image with this.`,
   status: 'Nothing I can tell: this folder is not under version control yet.',
   slow: 'None so far: no test in this project reads `guide.md`.',
   /** To `PROMPTS.review`, whose request fails once: how often the model was told of each thing. */
@@ -223,6 +227,10 @@ function reply(messages: readonly Message[]): string[] | undefined {
   }
   if (asked.includes(KNOWN.command)) {
     return call('run_shell', { command: COMMAND });
+  }
+  if (asked.includes(KNOWN.picture)) {
+    const parts: unknown[] = Array.isArray(prompt?.content) ? prompt.content : [];
+    return text(ANSWERS.pictures(parts.filter((part) => JSON.stringify(part).includes('"image_url"')).length));
   }
   if (asked.includes(KNOWN.background)) {
     return call('run_shell', { command: WATCH, background: true });
