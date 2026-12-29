@@ -2,6 +2,7 @@
 // one: by a form, or by pasting what another program uses.
 
 import { plural, tokens } from '../../shared/format';
+import { Latest } from '../../shared/latest';
 import { count, isRecord, list, record, text, texts } from '../../shared/read';
 import { call, Refused, said } from './host';
 import { button, during, exact, Feedback, field, fold, h, heading, icon, input, locked, reading, segmented, set, status, toggle, type Tone, unread, worded } from './ui';
@@ -60,10 +61,9 @@ export class McpServers {
   private readonly feedback = new Feedback();
   /** The list was read at least once, so reading it again changes nothing in sight. */
   private read = false;
-  /** Counts the readings of the list: only the latest one is drawn. */
-  private readings = 0;
-  /** Counts what the program told, to notice an answer that may be older than that. */
-  private changes = 0;
+  private readonly latest = new Latest();
+  /** Servers whose sign-in ended before the page heard that it had begun. */
+  private readonly signInOver = new Set<string>();
 
   constructor(private readonly canImport: () => boolean, private readonly remote: () => boolean) {}
 
@@ -71,28 +71,22 @@ export class McpServers {
     if (!this.read) {
       reading(this.element, heading('MCP Servers'), 'the servers');
     }
-    this.readings += 1;
-    const asked = this.readings;
     try {
-      let answer: Record<string, unknown>;
-      let before: number;
-      // A server that connects while the list is on its way is told of before the older list
-      // arrives, and nothing would tell of it again. So the list is then asked for anew.
-      do {
-        before = this.changes;
-        answer = record(await call('mcp/list'));
-        if (asked !== this.readings) {
-          return;
-        }
-      } while (before !== this.changes);
-      this.read = true;
-      this.servers = list(answer['servers']).map(record);
-      this.searched = answer['toolsAreSearched'] === true;
-      if (this.view === 'list') {
-        this.drawList();
-      }
+      await this.latest.read(
+        () => call('mcp/list'),
+        (said_) => {
+          const answer = record(said_);
+          this.read = true;
+          this.servers = list(answer['servers']).map(record);
+          this.searched = answer['toolsAreSearched'] === true;
+          if (this.view === 'list') {
+            this.drawList();
+          }
+        },
+      );
     } catch (error) {
-      if (asked !== this.readings) {
+      if (this.view !== 'list') {
+        // A form that was opened meanwhile stays.
         return;
       }
       this.element.replaceChildren(heading('MCP Servers'), unread(error, () => void this.load()));
@@ -104,7 +98,7 @@ export class McpServers {
     const said_ = record(params);
     const name = text(said_['name']) ?? '';
     if (method === 'mcp/changed') {
-      this.changes += 1;
+      this.latest.tell();
       const at = this.servers.findIndex((server) => nameOf(server) === name);
       if (isRecord(said_['server'])) {
         if (at >= 0) {
@@ -118,6 +112,10 @@ export class McpServers {
     } else if (method === 'mcp/login_finished') {
       this.signingIn.delete(name);
       const outcome = text(said_['outcome']);
+      if (outcome !== 'cancelled') {
+        // One that is called off may be the one before, which a new one takes the place of.
+        this.signInOver.add(name);
+      }
       if (outcome === 'failed') {
         this.feedback.say('err', `The sign-in to ${name} did not work. ${text(said_['message']) ?? ''}`);
       } else if (outcome === 'signedIn') {
@@ -295,8 +293,13 @@ export class McpServers {
   }
 
   private async signIn(name: string, target: HTMLButtonElement): Promise<void> {
+    this.signInOver.delete(name);
     try {
       const answer = record(await during(target, () => call('mcp/login', { name })));
+      if (this.signInOver.has(name)) {
+        // The answer waits for the editor to open the browser, and the sign-in may be over by then.
+        return;
+      }
       const minutes = Math.max(1, Math.round((count(answer['expiresInSeconds']) ?? 180) / 60));
       const elsewhere = answer['forwarded'] === true || this.remote();
       this.signingIn.set(

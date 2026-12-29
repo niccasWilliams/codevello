@@ -57,6 +57,11 @@ Notable changes are listed here. The format follows
 - A press in the workbench of the editor was lost when the page looked again at that moment.
 - A server that connected at the very moment its list was read stayed "Connecting" in the settings of
   the editor, without its tools, until something else changed.
+- News that came right behind an answer of the program could be lost or replaced by that older answer
+  in VS Code, such as the models an endpoint had just listed for a new chat.
+- The state of an MCP server that the editor was told last could be an older one, when two things
+  happened to the server at nearly the same time.
+- A list that arrived late no longer closes a form that was opened in the settings meanwhile.
 - A file that came or changed within a few milliseconds of another one could be missing from the
   workbench until something else changed.
 - A question of the model is shown once in VS Code, with the answer set apart from it, and is kept in

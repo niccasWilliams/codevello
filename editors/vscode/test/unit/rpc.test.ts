@@ -45,6 +45,41 @@ test('an error answer rejects with its code and message', async () => {
   });
 });
 
+test('what is told right behind an answer is heard after the answer was taken up', async () => {
+  const heard: string[] = [];
+  const { peer: rpc } = peer({ notification: (method) => heard.push(method) });
+  const asking = rpc.request('list', {}).then(() => heard.push('the answer'));
+  rpc.receive('{"jsonrpc":"2.0","method":"before"}');
+  rpc.receive('{"jsonrpc":"2.0","id":1,"result":{}}');
+  rpc.receive('{"jsonrpc":"2.0","method":"behind"}');
+  await asking;
+  await settled();
+  assert.deepEqual(heard, ['before', 'the answer', 'behind']);
+});
+
+test('lines behind several answers keep their order, and none is lost when the program ends', async () => {
+  const heard: string[] = [];
+  const { peer: rpc } = peer({ notification: (method) => heard.push(method) });
+  const first = rpc.request('a', {}).then(() => heard.push('first'));
+  const second = rpc.request('b', {}).then(() => heard.push('second'));
+  rpc.receive('{"jsonrpc":"2.0","id":1,"result":{}}');
+  rpc.receive('{"jsonrpc":"2.0","method":"one"}');
+  rpc.receive('{"jsonrpc":"2.0","id":2,"result":{}}');
+  rpc.receive('{"jsonrpc":"2.0","method":"two"}');
+  await Promise.all([first, second]);
+  await settled();
+  assert.deepEqual(heard, ['first', 'one', 'second', 'two']);
+
+  const third = rpc.request('c', {});
+  const fourth = rpc.request('d', {});
+  rpc.receive('{"jsonrpc":"2.0","id":3,"result":3}');
+  rpc.receive('{"jsonrpc":"2.0","id":4,"result":4}');
+  rpc.receive('{"jsonrpc":"2.0","method":"last"}');
+  rpc.close('gone');
+  assert.deepEqual(await Promise.all([third, fourth]), [3, 4]);
+  assert.equal(heard.at(-1), 'last');
+});
+
 test('a request of the agent is answered, with an error if it cannot be handled', async () => {
   const { peer: rpc, sent } = peer({
     request: (method) =>
