@@ -243,12 +243,23 @@ button.send.stop .icon path {
 
 .queued {
   display: flex;
-  align-items: center;
-  gap: var(--s3);
-  padding: var(--s1) var(--s1) var(--s1) var(--s4);
+  flex-direction: column;
+  max-height: 104px;
+  overflow-y: auto;
   font-size: var(--small);
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius);
+}
+
+.queued-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s1) var(--s1) var(--s4);
+}
+
+.queued-row + .queued-row {
+  border-top: 1px dashed var(--line);
 }
 
 .queued-label {
@@ -769,4 +780,223 @@ button.strip-away .icon {
 .window-line input::-webkit-inner-spin-button {
   appearance: none;
   margin: 0;
+}
+
+/* ----- what Enter does while a turn runs ----- */
+
+.enter-hint {
+  padding: var(--s2) 10px 0;
+  color: var(--muted);
+  font-size: var(--micro);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.enter-hint[hidden] {
+  display: none;
+}
+
+/* Adding is the lesser of the two beside it: stopping is what must be found at once. */
+button.send.add {
+  color: var(--fg);
+  background: none;
+  border-color: var(--line-strong);
+}
+
+button.send.add:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--tint-strong);
+}
+
+button.send.add:disabled {
+  color: var(--muted);
+  background: none;
+  opacity: 0.6;
+}
+
+/* ----- commands in the background ----- */
+
+.background {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--small);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.background[hidden] {
+  display: none;
+}
+
+button.background-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 24px;
+  padding: 0 var(--s3) 0 var(--s4);
+  color: var(--muted);
+  text-align: left;
+}
+
+button.background-head:hover {
+  color: var(--fg);
+  background: var(--tint);
+}
+
+.background-head .sign {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+}
+
+.background-head .sign .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.background-head.failed:not(.busy) .sign {
+  color: var(--err);
+}
+
+.background-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.background-failed {
+  color: var(--err);
+}
+
+.commands {
+  display: flex;
+  flex-direction: column;
+  max-height: min(46vh, 320px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.command {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--s3) var(--s3) var(--s2) var(--s4);
+}
+
+.command + .command {
+  border-top: 1px solid var(--line);
+}
+
+.command-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.command-line .sign {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+}
+
+.command-line .sign .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.command.failed .command-line .sign,
+.command.failed .command-time {
+  color: var(--err);
+}
+
+.command-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  color: var(--fg);
+  background: none;
+  border: 0;
+}
+
+.command-time {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.command-last {
+  margin-left: 20px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  color: var(--muted);
+}
+
+.command-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  min-height: 22px;
+  margin-left: 20px;
+}
+
+.command-foot .spacer {
+  flex: 1;
+}
+
+.command-took {
+  color: var(--muted);
+  font-size: var(--micro);
+}
+
+.command-error {
+  margin-left: 20px;
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+
+.command-output {
+  max-height: 180px;
+  margin: var(--s2) 0 var(--s1) 20px;
+  padding: var(--s3) var(--s4);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--mono-size);
+  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+
+/* Where the view is narrow, what gives way is what says least at that moment. */
+@media (max-width: 340px) {
+  .controls:has(button.send.add:not([hidden])) .picker.model {
+    display: none;
+  }
+}
+
+@media (max-width: 290px) {
+  .background-text.long .background-word {
+    display: none;
+  }
 }

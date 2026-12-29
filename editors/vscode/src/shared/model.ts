@@ -1,7 +1,7 @@
 // What the chat view shows, as plain data. The extension host keeps it and sends it to the
 // webview, which only draws: closing and reopening the view loses nothing.
 
-import type { ChoiceGroup, ContextReport, QuestionOption, UsageReport } from '../agent/protocol';
+import type { BackgroundCommand, ChoiceGroup, ContextReport, QuestionOption, UsageReport } from '../agent/protocol';
 import type { Limits, Pending, Picture } from './attachments';
 import type { ChatEntry } from './chats';
 
@@ -87,8 +87,8 @@ export type Item =
       readonly attached: readonly string[];
       /** The images that went with it. Their content is asked for when they are shown. */
       readonly pictures?: readonly Picture[];
-      /** Sent while an answer ran and not taken up yet: it can still be taken back. */
-      readonly waiting?: boolean;
+      /** Written while a turn ran and read by it: it began no turn of its own. */
+      readonly between?: boolean;
     }
   | { readonly id: string; readonly kind: 'assistant'; readonly text: string }
   | { readonly id: string; readonly kind: 'thought'; readonly text: string }
@@ -141,7 +141,6 @@ export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'ki
   readonly text?: string;
   readonly attached?: readonly string[];
   readonly pictures?: readonly Picture[];
-  readonly waiting?: boolean;
   readonly files?: readonly ChangedFile[];
   readonly retry?: boolean;
 };
@@ -214,6 +213,15 @@ export interface Frame {
   readonly queued?: string;
   /** How many images and files wait with it. */
   readonly queuedWith?: number;
+  /**
+   * The program takes messages while a turn runs: what is sent then is read before its next
+   * step and begins nothing new.
+   */
+  readonly canAdd?: boolean;
+  /** Messages sent while a turn ran that the program has not read yet. Each can be taken back. */
+  readonly waiting?: readonly WaitingMessage[];
+  /** Commands the model left running, and those that ended lately, in the order they began. */
+  readonly background?: readonly BackgroundCommand[];
   /** What a message may carry besides text. Missing for a program that takes text alone. */
   readonly attach?: Limits;
   /** What waits at the prompt to go with the next message. */
@@ -238,6 +246,13 @@ export interface Frame {
   readonly recent: readonly ChatEntry[];
   /** The built-in offline connection is in use, which answers without a model. */
   readonly demo: boolean;
+}
+
+export interface WaitingMessage {
+  readonly id: string;
+  readonly text: string;
+  /** How many images and files go with it. */
+  readonly attached: number;
 }
 
 /** What the view asked about the context window, or why there is no answer. */

@@ -49,6 +49,9 @@ test('known messages pass with exactly their fields', () => {
     [{ type: 'settings', section: 'mcp' }, { type: 'settings', section: 'mcp' }],
     [{ type: 'settings', section: 'elsewhere' }, { type: 'settings' }],
     [{ type: 'command', name: 'addProjectProblems' }, { type: 'command', name: 'addProjectProblems' }],
+    [{ type: 'withdraw', id: 'm2', text: 'x' }, { type: 'withdraw', id: 'm2' }],
+    [{ type: 'commandOutput', id: 'c1' }, { type: 'commandOutput', id: 'c1' }],
+    [{ type: 'stopCommand', id: 'c1', all: true }, { type: 'stopCommand', id: 'c1' }],
   ];
   for (const [raw, expected] of cases) {
     assert.deepEqual(fromView(raw), expected, JSON.stringify(raw));
@@ -99,6 +102,9 @@ test('anything else is dropped', () => {
     { type: 'modelsSeen', values: [] },
     { type: 'modelsSeen', values: 'team::gpt-6' },
     { type: 'getContext', seq: 'now' },
+    { type: 'withdraw' },
+    { type: 'stopCommand', id: 7 },
+    { type: 'commandOutput', id: '' },
     { type: 'insertCode', text: 'rm -rf /', where: 'shell' },
     { type: 'insertCode', text: '   ', where: 'editor' },
     { type: 'insertCode', text: 'x'.repeat(MAX_PROMPT_CHARS + 1), where: 'editor' },

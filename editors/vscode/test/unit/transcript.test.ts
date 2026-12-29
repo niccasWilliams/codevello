@@ -637,3 +637,22 @@ test('a suggestion of the model is shown with its reason, and what it would do s
   assert.equal(tool(other.snapshot(), 1).proposal, undefined);
   assert.equal(other.proposal(tool(other.snapshot(), 0).id), undefined);
 });
+
+test('a message the running turn read stands where it was taken, and the turn keeps its changes together', () => {
+  const log = transcript();
+  log.user('Raise the timeouts', []);
+  change(log, 'c1', 'guide.md', 'timeout = 30\n', 'timeout = 60\n');
+  const told = log.between('And in the readme too', ['notes.md']);
+  const added = log.snapshot().at(-1);
+  assert.ok(added?.kind === 'user' && added.between === true && added.text === 'And in the readme too');
+  assert.deepEqual(told, [{ type: 'append', item: added }]);
+  assert.equal(log.snapshot().some((item) => item.kind === 'changes'), false, 'it ends nothing: the turn goes on');
+
+  log.update(chunk('agent_message_chunk', 'The readme as well, then.'));
+  change(log, 'c2', 'README.md', 'a\n', 'b\n');
+  log.settle();
+  const listed = log.snapshot().at(-1);
+  assert.ok(listed?.kind === 'changes');
+  assert.deepEqual(listed.files.map((file) => file.label), ['guide.md', 'README.md'], 'what was changed before the message belongs to the same turn');
+  assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool', 'user', 'assistant', 'tool', 'changes']);
+});

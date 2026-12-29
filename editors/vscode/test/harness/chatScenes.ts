@@ -272,6 +272,13 @@ function pictured(): Item[] {
   ];
 }
 
+const COMMANDS: NonNullable<Frame['background']> = [
+  { id: 'c1', command: 'npm run dev -- --port 5173', state: 'running', startedAt: NOW - 754_000, lastLine: 'ready on port 5173' },
+  { id: 'c2', command: 'docker compose up database --wait && npm run migrate -- --env=local --verbose', state: 'running', startedAt: NOW - 42_000 },
+  { id: 'c3', command: 'npm test -- --watch=false', state: 'exited', exitCode: 1, startedAt: NOW - 96_000, endedAt: NOW - 30_000, lastLine: '2 failed, 40 passed' },
+  { id: 'c4', command: 'npm run lint', state: 'exited', exitCode: 0, startedAt: NOW - 20_000, endedAt: NOW - 5000, lastLine: 'no problems' },
+];
+
 const BLIND: Frame['model'] = {
   current: 'team::coder-32b',
   groups: [{ name: 'Team profile', options: [{ value: 'team::coder-32b', name: 'coder-32b', images: 'no' }, { value: 'team::vision-m', name: 'vision-m', images: 'yes' }] }],
@@ -318,6 +325,29 @@ export const SCENES: Readonly<Record<string, Scene>> = {
     }),
     says('Work is merged into `dev` and released from `main`. I have suggested to remember that; look at it before it holds.'),
   ]),
+  // A turn that runs, with two messages the program has not read yet and one it has.
+  between: scene(
+    [
+      user('Why does the build fail on the branch for the new checkout?'),
+      says('I will read the pipeline file and run the build here.'),
+      reads('.gitlab-ci.yml'),
+      { id: id(), kind: 'user', text: 'It started failing on Tuesday, if that helps.', attached: [], between: true },
+      says('Then the change of the lockfile on Tuesday is the first thing to look at.'),
+      step('execute', '$ git log --since=tuesday --oneline -- package-lock.json', { status: 'running', startedAt: NOW - 4000 }),
+    ],
+    {
+      running: true,
+      runningSince: NOW - 31_000,
+      canAdd: true,
+      attach: ATTACH,
+      waiting: [
+        { id: 'm2', text: 'Only look at the storefront package, the others are fine.', attached: 0 },
+        { id: 'm3', text: 'This is what the pipeline printed', attached: 2 },
+      ],
+    },
+  ),
+  background: scene(finished().slice(0, 4), { canAdd: true, background: COMMANDS }),
+  'background-running': scene(working(), { running: true, runningSince: NOW - 48_000, canAdd: true, background: COMMANDS.slice(0, 2) }),
   'context-near': scene(finished(), { usage: { used: 85_800, size: 128_000, estimated: false }, canSetWindow: true }),
   'context-later': scene(finished(), { usage: { used: 85_800, size: 128_000, estimated: false }, compactLater: true, canSetWindow: true }),
   'context-full': scene(finished(), { usage: { used: 121_000, size: 128_000, estimated: false }, compactLater: true, canSetWindow: true }),
@@ -345,6 +375,10 @@ export function answerTo(_scene: Scene, message: FromView): ToView[] {
     }
     case 'searchFiles':
       return [{ type: 'files', seq: message.seq, paths: ['src/payment/retry.ts', 'src/payment/charge.ts', 'docs/payments.md'].filter((path) => path.includes(message.query)) }];
+    case 'commandOutput':
+      return [{ type: 'commandOutput', id: message.id, output: ['> checkout-service@2.4.0 test', '> node --test', '', '\u2714 a payment is retried twice (12 ms)', '\u2716 the third failure is reported (4 ms)', '  expected 3 attempts, got 4', '\u2716 a refund keeps its currency (2 ms)', '2 failed, 40 passed'].join('\n') }];
+    case 'stopCommand':
+      return [{ type: 'commandKept', id: message.id, error: 'This command is no longer known.' }];
     case 'setWindow':
       return [_scene === SCENES['context-managed'] ? { type: 'windowSet', seq: message.seq, error: 'The connection `team` is provided by your organisation. Its window cannot be changed here.' } : { type: 'windowSet', seq: message.seq }];
     case 'getContext':

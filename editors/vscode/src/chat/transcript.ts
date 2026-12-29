@@ -267,6 +267,14 @@ export class Transcript {
     return [...this.pass(), ...this.closeTurn(), this.append(item)];
   }
 
+  /**
+   * A message the running turn has read. It stands where the program said it was taken: what
+   * comes before it was written without knowing it. The turn goes on, so nothing is closed.
+   */
+  between(prompt: string, attached: readonly string[], pictures: readonly Picture[] = []): Change[] {
+    return [this.append({ id: this.id(), kind: 'user', text: prompt, attached, between: true, ...(pictures.length === 0 ? {} : { pictures }) })];
+  }
+
   /** An image of a prompt in a chat that is opened again, or the note that it is gone. */
   private picture(content: Record<string, unknown>): Picture | undefined {
     const said = record(meta(content, 'image'));
@@ -300,7 +308,8 @@ export class Transcript {
    * changed nothing.
    */
   private closeTurn(): Change[] {
-    const from = this.items.findLastIndex((item) => item.kind === 'user' || item.kind === 'changes');
+    // A message that was read in between began no turn: what was changed before it counts too.
+    const from = this.items.findLastIndex((item) => (item.kind === 'user' && item.between !== true) || item.kind === 'changes');
     const files = new Map<string, ChangedFile>();
     const sets = new Map<string, FileSteps>();
     for (const item of this.items.slice(from + 1)) {

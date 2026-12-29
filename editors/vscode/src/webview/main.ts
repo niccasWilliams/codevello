@@ -179,6 +179,10 @@ function receive(message: ToView): void {
       return composer.filesFound(message.seq, message.paths);
     case 'context':
       return composer.contextTold(message.seq, message.answer);
+    case 'commandOutput':
+      return composer.outputTold(message.id, message.output, message.error);
+    case 'commandKept':
+      return composer.commandKept(message.id, message.error);
     case 'windowSet':
       return composer.windowSet(message.seq, message.error);
     case 'models':

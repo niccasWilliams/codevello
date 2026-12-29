@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   agentInfo,
+  backgroundCommands,
   commandNames,
   contextReport,
   filePaths,
@@ -303,4 +304,20 @@ test('a model says whether it sees images, and only yes and no are taken as know
     },
   ]);
   assert.deepEqual(models?.groups.flatMap((group) => group.options.map((option) => option.images)), ['no', 'yes', undefined, undefined]);
+});
+
+test('the commands in the background are read as listed, and one nobody can place is left out', () => {
+  const listed = backgroundCommands([
+    { id: 'c1', command: 'npm run dev', state: 'running', exitCode: null, startedAt: '2026-01-05T10:00:00Z', endedAt: null, lastLine: 'ready on port 5173' },
+    { id: 'c2', command: 'npm test', state: 'exited', exitCode: 1, startedAt: '2026-01-05T10:00:00Z', endedAt: '2026-01-05T10:01:06Z', lastLine: '' },
+    { id: 'c3', command: 'sleep 9', state: 'paused' },
+    { command: 'no id', state: 'running' },
+    'c5',
+  ]);
+  assert.deepEqual(listed, [
+    { id: 'c1', command: 'npm run dev', state: 'running', startedAt: Date.parse('2026-01-05T10:00:00Z'), lastLine: 'ready on port 5173' },
+    { id: 'c2', command: 'npm test', state: 'exited', exitCode: 1, startedAt: Date.parse('2026-01-05T10:00:00Z'), endedAt: Date.parse('2026-01-05T10:01:06Z') },
+  ]);
+  assert.deepEqual(backgroundCommands(undefined), []);
+  assert.deepEqual(backgroundCommands([{ id: 'c1', command: 'x', state: 'running', startedAt: 'yesterday' }]), [{ id: 'c1', command: 'x', state: 'running' }]);
 });

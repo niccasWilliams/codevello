@@ -11,11 +11,14 @@ import { AgentProcess, ensureExecutable, type ExitInfo } from '../agent/process'
 import {
   type AgentInfo,
   agentInfo,
+  type BackgroundCommand,
+  backgroundCommands,
   commandNames,
   contextReport,
   EXTENSION_PREFIX,
   type FileDiff,
   filePaths,
+  meta,
   PROTOCOL_VERSION,
   type QuestionForm,
   questionForm,
@@ -34,7 +37,7 @@ import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
 import { attachmentUri, decodedBytes, imageRefusal, imageType, type Pending, SNIFF_BYTES } from '../shared/attachments';
 import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
-import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, SettingsSection } from '../shared/model';
+import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, SettingsSection, WaitingMessage } from '../shared/model';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import { kept, undoDetail } from '../shared/undo';
 import { visible } from '../shared/untrusted';
@@ -137,6 +140,27 @@ type Held = Pending &
     | { readonly kind: 'file'; readonly blob: string }
   );
 
+/** A message sent while a turn ran, until the program says what became of it. */
+interface Sent {
+  readonly id: string;
+  readonly text: string;
+  readonly attachments: readonly Held[];
+  /** What the conversation shows as sent with it. */
+  readonly labels: readonly string[];
+  /** It is in the conversation: the running turn read it, or it began the next one. */
+  shown: boolean;
+  /** The turn it began, which runs until its request is answered. */
+  turn?: Turn;
+}
+
+/**
+ * A turn whose answer is awaited. `over` says that its end was taken care of already: the
+ * next turn began before the answer to this one was looked at.
+ */
+interface Turn {
+  over: boolean;
+}
+
 /** Files the user chooses at once are read up to this size to see whether they are images. */
 const MAX_IMAGE_FILE_BYTES = 40 * 1024 * 1024;
 /** The errors of a prompt that failed for its images. */
@@ -180,6 +204,13 @@ export class ChatController {
   private handed: Attached | undefined;
   /** What the user sent while an answer was running. It is a prompt of its own, sent after it. */
   private queued: Queued | undefined;
+  /** Messages sent while a turn ran, by the id they were sent under. */
+  private readonly sent = new Map<string, Sent>();
+  private nextMessage = 1;
+  /** The turn in flight. A message that starts the next one takes its place. */
+  private holder: Turn | undefined;
+  /** Commands the model left running in this chat, as the program last listed them. */
+  private background: readonly BackgroundCommand[] = [];
   /** Images and files that go with the next prompt. They stay while the view is hidden. */
   private pending: Held[] = [];
   private attachNote: string | undefined;
@@ -266,6 +297,9 @@ export class ChatController {
       autoContext: this.autoContext(),
       ...(this.queued === undefined ? {} : { queued: this.queued.text }),
       ...(this.queued === undefined || this.queued.attachments.length === 0 ? {} : { queuedWith: this.queued.attachments.length }),
+      ...(extensions['messages'] === undefined ? {} : { canAdd: true }),
+      ...(this.waitingMessages().length === 0 ? {} : { waiting: this.waitingMessages() }),
+      ...(this.background.length === 0 ? {} : { background: this.background }),
       ...(this.info?.attach === undefined ? {} : { attach: this.info.attach }),
       ...(this.pending.length === 0 ? {} : { attachments: this.pending.map(waiting) }),
       ...(this.attachNote === undefined ? {} : { attachNote: this.attachNote }),
@@ -558,8 +592,9 @@ export class ChatController {
         elicitation: { form: {} },
         // Reading shows the program what is not saved yet. It writes to the disk by itself.
         fs: { readTextFile: true, writeTextFile: false },
-        // The settings show the MCP servers, so the program reports when one changes.
-        _meta: { 'codevello/extensions': { mcp: 1 } },
+        // The settings show the MCP servers and the chat the commands in the background, so
+        // the program reports when one of them changes.
+        _meta: { 'codevello/extensions': { mcp: 1, commands: 1 } },
       },
       clientInfo: { name: 'codevello-vscode', title: 'Codevello for VS Code', version: this.host.version },
     });
@@ -595,6 +630,7 @@ export class ChatController {
       throw new Error('The program opened no session.');
     }
     this.sessionId = sessionId;
+    void this.readCommands();
     this.options = selectOptions(opened['configOptions']);
     if (this.early?.session === sessionId) {
       this.commands = this.early.commands;
@@ -667,6 +703,7 @@ export class ChatController {
       loading.transcript.settle();
       this.transcript = loading.transcript;
       this.sessionId = id;
+      void this.readCommands();
       this.title = loading.title;
       this.usage = loading.usage;
       this.commands = loading.commands;
@@ -774,6 +811,7 @@ export class ChatController {
       return;
     }
     this.turn += 1;
+    this.leaveTurns();
     this.unqueue();
     this.block({ kind: 'opening' });
     let kept: Kept | undefined;
@@ -840,6 +878,7 @@ export class ChatController {
     this.peer = undefined;
     this.process = undefined;
     this.sessionId = undefined;
+    this.leaveTurns();
     this.abandonAsked();
     this.apply(this.transcript.settle());
     if (info.expected) {
@@ -888,6 +927,7 @@ export class ChatController {
     this.process = undefined;
     this.sessionId = undefined;
     this.running = false;
+    this.leaveTurns();
     this.abandonAsked();
     this.unqueue();
   }
@@ -989,6 +1029,16 @@ export class ChatController {
   private agentTells(method: string, params: unknown): void {
     const message = record(params);
     const session = text(message['sessionId']);
+    if (method === `${EXTENSION_PREFIX}messages/changed`) {
+      return session === this.sessionId ? this.messageChanged(text(message['id']) ?? '', text(message['state']) ?? '') : undefined;
+    }
+    if (method === `${EXTENSION_PREFIX}commands/changed`) {
+      if (session === this.sessionId) {
+        this.background = backgroundCommands(message['commands']);
+        this.refresh();
+      }
+      return;
+    }
     if (method.startsWith(EXTENSION_PREFIX)) {
       this.told.fire({ method: method.slice(EXTENSION_PREFIX.length), params });
       return;
@@ -1122,6 +1172,12 @@ export class ChatController {
         return this.hand([]);
       case 'unqueue':
         return this.unqueue();
+      case 'withdraw':
+        return this.withdraw(message.id);
+      case 'commandOutput':
+        return this.tellOutput(message.id);
+      case 'stopCommand':
+        return this.stopCommand(message.id);
       case 'command':
         return this.command(message.name);
     }
@@ -1249,7 +1305,8 @@ export class ChatController {
 
   /** The content of a picture the view shows: one that waits at the prompt, or one of the chat. */
   private tellPicture(id: string): void {
-    const waits = [...this.pending, ...(this.queued?.attachments ?? [])].find((entry) => entry.id === id);
+    const sent = [...this.sent.values()].flatMap((message) => message.attachments);
+    const waits = [...this.pending, ...(this.queued?.attachments ?? []), ...sent].find((entry) => entry.id === id);
     const found = waits !== undefined && 'data' in waits ? waits : this.transcript.pictures.get(id);
     this.send(found === undefined ? { type: 'picture', id } : { type: 'picture', id, mimeType: found.mimeType, data: found.data });
   }
@@ -1288,6 +1345,9 @@ export class ChatController {
       this.pending = [];
       this.attachNote = undefined;
     }
+    if (this.running && this.offers('messages')) {
+      return this.add(peer, sessionId, prompt, withFile, withSelection, withoutImages, attachments);
+    }
     if (this.running) {
       const text = this.queued === undefined || this.queued.text === '' ? prompt : prompt === '' ? this.queued.text : `${this.queued.text}\n\n${prompt}`;
       this.queued = { text, withFile, withSelection, attachments: [...(this.queued?.attachments ?? []), ...attachments], withoutImages: withoutImages || this.queued?.withoutImages === true };
@@ -1295,23 +1355,243 @@ export class ChatController {
     }
     // From here on there is something to come back to after a reload.
     this.remember(sessionId);
+    const { labels, blocks } = this.composed(prompt, withFile, withSelection, attachments);
+    this.apply(this.transcript.user(prompt, labels, this.pictured(attachments)));
+    await this.converse(peer, { sessionId, prompt: blocks, ...(withoutImages ? { _meta: { 'codevello/withoutImages': true } } : {}) });
+  }
+
+  /** A message as it is sent: its blocks, and what the conversation says went with it. */
+  private composed(prompt: string, withFile: boolean, withSelection: boolean, attachments: readonly Held[]): { labels: string[]; blocks: Record<string, unknown>[] } {
     const context = editorContext.blocks(withFile, withSelection);
     const handed = this.handed;
     this.handed = undefined;
     const files = attachments.filter((entry) => entry.kind === 'file').map((entry) => entry.where ?? entry.name);
-    const labels = [...files, ...context.labels, ...(handed === undefined ? [] : [label(handed)])];
-    const pictures = attachments.flatMap((entry) => {
+    const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
+    const written = prompt.trim() === '' ? [] : [{ type: 'text', text: prompt }];
+    return {
+      labels: [...files, ...context.labels, ...(handed === undefined ? [] : [label(handed)])],
+      blocks: [...written, ...this.attachedBlocks(attachments), ...told, ...context.blocks],
+    };
+  }
+
+  /** The images among what was attached, as the conversation shows them. Their content is kept for that. */
+  private pictured(attachments: readonly Held[]): Pending[] {
+    return attachments.flatMap((entry) => {
       if (!('data' in entry)) {
         return [];
       }
       this.transcript.pictures.put(entry.id, entry.mimeType, entry.data);
       return [waiting(entry)];
     });
-    this.apply(this.transcript.user(prompt, labels, pictures));
-    const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
-    const written = prompt.trim() === '' ? [] : [{ type: 'text', text: prompt }];
-    const blocks = [...written, ...this.attachedBlocks(attachments), ...told, ...context.blocks];
-    await this.converse(peer, { sessionId, prompt: blocks, ...(withoutImages ? { _meta: { 'codevello/withoutImages': true } } : {}) });
+  }
+
+  // ----- messages while a turn runs -----
+
+  private waitingMessages(): WaitingMessage[] {
+    return [...this.sent.values()].filter((message) => !message.shown).map((message) => ({ id: message.id, text: message.text, attached: message.attachments.length }));
+  }
+
+  /** Whether anything is under way: a turn, or a message of which the program has yet to say what became of it. */
+  private rest(): void {
+    const running = this.holder !== undefined || this.sent.size > 0;
+    if (this.running && !running) {
+      this.running = false;
+      this.unqueue();
+    }
+    this.running = running;
+    this.refresh();
+  }
+
+  /** Gives a message that nobody read back to the prompt, with what was attached to it. */
+  private giveBack(message: Sent): void {
+    this.pending = [...message.attachments, ...this.pending];
+    if (message.text.trim() !== '') {
+      this.host.returnToPrompt(message.text);
+    }
+  }
+
+  /** Lets go of every message and turn of a chat that is left. What nobody read goes back to the prompt. */
+  private leaveTurns(): void {
+    for (const message of this.sent.values()) {
+      if (!message.shown) {
+        this.giveBack(message);
+      }
+    }
+    this.sent.clear();
+    this.holder = undefined;
+    this.background = [];
+  }
+
+  /**
+   * Sends a message while a turn runs. The program reads it before the next step of that
+   * turn, or begins the next turn with it; until it says which, the message waits in sight
+   * and can be taken back. It is a request of its own, answered exactly once.
+   */
+  private async add(peer: RpcPeer, sessionId: string, prompt: string, withFile: boolean, withSelection: boolean, withoutImages: boolean, attachments: readonly Held[]): Promise<void> {
+    const { labels, blocks } = this.composed(prompt, withFile, withSelection, attachments);
+    const message: Sent = { id: `m${this.nextMessage++}`, text: prompt, attachments, labels, shown: false };
+    this.sent.set(message.id, message);
+    this.refresh();
+    let result: Record<string, unknown> | undefined;
+    let failure: unknown;
+    try {
+      result = record(await peer.request('session/prompt', { sessionId, prompt: blocks, _meta: { 'codevello/queue': message.id, ...(withoutImages ? { 'codevello/withoutImages': true } : {}) } }));
+    } catch (error) {
+      failure = error;
+    }
+    if (this.sent.get(message.id) !== message) {
+      // The chat it was written in was left; it was given back then.
+      return;
+    }
+    this.sent.delete(message.id);
+    const became = result === undefined ? undefined : text(meta(result, 'message'));
+    if (message.turn !== undefined || (result !== undefined && became === undefined)) {
+      // It began a turn, and this is the end of that turn.
+      const turn = message.turn ?? this.begin(message);
+      if (this.holder === turn) {
+        this.holder = undefined;
+      }
+      if (!turn.over) {
+        this.turnEnded(result, failure);
+      }
+    } else if (became === 'taken') {
+      this.taken(message);
+    } else {
+      // Taken back, or the turn it waited for was stopped or failed: nobody has read it.
+      this.giveBack(message);
+      if (failure !== undefined && !(failure instanceof ConnectionClosed)) {
+        this.apply(this.transcript.notice('warning', 'The message was not sent', describe(failure)));
+      }
+    }
+    this.rest();
+  }
+
+  /** The running turn has read a message: it stands in the conversation from here on. */
+  private taken(message: Sent): void {
+    if (!message.shown) {
+      message.shown = true;
+      this.apply(this.transcript.between(message.text, message.labels, this.pictured(message.attachments)));
+    }
+  }
+
+  /**
+   * A message begins the next turn. The turn before it is over, though the answer that says
+   * so may not have been looked at yet: its end is taken care of here, so that nothing of
+   * the new turn is taken for a rest of the old one.
+   */
+  private begin(message: Sent): Turn {
+    if (this.holder !== undefined && !this.holder.over) {
+      this.holder.over = true;
+      this.abandonAsked();
+      this.apply(this.transcript.settle());
+    }
+    const turn: Turn = { over: false };
+    this.holder = turn;
+    message.turn = turn;
+    // What runs from here on is an answer, whatever ran before.
+    this.compacting = false;
+    this.runningSince = Date.now();
+    if (!message.shown) {
+      message.shown = true;
+      this.apply(this.transcript.user(message.text, message.labels, this.pictured(message.attachments)));
+    }
+    return turn;
+  }
+
+  /** The program says what became of a message that waited. */
+  private messageChanged(id: string, state: string): void {
+    const message = this.sent.get(id);
+    if (message === undefined) {
+      return;
+    }
+    if (state === 'taken') {
+      this.taken(message);
+    } else if (state === 'started' && message.turn === undefined) {
+      this.begin(message);
+    }
+    this.refresh();
+  }
+
+  /** Takes a waiting message back. If the program still has it, its answer gives it back to the prompt. */
+  private async withdraw(id: string): Promise<void> {
+    const message = this.sent.get(id);
+    if (this.peer === undefined || this.sessionId === undefined || message === undefined || message.shown) {
+      return;
+    }
+    try {
+      await this.peer.request(`${EXTENSION_PREFIX}messages/withdraw`, { sessionId: this.sessionId, id });
+    } catch (error) {
+      this.host.log(`a message could not be taken back: ${describe(error)}`);
+    }
+  }
+
+  /** The end of a turn: nothing of it runs or waits any more. Says whether it ended as an answer does. */
+  private turnEnded(result: Record<string, unknown> | undefined, error: unknown): boolean {
+    if (error instanceof ConnectionClosed) {
+      return false;
+    }
+    this.abandonAsked();
+    this.apply(this.transcript.settle());
+    if (error !== undefined) {
+      // A request that is wrong in itself, or too large to be sent, fails the same way again.
+      const hopeless = error instanceof RpcError && error.code === (ErrorCode.InvalidRequest as number);
+      const images = error instanceof RpcError && IMAGE_REASONS.includes(text(record(error.data)['reason']) ?? '');
+      this.apply(this.transcript.failed(describe(error), this.offers('retry') && (!hopeless || images), images));
+      return false;
+    }
+    if (result?.['stopReason'] === 'cancelled') {
+      this.apply(this.transcript.notice('info', 'Stopped', 'You stopped this answer.'));
+      return false;
+    }
+    return true;
+  }
+
+  // ----- commands in the background -----
+
+  /** Reads the commands of the chat that was just opened: the program tells of them only when they change. */
+  private async readCommands(): Promise<void> {
+    const session = this.sessionId;
+    if (this.peer === undefined || session === undefined || !this.offers('commands')) {
+      return;
+    }
+    try {
+      const listed = backgroundCommands(record(await this.peer.request(`${EXTENSION_PREFIX}commands/list`, { sessionId: session }))['commands']);
+      if (session === this.sessionId) {
+        this.background = listed;
+        this.refresh();
+      }
+    } catch (error) {
+      this.host.log(`the commands in the background could not be read: ${describe(error)}`);
+    }
+  }
+
+  private async tellOutput(id: string): Promise<void> {
+    if (this.peer === undefined || this.sessionId === undefined) {
+      return;
+    }
+    try {
+      const answer = record(await this.peer.request(`${EXTENSION_PREFIX}commands/output`, { sessionId: this.sessionId, id }));
+      this.send({ type: 'commandOutput', id, output: text(answer['output']) ?? '' });
+    } catch (error) {
+      this.send({ type: 'commandOutput', id, error: describe(error) });
+    }
+  }
+
+  /** Stops a command in the background. The program answers once it has ended, with the list as it is then. */
+  private async stopCommand(id: string): Promise<void> {
+    const session = this.sessionId;
+    if (this.peer === undefined || session === undefined) {
+      return;
+    }
+    try {
+      const answer = record(await this.peer.request(`${EXTENSION_PREFIX}commands/stop`, { sessionId: session, id }));
+      if (session === this.sessionId && Array.isArray(answer['commands'])) {
+        this.background = backgroundCommands(answer['commands']);
+        this.refresh();
+      }
+    } catch (error) {
+      this.send({ type: 'commandKept', id, error: describe(error) });
+    }
   }
 
   /** Has the program repeat the request that failed. Nothing is sent or done a second time. */
@@ -1328,6 +1608,8 @@ export class ChatController {
   private async converse(peer: RpcPeer, request: Record<string, unknown>): Promise<void> {
     let done = false;
     const turn = ++this.turn;
+    const mine: Turn = { over: false };
+    this.holder = mine;
     this.running = true;
     this.runningSince = Date.now();
     this.refresh();
@@ -1337,34 +1619,26 @@ export class ChatController {
       if (generation !== this.generation || turn !== this.turn) {
         return;
       }
-      this.abandonAsked();
-      this.apply(this.transcript.settle());
-      if (result['stopReason'] === 'cancelled') {
-        this.apply(this.transcript.notice('info', 'Stopped', 'You stopped this answer.'));
-      } else {
-        done = true;
-      }
+      // Where a message began the next turn already, the end of this one was seen to then.
+      done = mine.over || this.turnEnded(result, undefined);
     } catch (error) {
       if (generation !== this.generation || turn !== this.turn || error instanceof ConnectionClosed) {
         return;
       }
-      this.abandonAsked();
-      this.apply(this.transcript.settle());
-      // A request that is wrong in itself, or too large to be sent, fails the same way again.
-      const hopeless = error instanceof RpcError && error.code === (ErrorCode.InvalidRequest as number);
-      const images = error instanceof RpcError && IMAGE_REASONS.includes(text(record(error.data)['reason']) ?? '');
-      this.apply(this.transcript.failed(describe(error), this.offers('retry') && (!hopeless || images), images));
+      this.turnEnded(undefined, error);
     } finally {
       if (generation === this.generation && turn === this.turn) {
-        this.running = false;
+        if (this.holder === mine) {
+          this.holder = undefined;
+        }
         const next = this.queued;
-        if (next !== undefined && done) {
+        if (next !== undefined && done && this.sent.size === 0 && this.holder === undefined) {
           this.queued = undefined;
+          this.running = false;
           void this.prompt(next.text, next.withFile, next.withSelection, next.withoutImages, next.attachments);
         } else {
           // Stopped or failed: what was to follow is the user's to send again, or not.
-          this.unqueue();
-          this.refresh();
+          this.rest();
         }
       }
     }
@@ -1383,6 +1657,8 @@ export class ChatController {
     }
     const turn = ++this.turn;
     const generation = this.generation;
+    const mine: Turn = { over: false };
+    this.holder = mine;
     this.running = true;
     this.runningSince = Date.now();
     this.compacting = true;
@@ -1395,10 +1671,11 @@ export class ChatController {
       }
     } finally {
       if (generation === this.generation && turn === this.turn) {
-        this.running = false;
+        if (this.holder === mine) {
+          this.holder = undefined;
+        }
         this.compacting = false;
-        this.unqueue();
-        this.refresh();
+        this.rest();
       }
     }
   }
@@ -1441,6 +1718,7 @@ export class ChatController {
     }
     this.stop();
     this.turn += 1;
+    this.leaveTurns();
     this.unqueue();
     const previous = this.sessionId;
     this.sessionId = undefined;

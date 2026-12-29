@@ -15,6 +15,10 @@ export type ToView =
   | { readonly type: 'changes'; readonly changes: readonly Change[] }
   | { readonly type: 'files'; readonly seq: number; readonly paths: readonly string[] }
   | { readonly type: 'context'; readonly seq: number; readonly answer: ContextAnswer }
+  /** All a command in the background printed, or with `error` why that cannot be shown. */
+  | { readonly type: 'commandOutput'; readonly id: string; readonly output?: string; readonly error?: string }
+  /** A command could not be stopped. That it was stopped, the list in the frame says. */
+  | { readonly type: 'commandKept'; readonly id: string; readonly error: string }
   /** The length of the context window was saved, or with `error` why it was not. */
   | { readonly type: 'windowSet'; readonly seq: number; readonly error?: string }
   /** The list of models was asked for again; `error` says why there is no new one. */
@@ -92,6 +96,12 @@ export type FromView =
   | { readonly type: 'setWindow'; readonly seq: number; readonly tokens: number | null }
   | { readonly type: 'dropProblems' }
   | { readonly type: 'unqueue' }
+  /** Takes a message back that was sent while a turn ran, if the program has not read it yet. */
+  | { readonly type: 'withdraw'; readonly id: string }
+  /** Asks for all a command in the background printed. */
+  | { readonly type: 'commandOutput'; readonly id: string }
+  /** Stops a command in the background, with everything it started. */
+  | { readonly type: 'stopCommand'; readonly id: string }
   /** Code of an answer, to be put where the cursor is, or at the prompt of a terminal. */
   | { readonly type: 'insertCode'; readonly text: string; readonly where: 'editor' | 'terminal' }
   | { readonly type: 'settings'; readonly section?: SettingsSection }
@@ -206,6 +216,9 @@ export function fromView(value: unknown): FromView | undefined {
     case 'decline':
       return short(value['requestId']) ? { type: 'decline', requestId: value['requestId'] } : undefined;
     case 'openDiff':
+    case 'withdraw':
+    case 'commandOutput':
+    case 'stopCommand':
     case 'proposal':
     case 'viewChanges':
     case 'undoChanges':

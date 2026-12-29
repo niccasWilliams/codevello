@@ -461,3 +461,51 @@ export function undoReport(value: unknown): UndoReport {
   });
   return { files, commands: report['commands'] === true };
 }
+
+/** A command the model started and left running, as the program lists it. */
+export interface BackgroundCommand {
+  readonly id: string;
+  /** As it was typed. It can have several lines. */
+  readonly command: string;
+  readonly state: 'running' | 'exited' | 'timedOut' | 'stoppedByUser' | 'stoppedByModel';
+  /** Only of one that ended by itself, and not if a signal ended it. */
+  readonly exitCode?: number;
+  /** In milliseconds since 1970, by the clock of the machine the program runs on. */
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  /** The last line it printed that is not blank. */
+  readonly lastLine?: string;
+}
+
+const COMMAND_STATES: readonly BackgroundCommand['state'][] = ['running', 'exited', 'timedOut', 'stoppedByUser', 'stoppedByModel'];
+
+function moment(value: unknown): number | undefined {
+  const at = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/** The complete list of the commands in the background. One with a state nobody knows is left out. */
+export function backgroundCommands(value: unknown): BackgroundCommand[] {
+  return list(value)
+    .map((entry): BackgroundCommand | undefined => {
+      const command = record(entry);
+      const id = text(command['id']);
+      const state = COMMAND_STATES.find((known) => known === command['state']);
+      if (id === undefined || id === '' || state === undefined) {
+        return undefined;
+      }
+      const startedAt = moment(command['startedAt']);
+      const endedAt = moment(command['endedAt']);
+      const lastLine = text(command['lastLine']);
+      return {
+        id,
+        command: text(command['command']) ?? '',
+        state,
+        ...(typeof command['exitCode'] === 'number' ? { exitCode: command['exitCode'] } : {}),
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(endedAt === undefined ? {} : { endedAt }),
+        ...(lastLine === undefined || lastLine === '' ? {} : { lastLine }),
+      };
+    })
+    .filter(defined);
+}

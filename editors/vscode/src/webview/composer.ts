@@ -1,15 +1,16 @@
 // The prompt: text, the context that goes with it, mode and model, send and stop.
 
-import type { Choice } from '../agent/protocol';
+import type { BackgroundCommand, Choice } from '../agent/protocol';
 import { type Pending, sizeText } from '../shared/attachments';
 import { withMentions, withRequest } from '../shared/draft';
-import { tokens } from '../shared/format';
+import { plural, tokens } from '../shared/format';
 import type { AutoContext, ContextAnswer, Frame, Select } from '../shared/model';
+import { elapsed } from '../shared/steps';
 import { usageShown } from '../shared/usage';
 import { draft, keepDraft, send } from './api';
 import { attachAll, attachRead, carriesFiles, draggedUris, pictureUrl } from './attach';
 import { contextBody, ring } from './context';
-import { add, button, h, icon, iconButton, type IconName, set } from './dom';
+import { add, button, exact, h, icon, iconButton, type IconName, set } from './dom';
 import { showPicture } from './lightbox';
 import { pathParts } from './render';
 import { closeFloating, type Menu, type MenuContent, type MenuGroup, openMenu, openPopover, picker } from './menu';
@@ -19,6 +20,31 @@ const MAX_ROWS_PX = 220;
 /** `@` and what was typed after it, up to the cursor. */
 const MENTION = /(^|\s)@([^\s@]*)$/;
 const PLACEHOLDER = 'Ask for a change, or @ a file';
+/** A command that ended well stays in sight this long, one that did not for longer. */
+const ENDED_SHOWN_MS = 20_000;
+const FAILED_SHOWN_MS = 10 * 60_000;
+
+/** Whether the focus is inside a part of `root` that `selector` names: what is read there must not be drawn anew. */
+function focusedInside(root: HTMLElement, selector: string): boolean {
+  const active = document.activeElement;
+  return active !== null && root.contains(active) && active.closest(selector) !== null;
+}
+
+/** How a command in the background ended, in a word or two; nothing while it runs. */
+function ending(command: BackgroundCommand): { readonly text: string; readonly failed: boolean } | undefined {
+  switch (command.state) {
+    case 'running':
+      return undefined;
+    case 'exited':
+      return command.exitCode === 0 ? { text: 'done', failed: false } : { text: command.exitCode === undefined ? 'ended early' : `exit code ${command.exitCode}`, failed: true };
+    case 'timedOut':
+      return { text: 'stopped after 4 hours', failed: true };
+    case 'stoppedByUser':
+      return { text: 'stopped by you', failed: false };
+    case 'stoppedByModel':
+      return { text: 'stopped by the model', failed: false };
+  }
+}
 
 const MODE_SIGN: Readonly<Record<string, IconName>> = { 'read-only': 'eye', ask: 'shield', auto: 'bolt' };
 
@@ -57,6 +83,16 @@ export class Composer {
     'aria-expanded': 'false',
   });
   private readonly queued = h('div', { class: 'queued' });
+  /** The commands the model left running: one quiet line that opens to the list of them. */
+  private readonly background = h('div', { class: 'background' });
+  private backgroundOpen = false;
+  /** The output of commands that was asked for, by their id. `null` while it is read. */
+  private readonly outputs = new Map<string, string | null>();
+  private readonly stopping = new Set<string>();
+  private readonly commandErrors = new Map<string, string>();
+  private backgroundTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Says inside the box what Enter does while a turn runs. */
+  private readonly enterHint = h('div', { class: 'enter-hint' });
   private readonly chips = h('div', { class: 'chips' });
   /** What is attached to the next message, each with the way to take it out again. */
   private readonly tray = h('div', { class: 'tray', role: 'group', 'aria-label': 'Attached to the next message' });
@@ -75,7 +111,7 @@ export class Composer {
   /** What the user switched on or off, by label, so a new selection starts as the setting says. */
   private readonly choice = new Map<string, boolean>();
   /** What the parts above and below the prompt were last drawn from. */
-  private readonly drawn = { queued: '', chips: '', controls: '', strips: '', tray: '' };
+  private readonly drawn = { queued: '', chips: '', controls: '', strips: '', tray: '', background: '' };
   private submitButton: HTMLButtonElement | undefined;
   private found: readonly string[] = [];
   private chosen = 0;
@@ -85,9 +121,11 @@ export class Composer {
   constructor() {
     this.suggestions.hidden = true;
     this.queued.hidden = true;
+    this.background.hidden = true;
+    this.enterHint.hidden = true;
     this.tray.hidden = true;
     this.dropPlace.hidden = true;
-    const box = h('div', { class: 'box' }, this.chips, this.tray, this.input, this.controls, this.dropPlace);
+    const box = h('div', { class: 'box' }, this.enterHint, this.chips, this.tray, this.input, this.controls, this.dropPlace);
     // A press anywhere in the box that is on no control goes to the prompt.
     box.addEventListener('mousedown', (event) => {
       if (event.target === box || event.target === this.controls || event.target === this.chips) {
@@ -95,7 +133,7 @@ export class Composer {
         this.input.focus();
       }
     });
-    this.element = h('div', { class: 'composer' }, this.suggestions, this.strips, this.queued, box);
+    this.element = h('div', { class: 'composer' }, this.suggestions, this.strips, this.background, this.queued, box);
     this.input.value = draft();
     this.input.addEventListener('input', () => {
       keepDraft(this.input.value);
@@ -155,8 +193,15 @@ export class Composer {
    */
   update(frame: Frame): void {
     this.frame = frame;
-    this.input.placeholder = frame.running ? 'Queue the next message' : PLACEHOLDER;
-    this.draw('queued', JSON.stringify([frame.queued, frame.queuedWith]), () => this.drawQueued());
+    this.input.placeholder = !frame.running ? PLACEHOLDER : frame.canAdd === true ? 'Add to the running work' : 'Queue the next message';
+    // While a turn runs, Enter does something else than usual, and which is said in the box.
+    const hint = !frame.running ? '' : frame.canAdd === true ? 'Enter adds this to the running work' : 'Enter queues this for after the answer';
+    this.enterHint.hidden = hint === '';
+    if (this.enterHint.textContent !== hint) {
+      this.enterHint.textContent = hint;
+    }
+    this.draw('queued', JSON.stringify([frame.queued, frame.queuedWith, frame.waiting]), () => this.drawQueued());
+    this.draw('background', JSON.stringify(frame.background ?? []), () => this.drawBackground());
     this.draw('tray', JSON.stringify([frame.attachments, frame.attachNote, this.said]), () => this.drawTray());
     this.enableSubmit();
     this.draw('chips', JSON.stringify([frame.context, frame.autoContext]), () => this.drawChips());
@@ -171,19 +216,60 @@ export class Composer {
       }
       return;
     }
-    const controls = [frame.mode, frame.model, frame.thought, frame.usage, frame.running, frame.canRefreshModels, frame.canSetUp, frame.canShowContext, frame.attach !== undefined];
+    const controls = [frame.mode, frame.model, frame.thought, frame.usage, frame.running, frame.canRefreshModels, frame.canSetUp, frame.canShowContext, frame.attach !== undefined, frame.canAdd];
     this.draw('controls', JSON.stringify(controls), () => this.drawControls());
   }
 
-  private draw(part: 'queued' | 'chips' | 'controls' | 'strips' | 'tray', from: string, draw: () => void): void {
+  private draw(part: 'queued' | 'chips' | 'controls' | 'strips' | 'tray' | 'background', from: string, draw: () => void): void {
     if (this.drawn[part] !== from) {
       this.drawn[part] = from;
       draw();
     }
   }
 
-  /** The message that waits for the answer to end, and the way to take it back. */
+  /** One message that waits, with the way to take it back into the prompt. */
+  private waitingRow(label: string, text: string, state: string, back: () => void, focus: string): HTMLElement {
+    const take = iconButton(`Take back: ${text}`, 'undo', back, { 'data-focus': focus });
+    take.title = state;
+    const said = h('span', { class: 'queued-text', title: text });
+    said.appendChild(exact(text));
+    return h('div', { class: 'queued-row' }, h('span', { class: 'queued-label' }, label), said, take);
+  }
+
+  /**
+   * What was sent while a turn runs and is not read yet. Each can be taken back until the
+   * program has read it; then it is a message of the conversation like any other.
+   */
   private drawQueued(): void {
+    const waiting = this.frame?.waiting ?? [];
+    if (waiting.length > 0) {
+      const focused = this.queued.contains(document.activeElement) ? [...this.queued.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement) : -1;
+      const state = 'Read before the next step. Press to take it back into the prompt.';
+      this.queued.hidden = false;
+      this.queued.setAttribute('role', 'group');
+      this.queued.setAttribute('aria-label', `${plural(waiting.length, 'message')} waiting to be read`);
+      this.queued.replaceChildren(
+        ...waiting.map((message) => {
+          const text = message.text.trim() === '' ? plural(message.attached, 'attachment') : message.attached > 0 ? `${message.text} (${message.attached} attached)` : message.text;
+          return this.waitingRow('Waiting', text, state, () => send({ type: 'withdraw', id: message.id }), `withdraw:${message.id}`);
+        }),
+      );
+      if (focused >= 0) {
+        // Taking one back leaves the focus on the next that can be, or in the prompt it went to.
+        (this.queued.querySelectorAll<HTMLElement>('button')[focused] ?? this.input).focus();
+      }
+      return;
+    }
+    if (this.queued.contains(document.activeElement)) {
+      this.input.focus();
+    }
+    this.queued.removeAttribute('role');
+    this.queued.removeAttribute('aria-label');
+    this.drawNext();
+  }
+
+  /** The message that waits for the answer to end, and the way to take it back. */
+  private drawNext(): void {
     const more = this.frame?.queuedWith ?? 0;
     const written = this.frame?.queued;
     const text = written === undefined ? undefined : written === '' ? `${more} attached` : more > 0 ? `${written} (${more} attached)` : written;
@@ -193,9 +279,159 @@ export class Composer {
       return;
     }
     const state = 'Sent when this answer is done. Press to take it back into the prompt.';
-    const back = iconButton(`Next message: ${state}`, 'cross', () => send({ type: 'unqueue' }));
-    back.title = state;
-    this.queued.replaceChildren(h('span', { class: 'queued-label' }, 'Next'), h('span', { class: 'queued-text' }, text), back);
+    this.queued.replaceChildren(this.waitingRow('Next', text, state, () => send({ type: 'unqueue' }), 'unqueue'));
+  }
+
+  // ----- commands in the background -----
+
+  /** The commands worth showing: those that run, and for a while those that ended. */
+  private shownCommands(now: number): BackgroundCommand[] {
+    return (this.frame?.background ?? []).filter((command) => {
+      const end = ending(command);
+      return end === undefined || (command.endedAt !== undefined && now - command.endedAt < (end.failed ? FAILED_SHOWN_MS : ENDED_SHOWN_MS));
+    });
+  }
+
+  private commandRow(command: BackgroundCommand, now: number): HTMLElement {
+    const end = ending(command);
+    const running = end === undefined;
+    const since = command.startedAt === undefined ? '' : elapsed((command.endedAt ?? now) - command.startedAt);
+    const name = h('code', { class: 'command-name', title: command.command });
+    name.appendChild(exact(command.command.split('\n')[0] ?? ''));
+    const output = this.outputs.get(command.id);
+    const shown = output !== undefined;
+    const toggle = button(shown ? 'Hide output' : 'Output', { class: 'link', 'aria-expanded': String(shown), 'data-focus': `output:${command.id}` }, () => {
+      if (!this.outputs.delete(command.id)) {
+        this.outputs.set(command.id, null);
+        send({ type: 'commandOutput', id: command.id });
+      }
+      this.drawBackground();
+    });
+    const stopping = this.stopping.has(command.id);
+    const stop =
+      running &&
+      button(stopping ? 'Stopping\u2026' : 'Stop', { class: 'quiet small', disabled: stopping, 'data-focus': `stop:${command.id}`, 'aria-label': `Stop ${command.command}` }, () => {
+        this.stopping.add(command.id);
+        this.commandErrors.delete(command.id);
+        send({ type: 'stopCommand', id: command.id });
+        this.drawBackground();
+      });
+    const last = h('div', { class: 'command-last' });
+    last.appendChild(exact(command.lastLine ?? (running ? 'Nothing printed yet' : 'Printed nothing')));
+    const error = this.commandErrors.get(command.id);
+    const row = h(
+      'li',
+      { class: `command ${running ? 'running' : end.failed ? 'failed' : 'ended'}` },
+      h(
+        'div',
+        { class: 'command-line' },
+        h('span', { class: 'sign' }, running ? h('span', { class: 'spin' }) : icon(end.failed ? 'cross' : 'check')),
+        name,
+        h('span', { class: 'command-time' }, running ? since : end.text),
+      ),
+      last,
+      h('div', { class: 'command-foot' }, toggle, !running && since !== '' && h('span', { class: 'command-took' }, `ran ${since}`), h('span', { class: 'spacer' }), stop),
+      error !== undefined && h('div', { class: 'command-error', role: 'alert' }, error),
+    );
+    if (shown) {
+      const pre = h('pre', { class: 'command-output', tabindex: '0', 'aria-label': `Output of ${command.command}` });
+      pre.appendChild(exact(output ?? 'Reading\u2026'));
+      row.appendChild(pre);
+      if (output !== null) {
+        // Where a command says what went wrong is its end.
+        requestAnimationFrame(() => (pre.scrollTop = pre.scrollHeight));
+      }
+    }
+    return row;
+  }
+
+  /**
+   * One line while commands run in the background or have just ended, and behind it the
+   * list: what runs, since when, what it printed last, all of it on demand, and the way to
+   * stop each. It is drawn again by the second only while it is open, where times count.
+   */
+  private drawBackground(): void {
+    clearTimeout(this.backgroundTimer);
+    const now = Date.now();
+    const commands = this.shownCommands(now);
+    const known = new Set(commands.map((command) => command.id));
+    for (const id of [...this.stopping].filter((id) => commands.find((command) => command.id === id)?.state !== 'running')) {
+      this.stopping.delete(id);
+    }
+    for (const id of [...this.outputs.keys()].filter((id) => !known.has(id))) {
+      this.outputs.delete(id);
+    }
+    this.background.hidden = commands.length === 0;
+    if (commands.length === 0) {
+      this.backgroundOpen = false;
+      this.background.replaceChildren();
+      return;
+    }
+    const running = commands.filter((command) => command.state === 'running').length;
+    const failed = commands.filter((command) => ending(command)?.failed === true).length;
+    const ended = commands.length - running - failed;
+    // What failed is the one part of the line that asks to be looked at.
+    // What failed is the one part of the line that asks to be looked at. Those that ended
+    // well are counted only when nothing else is to be said.
+    const counted = (count: number, what: string): HTMLElement => h('span', {}, String(count), h('span', { class: 'background-word' }, count === 1 ? ' command' : ' commands'), ` ${what}`);
+    const parts = [
+      running > 0 && counted(running, 'running'),
+      failed > 0 && h('span', { class: 'background-failed' }, running > 0 ? `${failed} failed` : counted(failed, 'failed')),
+      ended > 0 && running + failed === 0 && counted(ended, 'ended'),
+    ].filter((part): part is HTMLElement => part !== false);
+    const summary = parts.flatMap((part, index) => (index === 0 ? [part] : [', ', part]));
+    const focused = this.background.contains(document.activeElement) ? ((document.activeElement as HTMLElement).dataset['focus'] ?? '') : undefined;
+    const scrolled = [...this.background.querySelectorAll<HTMLElement>('.command-output')].map((pre) => [pre.getAttribute('aria-label'), pre.scrollTop] as const);
+    const head = h(
+      'button',
+      { type: 'button', class: 'background-head', 'aria-expanded': String(this.backgroundOpen), 'data-focus': 'head', title: this.backgroundOpen ? 'Hide the commands' : 'Show what runs, and stop it' },
+      h('span', { class: 'sign' }, running > 0 ? h('span', { class: 'spin' }) : icon(failed > 0 ? 'cross' : 'check')),
+      h('span', { class: `background-text${parts.length > 1 ? ' long' : ''}`, role: 'status' }, ...summary),
+      h('span', { class: 'fold' }, icon('chevron')),
+    );
+    head.classList.toggle('failed', failed > 0);
+    head.classList.toggle('busy', running > 0);
+    head.addEventListener('click', () => {
+      this.backgroundOpen = !this.backgroundOpen;
+      this.drawBackground();
+    });
+    const list = this.backgroundOpen && h('ul', { class: 'commands', 'aria-label': 'Commands in the background' }, ...commands.map((command) => this.commandRow(command, now)));
+    this.background.replaceChildren();
+    add(this.background, [head, list]);
+    for (const [label, top] of scrolled) {
+      const pre = [...this.background.querySelectorAll<HTMLElement>('.command-output')].find((candidate) => candidate.getAttribute('aria-label') === label);
+      if (pre !== undefined) {
+        pre.scrollTop = top;
+      }
+    }
+    if (focused !== undefined) {
+      (this.background.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]:not(:disabled)`) ?? head).focus();
+    }
+    // Drawn again when the next of the ended ones has been in sight long enough, and by
+    // the second while times are read.
+    const expiry = commands.flatMap((command) => {
+      const end = ending(command);
+      return end === undefined || command.endedAt === undefined ? [] : [command.endedAt + (end.failed ? FAILED_SHOWN_MS : ENDED_SHOWN_MS) - now];
+    });
+    const next = Math.min(...expiry, ...(this.backgroundOpen && running > 0 && !focusedInside(this.background, '.command-output') ? [1000] : []));
+    if (Number.isFinite(next)) {
+      this.backgroundTimer = setTimeout(() => this.drawBackground(), Math.max(250, next + 50));
+    }
+  }
+
+  /** All a command printed arrived, or the reason why it cannot be shown. */
+  outputTold(id: string, output: string | undefined, error: string | undefined): void {
+    if (this.outputs.has(id)) {
+      this.outputs.set(id, error ?? (output === undefined || output === '' ? 'It printed nothing.' : output));
+      this.drawBackground();
+    }
+  }
+
+  /** A command could not be stopped. */
+  commandKept(id: string, error: string): void {
+    this.stopping.delete(id);
+    this.commandErrors.set(id, error);
+    this.drawBackground();
   }
 
   // ----- images and files -----
@@ -635,7 +871,13 @@ export class Composer {
       usage.addEventListener('click', () => (usage.getAttribute('aria-expanded') === 'true' ? closeFloating() : this.openContext(usage)));
       nodes.push(usage);
     }
-    if (frame.running) {
+    if (frame.running && frame.canAdd === true) {
+      // Stopping stays one press away, and beside it stands what Enter does meanwhile.
+      nodes.push(iconButton('Stop (Esc)', 'stop', () => send({ type: 'stop' }), { class: 'send stop' }));
+      this.submitButton = iconButton('Add to the running work (Enter)', 'plus', () => this.submit(), { class: 'send add' });
+      this.enableSubmit();
+      nodes.push(this.submitButton);
+    } else if (frame.running) {
       this.submitButton = undefined;
       nodes.push(iconButton('Stop (Esc)', 'stop', () => send({ type: 'stop' }), { class: 'send stop' }));
     } else {
@@ -656,7 +898,10 @@ export class Composer {
 
   private enableSubmit(): void {
     if (this.submitButton !== undefined) {
-      this.submitButton.disabled = this.input.value.trim() === '' && (this.frame?.attachments?.length ?? 0) === 0;
+      const nothing = this.input.value.trim() === '' && (this.frame?.attachments?.length ?? 0) === 0;
+      this.submitButton.disabled = nothing;
+      // While a turn runs there is one thing to press, stopping, until there is something to add.
+      this.submitButton.hidden = nothing && this.frame?.running === true;
     }
   }
 
