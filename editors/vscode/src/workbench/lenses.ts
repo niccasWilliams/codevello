@@ -67,9 +67,19 @@ export class VersionLenses implements vscode.CodeLensProvider, vscode.Disposable
     if (this.known?.cwd !== cwd) {
       const kept = roots();
       // A program that does not know versions, or does not run, has nothing to say: no hints.
+      const greeted = this.controller.greeted;
       const uses = this.program()
         .call('repo/versions', { cwd, ...(kept.length > 0 ? { roots: kept } : {}) })
-        .then((answer) => versions(answer).uses, () => []);
+        .then(
+          (answer) => versions(answer).uses,
+          () => {
+            if (!greeted && this.known?.uses === uses) {
+              // Asked before the program ran: it is asked again once it does.
+              this.known = undefined;
+            }
+            return [];
+          },
+        );
       this.known = { cwd, uses };
     }
     return this.known.uses;

@@ -68,9 +68,17 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   git('branch', 'test');
   git('checkout', '-q', '-b', 'feature/retry-payments', 'dev');
 
+  // A pipeline file that was open before the program ran gets its hints once it runs.
+  const early = vscode.Uri.file(join(tools.project, PIPELINE_FILE));
+  await vscode.workspace.openTextDocument(early);
+  const hints = async (): Promise<number> => ((await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', early)) ?? []).length;
+  assert.equal(api.controller.greeted, false);
+  assert.equal(await hints(), 0);
+
   await vscode.commands.executeCommand('codevello.openWorkbench');
   await until('the workbench page', () => api.workbench.isLoaded);
   await until('the map of the real program', async () => (await count('.map-svg .node')) >= 4, 60_000);
+  await until('the hints of the program that runs now', async () => (await hints()) > 0, 15_000);
   assert.equal(await count('.wb-tab'), 5);
   assert.match(await text('.wb-tab[aria-selected="true"]'), /^Map/);
   assert.equal(await count('.notice'), 0, await text('.notice'));
@@ -260,6 +268,13 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(await tools.readChat<string>(`doc.querySelector('.glance-next button')?.textContent ?? ''`), 'Update from dev');
   assert.equal(await tools.readChat<boolean>(`doc.documentElement.scrollWidth <= win.innerWidth`), true, 'the strip does not make the view scroll sideways');
   await shot('workbench-strip-dark', { ...SIZE, sideBar: 300 });
+  // What only concerns the chat, such as a cursor that moves, asks no server.
+  await pause(1_500);
+  const looks = (): number => standin.calls.filter((call) => call.method === 'gitlab/pipelines').length;
+  const looked = looks();
+  api.controller.settingsChanged();
+  await pause(1_500);
+  assert.equal(looks(), looked, 'the strip is not read again for a change of the chat alone');
   await vscode.commands.executeCommand('codevello.hideOverview');
   await until('the strip to go', () => tools.readChat<boolean>(`doc.querySelector('.glance')?.hidden !== false`));
 
