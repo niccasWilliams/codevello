@@ -20,6 +20,8 @@ const MIN_SCALE = 0.1;
 const MAX_SCALE = 2.2;
 /** Below this the names are too small to read and are left out. */
 const FAR_SCALE = 0.42;
+/** Below this a name in the picture is too small to read. */
+const READABLE = 0.72;
 /** A spring for what moves by itself: firm, and at rest without swinging. */
 const SPRING = { stiffness: 100, damping: 18 };
 
@@ -49,6 +51,22 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Readonly<
     element.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
   }
   return element;
+}
+
+/**
+ * Cuts the names in a node that turned out wider than its box. How wide a letter is depends
+ * on the font of the reader's editor, so the first cut is a guess and this one measures.
+ */
+function fitLabels(node: SVGGElement): void {
+  for (const text of node.querySelectorAll<SVGTextElement>('text[data-room]')) {
+    const room = Number(text.dataset['room']);
+    const full = text.dataset['full'] ?? '';
+    let most = text.textContent.length;
+    for (let wide = text.getComputedTextLength(); wide > room && most > 4; wide = text.getComputedTextLength()) {
+      most = Math.min(most - 1, Math.floor((most * room) / wide));
+      text.textContent = fitted(full, most);
+    }
+  }
 }
 
 /** A name cut to the room there is. A path keeps its end, which says the most. */
@@ -111,7 +129,7 @@ export class MapPart implements Part {
         'defs',
         {},
         svg('pattern', { id: 'wb-hatch', width: 8, height: 8, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, svg('line', { x1: 0, y1: 0, x2: 0, y2: 8, class: 'hatch-line' })),
-        svg('marker', { id: 'wb-arrow', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, svg('path', { d: 'M1 1 7 4 1 7', class: 'arrow-head' })),
+        svg('marker', { id: 'wb-arrow', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 9, markerHeight: 9, markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' }, svg('path', { d: 'M1 1 7 4 1 7', class: 'arrow-head' })),
       ),
       this.back,
       this.edgeLayer,
@@ -328,10 +346,10 @@ export class MapPart implements Part {
     if (group !== undefined) {
       element.append(svg('rect', { class: 'node-stack', x: 4, y: 4, width: NODE_WIDTH, height: NODE_HEIGHT, rx: 6 }));
     }
-    element.append(svg('rect', { class: 'node-box', width: NODE_WIDTH, height: NODE_HEIGHT, rx: 6 }), sign, svg('text', { class: 'node-label', x: 34, y: 17 }, fitted(label, problems > 0 || guessed ? 19 : 22)), svg('text', { class: 'node-sub', x: 34, y: 31 }, fitted(sub, 24)));
+    element.append(svg('rect', { class: 'node-box', width: NODE_WIDTH, height: NODE_HEIGHT, rx: 6 }), sign, svg('text', { class: 'node-label', x: 34, y: 17, 'data-room': NODE_WIDTH - (guessed && problems === 0 ? 62 : 42), 'data-full': label }, fitted(label, guessed && problems === 0 ? 22 : 25)), svg('text', { class: 'node-sub', x: 34, y: 31, 'data-room': NODE_WIDTH - 62, 'data-full': sub }, fitted(sub, 28)));
     if (problems > 0) {
       const worst = node?.findings.some((finding) => finding.severity === 'error') === true ? 'err' : 'warn';
-      element.append(svg('g', { class: `node-mark ${worst}`, transform: `translate(${NODE_WIDTH - 24} 11)` }, svg('path', { d: 'M8 1.5 15.5 15H.5z' }), svg('text', { x: 8, y: 13, 'text-anchor': 'middle' }, problems > 9 ? '+' : String(problems))));
+      element.append(svg('g', { class: `node-mark ${worst}`, transform: `translate(${NODE_WIDTH - 13} -8)` }, svg('path', { d: 'M8 1.5 15.5 15H.5z' }), svg('text', { x: 8, y: 13, 'text-anchor': 'middle' }, problems > 9 ? '+' : String(problems))));
     } else if (guessed) {
       element.append(svg('text', { class: 'node-guess', x: NODE_WIDTH - 16, y: 25, 'text-anchor': 'middle' }, '?'));
     }
@@ -385,7 +403,9 @@ export class MapPart implements Part {
       }
       for (const entry of wanted) {
         if (!drawn.has(entry.id)) {
-          layer.appendChild(make(entry));
+          const made = make(entry);
+          layer.appendChild(made);
+          fitLabels(made);
           drawn.add(entry.id);
           changed = true;
         }
@@ -410,7 +430,7 @@ export class MapPart implements Part {
     this.size = { width: box.width, height: box.height };
     if (!this.fittedOnce) {
       this.fittedOnce = true;
-      this.fit(true);
+      this.moveTo(this.startView(), true);
     } else {
       this.drawVisible();
     }
@@ -426,6 +446,22 @@ export class MapPart implements Part {
     const k = Math.max(MIN_SCALE, Math.min(1.1, (this.size.width - padX * 2) / laid.width, (this.size.height - padTop - padBottom) / tall));
     const [w, hgt] = [this.size.width / k, this.size.height / k];
     return { k, x: laid.left - (w - laid.width) / 2, y: laid.top - padTop / k - Math.max(0, hgt - tall - (padTop + padBottom) / k) / 2 };
+  }
+
+  /**
+   * Where a map is first looked at. Whole, if its names can then still be read; otherwise at
+   * a size at which they can, from the repository one stands in. The button shows it whole.
+   */
+  private startView(): View {
+    const whole = this.fitView();
+    const laid = this.laid;
+    if (laid === undefined || whole.k >= READABLE) {
+      return whole;
+    }
+    const home = laid.nodes.find((node) => node.id === this.home()?.id);
+    const hgt = this.size.height / READABLE;
+    const middle = home === undefined ? laid.top + laid.height / 2 : home.y + NODE_HEIGHT / 2;
+    return this.bounded({ k: READABLE, x: (home?.x ?? laid.left) - 24 / READABLE, y: middle - hgt / 2 });
   }
 
   private fit(atOnce = false): void {

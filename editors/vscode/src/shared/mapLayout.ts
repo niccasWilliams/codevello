@@ -7,15 +7,17 @@
 
 import type { Certainty, MapEdge, MapNode, RepoMap } from './workbench';
 
-export const NODE_WIDTH = 184;
+export const NODE_WIDTH = 212;
 export const NODE_HEIGHT = 40;
-const GAP_X = 104;
+const GAP_X = 60;
 const GAP_Y = 12;
 const COLUMN_GAP = 16;
 /** Rows in one column of a layer; a longer layer wraps. */
 const MAX_ROWS = 12;
+/** The most layers inside the border. */
+const MAX_LAYERS = 5;
 /** Room at the border, where an edge that is blocked ends. */
-const BORDER_GAP = 72;
+const BORDER_GAP = 56;
 /** A map up to this size is shown whole; above it, groups begin folded. */
 export const FOLD_FROM = 48;
 /** Fewer than this never fold: a group of two is clearer as two. */
@@ -327,9 +329,14 @@ function layersOf(entries: readonly Entry[], links: readonly Link[]): Map<string
   }
   // The internet stands beyond everything else, in a layer of its own.
   const inside = Math.max(0, ...sorted.filter((entry) => !entry.outside).map((entry) => layer.get(entry.id) ?? 0));
+  // A long chain would make a picture many times wider than it is tall, and nothing in it
+  // could be read. Beyond a few layers, neighbours share one: the direction stays, left to
+  // right, and what then stands in the same layer is joined by a bow at its side.
+  const last = Math.min(inside, MAX_LAYERS - 1);
+  const squeezed = (at: number): number => (inside <= last ? at : Math.round((at * last) / inside));
   const result = new Map<string, number>();
   for (const entry of sorted) {
-    result.set(entry.id, entry.outside ? inside + 1 : (layer.get(entry.id) ?? 0));
+    result.set(entry.id, entry.outside ? last + 1 : squeezed(layer.get(entry.id) ?? 0));
   }
   return result;
 }
