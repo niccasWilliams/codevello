@@ -5,18 +5,13 @@
 import * as vscode from 'vscode';
 import type { ChatController } from '../chat/controller';
 import type { VersionUse } from '../shared/workbench';
+import { samePath } from '../shared/paths';
 import { versionHints } from '../shared/versionHints';
 import { versions } from '../shared/workbenchRead';
 import type { Program } from './desk';
 import { roots } from './panel';
 
 const FILES: vscode.DocumentSelector = { scheme: 'file', pattern: '**/*.{yml,yaml}' };
-
-/** Two paths of the same file, on a file system that may not tell capitals apart. */
-function samePath(one: string, other: string): boolean {
-  const [a, b] = [vscode.Uri.file(one).fsPath, vscode.Uri.file(other).fsPath];
-  return process.platform === 'win32' || process.platform === 'darwin' ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
 
 export class VersionLenses implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<void>();
