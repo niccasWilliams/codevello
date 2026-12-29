@@ -38,7 +38,10 @@ import type {
   WrittenPipeline,
 } from '../../src/shared/workbench';
 import { branchName } from '../../src/shared/workbenchWords';
-import { distanceOf, moduleOf, templateAction, templateOf } from './template';
+import { distanceOf, moduleOf, templateAction, templateMap, templateOf, templateState } from './template';
+import type { Here, TemplateOption } from './template';
+import { DOWNSTREAM_PIPELINE, NO_TERRAFORM, PLAN_JOBS, planOf, terraformMap, terraformOf, terraformUses, versionChange, writtenIn } from './terraform';
+import type { TerraformState } from './terraform';
 
 export interface StandInOptions {
   /** Whether a token is stored. With `read`, one that may only look. */
@@ -70,6 +73,12 @@ export interface StandInOptions {
   readonly planSaved?: boolean;
   /** Another window replaces a version right now: doing the same here is refused meanwhile. */
   readonly busy?: boolean;
+  /** The repository and those beside it have no Terraform, and no job plans with it. */
+  readonly noTerraform?: boolean;
+  /** About this many resources in `shop/infrastructure`, up to 5000, for a view that has to stay quick. */
+  readonly resources?: number;
+  /** `none`: nobody named a template. `own`: the repository is the template. `missing`: the one that is named is not on this machine. */
+  readonly template?: TemplateOption;
 }
 
 /** The moment the invented repository is looked at, if nothing else is said. */
@@ -166,6 +175,8 @@ interface Job {
   readonly states: readonly RunState[];
   readonly allowFailure?: boolean;
   readonly failure?: string;
+  /** It is there only if the repository has Terraform. */
+  readonly terraform?: true;
 }
 
 const JOBS: readonly Job[] = [
@@ -176,6 +187,10 @@ const JOBS: readonly Job[] = [
   { id: 9105, name: 'browser', stage: 'test', states: ['manual'] },
   { id: 9106, name: 'build-image', stage: 'package', states: ['created', 'created', 'skipped'] },
   { id: 9107, name: 'deploy-dev', stage: 'deploy', states: ['created', 'created', 'skipped'] },
+  { id: PLAN_JOBS.dev, name: 'plan:dev', stage: 'plan', states: ['success'], terraform: true },
+  { id: PLAN_JOBS.test, name: 'plan:test', stage: 'plan', states: ['success'], terraform: true },
+  { id: PLAN_JOBS.prod, name: 'plan:prod', stage: 'plan', states: ['success'], terraform: true },
+  { id: PLAN_JOBS.apply, name: 'apply:prod', stage: 'deploy', states: ['manual'], terraform: true },
 ];
 
 /** The version after this one, a patch further. */
@@ -195,6 +210,9 @@ export class StandIn {
   private extraBranches: string[] = [];
   private tags = ['2.8.0', '2.7.3', '2.7.2'];
   private buildVersion = '1.4.0';
+  /** The versions of modules and providers that `repo.changeVersion` wrote, by the id of the use. */
+  private readonly terraformVersions: Record<string, string> = {};
+  private template = templateState();
   private rules: EnvironmentRules = { name: 'Company network', internet: 'no', registries: ['registry.example.com/docker'] };
   private shared = false;
   private changeOnce: boolean;
@@ -217,6 +235,7 @@ export class StandIn {
     this.halfway = options.halfway === true;
     this.branch = options.branch ?? BRANCH;
     this.looks = options.looks ?? 0;
+    this.template = templateState(options.template);
     if (options.planSaved === true) {
       this.plan = { answers: { role: 'shared', review: 'own' }, choice: 'versions', done: [], savedAt: '2031-03-01T09:20:00Z' };
     }
@@ -245,6 +264,9 @@ export class StandIn {
     }
     if (options.branch !== undefined) {
       this.branch = options.branch;
+    }
+    if (options.template !== undefined) {
+      this.template = templateState(options.template);
     }
   }
 
@@ -296,12 +318,14 @@ export class StandIn {
         return this.written(cwd);
       case 'repo/versions':
         return this.versions(cwd);
+      case 'repo/terraform':
+        return this.hasTerraform() ? terraformOf(cwd, this.terraformState()) : NO_TERRAFORM;
       case 'repo/template':
-        return templateOf(cwd);
+        return templateOf(this.here(cwd), typeof params['with'] === 'string' ? params['with'] : undefined);
       case 'repo/distance':
-        return distanceOf((line) => this.place(cwd, line));
+        return distanceOf(this.here(cwd), typeof params['with'] === 'string' ? params['with'] : undefined);
       case 'repo/module':
-        return moduleOf(typeof params['module'] === 'string' ? params['module'] : '', (line) => this.place(cwd, line));
+        return moduleOf(this.here(cwd), params);
       case 'git/status':
         return this.status();
       case 'git/strategy':
@@ -323,6 +347,17 @@ export class StandIn {
       case 'gitlab/pipeline':
         this.server('read_api');
         return this.pipeline(Number(params['id']));
+      case 'gitlab/plan': {
+        this.server('read_api');
+        if (!this.hasTerraform()) {
+          return { ...(typeof params['pipeline'] === 'number' ? { pipeline: params['pipeline'] } : {}), plans: [], notes: [] };
+        }
+        const plans = planOf(cwd, params, this.terraformState());
+        if (typeof plans === 'string') {
+          throw refused('other', plans);
+        }
+        return plans;
+      }
       case 'gitlab/log':
         this.server('read_api');
         return this.log(Number(params['job']), typeof params['from'] === 'number' ? params['from'] : undefined, typeof params['lines'] === 'number' ? params['lines'] : 40);
@@ -355,6 +390,19 @@ export class StandIn {
     if (scope === 'api' && this.signedIn === 'read') {
       throw refused('forbidden', 'The token may only read. To do this it needs the scope `api`.', { scope: 'api' });
     }
+  }
+
+  private hasTerraform(): boolean {
+    return this.options.noTerraform !== true && this.options.empty !== true;
+  }
+
+  private terraformState(): TerraformState {
+    return { versions: this.terraformVersions, ...(this.options.resources === undefined ? {} : { resources: this.options.resources }) };
+  }
+
+  /** What the answers about templates and modules depend on. */
+  private here(cwd: string): Here {
+    return { cwd, buildVersion: this.buildVersion, ...(this.hasTerraform() ? { postgres: writtenIn(this.terraformState()).postgres } : {}), state: this.template, refused };
   }
 
   private place(cwd: string, line?: number): { path: string; line?: number } {
@@ -391,7 +439,7 @@ export class StandIn {
       description: 'Takes orders to payment.',
       environment: this.environment(cwd),
       ...(empty ? {} : { version: this.tags[0] ?? '2.8.0' }),
-      counts: empty ? { jobs: 0, includes: 0, outdated: 0, users: 0 } : { jobs: 7, includes: 3, outdated: this.buildVersion === '1.4.0' ? 1 : 0, users: 2 },
+      counts: empty ? { jobs: 0, includes: 0, outdated: 0, users: 0 } : { jobs: JOBS.filter((job) => job.terraform !== true || this.hasTerraform()).length, includes: 3, outdated: this.uses(cwd).filter((use) => use.state === 'outdated').length, users: 2 },
       findings: this.findings(cwd),
     };
   }
@@ -481,6 +529,16 @@ export class StandIn {
         }
       }
     }
+    if (folder) {
+      const template = templateMap(cwd);
+      nodes.push(...template.nodes);
+      edges.push(...template.edges);
+    }
+    if (this.hasTerraform()) {
+      const terraform = terraformMap(cwd, folder, 'repo:checkout', this.terraformState());
+      nodes.push(...terraform.nodes);
+      edges.push(...terraform.edges);
+    }
     return { scope: folder ? 'folder' : 'repository', nodes, edges, findings: this.findings(cwd), truncated: false };
   }
 
@@ -499,6 +557,7 @@ export class StandIn {
             { name: 'lint', ...here(20), image: 'registry.example.com/docker/node:22', needs: [], artifacts: [], when: ['on every push'], tags: [] },
           ],
         },
+        ...(this.hasTerraform() ? [{ name: 'plan', jobs: ['dev', 'test', 'prod'].map((stage) => ({ name: `plan:${stage}`, from: 'platform/ci-modules/deploy@~latest', needs: [], artifacts: ['infra/plan.json'], when: ['in merge requests', 'on main'], tags: [], environment: stage })) }] : []),
         {
           name: 'test',
           jobs: [
@@ -514,6 +573,7 @@ export class StandIn {
             { name: 'deploy-dev', from: 'platform/ci-modules/deploy@~latest', needs: ['build-image'], artifacts: [], when: ['on dev'], tags: [], environment: 'dev' },
             { name: 'deploy-test', from: 'platform/ci-modules/deploy@~latest', needs: ['build-image'], artifacts: [], when: ['on test'], tags: [], environment: 'test' },
             { name: 'deploy-production', from: 'platform/ci-modules/deploy@~latest', needs: ['build-image'], artifacts: [], when: ['on main', 'by hand'], tags: [], environment: 'production' },
+            ...(this.hasTerraform() ? [{ name: 'apply:prod', from: 'platform/ci-modules/deploy@~latest', needs: ['plan:prod'], artifacts: [], when: ['on main', 'by hand'], tags: [], environment: 'prod' }] : []),
           ],
         },
       ],
@@ -530,6 +590,7 @@ export class StandIn {
       { id: 'image:node', kind: 'image', name: 'registry.example.com/docker/node', written: '22', pin: 'tag', newest: '22', state: 'current', available: ['22', '20'], place: this.place(cwd, 10) },
       { id: 'image:python', kind: 'image', name: 'python', written: '3.12', pin: 'tag', state: 'unknown', available: [], place: this.place(cwd, 33) },
       { id: 'package:orders', kind: 'package', name: '@shop/orders-sdk', written: '^2.3.0', pin: 'range', newest: '2.4.0', state: 'current', available: ['2.4.0', '2.3.1', '2.3.0'], place: { path: this.place(cwd).path.replace(PIPELINE_FILE, 'package.json'), line: 14 } },
+      ...(this.hasTerraform() ? terraformUses(cwd, this.terraformState()) : []),
     ];
   }
 
@@ -840,8 +901,8 @@ export class StandIn {
       throw refused('other', `There is no pipeline ${id} in this project.`);
     }
     const jobs = (stage: string): JobRun[] =>
-      JOBS.filter((job) => job.stage === stage).map((job) => {
-        const state = id === 8124 ? this.jobState(job) : job.name === 'browser' ? 'manual' : run.state === 'canceled' ? 'canceled' : 'success';
+      JOBS.filter((job) => job.stage === stage && (job.terraform !== true || this.hasTerraform())).map((job) => {
+        const state = id === 8124 ? this.jobState(job) : job.states[0] === 'manual' ? 'manual' : run.state === 'canceled' ? 'canceled' : 'success';
         return {
           id: job.id + (id === 8124 ? 0 : id),
           name: job.name,
@@ -850,11 +911,15 @@ export class StandIn {
           ...(state === 'success' || state === 'failed' ? { seconds: 20 + (job.id % 7) * 31 } : {}),
           ...(state === 'failed' && job.failure !== undefined ? { failure: job.failure } : {}),
           runner: 'shared-docker-3',
-          artifacts: job.name === 'compile' ? ['dist/'] : [],
+          artifacts: job.name === 'compile' ? ['dist/'] : job.stage === 'plan' ? ['infra/plan.json'] : [],
           url: `https://${HOST}/${PROJECT}/-/jobs/${job.id}`,
         };
       });
-    const detail: PipelineDetail = { ...run, stages: ['build', 'test', 'package', 'deploy'].map((name) => ({ name, jobs: jobs(name) })), downstream: [] };
+    const stages = this.hasTerraform() ? ['build', 'plan', 'test', 'package', 'deploy'] : ['build', 'test', 'package', 'deploy'];
+    // The stacks everything else stands on are planned in their own project.
+    const downstream: PipelineDetail['downstream'] =
+      id === 8124 && this.hasTerraform() ? [{ id: DOWNSTREAM_PIPELINE, project: 'shop/infrastructure', state: 'success', ref: 'main', tag: false, commit: '6b2e91f', title: 'Plan what the checkout service reads', created: '2031-03-04T08:44:00Z', seconds: 187, url: `https://${HOST}/shop/infrastructure/-/pipelines/${DOWNSTREAM_PIPELINE}` }] : [];
+    const detail: PipelineDetail = { ...run, stages: stages.map((name) => ({ name, jobs: jobs(name) })), downstream };
     if (id === 8124) {
       // Each look is a moment later: the jobs go on, as on a server.
       this.looks += 1;
@@ -1058,6 +1123,15 @@ export class StandIn {
         if (use === undefined) {
           throw new Refusal(-32602, 'Invalid params: there is no such use of a version here.');
         }
+        if (use.kind === 'module' || use.kind === 'provider') {
+          // The file is the one the use was read from, said from the top of the repository.
+          const file = use.place.path.slice(cwd.length + 1).replace(/\\/g, '/');
+          const change = versionChange(use, to);
+          return this.keep(cwd, request, safe(`Change ${use.name} to ${change.writes}`, `Change to ${to}`, [{ text: `Write \`${change.writes}\` ${use.written === undefined ? 'as the version' : `in place of \`${use.written}\``} in \`${file}\`, line ${use.place.line ?? 1}.`, detail: change.detail }], 'The file is changed and not committed: take it back in the editor or with Git.', [...change.warnings]), () => {
+            this.terraformVersions[use.id] = to;
+            return { text: `${use.name} is at ${change.writes} now. The change is in your working copy.` };
+          });
+        }
         return this.keep(cwd, request, safe(`Change ${use.name} to ${to}`, `Change to ${to}`, [{ text: `Write \`${to}\` in place of \`${use.written ?? 'the default branch'}\` in \`${PIPELINE_FILE}\`, line ${use.place.line ?? 1}.`, detail: `- ${use.name}@${use.written ?? ''}\n+ ${use.name}@${to}` }], 'The file is changed and not committed: take it back in the editor or with Git.', use.id === 'component:build' ? ['1.5.0 renamed the input `image_name` to `image`. This pipeline sets neither, so nothing else has to change.'] : []), () => {
           if (use.id === 'component:build') {
             this.buildVersion = to;
@@ -1071,8 +1145,8 @@ export class StandIn {
       case 'repo.install':
       case 'repo.align':
       case 'repo.startFromTemplate': {
-        const { preview, ...done } = templateAction(request, cwd);
-        return this.keep(cwd, request, preview, () => done);
+        const { preview, run } = templateAction(request, this.here(cwd));
+        return this.keep(cwd, request, preview, run);
       }
       case 'repo.saveEnvironment': {
         const rules = (typeof request['rules'] === 'object' && request['rules'] !== null ? request['rules'] : {}) as EnvironmentRules;

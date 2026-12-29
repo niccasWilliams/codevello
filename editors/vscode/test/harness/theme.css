@@ -36,7 +36,86 @@ html {
   --vscode-textPreformat-foreground: #d0d0d0;
   --vscode-textPreformat-background: #3c3c3c;
   --vscode-scrollbarSlider-background: rgba(121, 121, 121, 0.4);
+  --vscode-gitDecoration-addedResourceForeground: #81b88b;
+  --vscode-gitDecoration-modifiedResourceForeground: #e2c08d;
+  --vscode-gitDecoration-deletedResourceForeground: #c74e39;
   background: #1f1f1f;
+}
+
+/* `?theme=light`: the light theme an editor starts with. */
+html.light {
+  --vscode-foreground: #3b3b3b;
+  --vscode-descriptionForeground: #6b6b6b;
+  --vscode-disabledForeground: rgba(59, 59, 59, 0.5);
+  --vscode-errorForeground: #c72e0f;
+  --vscode-focusBorder: #005fb8;
+  --vscode-textLink-foreground: #005fb8;
+  --vscode-textLink-activeForeground: #005fb8;
+  --vscode-editor-background: #ffffff;
+  --vscode-editor-foreground: #3b3b3b;
+  --vscode-sideBar-background: #f8f8f8;
+  --vscode-editorWidget-background: #f8f8f8;
+  --vscode-editorWidget-border: #e5e5e5;
+  --vscode-widget-border: #e5e5e5;
+  --vscode-input-background: #ffffff;
+  --vscode-input-foreground: #3b3b3b;
+  --vscode-input-border: #cecece;
+  --vscode-input-placeholderForeground: #767676;
+  --vscode-button-background: #005fb8;
+  --vscode-button-foreground: #ffffff;
+  --vscode-button-hoverBackground: #0258a8;
+  --vscode-button-secondaryBackground: #e5e5e5;
+  --vscode-button-secondaryForeground: #3b3b3b;
+  --vscode-button-secondaryHoverBackground: #cccccc;
+  --vscode-list-hoverBackground: #f2f2f2;
+  --vscode-testing-iconPassed: #388a34;
+  --vscode-editorWarning-foreground: #bf8803;
+  --vscode-editorError-foreground: #e51400;
+  --vscode-textPreformat-foreground: #3b3b3b;
+  --vscode-textPreformat-background: #0000001f;
+  --vscode-gitDecoration-addedResourceForeground: #587c0c;
+  --vscode-gitDecoration-modifiedResourceForeground: #895503;
+  --vscode-gitDecoration-deletedResourceForeground: #ad0707;
+  background: #ffffff;
+}
+
+/* `?theme=hc`: high contrast, where lines carry what tints carry elsewhere. */
+html.hc {
+  --vscode-foreground: #ffffff;
+  --vscode-descriptionForeground: #ffffff;
+  --vscode-disabledForeground: #a5a5a5;
+  --vscode-errorForeground: #f48771;
+  --vscode-focusBorder: #f38518;
+  --vscode-contrastBorder: #6fc3df;
+  --vscode-contrastActiveBorder: #f38518;
+  --vscode-textLink-foreground: #21a6ff;
+  --vscode-textLink-activeForeground: #21a6ff;
+  --vscode-editor-background: #000000;
+  --vscode-editor-foreground: #ffffff;
+  --vscode-sideBar-background: #000000;
+  --vscode-editorWidget-background: #0c141f;
+  --vscode-editorWidget-border: #6fc3df;
+  --vscode-widget-border: #6fc3df;
+  --vscode-input-background: #000000;
+  --vscode-input-foreground: #ffffff;
+  --vscode-input-border: #6fc3df;
+  --vscode-input-placeholderForeground: #ffffffb3;
+  --vscode-button-background: #000000;
+  --vscode-button-foreground: #ffffff;
+  --vscode-button-border: #6fc3df;
+  --vscode-button-hoverBackground: #000000;
+  --vscode-button-secondaryBackground: #000000;
+  --vscode-button-secondaryForeground: #ffffff;
+  --vscode-button-secondaryHoverBackground: #000000;
+  --vscode-testing-iconPassed: #89d185;
+  --vscode-editorWarning-foreground: #ffd370;
+  --vscode-editorError-foreground: #f48771;
+  --vscode-textPreformat-foreground: #ffffff;
+  --vscode-textPreformat-background: #000000;
+  --vscode-gitDecoration-addedResourceForeground: #a1e3ad;
+  --vscode-gitDecoration-modifiedResourceForeground: #e2c08d;
+  --vscode-gitDecoration-deletedResourceForeground: #c74e39;
+  background: #000000;
 }
 body {
   margin: 0;

@@ -8,6 +8,15 @@ import { fromWorkbench, isPart, type ToWorkbench, type WorkbenchState } from '..
 import { StandIn, type StandInOptions } from '../standin/workbench';
 
 const asked = new URLSearchParams(location.search);
+// `?theme=light` or `?theme=hc`: the colours of another theme, with the class an editor gives the page.
+const theme = asked.get('theme');
+if (theme === 'light' || theme === 'hc') {
+  document.documentElement.classList.add(theme);
+  document.addEventListener('DOMContentLoaded', () => {
+    document.body.classList.remove('vscode-dark');
+    document.body.classList.add(...(theme === 'hc' ? ['vscode-high-contrast'] : ['vscode-light']));
+  });
+}
 const options = JSON.parse(asked.get('standin') ?? '{}') as StandInOptions;
 const standin = new StandIn({ now: Date.now(), ...options });
 const cwd = '/work/shop/checkout-service';
@@ -36,6 +45,12 @@ const desk = new Desk(standin, {
   changed: () => undefined,
   roots: () => [],
   saved: () => Promise.resolve(true),
+  startChats: (tasks) => {
+    // As the editor does without chats of their own: the task for this folder goes into the prompt.
+    const first = tasks.findIndex((task) => task.cwd === cwd);
+    did.push(...tasks.map((task, index) => `${index === first ? 'compose' : 'wait'} ${task.title} in ${task.cwd}`));
+    return Promise.resolve(tasks.map((_, index) => (index === first ? 'composed' : 'waiting')));
+  },
 });
 
 const api = {
