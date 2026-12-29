@@ -812,3 +812,35 @@ fn hostile_lines_are_judged_in_time() {
         }
     }
 }
+
+/// Lines written after the rules were done, for what was changed last.
+#[test]
+#[rustfmt::skip]
+fn the_last_classes_hold_on_lines_nobody_tuned_them_on() {
+    check(Syntax::Posix, &[
+        // A file that is there loses its changes; one that is not can only be a branch.
+        "git checkout src/lib.rs", "git checkout -- src/lib.rs", "git checkout HEAD src/lib.rs", "git checkout main -- web",
+        "cargo test || git checkout src/lib.rs", "git checkout .", "git restore src/lib.rs",
+        "curl -sS -X PATCH \"$API/users/7\" -H 'Content-Type: application/json' -d '{\"active\":false}'",
+        "curl --request DELETE --header \"PRIVATE-TOKEN: $T\" \"https://gitlab.example.com/api/v4/projects/5/repository/branches/old\"",
+        "curl -s --data 'title=x' https://gitlab.example.com/api/v4/projects/5/issues", "curl -XPUT https://es.example.com/logs -d @m.json",
+        "for id in 1 2 3; do curl -X DELETE \"https://api.example.com/items/$id\"; done", "curl -T report.pdf https://files.example.com/in/",
+        "PGPASSWORD=x psql -h db.example.com -U app shop -c \"insert into flags values ('a', true)\"",
+        "mysql --host=db.example.com shop -e 'update users set active = 0 where id = 3'",
+    ], true);
+    check(Syntax::Posix, &[
+        "git checkout feature/login", "curl -s https://api.example.com/users/7 | jq .name", "curl -X PUT http://localhost:9200/logs -d @m.json",
+        "curl -X POST https://api.example.com/graphql -d '{\"query\":\"{ me { id } }\"}'", "curl -fsS -X DELETE http://127.0.0.1:8080/cache",
+        "psql -h db.example.com shop -c 'select count(*) from users'", "psql shop -c 'delete from sessions where expired'",
+        "curl -I https://example.com", "curl -G https://api.example.com/search --data-urlencode 'q=a b'",
+    ], false);
+    check(Syntax::PowerShell, &[
+        "Invoke-RestMethod -Method Patch -Uri \"$base/users/7\" -Body $body", "$h = @{ a = 1 }\nirm https://api.example.com/x -Method Put -Headers $h",
+        "git checkout src/lib.rs", "Invoke-Sqlcmd -ServerInstance sql01 -Database Shop -Query \"UPDATE Users SET Active = 0\"",
+    ], true);
+    check(Syntax::PowerShell, &[
+        "$all = Get-ChildItem src -Recurse -Filter *.rs\nforeach ($one in $all) {\n  $t = Get-Content $one.FullName -Raw\n  $t = $t -replace 'a', 'b'\n  Set-Content -Path $one.FullName -Value $t\n}",
+        "$target = Join-Path $PWD 'notes.txt'\n'x' | Set-Content $target", "[System.IO.File]::WriteAllText(\"$PWD\\notes.txt\", 'x')",
+        "Invoke-RestMethod https://api.example.com/users/7 | ConvertTo-Json",
+    ], false);
+}
