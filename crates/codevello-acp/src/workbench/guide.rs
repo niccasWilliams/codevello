@@ -272,6 +272,7 @@ pub(super) async fn prepare_save(
             button: button.to_owned(),
             confirm: None,
             alternative: None,
+            tasks: Vec::new(),
         },
         run: Box::new(move || {
             Box::pin(async move {

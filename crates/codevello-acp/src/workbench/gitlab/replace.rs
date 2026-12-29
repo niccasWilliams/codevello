@@ -276,6 +276,7 @@ pub(super) async fn prepare(
         undo,
         button: "Replace version".into(),
         confirm: Some(plan.tag.clone()),
+        tasks: Vec::new(),
         alternative: alternative(&plan),
     };
     let later = Later::new(server, root, project.id);

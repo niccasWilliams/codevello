@@ -4,7 +4,7 @@ import type { ActionRequest, Difference, Distance, ModuleAnswer, NamedTemplate, 
 
 const HOST = 'gitlab.example.com';
 const ROOT = '/work/platform/service-template';
-const LINT = `component:${HOST}/platform/components/lint`;
+const LINT = 'component:platform/components/lint';
 
 const template: NamedTemplate = {
   name: { project: 'platform/service-template', host: HOST },
@@ -30,7 +30,7 @@ export function distanceOf(place: (line: number) => Place): Distance {
   const there = (line: number): Place => ({ path: `${ROOT}/.gitlab-ci.yml`, line });
   const differences: Difference[] = [
     { id: 'check:security|missing', aspect: 'check', state: 'missing', text: 'No job looks for known weaknesses.', why: 'A dependency with a known hole is found before it is delivered.', use: 'high', optional: false, certainty: 'read', there: { text: 'The job `scan` does.', place: there(31) }, here: { text: 'None of the 7 jobs does.', place: place(1) } },
-    { id: `${LINT}|older`, aspect: 'component', state: 'older', text: '`platform/components/lint` is at 1.4.0, the template at 2.0.0.', why: 'Fixes made there reach you.', use: 'medium', optional: false, certainty: 'read', there: { text: '2.0.0', place: there(3) }, here: { text: '1.4.0', place: place(4) }, comment: 'Held back until the old rules are gone.', fix: { kind: 'repo.changeVersion', use: 'component:build', to: '2.0.0', label: 'Change to 2.0.0' } },
+    { id: `${LINT}|older`, aspect: 'component', state: 'older', text: '`platform/components/lint` is at 1.4.0, the template at 2.0.0.', why: 'Fixes made there reach you.', use: 'high', optional: false, certainty: 'read', there: { text: '2.0.0', place: there(3) }, here: { text: '1.4.0', place: place(4) }, comment: 'Held back until the old rules are gone.', fix: { kind: 'repo.changeVersion', use: 'component:build', to: '2.0.0', label: 'Change to 2.0.0' } },
     { id: 'tool:ruff|changed', aspect: 'tool', state: 'changed', text: 'Ruff is set up differently: line-length is 88, in the template 120.', why: 'Code looks the same everywhere.', use: 'low', optional: false, certainty: 'read', there: { text: 'line-length = 120', place: { path: `${ROOT}/ruff.toml`, line: 1 } }, here: { text: 'line-length = 88', place: place(1) } },
     { id: 'tool:renovate|missing', aspect: 'tool', state: 'missing', text: 'Renovate is not set up.', why: 'Updates come as merge requests.', use: 'low', optional: true, certainty: 'read', there: { text: 'renovate.json', place: { path: `${ROOT}/renovate.json` } }, here: { text: 'Nothing is written here.' } },
   ];

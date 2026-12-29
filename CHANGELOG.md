@@ -6,6 +6,16 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A repository as template**, for you or for the team. The program says how far a repository is from
+  it, by meaning and not line by line: checks, components and their versions, tools, files and more,
+  each with file and line on both sides. What differs on purpose can be declared and stays quiet.
+- **Installing a component, an included file or a package**: who uses it, which inputs it needs, the
+  newest version, whether jobs can reach it, and what is missing. One include that needs nothing else
+  is added at once. Everything else becomes a task for an agent, as does following the template and
+  starting a new repository from it, for one repository or for several with one chat each.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

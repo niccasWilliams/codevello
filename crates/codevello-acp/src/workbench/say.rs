@@ -7,8 +7,8 @@ use codevello_git::{
     Conflicts, Origin as From, State as Arrived, Status, Strategy, StrategyAnswer,
 };
 use codevello_repo::{
-    Certainty, Environment, Finding, Internet, Origin, Overview, Pin, Place, RepoMap,
-    RepositoryKind, Severity, State, VersionUse, Versions, WrittenPipeline,
+    Certainty, Distance, Environment, Evidence, Finding, Internet, Origin, Overview, Pin, Place,
+    RepoMap, RepositoryKind, Severity, State, VersionUse, Versions, WrittenPipeline,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -398,6 +398,55 @@ pub(super) fn versions(all: &Versions, root: &Path, name: Option<&str>) -> Strin
         ));
     }
     page.line("Newest means as last fetched.");
+    page.end("Narrow it with `name`.")
+}
+
+/// How far the repository is from its template.
+pub(super) fn distance(found: &Distance, root: &Path, name: Option<&str>) -> String {
+    let mut page = Page::default();
+    let version = found.template.version.as_ref();
+    let version = version.map_or_else(String::new, |version| format!(" at {version}"));
+    let label = &found.template.label;
+    let all = found.differences.iter();
+    let all: Vec<_> = all
+        .filter(|one| fits(name, &[&one.id, &one.text]))
+        .collect();
+    page.line(if all.is_empty() {
+        format!("Nothing to settle against its template {label}{version}.")
+    } else {
+        format!("Differences to its template {label}{version}, the most useful to settle first:")
+    });
+    let there = found.template.folder.as_deref().unwrap_or_default();
+    for one in all {
+        let evidence = |side: &Evidence, root: &Path| match &side.place {
+            Some(place) => format!("{} ({})", side.text, at(place, root)),
+            None => side.text.clone(),
+        };
+        let guess = match one.certainty {
+            Certainty::Guessed => " This is a guess.",
+            _ => "",
+        };
+        let optional = if one.optional { ", optional" } else { "" };
+        page.line(format!(
+            "- [{}{optional}] {}: {}{guess}",
+            word(one.usefulness),
+            one.id,
+            one.text
+        ));
+        page.line(format!(
+            "  here: {}; template: {}",
+            evidence(&one.here, root),
+            evidence(&one.there, Path::new(there))
+        ));
+    }
+    page.line(format!(
+        "{} parts are the same, {} differ on purpose.",
+        found.alike.len(),
+        found.intended.len()
+    ));
+    for text in &found.unseen {
+        page.line(text);
+    }
     page.end("Narrow it with `name`.")
 }
 

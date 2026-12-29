@@ -47,9 +47,17 @@ pub(super) async fn written(host: &Host, root: &Path) -> Option<(Strategy, Origi
 
 /// The strategy that holds, guessed if nobody wrote one down.
 pub(super) async fn strategy(server: &Server, root: &Path) -> Result<Strategy, RpcError> {
+    let known = strategy_with_origin(server, root).await?;
+    Ok(known.0)
+}
+
+pub(super) async fn strategy_with_origin(
+    server: &Server,
+    root: &Path,
+) -> Result<(Strategy, Origin), RpcError> {
     let answer = open(server, root).await?.strategy().await;
     let answer = answer.map_err(|error| refused(&server.host.redactor, &error))?;
-    Ok(answer.strategy)
+    Ok((answer.strategy, answer.origin))
 }
 
 /// Where the branch stands, for the model.
@@ -124,5 +132,6 @@ fn shown(preview: codevello_git::Preview) -> Preview {
         button: preview.button,
         confirm: preview.confirm,
         alternative: None,
+        tasks: Vec::new(),
     }
 }

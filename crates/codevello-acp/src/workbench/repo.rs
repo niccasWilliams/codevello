@@ -1,15 +1,17 @@
 //! What the repository is: its environment, map and versions.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::{say, unknown};
+use super::{say, template, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
 use codevello_git::{guide, Strategy};
 use codevello_repo::{
-    change_version, consumers, environment, map, overview, pipeline, private_rules, rules_from,
-    save_rules, share_profile, versions, Also, Certainty, Consumer, Environment, Error, Index, Layer,
-    Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot, Takes, To,
+    change_version, consumers, environment, intended_to_share, keep_difference, map, overview,
+    pipeline, private_rules, private_templates, rules_from, save_rules, save_template,
+    share_profile, templates_to_share, versions, Also, Certainty, Consumer, Environment, Error,
+    Index, Layer, Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot,
+    Takes, To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,7 +20,7 @@ use std::sync::{Arc, LazyLock};
 
 /// What was read of the repositories, for as long as the program runs. It is about files of this
 /// machine and not about one editor.
-static INDEX: LazyLock<Index> = LazyLock::new(Index::default);
+pub(super) static INDEX: LazyLock<Index> = LazyLock::new(Index::default);
 
 #[derive(Default, Deserialize)]
 struct Asked {
@@ -53,6 +55,34 @@ struct Shared {
     /// How changes travel. Absent: what the user chose, if anything. `null`: not part of it.
     #[serde(default, deserialize_with = "present")]
     strategy: Option<Value>,
+    /// The templates of the team by kind. Absent: as the file has them. `null`: none.
+    #[serde(default, deserialize_with = "present")]
+    templates: Option<Value>,
+    /// Whether the differences the user declared as intended are part of it.
+    #[serde(default)]
+    intended: bool,
+}
+
+#[derive(Deserialize)]
+struct NewTemplate {
+    folder: PathBuf,
+    #[serde(rename = "for")]
+    kind: String,
+    /// `null` forgets it.
+    #[serde(default, deserialize_with = "present")]
+    template: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Declared {
+    difference: String,
+    reason: Option<String>,
+    #[serde(default = "yes")]
+    keep: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Tells `null` from a field that is not there.
@@ -92,14 +122,14 @@ struct Changed {
 }
 
 /// Reads files, and so runs where it holds up nothing else.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
 ) -> Result<T, RpcError> {
     let done = tokio::task::spawn_blocking(work).await;
     done.unwrap_or_else(|_| Err(RpcError::failed("The repository could not be read.")))
 }
 
-fn refusal(error: &Error) -> RpcError {
+pub(super) fn refusal(error: &Error) -> RpcError {
     let reason = match error {
         Error::Changed(_) => "changed",
         Error::Invalid(_) => "invalid_value",
@@ -109,11 +139,11 @@ fn refusal(error: &Error) -> RpcError {
     RpcError::refused(reason, error.to_string())
 }
 
-fn answer(value: impl serde::Serialize) -> Result<Value, RpcError> {
+pub(super) fn answer(value: impl serde::Serialize) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|error| RpcError::failed(error.to_string()))
 }
 
-fn look(cwd: &Path, roots: Vec<PathBuf>, private: &PrivateRules) -> Snapshot {
+pub(super) fn look(cwd: &Path, roots: Vec<PathBuf>, private: &PrivateRules) -> Snapshot {
     let folders = roots
         .into_iter()
         .filter(|root| root.is_absolute())
@@ -139,6 +169,9 @@ pub(super) async fn handle(
     action: &str,
     request: Value,
 ) -> Result<Value, RpcError> {
+    if ["template", "distance", "module"].contains(&action) {
+        return template::handle(server, root, action, request).await;
+    }
     if !["environment", "overview", "pipeline", "map", "versions"].contains(&action) {
         return Err(unknown("repo", action));
     }
@@ -266,6 +299,9 @@ pub(super) async fn tell(
     view: &str,
     name: Option<&str>,
 ) -> Result<String, RpcError> {
+    if view == "template" {
+        return template::tell(server, root, name).await;
+    }
     let (roots, config) = (server.roots.of(root), server.host.paths.user_dir.clone());
     let (view, cwd, name) = (view.to_owned(), root.to_owned(), name.map(str::to_owned));
     blocking(move || {
@@ -295,6 +331,13 @@ pub(super) async fn prepare(
     kind: &str,
     request: Value,
 ) -> Result<Prepared, RpcError> {
+    match kind {
+        "addInclude" => return template::prepare_include(server, root, request).await,
+        "install" | "align" | "startFromTemplate" => {
+            return template::prepare_tasks(server, root, kind, request).await;
+        }
+        _ => {}
+    }
     let strategy = match kind {
         "shareProfile" => shared_strategy(&server.host, root, &request).await?,
         _ => None,
@@ -310,17 +353,47 @@ pub(super) async fn prepare(
                 save_rules(&config, &folder, rules).map_err(refused)
             }
             "shareProfile" => {
-                let Shared { rules, .. } = params(request)?;
+                let Shared {
+                    rules,
+                    templates,
+                    intended,
+                    ..
+                } = params(request)?;
                 let facts = INDEX.own(&cwd);
                 let rules = match rules.filter(|rules| !rules.is_null()) {
                     Some(rules) => rules_from(&rules).map_err(refused)?,
                     None => environment(&private_rules(&config), &facts).rules,
                 };
+                let templates = templates.as_ref().map(templates_to_share).transpose();
+                let private = private_templates(&config);
                 let also = Also {
                     strategy,
-                    ..Also::default()
+                    templates: templates.map_err(refused)?,
+                    intended: intended.then(|| intended_to_share(&private, &facts)),
                 };
                 share_profile(&facts.root, &rules, also).map_err(refused)
+            }
+            "saveTemplate" => {
+                let NewTemplate {
+                    folder,
+                    kind,
+                    template,
+                } = params(request)?;
+                let needed = || RpcError::invalid_params("`template` is needed, or `null`");
+                let name = template.ok_or_else(needed)?;
+                let name = Some(&name).filter(|name| !name.is_null());
+                let kind = template::kind_of(&kind)?;
+                save_template(&config, &folder, kind, name).map_err(refused)
+            }
+            "keepDifference" => {
+                let Declared {
+                    difference,
+                    reason,
+                    keep,
+                } = params(request)?;
+                let root = &INDEX.own(&cwd).root;
+                keep_difference(&config, root, &difference, reason.as_deref(), keep)
+                    .map_err(refused)
             }
             "changeVersion" => {
                 let Asked { roots, .. } = params(request.clone())?;
@@ -343,7 +416,7 @@ pub(super) async fn prepare(
 }
 
 /// All changes here are to files of the user alone: nobody else sees them before Git does.
-fn prepared(plan: Plan) -> Prepared {
+pub(super) fn prepared(plan: Plan) -> Prepared {
     let steps = plan.steps.into_iter().map(|step| Step {
         text: step.text,
         detail: step.detail,
@@ -360,6 +433,7 @@ fn prepared(plan: Plan) -> Prepared {
             button: plan.button,
             confirm: None,
             alternative: None,
+            tasks: Vec::new(),
         },
         run: Box::new(|| {
             Box::pin(blocking(move || {

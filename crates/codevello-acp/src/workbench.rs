@@ -10,6 +10,7 @@ mod guide;
 mod proposal;
 mod repo;
 mod say;
+mod template;
 mod tools;
 
 pub(crate) use actions::Actions;
