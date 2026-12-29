@@ -20,8 +20,8 @@ interface Known {
 const KNOWN: Readonly<Record<string, Known>> = {
   defaultMode: { title: 'Mode of a new chat', section: 'behavior', kind: 'mode', help: 'What a new chat may do without asking. Auto is never where a chat starts: it is switched on in a chat, for that chat only.' },
   allowShellCommands: { title: 'Shell commands', section: 'behavior', kind: 'switch', help: 'Whether Codevello may propose commands at all. Each one is still shown before it runs.' },
-  allowAutoMode: { title: 'Auto mode', section: 'behavior', kind: 'switch', help: 'Whether a chat may be switched to the mode in which changes in the project and everyday commands run without asking.' },
-  requireDiffConfirmation: { title: 'Confirm the first change', section: 'behavior', kind: 'switch', help: 'The mode Auto-edit, too, then asks before the first change of each edit tool.' },
+  allowAutoMode: { title: 'Auto mode', section: 'behavior', kind: 'switch', help: 'Whether a chat may be switched to the mode in which changes and commands run without asking, except for a list of risky steps.' },
+  requireDiffConfirmation: { title: 'Confirm every change', section: 'behavior', kind: 'switch', help: 'The mode Auto, too, then shows every file change and waits for your approval.' },
   auditMcpCalls: { title: 'Log MCP calls', section: 'behavior', kind: 'switch', help: 'Writes every call of an MCP tool to the audit log of the program.' },
   discoverModels: { title: 'Find new models', section: 'behavior', kind: 'switch', help: 'Asks the connection in use which models it offers, at most every six hours, and marks the new ones in the list.' },
   language: { title: 'Language of answers', section: 'context', kind: 'text', placeholder: 'auto', help: 'The language answers are written in. "auto" follows the language you write in.' },
@@ -84,7 +84,7 @@ export class Behavior {
     try {
       const answer = record(await call('settings/set', { key, value }));
       const applies = text(answer['applies']) ?? '';
-      // Read again: a setting can lock or unlock another, as the first change does the auto mode.
+      // Read again: a setting can lock or unlock another.
       await this.load();
       this.feedback(key).flash('ok', `Saved. ${APPLIES[applies] ?? ''}`);
     } catch (error) {

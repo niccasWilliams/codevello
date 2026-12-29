@@ -107,7 +107,7 @@ test('options are read flat or in groups, and anything else is skipped', () => {
       category: 'mode',
       type: 'select',
       currentValue: 'ask',
-      options: [{ value: 'ask', name: 'Ask' }, { value: 'auto-edit', name: 'Auto', description: 'd' }, { name: 'broken' }],
+      options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto', description: 'd' }, { name: 'broken' }],
     },
     {
       id: 'model',
@@ -124,7 +124,7 @@ test('options are read flat or in groups, and anything else is skipped', () => {
   ]);
   assert.deepEqual(options.map((option) => option.id), ['mode', 'model']);
   assert.deepEqual(options[0]?.groups, [
-    { name: '', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto-edit', name: 'Auto', description: 'd' }] },
+    { name: '', options: [{ value: 'ask', name: 'Ask' }, { value: 'auto', name: 'Auto', description: 'd' }] },
   ]);
   assert.deepEqual(options[1]?.groups, [{ name: 'Team', options: [{ value: 'team::a', name: 'a' }] }]);
   assert.deepEqual(selectOptions(undefined), []);
