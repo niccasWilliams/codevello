@@ -23,6 +23,8 @@ import type {
   Overview,
   PipelineDetail,
   PipelineRun,
+  PlanAnswers,
+  PlanStep,
   Prepared,
   Preview,
   ProtectedRefs,
@@ -30,6 +32,7 @@ import type {
   RunState,
   Strategy,
   StrategyAnswer,
+  StrategyPlan,
   Versions,
   VersionUse,
   WrittenPipeline,
@@ -62,6 +65,10 @@ export interface StandInOptions {
   readonly looks?: number;
   /** The time it is, in milliseconds. Without it, the morning all dates in here are written for. */
   readonly now?: number;
+  /** A plan was saved three days ago, and things have happened since. */
+  readonly planSaved?: boolean;
+  /** Another window replaces a version right now: doing the same here is refused meanwhile. */
+  readonly busy?: boolean;
 }
 
 /** The moment the invented repository is looked at, if nothing else is said. */
@@ -170,6 +177,12 @@ const JOBS: readonly Job[] = [
   { id: 9107, name: 'deploy-dev', stage: 'deploy', states: ['created', 'created', 'skipped'] },
 ];
 
+/** The version after this one, a patch further. */
+function nextPatch(version: string): string {
+  const found = /^(\D*\d+\.\d+\.)(\d+)$/.exec(version);
+  return found === null ? `${version}.1` : `${found[1] ?? ''}${Number(found[2]) + 1}`;
+}
+
 export class StandIn {
   private options: StandInOptions;
   private signedIn: boolean | 'read';
@@ -186,6 +199,13 @@ export class StandIn {
   private changeOnce: boolean;
   private halfway: boolean;
   private readonly prepared = new Map<string, { preview: Preview; request: ActionRequest; cwd: string; run: () => Outcome }>();
+  /** The plan as it was last saved, and what holds of it: answers, the way chosen, steps said to be done. */
+  private plan: { answers: PlanAnswers; choice?: string; done: string[]; savedAt?: string } = { answers: {}, done: [] };
+  private strategySaved = false;
+  /** The repository beside this one that followed `main` takes a version now. */
+  private followerMoved = false;
+  /** The methods of requests that were called off while they were answered. */
+  readonly calledOff: string[] = [];
   /** Every call, for a test that asks what the page did. Tokens are never kept. */
   readonly calls: { readonly method: string; readonly params: Record<string, unknown> }[] = [];
 
@@ -196,6 +216,9 @@ export class StandIn {
     this.halfway = options.halfway === true;
     this.branch = options.branch ?? BRANCH;
     this.looks = options.looks ?? 0;
+    if (options.planSaved === true) {
+      this.plan = { answers: { role: 'shared', review: 'own' }, choice: 'versions', done: [], savedAt: '2031-03-01T09:20:00Z' };
+    }
     if (options.empty === true) {
       this.branch = 'main';
       this.behind = 0;
@@ -224,14 +247,27 @@ export class StandIn {
     }
   }
 
-  async call(method: string, params: Record<string, unknown>): Promise<unknown> {
+  async call(method: string, params: Record<string, unknown>, calledOff?: AbortSignal): Promise<unknown> {
     // What was asked is kept for the tests to look at, without the one secret.
     const kept = Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'token'));
     this.calls.push({ method, params: kept });
-    if ((this.options.delay ?? 0) > 0) {
-      await new Promise((done) => setTimeout(done, this.options.delay));
+    const wait = this.options.delay ?? 0;
+    // As the program does: a request that is called off ends at once, and says so. A change
+    // that runs, and signing in or out, are finished whatever is asked.
+    const lasting = method === 'actions/run' || method === 'gitlab/signIn' || method === 'gitlab/signOut';
+    const signal = lasting ? undefined : calledOff;
+    if (wait > 0) {
+      await new Promise<void>((done) => {
+        const timer = setTimeout(done, wait);
+        signal?.addEventListener('abort', () => (clearTimeout(timer), done()), { once: true });
+      });
     }
-    const [area = '', action = ''] = method.split('/');
+    if (signal?.aborted === true) {
+      this.calledOff.push(method);
+      throw new Refusal(-32800, 'The request was called off.', 'cancelled');
+    }
+    const [area = '', ...rest] = method.split('/');
+    const action = rest.join('/');
     const cwd = typeof params['cwd'] === 'string' ? params['cwd'] : '';
     if (cwd === '' || this.options.missing?.includes(area) === true) {
       throw new Refusal(-32601, `Method not found: _codevello/${method}`);
@@ -263,6 +299,8 @@ export class StandIn {
         return this.status();
       case 'git/strategy':
         return this.strategy();
+      case 'git/strategy/plan':
+        return this.planned(cwd, params);
       case 'git/branches':
         return this.branches();
       case 'gitlab/status':
@@ -554,6 +592,171 @@ export class StandIn {
     };
   }
 
+  /** What a request says about the plan, over what is saved: what is left out stays as it was. */
+  private given(params: Record<string, unknown>): { answers: PlanAnswers; choice?: string; done: string[] } {
+    const answers = typeof params['answers'] === 'object' && params['answers'] !== null ? (params['answers'] as PlanAnswers) : {};
+    const choice = typeof params['choice'] === 'string' ? params['choice'] : this.plan.choice;
+    const done = Array.isArray(params['done']) ? params['done'].filter((id): id is string => typeof id === 'string') : this.plan.done;
+    return { answers: { ...this.plan.answers, ...answers }, ...(choice === undefined ? {} : { choice }), done };
+  }
+
+  /**
+   * A plan as the program makes one: from what it sees, the same for the same facts. Two
+   * repositories beside this one take something from it, and one of them follows `main`.
+   */
+  private planned(cwd: string, params: Record<string, unknown>): StrategyPlan {
+    const { answers, choice: asked, done } = this.given(params);
+    const beside = (name: string): string => `${cwd.replace(/[\\/][^\\/]+$/, '')}/${name}`;
+    const sees = this.signedIn !== false && this.options.offline !== true && this.options.noGitlab !== true;
+    const role = answers.role ?? 'shared';
+    const newest = this.tags[0] ?? '2.8.0';
+    const suggested = role === 'shared' ? 'versions' : 'stages';
+    const choice = asked === 'asIs' || asked === 'versions' || asked === 'stages' ? asked : suggested;
+    const maintainer = 'Somebody with the role Maintainer on the server';
+    const said = (id: string): boolean => done.includes(id);
+    const save: PlanStep = {
+      id: 'save',
+      text: 'Write down how changes travel here',
+      detail: STRATEGY.summary,
+      state: this.strategySaved ? 'done' : 'todo',
+      certainty: 'read',
+      affects: 'You alone. Shared with the team it becomes a file of the repository.',
+      undo: 'Forget the choice, or choose another one.',
+      ...(this.strategySaved ? {} : { action: { kind: 'git.saveStrategy', strategy: STRATEGY, origin: 'private', label: 'Save' } }),
+      ask: false,
+    };
+    const protect = (id: string, branch: string, isDone: boolean, after: string[]): PlanStep => ({
+      id,
+      text: `Protect the branch \`${branch}\``,
+      detail: `Settings, Repository, Protected branches, \`${branch}\`: allowed to merge: Developers and Maintainers; allowed to push and merge: no one; force push off. If a job pushes to it, allow its token first.`,
+      state: isDone || said(id) ? 'done' : 'others',
+      certainty: sees ? 'read' : said(id) ? 'stated' : 'guessed',
+      ...(isDone ? {} : { who: maintainer }),
+      affects: 'Everybody who pushes there today. Repositories that take something from here notice nothing.',
+      undo: 'Change the rule on the same page. No commit is touched.',
+      url: `https://${HOST}/${PROJECT}/-/settings/repository`,
+      after,
+      ask: !sees,
+    });
+    const steps: PlanStep[] =
+      choice === 'asIs'
+        ? []
+        : choice === 'versions'
+          ? [
+              { id: 'followers', text: 'See who follows a branch of this repository', detail: '`shop/deploy-config` takes `main`. `shop/storefront` names the version `2.7.3`.', state: 'done', certainty: 'read', affects: 'Nobody. It is only a look.', undo: 'Nothing to take back.', ask: false },
+              { id: 'publish', text: `Publish a version of what is on main now`, detail: `\`${newest}\` is what is on main, so there is nothing to publish.`, state: 'done', certainty: 'read', affects: 'Nobody until somebody names it.', undo: 'A version that nobody uses yet can be deleted.', ask: false },
+              save,
+              {
+                id: 'move:deploy-config',
+                text: `Move \`shop/deploy-config\` from \`main\` to \`${newest}\``,
+                detail: 'Until then every merge into main reaches it at once, whoever merged.',
+                state: this.followerMoved ? 'done' : 'todo',
+                certainty: 'read',
+                affects: `The pipelines of \`shop/deploy-config\`. They get what ${newest} is, and nothing new until somebody changes the number there.`,
+                undo: 'Write `main` again in the same line.',
+                ...(this.followerMoved ? {} : { action: { kind: 'repo.changeVersion', use: 'user:deploy-config', to: newest, label: 'Look at the Change' }, in: beside('deploy-config') }),
+                after: ['publish'],
+                ask: false,
+              },
+              {
+                id: 'protect:tags',
+                text: 'Protect the version tags',
+                detail: 'Settings, Repository, Protected tags, `*.*.*`: allowed to create: Maintainers.',
+                state: said('protect:tags') ? 'done' : 'others',
+                certainty: said('protect:tags') ? 'stated' : 'guessed',
+                who: maintainer,
+                affects: 'Everybody who creates a version tag today. From then on a version cannot be moved by a slip.',
+                undo: 'Remove the rule on the same page. No tag is touched.',
+                url: `https://${HOST}/${PROJECT}/-/settings/repository`,
+                after: ['move:deploy-config'],
+                ask: true,
+              },
+              protect('protectMain', 'main', sees, ['protect:tags']),
+            ]
+          : [
+              { id: 'branch:dev', text: 'Have a branch `dev`', state: 'done', certainty: 'read', affects: 'Nobody until somebody uses it.', undo: 'Delete `dev` while nothing else is on it.', ask: false },
+              { id: 'branch:test', text: 'Have a branch `test`', state: 'done', certainty: 'read', affects: 'Nobody until somebody uses it.', undo: 'Delete `test` while nothing else is on it.', ask: false },
+              save,
+              protect('protect:dev', 'dev', false, ['save']),
+              protect('protect:test', 'test', sees, ['protect:dev']),
+              protect('protectMain', 'main', sees, ['protect:test']),
+            ];
+    return {
+      now: [
+        { id: 'strategy', text: 'A change goes to dev, then test, then main.', evidence: ['12 of 14 merges into main came from test.', '31 of 33 merges into test came from dev.'], certainty: this.strategySaved ? 'stated' : 'guessed' },
+        { id: 'versions', text: `The newest version \`${newest}\` is what is on main.`, certainty: 'read' },
+        ...(sees ? [{ id: 'protection', text: '`main` and `test` take merge requests only. `dev` can be pushed to by Developers and Maintainers.', certainty: 'read' as const }] : []),
+        {
+          id: 'who',
+          text: this.followerMoved ? '2 repositories on this machine take something from here, both at a version.' : '2 repositories on this machine take something from here. One of them follows `main`.',
+          evidence: ['shop/storefront names `2.7.3`.', this.followerMoved ? `shop/deploy-config names \`${newest}\`.` : 'shop/deploy-config takes `ref: main`: every merge reaches it at once.'],
+          certainty: 'read',
+        },
+      ],
+      questions: [
+        {
+          id: 'role',
+          text: 'Do other repositories take something from this one?',
+          why: 'Then a change here can break their work, and versions protect them better than any rule for the main branch.',
+          options: [
+            { value: 'shared', label: 'Yes', means: 'It is a component, a library or an SDK.' },
+            { value: 'application', label: 'No', means: 'It is an application, or used by nobody else.' },
+          ],
+          ...(answers.role === undefined ? {} : { answer: answers.role }),
+          suggested: 'shared',
+        },
+        {
+          id: 'tryOut',
+          text: 'Is a change tried on a system of its own before it counts as done?',
+          why: 'Each such system can have a branch that says what runs there.',
+          options: [
+            { value: 'none', label: 'No', means: 'The pipeline of the merge request is enough.' },
+            { value: 'one', label: 'On one', means: 'A branch dev comes before the main one.' },
+            { value: 'two', label: 'On two', means: 'Two branches, dev and test, come before it.' },
+          ],
+          ...(answers.tryOut === undefined ? {} : { answer: answers.tryOut }),
+          suggested: 'two',
+        },
+        {
+          id: 'review',
+          text: 'How does a change get into the main branch?',
+          why: 'It decides what the protection of the branch has to say.',
+          options: [
+            { value: 'own', label: 'By merge request', means: 'Whoever made it may merge it.' },
+            { value: 'others', label: 'Somebody else merges', means: 'Maintainers merge for the others.' },
+            { value: 'none', label: 'Directly as well', means: 'Maintainers may push without one.' },
+          ],
+          ...(answers.review === undefined ? {} : { answer: answers.review }),
+          suggested: 'own',
+        },
+      ],
+      options: [
+        { id: 'asIs', name: 'Change nothing', strategy: null, why: 'Nothing here is urgent. It is a good choice while nobody has had trouble.', costs: [{ who: 'You', what: 'Nothing to do. The plan can be made later as well.' }], suggested: false },
+        {
+          id: 'versions',
+          name: 'Versions for others',
+          strategy: STRATEGY,
+          why: 'Who takes something from here names a version and gets nothing new until they change it. Then protecting main is about who may merge, not about who breaks.',
+          costs: [
+            { who: 'shop/deploy-config', what: 'One merge request that names a version instead of main.' },
+            { who: 'Whoever publishes', what: 'A version tag for each change others should get.' },
+          ],
+          suggested: suggested === 'versions',
+        },
+        { id: 'stages', name: 'dev, then test, then main', strategy: STRATEGY, why: 'What runs on each system is what is on its branch, and nothing is done before it was tried there.', costs: [{ who: 'Everybody here', what: '2 merge requests more for each change until it is on main.' }], suggested: suggested === 'stages' },
+      ],
+      choice,
+      steps,
+      unseen: [
+        'Repositories that exist only on the server are not looked at: somebody there may follow `main` as well.',
+        ...(sees ? [] : [`Who may change the branches and tags on the server is not known. You are not signed in to ${HOST}. Sign in with a token to see more.`]),
+      ],
+      done: done.filter((id) => steps.some((step) => step.id === id)),
+      ...(this.plan.savedAt === undefined ? {} : { savedAt: this.plan.savedAt }),
+      since: this.options.planSaved === true && this.plan.savedAt !== undefined ? ['`dev` got 2 new commits.', ...(this.followerMoved ? [`\`shop/deploy-config\` takes \`${newest}\` now.`] : [])] : [],
+    };
+  }
+
   private branches(): Branch[] {
     if (this.options.empty === true) {
       return [{ name: 'main', current: true, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-01T08:00:00Z', author: 'Robin Example' }];
@@ -813,7 +1016,21 @@ export class StandIn {
           return { text: `\`${name}\` is deleted.` };
         });
       }
+      case 'git.savePlan': {
+        if (request['forget'] === true) {
+          return this.keep(cwd, request, safe('Forget this plan', 'Forget It', [{ text: 'Remove your answers, the way you chose and what you said is done from your own settings for this repository.', detail: null }], 'Make the plan again here at any time. Nothing in the repository was touched.'), () => {
+            this.plan = { answers: {}, done: [] };
+            return { text: 'The plan is forgotten. Nothing in the repository was changed.' };
+          });
+        }
+        const next = this.given(request);
+        return this.keep(cwd, request, safe('Keep this plan', 'Save Plan', [{ text: 'Save your answers, the way you chose and what you said is done in your own settings for this repository.', detail: null }], 'Change or forget it here at any time. Nothing in the repository is touched.'), () => {
+          this.plan = { ...next, savedAt: MORNING };
+          return { text: 'The plan is kept. Go on with it whenever it suits you.' };
+        });
+      }
       case 'git.saveStrategy':
+        this.strategySaved = request['strategy'] !== null;
         if (request['strategy'] === null) {
           return this.keep(cwd, request, safe('Forget your choice', 'Forget It', [{ text: 'Remove what you chose for this repository from your own settings. What its history says counts again.', detail: null }], 'Choose again here at any time.'), () => ({ text: 'Forgotten.' }));
         }
@@ -822,8 +1039,15 @@ export class StandIn {
       case 'git.takeRemote':
         return this.keep(cwd, request, safe('Go back to before', 'Go Back', [{ text: 'Put the branch back to where it was before the update began.', detail: 'git rebase --abort' }], null), () => ({ text: 'The branch is as it was.' }));
       case 'repo.changeVersion': {
-        const use = this.uses(cwd).find((candidate) => candidate.id === word('use'));
         const to = word('to');
+        if (/[\\/]deploy-config$/.test(cwd)) {
+          // The repository beside this one, which a step of the plan is for.
+          return this.keep(cwd, request, safe(`Take ${PROJECT} at ${to} instead of main`, `Change to ${to}`, [{ text: `Write \`ref: ${to}\` in place of \`ref: main\` in \`${PIPELINE_FILE}\`, line 3.`, detail: null }], 'The file is changed and not committed: take it back in the editor or with Git.', ['The change is in the working copy of `shop/deploy-config`. Commit it there and open a merge request.']), () => {
+            this.followerMoved = true;
+            return { text: `shop/deploy-config takes ${to} now. The change is in its working copy.` };
+          });
+        }
+        const use = this.uses(cwd).find((candidate) => candidate.id === word('use'));
         if (use === undefined) {
           throw new Refusal(-32602, 'Invalid params: there is no such use of a version here.');
         }
@@ -885,7 +1109,11 @@ export class StandIn {
           undo: null,
           button: `Replace Version ${version}`,
           confirm: version,
+          alternative: { kind: 'git.newTag', name: nextPatch(version), label: `Publish ${nextPatch(version)} Instead` },
         }, () => {
+          if (this.options.busy === true) {
+            throw refused('busy', 'Another window is replacing a version of this project right now. Nothing was changed here. Try again when it is done.');
+          }
           if (this.halfway) {
             this.halfway = false;
             throw new Refusal(-32000, `${HOST} stopped answering after the first step.`, 'incomplete', {
