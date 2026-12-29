@@ -19,6 +19,7 @@ import { offerInTerminals, openInTerminal } from './terminal';
 import { VersionLenses } from './workbench/lenses';
 import { OverviewStrip } from './workbench/overview';
 import { WorkbenchPanel } from './workbench/panel';
+import { askCodevello } from './workbench/taskChats';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
@@ -109,6 +110,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       void vscode.commands.executeCommand(command[name]);
     },
     compose: (request) => void view.compose({ request }),
+    // The one line to change once a chat of its own can be opened for a task.
+    chats: askCodevello({ project: () => controller.project?.uri.fsPath, compose: (request) => void view.compose({ request }) }),
     changed: () => {
       overview.soon();
       lenses.again();

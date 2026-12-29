@@ -27,6 +27,10 @@ function desk(options: StandInOptions = {}, more: Partial<Ports> = {}) {
     changed: () => void did.push('changed'),
     roots: () => [],
     saved: () => Promise.resolve(true),
+    startChats: (tasks) => {
+      did.push(...tasks.map((task) => `chat ${task.title} in ${task.cwd}`));
+      return Promise.resolve(tasks.map(() => 'started' as const));
+    },
     ...more,
   });
   /** Sends what a page would send, checked as the host checks it, and gives the answer. */
