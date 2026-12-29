@@ -10,7 +10,7 @@ import { button, exact, h, icon, type IconName, worded, set } from '../../webvie
 import { field, input, segmented, status as statusLine, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
 import { Planner } from './plan';
-import { block, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
+import { block, Drawn, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
 
 type Form = 'branch' | 'request' | 'tag';
 
@@ -63,12 +63,15 @@ export class BranchesPart implements Part {
   private branches: readonly Branch[] = [];
   private refs: ProtectedRefs | undefined;
   private requests: readonly MergeRequest[] | undefined;
+  /** Whether this repository has Terraform: its merge requests then lead to what they would change. */
+  private hasTerraform = false;
   private form: Form | undefined;
   /** What a hint of the program asked for, when it opened the form for a new branch. */
   private asked: { from?: string; takeChanges?: boolean } = {};
   private old = true;
   private visible = false;
   private seq = 0;
+  private readonly drawn = new Drawn();
   private wanted: Intent | undefined;
   private readonly forms = h('div', { class: 'branch-forms' });
   private readonly slot = h('div', { class: 'change-slot' });
@@ -195,18 +198,23 @@ export class BranchesPart implements Part {
     try {
       const status = gitStatus(await this.asks.read('git/status'));
       // What the server adds is welcome and never needed: without it the rest is shown.
-      const [strategy, list, refs, requests] = await Promise.all([
+      const [strategy, list, refs, requests, hasTerraform] = await Promise.all([
         this.asks.read('git/strategy').then(strategyAnswer, () => undefined),
         this.asks.read('git/branches').then(readBranches, () => []),
         this.asks.read('gitlab/refs').then(protectedRefs, () => undefined),
         this.asks.read('gitlab/mergeRequests').then(readRequests, () => undefined),
+        this.shell.terraform().then((terraform) => terraform.modules.length > 0, () => false),
       ]);
       if (seq !== this.seq) {
         return;
       }
-      [this.status, this.strategy, this.branches, this.refs, this.requests] = [status, strategy, list, refs, requests];
-      // A form that is being filled in is left alone: only what is around it is drawn anew.
-      this.draw(this.form === undefined);
+      // The same facts again: every row and button stays the one it was.
+      if (this.drawn.changed(status, strategy, list, refs, requests, hasTerraform, this.shell.gitlab())) {
+        [this.status, this.strategy, this.branches, this.refs, this.requests] = [status, strategy, list, refs, requests];
+        this.hasTerraform = hasTerraform;
+        // A form that is being filled in is left alone: only what is around it is drawn anew.
+        this.draw(this.form === undefined);
+      }
       this.follow();
     } catch (error) {
       if (calledOff(error)) {
@@ -215,6 +223,7 @@ export class BranchesPart implements Part {
       } else if (seq === this.seq) {
         this.status = undefined;
         this.planOpen = false;
+        this.drawn.forget();
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'branches'));
       }
     }
@@ -600,7 +609,7 @@ export class BranchesPart implements Part {
                       h('div', { class: 'row-title' }, icon('merge'), h('span', { class: 'row-name words' }, `!${request.number} `, exact(request.title)), request.mine && tag('yours'), request.draft && tag('draft'), request.conflicts && h('span', { class: 'state warn' }, icon('problem'), h('span', {}, 'Conflicts'))),
                       h('div', { class: 'row-facts muted' }, h('code', {}, exact(request.from)), ' into ', h('code', {}, exact(request.to))),
                     ),
-                    h('div', { class: 'row-ways' }, request.pipeline !== undefined && runState(request.pipeline), request.url !== '' && button(`Open !${request.number} in GitLab`, { class: 'link with-icon' }, () => this.shell.openUrl(request.url), 'Open', icon('external'))),
+                    h('div', { class: 'row-ways' }, request.pipeline !== undefined && runState(request.pipeline), request.pipeline !== undefined && this.hasTerraform && button(`What Terraform would change by !${request.number}`, { class: 'link' }, () => this.shell.go('pipeline', { kind: 'plan', of: { mergeRequest: request.number } }), 'What would change?'), request.url !== '' && button(`Open !${request.number} in GitLab`, { class: 'link with-icon' }, () => this.shell.openUrl(request.url), 'Open', icon('external'))),
                   ),
                 ),
               ),

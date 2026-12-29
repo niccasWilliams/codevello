@@ -10,7 +10,7 @@ import { nextStep, planProgress, plural, since } from '../../shared/workbenchWor
 import { button, exact, h, icon, type IconName, set, worded } from '../../webview/dom';
 import { segmented, status } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
-import { block, nothing, partHead, reading, type Shell, tag, unread } from './shell';
+import { block, Drawn, nothing, partHead, reading, type Shell, tag, unread } from './shell';
 
 const STEP_SIGN: Readonly<Record<PlanStep['state'], readonly [IconName | undefined, string]>> = {
   done: ['check', 'Done'],
@@ -40,6 +40,7 @@ export class Planner {
   private done: string[] | undefined;
   private touched = false;
   private seq = 0;
+  private readonly drawn = new Drawn();
   private old = true;
   /** Steps the user opened or closed by hand; the others follow the plan. */
   private readonly folds = new Map<string, boolean>();
@@ -104,8 +105,11 @@ export class Planner {
       this.failure = failureOf(error);
     }
     this.element.classList.remove('loading');
-    this.draw();
-    this.changed();
+    // The same plan again: every step and button stays the one it was.
+    if (this.drawn.changed(this.plan, this.failure, this.said())) {
+      this.draw();
+      this.changed();
+    }
   }
 
   /** What is sent with the question: nothing while the user said nothing, so what was kept holds. */

@@ -57,6 +57,10 @@ export function planCaveats(plan: PipelinePlan): string[] {
   if (plan.dangers > 0) {
     caveats.push(`${plan.dangers === 1 ? '1 of them holds' : `${plan.dangers} of them hold`} data that would be lost.`);
   }
+  if (plan.source !== 'counts' && plan.counts.delete + plan.counts.replace > plan.dangers) {
+    // No warning is not a promise: a kind the program does not know to hold data is not marked.
+    caveats.push('Only kinds known to hold data are marked. Look at what else is deleted or replaced.');
+  }
   if (plan.source === 'counts' && changed(plan) > 0) {
     caveats.push('What is replaced is counted as created and deleted. Which resources these are is not known.');
   } else if (!plan.complete) {

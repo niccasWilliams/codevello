@@ -42,7 +42,9 @@ function module(id: string, role: TerraformModule['role'], name: string, address
 test('a plan is one sentence with its numbers, and what is lost is said beside it', () => {
   const full = plan({ counts: counts({ create: 3, update: 2, replace: 1, delete: 1, none: 40 }), dangers: 1 });
   assert.equal(planSentence(full), 'Would create 3, change 2, replace 1 and delete 1 resources.');
-  assert.deepEqual(planCaveats(full), ['1 of them holds data that would be lost.']);
+  assert.deepEqual(planCaveats(full), ['1 of them holds data that would be lost.', 'Only kinds known to hold data are marked. Look at what else is deleted or replaced.']);
+  // Where every deletion is marked, there is nothing more to warn of.
+  assert.deepEqual(planCaveats(plan({ counts: counts({ delete: 1 }), dangers: 1 })), ['1 of them holds data that would be lost.']);
   assert.equal(planTone(full), 'err');
   assert.equal(planSentence(plan({ counts: counts({ update: 1 }) })), 'Would change 1 resource.');
   assert.equal(planTone(plan({ counts: counts({ replace: 1 }) })), 'warn');
