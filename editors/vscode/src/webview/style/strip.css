@@ -1,0 +1,222 @@
+/* The repository in a few facts above the chat. Three short lines at most, made for a side
+   bar of 260 px: a name gives way with an ellipsis before anything wraps. */
+
+.glance {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) var(--s3) var(--s3) var(--pad);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--small);
+  min-width: 0;
+}
+
+.glance-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+  min-height: 22px;
+}
+
+.glance-row .spacer {
+  flex: 1;
+}
+
+.glance-empty {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.glance-branch {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+  min-height: 22px;
+  padding: 0 var(--s2) 0 0;
+  text-align: left;
+}
+
+.glance-branch:hover .glance-name {
+  text-decoration: underline;
+}
+
+.glance-branch .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.glance-name {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.glance-head {
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.glance-tail {
+  flex: none;
+}
+
+.glance-distance {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The way to the main branch: a dot for each stage, joined by a line. Filled with a tick
+   is arrived, half is partly, empty is not yet, struck through does not exist. */
+.glance-path {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 var(--s3) 0 1px;
+  list-style: none;
+  min-width: 0;
+}
+
+.glance-path li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--muted);
+}
+
+.glance-path li + li {
+  flex: 1;
+}
+
+.glance-path li + li::before {
+  content: '';
+  flex: 1;
+  min-width: 10px;
+  height: 1px;
+  margin: 0 var(--s2);
+  background: var(--line-strong);
+}
+
+.glance-dot {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+
+.glance-dot .icon {
+  width: 8px;
+  height: 8px;
+}
+
+.glance-path .arrived {
+  color: var(--fg);
+}
+
+.glance-path .arrived .glance-dot {
+  color: var(--vscode-editor-background, var(--vscode-sideBar-background));
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.glance-path .partly .glance-dot {
+  border-color: var(--fg);
+  background: linear-gradient(90deg, var(--fg) 50%, transparent 50%);
+}
+
+.glance-path .noBranch .glance-dot {
+  border-style: dashed;
+}
+
+.glance-path .noBranch .glance-stage {
+  text-decoration: line-through;
+}
+
+.glance-stage {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.glance-facts {
+  flex-wrap: wrap;
+  row-gap: var(--s2);
+}
+
+.glance-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 20px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+
+button.glance-chip:hover {
+  background: var(--tint);
+  border-color: var(--line-strong);
+}
+
+span.glance-chip {
+  border-color: transparent;
+  padding: 0;
+}
+
+.glance-chip .icon,
+.glance-chip .spin {
+  width: 12px;
+  height: 12px;
+}
+
+.glance-chip.success .icon {
+  color: var(--ok);
+}
+
+.glance-chip.failed .icon {
+  color: var(--err);
+}
+
+.glance-chip.running .spin {
+  color: var(--accent);
+}
+
+.dot-wait {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+
+.glance-next {
+  gap: var(--s4);
+}
+
+.glance-next button {
+  flex: none;
+}
+
+.glance-why {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

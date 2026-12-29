@@ -3,6 +3,7 @@
 
 import type { Change, ContextAnswer, Frame, Item, SettingsSection } from './model';
 import { SETTINGS_SECTIONS } from './model';
+import { isPart, type Strip, type WorkbenchPart } from './workbenchMessages';
 
 export type ToView =
   | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[] }
@@ -14,7 +15,9 @@ export type ToView =
   | { readonly type: 'models'; readonly error?: string }
   | { readonly type: 'focus' }
   /** Puts a request or mentions of files into the prompt, below what is written there. */
-  | { readonly type: 'compose'; readonly request?: string; readonly mentions?: readonly string[] };
+  | { readonly type: 'compose'; readonly request?: string; readonly mentions?: readonly string[] }
+  /** The repository in a few facts above the chat, or `null` while that is not shown. */
+  | { readonly type: 'strip'; readonly strip: Strip | null };
 
 export type FromView =
   | { readonly type: 'ready' }
@@ -55,6 +58,8 @@ export type FromView =
   /** Code of an answer, to be put where the cursor is, or at the prompt of a terminal. */
   | { readonly type: 'insertCode'; readonly text: string; readonly where: 'editor' | 'terminal' }
   | { readonly type: 'settings'; readonly section?: SettingsSection }
+  /** Opens the workbench, at a part of it or for the step the strip offers; or puts the strip away. */
+  | { readonly type: 'workbench'; readonly part?: WorkbenchPart; readonly act?: 'next' | 'close' }
   | { readonly type: 'command'; readonly name: HostCommand };
 
 export const HOST_COMMANDS = [
@@ -156,6 +161,10 @@ export function fromView(value: unknown): FromView | undefined {
     case 'settings': {
       const section = SETTINGS_SECTIONS.find((known) => known === value['section']);
       return section === undefined ? { type: 'settings' } : { type: 'settings', section };
+    }
+    case 'workbench': {
+      const { part, act } = value;
+      return { type: 'workbench', ...(isPart(part) ? { part } : {}), ...(act === 'next' || act === 'close' ? { act } : {}) };
     }
     case 'command': {
       const name = HOST_COMMANDS.find((known) => known === value['name']);

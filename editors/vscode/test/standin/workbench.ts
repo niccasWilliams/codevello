@@ -1,0 +1,927 @@
+// A stand-in for the part of the program behind the workbench: it answers the same methods
+// with the same shapes and refuses with the same reasons, from an invented repository that
+// it keeps in memory. Tests and the page outside the editor use it; the package never does.
+//
+// Everything in it is made up: a shop's checkout service on gitlab.example.com that takes
+// components from platform/ci-modules and runs where jobs do not reach the internet.
+
+import type {
+  ActionRequest,
+  Branch,
+  Environment,
+  EnvironmentRules,
+  Finding,
+  GitStatus,
+  GitlabStatus,
+  JobLog,
+  JobRun,
+  MapEdge,
+  MapNode,
+  MergeRequest,
+  NextStep,
+  Outcome,
+  Overview,
+  PipelineDetail,
+  PipelineRun,
+  Prepared,
+  Preview,
+  ProtectedRefs,
+  RepoMap,
+  RunState,
+  Strategy,
+  StrategyAnswer,
+  Versions,
+  VersionUse,
+  WrittenPipeline,
+} from '../../src/shared/workbench';
+import { branchName } from '../../src/shared/workbenchWords';
+
+export interface StandInOptions {
+  /** Whether a token is stored. With `read`, one that may only look. */
+  readonly signedIn?: boolean | 'read';
+  readonly offline?: boolean;
+  /** The folder is no Git repository. */
+  readonly noGit?: boolean;
+  /** The repository has no remote on a GitLab server. */
+  readonly noGitlab?: boolean;
+  /** A repository with nothing in it yet: no pipeline file, no versions, one branch. */
+  readonly empty?: boolean;
+  /** This many repositories in the folder, for a map that has to stay quick. */
+  readonly huge?: number;
+  /** Areas the program does not have, as an older one: `repo`, `git`, `gitlab`, `actions`. */
+  readonly missing?: readonly string[];
+  /** The next change is refused once because something moved since it was shown. */
+  readonly changeOnce?: boolean;
+  /** How long every answer takes, in milliseconds. */
+  readonly delay?: number;
+  /** The branch one is on, in place of the feature branch: `test` shows what protection does. */
+  readonly branch?: string;
+  /** The next replacement of a version stops after its first step, as when the server goes away. */
+  readonly halfway?: boolean;
+  /** How far the running pipeline has come already: from 2 on it has failed. */
+  readonly looks?: number;
+  /** The time it is, in milliseconds. Without it, the morning all dates in here are written for. */
+  readonly now?: number;
+}
+
+/** The moment the invented repository is looked at, if nothing else is said. */
+export const MORNING = '2031-03-04T09:20:00Z';
+export const HOST = 'gitlab.example.com';
+export const PROJECT = 'shop/checkout-service';
+export const BRANCH = 'feature/SHOP-412-retry-payments';
+export const PIPELINE_FILE = '.gitlab-ci.yml';
+/** The file the project of a run needs for the places named here to open. */
+export const PIPELINE_TEXT = `stages: [build, test, package, deploy]
+
+include:
+  - component: gitlab.example.com/platform/ci-modules/build@1.4.0
+  - component: gitlab.example.com/platform/ci-modules/deploy@~latest
+  - project: platform/ci-templates
+    file: /jobs/node.yml
+
+default:
+  image: registry.example.com/docker/node:22
+
+compile:
+  stage: build
+  script:
+    - npm ci
+    - npm run build
+  artifacts:
+    paths: [dist/]
+
+lint:
+  stage: build
+  script:
+    - npm run lint
+
+unit:
+  stage: test
+  needs: [compile]
+  script:
+    - npm test
+
+contract:
+  stage: test
+  image: python:3.12
+  script:
+    - pip install schemathesis
+    - schemathesis run openapi.yml
+
+browser:
+  stage: test
+  when: manual
+  script:
+    - npm run test:browser
+`;
+
+/** An error as the program answers it: a code, words for the user and a reason for the editor. */
+export class Refusal extends Error {
+  readonly data: Record<string, unknown>;
+
+  constructor(
+    readonly code: number,
+    message: string,
+    reason?: string,
+    more: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'Refusal';
+    this.data = reason === undefined ? more : { reason, ...more };
+  }
+}
+
+const refused = (reason: string, message: string, more: Record<string, unknown> = {}): Refusal => new Refusal(-32000, message, reason, more);
+
+const STRATEGY: Strategy = {
+  kind: 'stages',
+  name: 'dev, test, main',
+  stages: ['dev', 'test', 'main'],
+  startFrom: 'dev',
+  names: [
+    { label: 'Feature', template: 'feature/{ticket}-{text}' },
+    { label: 'Fix', template: 'fix/{ticket}-{text}' },
+    { label: 'Anything else', template: 'chore/{text}' },
+  ],
+  mergeRequest: { title: '{ticket}: {text}', draft: false, removeBranch: true, squash: false },
+  versions: { from: 'tags', branch: 'main', pattern: '{major}.{minor}.{patch}' },
+  summary: 'Work starts from dev and goes on through test to main. A version is a tag on main.',
+};
+
+const TRUNK: Strategy = { ...STRATEGY, kind: 'trunk', name: 'main only', stages: ['main'], startFrom: 'main', summary: 'Work starts from main and goes back into it.' };
+
+interface Job {
+  readonly id: number;
+  readonly name: string;
+  readonly stage: string;
+  /** Its states, one for each time the pipeline was looked at; the last one stays. */
+  readonly states: readonly RunState[];
+  readonly allowFailure?: boolean;
+  readonly failure?: string;
+}
+
+const JOBS: readonly Job[] = [
+  { id: 9101, name: 'compile', stage: 'build', states: ['success'] },
+  { id: 9102, name: 'lint', stage: 'build', states: ['success'] },
+  { id: 9103, name: 'unit', stage: 'test', states: ['running', 'running', 'failed'], failure: 'script_failure' },
+  { id: 9104, name: 'contract', stage: 'test', states: ['pending', 'running', 'failed'], failure: 'runner_system_failure' },
+  { id: 9105, name: 'browser', stage: 'test', states: ['manual'] },
+  { id: 9106, name: 'build-image', stage: 'package', states: ['created', 'created', 'skipped'] },
+  { id: 9107, name: 'deploy-dev', stage: 'deploy', states: ['created', 'created', 'skipped'] },
+];
+
+export class StandIn {
+  private options: StandInOptions;
+  private signedIn: boolean | 'read';
+  private branch = BRANCH;
+  private behind = 2;
+  private unpushed = 3;
+  private looks = 0;
+  private serial = 0;
+  private extraBranches: string[] = [];
+  private tags = ['2.8.0', '2.7.3', '2.7.2'];
+  private buildVersion = '1.4.0';
+  private rules: EnvironmentRules = { name: 'Company network', internet: 'no', registries: ['registry.example.com/docker'] };
+  private shared = false;
+  private changeOnce: boolean;
+  private halfway: boolean;
+  private readonly prepared = new Map<string, { preview: Preview; request: ActionRequest; cwd: string; run: () => Outcome }>();
+  /** Every call, for a test that asks what the page did. Tokens are never kept. */
+  readonly calls: { readonly method: string; readonly params: Record<string, unknown> }[] = [];
+
+  constructor(options: StandInOptions = {}) {
+    this.options = options;
+    this.signedIn = options.signedIn ?? true;
+    this.changeOnce = options.changeOnce === true;
+    this.halfway = options.halfway === true;
+    this.branch = options.branch ?? BRANCH;
+    this.looks = options.looks ?? 0;
+    if (options.empty === true) {
+      this.branch = 'main';
+      this.behind = 0;
+      this.unpushed = 0;
+      this.tags = [];
+    }
+  }
+
+  /** Changes what the stand-in is like while a page is open, as when the network goes away. */
+  set(options: StandInOptions): void {
+    this.options = { ...this.options, ...options };
+    if (options.signedIn !== undefined) {
+      this.signedIn = options.signedIn;
+    }
+    if (options.changeOnce !== undefined) {
+      this.changeOnce = options.changeOnce;
+    }
+    if (options.halfway !== undefined) {
+      this.halfway = options.halfway;
+    }
+    if (options.looks !== undefined) {
+      this.looks = options.looks;
+    }
+    if (options.branch !== undefined) {
+      this.branch = options.branch;
+    }
+  }
+
+  async call(method: string, params: Record<string, unknown>): Promise<unknown> {
+    // What was asked is kept for the tests to look at, without the one secret.
+    const kept = Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'token'));
+    this.calls.push({ method, params: kept });
+    if ((this.options.delay ?? 0) > 0) {
+      await new Promise((done) => setTimeout(done, this.options.delay));
+    }
+    const [area = '', action = ''] = method.split('/');
+    const cwd = typeof params['cwd'] === 'string' ? params['cwd'] : '';
+    if (cwd === '' || this.options.missing?.includes(area) === true) {
+      throw new Refusal(-32601, `Method not found: _codevello/${method}`);
+    }
+    // What goes over the wire is text: an answer never shares anything with what is kept here.
+    const text = JSON.stringify(this.answer(area, action, params, cwd));
+    // The invented repository lives on one morning. For a picture, that morning is today.
+    const now = this.options.now;
+    const moved = now === undefined ? text : text.replace(/"(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ)"/g, (_, time: string) => JSON.stringify(new Date(Date.parse(time) + now - Date.parse(MORNING)).toISOString()));
+    return JSON.parse(moved) as unknown;
+  }
+
+  private answer(area: string, action: string, params: Record<string, unknown>, cwd: string): unknown {
+    if (area !== 'gitlab' && area !== 'actions' && this.options.noGit === true && !(area === 'repo' && action === 'environment')) {
+      throw refused('no_repository', 'This folder is not a Git repository.');
+    }
+    switch (`${area}/${action}`) {
+      case 'repo/overview':
+        return this.overview(cwd);
+      case 'repo/environment':
+        return this.environment(cwd);
+      case 'repo/map':
+        return this.map(cwd, params['scope'] === 'folder');
+      case 'repo/pipeline':
+        return this.written(cwd);
+      case 'repo/versions':
+        return this.versions(cwd);
+      case 'git/status':
+        return this.status();
+      case 'git/strategy':
+        return this.strategy();
+      case 'git/branches':
+        return this.branches();
+      case 'gitlab/status':
+        return this.gitlab();
+      case 'gitlab/signIn':
+        return this.signIn(String(params['host']), String(params['token']));
+      case 'gitlab/signOut':
+        this.signedIn = false;
+        return this.gitlab();
+      case 'gitlab/pipelines':
+        this.server('read_api');
+        return this.options.empty === true ? [] : this.runs();
+      case 'gitlab/pipeline':
+        this.server('read_api');
+        return this.pipeline(Number(params['id']));
+      case 'gitlab/log':
+        this.server('read_api');
+        return this.log(Number(params['job']), typeof params['from'] === 'number' ? params['from'] : undefined, typeof params['lines'] === 'number' ? params['lines'] : 40);
+      case 'gitlab/refs':
+        this.server('read_api');
+        return this.refs();
+      case 'gitlab/mergeRequests':
+        this.server('read_api');
+        return this.mergeRequests();
+      case 'actions/preview':
+        return this.preview(params as ActionRequest, cwd);
+      case 'actions/run':
+        return this.run(String(params['id']), typeof params['confirm'] === 'string' ? params['confirm'] : undefined, cwd);
+      default:
+        throw new Refusal(-32601, `Method not found: _codevello/${area}/${action}`);
+    }
+  }
+
+  /** Refuses what needs the server when it cannot be reached or the token does not allow it. */
+  private server(scope: 'read_api' | 'api'): void {
+    if (this.options.noGitlab === true) {
+      throw refused('other', 'This repository has no remote on a GitLab server.');
+    }
+    if (this.options.offline === true) {
+      throw refused('offline', `${HOST} cannot be reached. What is local still works.`);
+    }
+    if (this.signedIn === false) {
+      throw refused('signed_out', `Sign in to ${HOST} to see this.`, { scope });
+    }
+    if (scope === 'api' && this.signedIn === 'read') {
+      throw refused('forbidden', 'The token may only read. To do this it needs the scope `api`.', { scope: 'api' });
+    }
+  }
+
+  private place(cwd: string, line?: number): { path: string; line?: number } {
+    const separator = cwd.includes('\\') ? '\\' : '/';
+    return { path: `${cwd}${separator}${PIPELINE_FILE}`, ...(line === undefined ? {} : { line }) };
+  }
+
+  private findings(cwd: string): Finding[] {
+    if (this.options.empty === true) {
+      return [];
+    }
+    return [
+      {
+        id: 'image-not-reachable',
+        severity: 'error',
+        text: 'The job `contract` uses `python:3.12`, which comes from docker.io. Jobs here do not reach the internet, so it cannot be pulled.',
+        place: this.place(cwd, 33),
+        fix: { kind: 'repo.changeVersion', use: 'image:python', to: 'registry.example.com/docker/python:3.12', label: 'Use registry.example.com/docker/python:3.12' },
+      },
+      ...(this.buildVersion === '1.4.0'
+        ? [{ id: 'component-outdated', severity: 'warning' as const, text: '`platform/ci-modules/build` is at 1.4.0, the newest is 1.6.0.', place: this.place(cwd, 4), fix: { kind: 'repo.changeVersion' as const, use: 'component:build', to: '1.6.0', label: 'Change to 1.6.0' } }]
+        : []),
+      { id: 'moving-version', severity: 'note', text: '`platform/ci-modules/deploy` moves with every new version: a pipeline can change without a change here.', place: this.place(cwd, 5) },
+    ];
+  }
+
+  private overview(cwd: string): Overview {
+    const empty = this.options.empty === true;
+    return {
+      name: 'checkout-service',
+      ...(this.options.noGitlab === true ? {} : { project: PROJECT, host: HOST }),
+      kind: 'application',
+      kindCertainty: 'guessed',
+      description: 'Takes orders to payment.',
+      environment: this.environment(cwd),
+      ...(empty ? {} : { version: this.tags[0] ?? '2.8.0' }),
+      counts: empty ? { jobs: 0, includes: 0, outdated: 0, users: 0 } : { jobs: 7, includes: 3, outdated: this.buildVersion === '1.4.0' ? 1 : 0, users: 2 },
+      findings: this.findings(cwd),
+    };
+  }
+
+  private environment(cwd: string): Environment {
+    const outer = cwd.replace(/[\\/][^\\/]+$/, '');
+    return {
+      rules: { ...this.rules, reachable: this.rules.reachable ?? ['npm.example.com'] },
+      origins: { name: 'private', internet: 'private', registries: this.shared ? 'shared' : 'private', reachable: this.rules.reachable === undefined ? 'guessed' : 'private' },
+      layers: [
+        { folder: outer, origin: 'private', rules: { name: this.rules.name ?? 'Company network', internet: this.rules.internet ?? 'no' } },
+        { folder: cwd, origin: this.shared ? 'shared' : 'private', rules: { registries: this.rules.registries ?? [] } },
+      ],
+      suggested: { registries: ['registry.example.com/docker'], reachable: ['npm.example.com'], internet: 'no' },
+    };
+  }
+
+  private map(cwd: string, folder: boolean): RepoMap {
+    if (this.options.empty === true) {
+      return { scope: folder ? 'folder' : 'repository', nodes: [{ id: 'repo:checkout', kind: 'repository', label: PROJECT, folder: cwd, repositoryKind: 'application', certainty: 'read', findings: [] }], edges: [], findings: [], truncated: false };
+    }
+    const at = (line: number): { path: string; line?: number }[] => [this.place(cwd, line)];
+    const nodes: MapNode[] = [
+      { id: 'repo:checkout', kind: 'repository', label: PROJECT, detail: 'Takes orders to payment.', folder: cwd, repositoryKind: 'application', version: this.tags[0] ?? '2.8.0', certainty: 'read', findings: this.findings(cwd).filter((finding) => finding.severity === 'error') },
+      { id: 'component:build', kind: 'component', label: 'platform/ci-modules/build', detail: 'Builds and pushes the image of a service.', version: this.buildVersion, certainty: 'read', findings: this.findings(cwd).filter((finding) => finding.id === 'component-outdated') },
+      { id: 'component:deploy', kind: 'component', label: 'platform/ci-modules/deploy', detail: 'Deploys an image to a stage.', version: '~latest', certainty: 'read', findings: [] },
+      { id: 'repo:templates', kind: 'repository', label: 'platform/ci-templates', detail: 'Jobs for Node.js projects.', repositoryKind: 'library', certainty: 'read', findings: [] },
+      { id: 'package:orders', kind: 'package', label: '@shop/orders-sdk', version: '2.3.1', certainty: 'read', findings: [] },
+      { id: 'image:node', kind: 'image', label: 'docker/node', version: '22', certainty: 'read', findings: [] },
+      { id: 'image:python', kind: 'image', label: 'python', version: '3.12', certainty: 'read', findings: [{ id: 'image-not-reachable', severity: 'error', text: 'Comes from docker.io, which jobs here do not reach.', place: this.place(cwd, 33) }] },
+      { id: 'registry:internal', kind: 'registry', label: 'registry.example.com', detail: 'Images and packages inside the company network.', certainty: 'stated', findings: [] },
+      { id: 'artifact:image', kind: 'artifact', label: 'checkout-service image', detail: 'Published by the job build-image.', certainty: 'read', findings: [] },
+      { id: 'repo:deploy-config', kind: 'repository', label: 'shop/deploy-config', detail: 'Its pipeline is started when an image is published.', repositoryKind: 'infrastructure', certainty: 'guessed', findings: [] },
+      { id: 'internet:docker', kind: 'internet', label: 'docker.io', certainty: 'read', findings: [] },
+      { id: 'internet:pypi', kind: 'internet', label: 'pypi.org', certainty: 'guessed', findings: [] },
+    ];
+    const edges: MapEdge[] = [
+      { from: 'repo:checkout', to: 'component:build', kind: 'component', label: `@${this.buildVersion}`, pin: 'pinned', places: at(4), certainty: 'read' },
+      { from: 'repo:checkout', to: 'component:deploy', kind: 'component', label: '@~latest', pin: 'moving', places: at(5), certainty: 'read' },
+      { from: 'repo:checkout', to: 'repo:templates', kind: 'includes', label: 'default branch', pin: 'moving', places: at(6), certainty: 'read' },
+      { from: 'repo:checkout', to: 'package:orders', kind: 'package', label: '^2.3.0', pin: 'moving', places: [{ path: this.place(cwd).path.replace(PIPELINE_FILE, 'package.json'), line: 14 }], certainty: 'read' },
+      { from: 'repo:checkout', to: 'image:node', kind: 'image', label: ':22', pin: 'pinned', places: at(10), certainty: 'read' },
+      { from: 'repo:checkout', to: 'image:python', kind: 'image', label: ':3.12', pin: 'pinned', places: at(33), certainty: 'read' },
+      { from: 'image:node', to: 'registry:internal', kind: 'reaches', places: at(10), certainty: 'read' },
+      { from: 'package:orders', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'guessed' },
+      { from: 'image:python', to: 'internet:docker', kind: 'reaches', blocked: true, places: at(33), certainty: 'read' },
+      { from: 'image:python', to: 'internet:pypi', kind: 'reaches', blocked: true, label: 'pip install', places: at(35), certainty: 'guessed' },
+      { from: 'repo:checkout', to: 'artifact:image', kind: 'publishes', places: at(4), certainty: 'read' },
+      { from: 'artifact:image', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
+      { from: 'artifact:image', to: 'repo:deploy-config', kind: 'triggers', places: [], certainty: 'guessed' },
+      { from: 'component:build', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
+    ];
+    if (folder) {
+      const extra: [string, string, MapNode['repositoryKind'], string[]][] = [
+        ['shop/storefront', 'The shop itself.', 'application', ['component:build', 'component:deploy', 'package:orders', 'image:node']],
+        ['shop/orders-sdk', 'Client for the orders service.', 'library', ['repo:templates', 'image:node']],
+        ['shop/payments', 'Talks to the payment provider.', 'application', ['component:build', 'component:deploy', 'package:orders']],
+        ['shop/search', 'Search over the catalogue.', 'application', ['component:build', 'image:python']],
+        ['platform/ci-modules', 'Components every pipeline uses.', 'component', ['image:node']],
+        ['platform/base-images', 'Images with the tools jobs need.', 'infrastructure', ['registry:internal']],
+        ['platform/runner-fleet', 'The runners.', 'infrastructure', ['repo:base-images']],
+      ];
+      for (const [label, detail, repositoryKind, uses] of extra) {
+        const id = `repo:${label.split('/')[1] ?? label}`;
+        nodes.push({ id, kind: 'repository', label, detail, folder: `${cwd.replace(/[\\/][^\\/]+$/, '')}/${label.split('/')[1] ?? ''}`, ...(repositoryKind === undefined ? {} : { repositoryKind }), certainty: 'read', findings: [] });
+        for (const to of uses) {
+          edges.push({ from: id, to, kind: to.startsWith('component') ? 'component' : to.startsWith('package') ? 'package' : to.startsWith('image') ? 'image' : 'includes', pin: to === 'component:deploy' ? 'moving' : 'pinned', places: [], certainty: 'read' });
+        }
+      }
+      edges.push({ from: 'repo:orders-sdk', to: 'package:orders', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: 'component:build', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: 'component:deploy', kind: 'publishes', places: [], certainty: 'read' });
+      const many = this.options.huge ?? 0;
+      const spaces = ['shop', 'platform', 'billing', 'logistics', 'data', 'identity', 'mobile', 'internal-tools'];
+      const words = ['api', 'worker', 'gateway', 'sync', 'reports', 'mailer', 'importer', 'console', 'events', 'cache'];
+      for (let index = 0; index < many; index += 1) {
+        const space = spaces[index % spaces.length] ?? 'shop';
+        const id = `repo:generated-${index}`;
+        nodes.push({ id, kind: 'repository', label: `${space}/${words[index % words.length] ?? 'service'}-${Math.floor(index / words.length) + 1}`, repositoryKind: index % 7 === 0 ? 'library' : 'application', certainty: 'read', findings: index % 23 === 0 ? [{ id: 'component-outdated', severity: 'warning', text: 'Uses an outdated component.' }] : [] });
+        edges.push({ from: id, to: index % 3 === 0 ? 'component:deploy' : 'component:build', kind: 'component', pin: index % 3 === 0 ? 'moving' : 'pinned', places: [], certainty: 'read' });
+        if (index % 2 === 0) {
+          edges.push({ from: id, to: 'image:node', kind: 'image', pin: 'pinned', places: [], certainty: 'read' });
+        }
+        if (index % 5 === 0) {
+          edges.push({ from: id, to: 'package:orders', kind: 'package', pin: 'moving', places: [], certainty: index % 10 === 0 ? 'guessed' : 'read' });
+        }
+        if (index % 11 === 0 && index > 0) {
+          edges.push({ from: id, to: `repo:generated-${index - 1}`, kind: 'triggers', places: [], certainty: 'guessed' });
+        }
+      }
+    }
+    return { scope: folder ? 'folder' : 'repository', nodes, edges, findings: this.findings(cwd), truncated: false };
+  }
+
+  private written(cwd: string): WrittenPipeline {
+    if (this.options.empty === true) {
+      return { stages: [], findings: [], incomplete: false };
+    }
+    const here = (line: number): { place: { path: string; line?: number } } => ({ place: this.place(cwd, line) });
+    return {
+      entry: this.place(cwd, 1),
+      stages: [
+        {
+          name: 'build',
+          jobs: [
+            { name: 'compile', ...here(12), image: 'registry.example.com/docker/node:22', needs: [], artifacts: ['dist/'], when: ['on every push'], tags: [] },
+            { name: 'lint', ...here(20), image: 'registry.example.com/docker/node:22', needs: [], artifacts: [], when: ['on every push'], tags: [] },
+          ],
+        },
+        {
+          name: 'test',
+          jobs: [
+            { name: 'unit', ...here(25), image: 'registry.example.com/docker/node:22', needs: ['compile'], artifacts: ['report.xml'], when: ['on every push'], tags: [] },
+            { name: 'contract', ...here(31), image: 'python:3.12', needs: [], artifacts: [], when: ['on every push'], tags: [] },
+            { name: 'browser', ...here(38), image: 'registry.example.com/docker/node:22', needs: [], artifacts: [], when: ['by hand'], tags: [] },
+          ],
+        },
+        { name: 'package', jobs: [{ name: 'build-image', from: `platform/ci-modules/build@${this.buildVersion}`, needs: ['compile'], artifacts: ['checkout-service image'], when: ['on dev, test and main'], tags: ['docker'] }] },
+        {
+          name: 'deploy',
+          jobs: [
+            { name: 'deploy-dev', from: 'platform/ci-modules/deploy@~latest', needs: ['build-image'], artifacts: [], when: ['on dev'], tags: [], environment: 'dev' },
+            { name: 'deploy-test', from: 'platform/ci-modules/deploy@~latest', needs: ['build-image'], artifacts: [], when: ['on test'], tags: [], environment: 'test' },
+            { name: 'deploy-production', from: 'platform/ci-modules/deploy@~latest', needs: ['build-image'], artifacts: [], when: ['on main', 'by hand'], tags: [], environment: 'production' },
+          ],
+        },
+      ],
+      findings: this.findings(cwd).filter((finding) => finding.id === 'image-not-reachable'),
+      incomplete: false,
+    };
+  }
+
+  private uses(cwd: string): VersionUse[] {
+    return [
+      { id: 'component:build', kind: 'component', name: 'platform/ci-modules/build', written: this.buildVersion, pin: 'tag', newest: '1.6.0', state: this.buildVersion === '1.6.0' ? 'current' : 'outdated', available: ['1.6.0', '1.5.2', '1.5.0', '1.4.1', '1.4.0', '1.3.0'], place: this.place(cwd, 4) },
+      { id: 'component:deploy', kind: 'component', name: 'platform/ci-modules/deploy', written: '~latest', pin: 'latest', newest: '3.1.0', state: 'moving', available: ['3.1.0', '3.0.2', '3.0.0', '2.9.4'], place: this.place(cwd, 5) },
+      { id: 'include:templates', kind: 'include', name: 'platform/ci-templates', pin: 'none', newest: '0.9.0', state: 'moving', available: ['0.9.0', '0.8.1'], place: this.place(cwd, 6) },
+      { id: 'image:node', kind: 'image', name: 'registry.example.com/docker/node', written: '22', pin: 'tag', newest: '22', state: 'current', available: ['22', '20'], place: this.place(cwd, 10) },
+      { id: 'image:python', kind: 'image', name: 'python', written: '3.12', pin: 'tag', state: 'unknown', available: [], place: this.place(cwd, 33) },
+      { id: 'package:orders', kind: 'package', name: '@shop/orders-sdk', written: '^2.3.0', pin: 'range', newest: '2.4.0', state: 'current', available: ['2.4.0', '2.3.1', '2.3.0'], place: { path: this.place(cwd).path.replace(PIPELINE_FILE, 'package.json'), line: 14 } },
+    ];
+  }
+
+  private versions(cwd: string): Versions {
+    if (this.options.empty === true) {
+      return { uses: [], users: [], usersAreLocalOnly: true };
+    }
+    const beside = (name: string): string => `${cwd.replace(/[\\/][^\\/]+$/, '')}/${name}`;
+    return {
+      uses: this.uses(cwd),
+      users: [
+        { project: 'shop/storefront', folder: beside('storefront'), use: { id: 'user:storefront', kind: 'include', name: PROJECT, written: '2.7.3', pin: 'tag', newest: this.tags[0] ?? '2.8.0', state: 'outdated', available: this.tags, place: { path: `${beside('storefront')}/.gitlab-ci.yml`, line: 8 } } },
+        { project: 'shop/deploy-config', folder: beside('deploy-config'), use: { id: 'user:deploy-config', kind: 'include', name: PROJECT, written: 'main', pin: 'branch', state: 'moving', available: this.tags, place: { path: `${beside('deploy-config')}/.gitlab-ci.yml`, line: 3 } } },
+      ],
+      usersAreLocalOnly: true,
+    };
+  }
+
+  private next(): NextStep[] {
+    if (this.options.empty === true) {
+      return [{ text: 'Start a branch for your first change.', why: 'main is the only branch.', action: { kind: 'git.newBranch', text: '', takeChanges: true }, label: 'New Branch' }];
+    }
+    if (this.branch !== BRANCH) {
+      return [{ text: 'Push the new branch so that others can see it.', why: 'It exists only on this machine.', action: { kind: 'git.push' }, label: 'Push Branch' }];
+    }
+    if (this.behind > 0) {
+      return [
+        { text: `Bring ${this.behind} new commits of dev into this branch.`, why: `dev has moved on by ${this.behind} commits since this branch started.`, action: { kind: 'git.updateBranch' }, label: 'Update from dev' },
+        { text: 'Push your commits.', why: `${this.unpushed} commits are only on this machine.`, action: { kind: 'git.push' }, label: 'Push' },
+      ];
+    }
+    if (this.unpushed > 0) {
+      return [{ text: 'Push your commits.', why: `${this.unpushed} commits are only on this machine.`, action: { kind: 'git.push' }, label: `Push ${this.unpushed} Commits` }];
+    }
+    return [{ text: 'Open a merge request into dev.', why: 'Everything is pushed and the branch is up to date with dev.', action: { kind: 'git.openMergeRequest', to: 'dev' }, label: 'Open Merge Request' }];
+  }
+
+  private status(): GitStatus {
+    if (this.options.empty === true) {
+      return { branch: 'main', head: '0000000', defaultBranch: 'main', changes: { staged: 0, unstaged: 0, untracked: 1, conflicted: 0 }, stages: [], next: this.next() };
+    }
+    const fresh = this.branch !== BRANCH;
+    return {
+      branch: this.branch,
+      head: 'a41c9e7',
+      defaultBranch: 'main',
+      ...(fresh ? {} : { upstream: { name: `origin/${this.branch}`, ahead: this.unpushed, behind: 0, gone: false } }),
+      base: { name: 'dev', ahead: fresh ? 0 : 5, behind: fresh ? 0 : this.behind, conflicts: 'none' },
+      changes: { staged: 0, unstaged: 2, untracked: 1, conflicted: 0 },
+      lastFetch: '2031-03-04T09:12:00Z',
+      stages: [
+        { branch: 'dev', state: fresh ? 'missing' : 'partly', missing: fresh ? 0 : 3 },
+        { branch: 'test', state: 'missing', missing: fresh ? 0 : 5 },
+        { branch: 'main', state: 'missing', missing: fresh ? 0 : 5 },
+      ],
+      next: this.next(),
+    };
+  }
+
+  private strategy(): StrategyAnswer {
+    return {
+      strategy: this.options.empty === true ? TRUNK : STRATEGY,
+      origin: 'guessed',
+      evidence: this.options.empty === true ? ['main is the only branch.'] : ['12 of 14 merges into main came from test.', '31 of 33 merges into test came from dev.', '27 of 30 branch names begin with feature/ or fix/ and a ticket.'],
+      detected: this.options.empty === true ? TRUNK : STRATEGY,
+      presets: [STRATEGY, TRUNK],
+    };
+  }
+
+  private branches(): Branch[] {
+    if (this.options.empty === true) {
+      return [{ name: 'main', current: true, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-01T08:00:00Z', author: 'Robin Example' }];
+    }
+    const fixed: Branch[] = [
+      { name: BRANCH, current: this.branch === BRANCH, local: true, remote: true, ahead: 5, behind: this.behind, merged: false, lastCommit: '2031-03-04T08:41:00Z', author: 'Robin Example' },
+      { name: 'dev', current: false, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-04T07:55:00Z', author: 'Kim Sample' },
+      { name: 'test', current: false, local: false, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-02T15:20:00Z', author: 'Kim Sample' },
+      { name: 'main', current: false, local: true, remote: true, ahead: 0, behind: 4, merged: false, lastCommit: '2031-02-27T10:02:00Z', author: 'Kim Sample' },
+      { name: 'fix/SHOP-398-rounding', current: false, local: true, remote: true, ahead: 0, behind: 12, merged: true, lastCommit: '2031-02-20T13:30:00Z', author: 'Robin Example' },
+      { name: 'feature/SHOP-377-a-very-long-name-for-a-branch-that-somebody-typed-in-a-hurry-and-never-shortened', current: false, local: false, remote: true, ahead: 9, behind: 40, merged: false, lastCommit: '2031-01-11T09:00:00Z', author: 'Alex Placeholder' },
+    ];
+    return [...this.extraBranches.map((name): Branch => ({ name, current: name === this.branch, local: true, remote: false, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-04T09:20:00Z', author: 'Robin Example' })), ...fixed];
+  }
+
+  private gitlab(): GitlabStatus {
+    if (this.options.noGitlab === true) {
+      return { signedIn: false, features: [] };
+    }
+    const signedIn = this.signedIn !== false;
+    const acts = this.signedIn === true;
+    const feature = (id: string, name: string, why: string, scope: 'read_api' | 'api'): GitlabStatus['features'][number] => ({ id, name, why, scope, available: scope === 'api' ? acts : signedIn });
+    return {
+      host: HOST,
+      project: PROJECT,
+      signedIn,
+      ...(signedIn ? { user: 'robin.example', expires: '2031-06-30' } : {}),
+      features: [
+        feature('pipelines', 'See pipelines and jobs', 'Reads their state, so that you see here what runs and what failed.', 'read_api'),
+        feature('logs', 'Read job logs', 'Fetches the log of a job and shows the lines that matter.', 'read_api'),
+        feature('refs', 'See protected branches and tags', 'Warns before a push or a tag that GitLab would refuse.', 'read_api'),
+        feature('mergeRequests', 'See merge requests', 'Shows what is open, and finds one that exists before another is created.', 'read_api'),
+        feature('runJobs', 'Retry, run and cancel jobs', 'Starts or stops something on the server. GitLab has no smaller scope for that.', 'api'),
+        feature('createMergeRequest', 'Create merge requests', 'Writes to the project. Without it the page of GitLab does the same.', 'api'),
+        feature('replaceVersion', 'Replace a published version', 'Deletes a package and moves its tag, for emergencies. Best left out until needed.', 'api'),
+      ],
+      ...(this.options.offline === true ? { problem: `${HOST} cannot be reached.` } : {}),
+      tokenPage: `https://${HOST}/-/user_settings/personal_access_tokens?name=Codevello&scopes=read_api`,
+    };
+  }
+
+  private signIn(host: string, token: string): GitlabStatus {
+    if (this.options.offline === true) {
+      throw refused('offline', `${HOST} cannot be reached, so the token could not be checked. It was not stored.`);
+    }
+    if (host !== HOST || !token.startsWith('glpat-')) {
+      throw refused('forbidden', `${HOST} did not accept this token. Check that it was copied whole and has not expired.`);
+    }
+    this.signedIn = token.startsWith('glpat-read') ? 'read' : true;
+    return this.gitlab();
+  }
+
+  private runs(): PipelineRun[] {
+    const state = this.pipelineState();
+    return [
+      { id: 8124, state, ref: BRANCH, tag: false, commit: 'a41c9e7', title: 'Retry a payment that timed out', created: '2031-03-04T08:42:00Z', ...(state === 'running' ? {} : { seconds: 341 }), url: `https://${HOST}/${PROJECT}/-/pipelines/8124` },
+      { id: 8102, state: 'success', ref: 'dev', tag: false, commit: '77b02d1', title: 'Merge branch fix/SHOP-398-rounding into dev', created: '2031-03-04T07:55:00Z', seconds: 512, url: `https://${HOST}/${PROJECT}/-/pipelines/8102` },
+      { id: 8067, state: 'success', ref: '2.8.0', tag: true, commit: '5d0f3aa', title: 'Release 2.8.0', created: '2031-02-27T10:05:00Z', seconds: 731, url: `https://${HOST}/${PROJECT}/-/pipelines/8067` },
+      { id: 8011, state: 'canceled', ref: 'test', tag: false, commit: '19e7c44', title: 'Merge dev into test', created: '2031-02-25T16:10:00Z', seconds: 64, url: `https://${HOST}/${PROJECT}/-/pipelines/8011` },
+    ];
+  }
+
+  private jobState(job: Job): RunState {
+    return job.states[Math.min(this.looks, job.states.length - 1)] ?? 'created';
+  }
+
+  private pipelineState(): RunState {
+    return this.looks >= 2 ? 'failed' : 'running';
+  }
+
+  private pipeline(id: number): PipelineDetail {
+    const run = this.runs().find((candidate) => candidate.id === id);
+    if (run === undefined) {
+      throw refused('other', `There is no pipeline ${id} in this project.`);
+    }
+    const jobs = (stage: string): JobRun[] =>
+      JOBS.filter((job) => job.stage === stage).map((job) => {
+        const state = id === 8124 ? this.jobState(job) : job.name === 'browser' ? 'manual' : run.state === 'canceled' ? 'canceled' : 'success';
+        return {
+          id: job.id + (id === 8124 ? 0 : id),
+          name: job.name,
+          state,
+          allowFailure: job.allowFailure === true,
+          ...(state === 'success' || state === 'failed' ? { seconds: 20 + (job.id % 7) * 31 } : {}),
+          ...(state === 'failed' && job.failure !== undefined ? { failure: job.failure } : {}),
+          runner: 'shared-docker-3',
+          artifacts: job.name === 'compile' ? ['dist/'] : [],
+          url: `https://${HOST}/${PROJECT}/-/jobs/${job.id}`,
+        };
+      });
+    const detail: PipelineDetail = { ...run, stages: ['build', 'test', 'package', 'deploy'].map((name) => ({ name, jobs: jobs(name) })), downstream: [] };
+    if (id === 8124) {
+      // Each look is a moment later: the jobs go on, as on a server.
+      this.looks += 1;
+    }
+    return detail;
+  }
+
+  private log(job: number, from: number | undefined, lines: number): JobLog {
+    const base = job > 9200 ? job - Math.floor(job / 1000) * 1000 + 9000 : job;
+    if (from !== undefined) {
+      const first = Math.max(1, Math.floor(from));
+      return { job, totalLines: 412, complete: true, sections: [{ title: `Lines ${first} to ${first + lines - 1}`, reason: 'asked', firstLine: first, lines: Array.from({ length: lines }, (_, index) => `    at step ${first + index}: resolved dependency ${(first + index) * 7 % 97} of 97`) }] };
+    }
+    if (base === 9104) {
+      return {
+        job,
+        totalLines: 38,
+        complete: true,
+        sections: [
+          { title: 'Preparing the environment', reason: 'error', firstLine: 9, lines: ['Using Docker executor with image python:3.12 ...', 'Pulling docker image python:3.12 ...', 'WARNING: Failed to pull image with policy "always": Error response from daemon: Get "https://registry-1.docker.io/v2/": dial tcp: lookup registry-1.docker.io: no such host', 'ERROR: Job failed: failed to pull image "python:3.12" with specified policies [always]'] },
+        ],
+        diagnosis: { text: 'The image `python:3.12` comes from docker.io, which runners here do not reach. Use it from `registry.example.com/docker` instead.', line: 11 },
+      };
+    }
+    return {
+      job,
+      totalLines: 412,
+      complete: true,
+      sections: [
+        { title: 'npm test', reason: 'command', firstLine: 61, lines: ['$ npm test', '> checkout-service@2.8.0 test', '> node --test'] },
+        {
+          title: 'The first failure',
+          reason: 'error',
+          firstLine: 318,
+          lines: [
+            'not ok 14 - a payment that timed out is tried again three times',
+            '  ---',
+            "  error: 'Expected values to be strictly equal:\\n\\n2 !== 3\\n'",
+            "  code: 'ERR_ASSERTION'",
+            '  stack: |-',
+            '    TestContext.<anonymous> (test/retry.test.ts:41:12)',
+            '    async Test.run (node:internal/test_runner/test:1054:7)',
+            '  ...',
+          ],
+        },
+        { title: 'The end of the log', reason: 'end', firstLine: 406, lines: ['# tests 52', '# pass 51', '# fail 1', 'npm error Test failed.  See above for more details.', 'Cleaning up project directory and file based variables', 'ERROR: Job failed: exit code 1'] },
+      ],
+      diagnosis: { text: 'One test failed: `a payment that timed out is tried again three times` expected 3 and got 2, in `test/retry.test.ts` line 41.', line: 318 },
+    };
+  }
+
+  private refs(): ProtectedRefs {
+    return {
+      branches: [
+        { name: 'main', protected: true, push: 'No one', merge: 'Maintainers', forcePush: false, default: true },
+        { name: 'test', protected: true, push: 'No one', merge: 'Developers and Maintainers', forcePush: false, default: false },
+        { name: 'dev', protected: true, push: 'Developers and Maintainers', merge: 'Developers and Maintainers', forcePush: false, default: false },
+      ],
+      unknown: 'Who may push to `release/*` is set in a group you are not a member of, so it is not shown here.',
+      tags: this.tags.map((name, index) => ({ name, commit: ['5d0f3aa', '9c1e77b', '31ab0c2', 'e4f5a6b'][index] ?? '0a0a0a0', created: `2031-0${Math.max(1, 2 - index)}-27T10:02:00Z`, protected: true, release: true })),
+    };
+  }
+
+  private mergeRequests(): MergeRequest[] {
+    if (this.options.empty === true) {
+      return [];
+    }
+    return [
+      { number: 231, title: 'SHOP-412: Retry a payment that timed out', from: BRANCH, to: 'dev', draft: true, mine: true, pipeline: this.pipelineState(), conflicts: false, url: `https://${HOST}/${PROJECT}/-/merge_requests/231` },
+      { number: 228, title: 'Merge dev into test', from: 'dev', to: 'test', draft: false, mine: false, pipeline: 'success', conflicts: false, url: `https://${HOST}/${PROJECT}/-/merge_requests/228` },
+    ];
+  }
+
+  private keep(cwd: string, request: ActionRequest, preview: Preview, run: () => Outcome): Prepared {
+    this.serial += 1;
+    const id = `standin-${this.serial}`;
+    this.prepared.set(id, { preview, request, cwd, run });
+    return { id, preview };
+  }
+
+  private preview(request: ActionRequest, cwd: string): Prepared {
+    const word = (key: string, otherwise = ''): string => (typeof request[key] === 'string' ? request[key] : otherwise);
+    const safe = (title: string, button: string, steps: Preview['steps'], undo: string | null, warnings: string[] = []): Preview => ({ title, care: 'safe', steps, warnings, blocked: null, undo, button, confirm: null });
+    const shared = (title: string, button: string, steps: Preview['steps'], undo: string | null, warnings: string[]): Preview => ({ title, care: 'shared', steps, warnings, blocked: null, undo, button, confirm: null });
+    switch (request.kind) {
+      case 'git.fetch':
+        return this.keep(cwd, request, safe('Look for news on the server', 'Fetch', [{ text: `Fetch all branches and tags from ${HOST}.`, detail: 'git fetch --prune origin' }], 'Nothing of yours changes, so there is nothing to take back.'), () => ({ text: 'Everything is up to date with the server.' }));
+      case 'git.newBranch': {
+        const template = word('template', 'feature/{text}');
+        const values = typeof request['values'] === 'object' && request['values'] !== null ? (request['values'] as Record<string, string>) : {};
+        const built = branchName(template, { ...values, text: word('text'), user: 'robin' });
+        if (built.problem !== '') {
+          throw refused('invalid_value', built.problem);
+        }
+        const name = built.name;
+        const from = word('from', 'dev');
+        const start = from === 'HEAD' ? 'the commit you are on' : `\`${from}\`, as fetched 2 hours ago`;
+        const preview = safe(`Create \`${name}\``, 'Create branch', [
+          { text: `Start from ${start}.`, detail: null },
+          { text: `Create \`${name}\` and switch to it.`, detail: `git switch --create ${name} --no-track${from === 'HEAD' ? '' : ` origin/${from}`}` },
+        ], `git switch ${this.branch}, then git branch -d ${name}`, request['takeChanges'] === false ? ['Your 3 uncommitted files are put into the stash first.'] : ['Your 3 uncommitted files come along to the new branch.']);
+        if (this.branches().some((branch) => branch.name === name)) {
+          return this.keep(cwd, request, { ...preview, blocked: `A branch called \`${name}\` exists already. Choose other words, or switch to it.` }, () => ({ text: '' }));
+        }
+        return this.keep(cwd, request, preview, () => {
+          this.extraBranches.unshift(name);
+          this.branch = name;
+          return { text: `You are on \`${name}\` now.${request['takeChanges'] === false ? ' Your changes are kept in the stash as `stash@{0}`.' : ''}`, next: { text: 'Push the new branch so that others can see it.', why: 'It exists only on this machine.', action: { kind: 'git.push' }, label: 'Push' } };
+        });
+      }
+      case 'git.switchBranch': {
+        const name = word('name');
+        return this.keep(cwd, request, safe(`Switch to \`${name}\``, 'Switch Branch', [{ text: `Switch to \`${name}\`. Your 2 changed files come along.`, detail: `git switch ${name}` }], `Switch back to \`${this.branch}\`.`), () => {
+          this.branch = name;
+          return { text: `You are on \`${name}\` now.` };
+        });
+      }
+      case 'git.updateBranch':
+        return this.keep(cwd, request, safe(`Bring ${this.behind} commits of dev into this branch`, 'Update Branch', [
+          { text: 'Fetch `dev` from the server.', detail: 'git fetch origin dev' },
+          { text: 'Put your 5 commits on top of the new `dev`.', detail: 'git rebase origin/dev' },
+        ], 'The branch can be put back to where it was, as long as nothing was pushed since.', ['No conflicts are expected: the same lines were not changed on both sides.']), () => {
+          this.behind = 0;
+          this.unpushed = 5;
+          return { text: 'The branch is up to date with dev. Where it was before is kept as `refs/codevello/backup/feature/SHOP-412-retry-payments/2031-03-04T09-14`.', next: { text: 'Push your commits.', why: '5 commits are only on this machine.', action: { kind: 'git.push' }, label: 'Push 5 Commits' } };
+        });
+      case 'git.push': {
+        const name = this.branch;
+        const preview = shared(`Push \`${name}\``, this.unpushed > 0 ? `Push ${this.unpushed} Commits` : 'Push Branch', [{ text: `Send ${this.unpushed > 0 ? `${this.unpushed} commits` : 'the branch'} to \`origin/${name}\`.`, detail: `git push --set-upstream origin ${name}` }], 'What is pushed stays on the server. A commit can be reverted with another commit.', ['Everybody with access to the project sees these commits.', 'A pipeline starts for the branch.']);
+        if (['main', 'test'].includes(name)) {
+          return this.keep(cwd, request, { ...preview, blocked: `\`${name}\` is protected: nobody pushes to it directly. Open a merge request into it instead.` }, () => ({ text: '' }));
+        }
+        return this.keep(cwd, request, preview, () => {
+          this.unpushed = 0;
+          this.looks = 0;
+          return { text: `Pushed to \`origin/${name}\`. A pipeline has started.`, url: `https://${HOST}/${PROJECT}/-/pipelines/8124`, next: { text: 'Open a merge request into dev.', why: 'Everything is pushed.', action: { kind: 'git.openMergeRequest', to: 'dev' }, label: 'Open Merge Request' } };
+        });
+      }
+      case 'git.openMergeRequest':
+      case 'gitlab.createMergeRequest': {
+        this.server('api');
+        const [from, to] = [word('from', this.branch), word('to', 'dev')];
+        return this.keep(cwd, request, shared(`Open a merge request into ${to}`, 'Create Merge Request', [
+          { text: `Create a merge request from \`${from}\` into \`${to}\`, titled "SHOP-412: Retry a payment that timed out".`, detail: `POST /projects/${PROJECT}/merge_requests` },
+          { text: 'Set it to delete the branch once it is merged, as this repository does.', detail: null },
+        ], 'A merge request can be closed again. Nothing is merged by creating it.', ['The members of the project are notified.']), () => ({ text: 'Merge request !232 is open.', url: `https://${HOST}/${PROJECT}/-/merge_requests/232` }));
+      }
+      case 'git.newTag': {
+        const name = word('name');
+        const preview = shared(`Publish version ${name}`, `Create Tag ${name}`, [
+          { text: `Create the tag \`${name}\` on \`main\` at commit 5d0f3aa.`, detail: `git tag --annotate ${name} origin/main` },
+          { text: 'Push the tag. Its pipeline builds and publishes the version.', detail: `git push origin refs/tags/${name}` },
+        ], null, ['A published version cannot be taken back cleanly: who uses it may have it already. If it is wrong, publish the next one.', 'Tags are protected here: only maintainers create them. You are one.']);
+        if (name === '' || this.tags.includes(name)) {
+          return this.keep(cwd, request, { ...preview, blocked: name === '' ? 'The version needs a number.' : `Version \`${name}\` exists already. The next free one is ${this.nextVersion()}.` }, () => ({ text: '' }));
+        }
+        return this.keep(cwd, request, preview, () => {
+          this.tags.unshift(name);
+          return { text: `Version ${name} is tagged. Its pipeline is running.`, url: `https://${HOST}/${PROJECT}/-/pipelines/8125` };
+        });
+      }
+      case 'git.deleteBranch': {
+        const name = word('name');
+        return this.keep(cwd, request, safe(`Delete \`${name}\` on this machine`, 'Delete branch', [{ text: `Delete \`${name}\` here. All of its commits are in \`dev\`. The branch on the server stays.`, detail: `git branch --delete ${name}` }], `git branch ${name} 9c1e77b`, []), () => {
+          this.extraBranches = this.extraBranches.filter((branch) => branch !== name);
+          return { text: `\`${name}\` is deleted.` };
+        });
+      }
+      case 'git.saveStrategy':
+        if (request['strategy'] === null) {
+          return this.keep(cwd, request, safe('Forget your choice', 'Forget It', [{ text: 'Remove what you chose for this repository from your own settings. What its history says counts again.', detail: null }], 'Choose again here at any time.'), () => ({ text: 'Forgotten.' }));
+        }
+        return this.keep(cwd, request, safe('Keep this way of working', 'Keep It', [{ text: 'Save the path dev, test, main and the names for branches in your own settings for this repository.', detail: null }], 'Change or remove it here at any time.'), () => ({ text: 'Saved. Codevello will stop asking.' }));
+      case 'git.abort':
+      case 'git.takeRemote':
+        return this.keep(cwd, request, safe('Go back to before', 'Go Back', [{ text: 'Put the branch back to where it was before the update began.', detail: 'git rebase --abort' }], null), () => ({ text: 'The branch is as it was.' }));
+      case 'repo.changeVersion': {
+        const use = this.uses(cwd).find((candidate) => candidate.id === word('use'));
+        const to = word('to');
+        if (use === undefined) {
+          throw new Refusal(-32602, 'Invalid params: there is no such use of a version here.');
+        }
+        return this.keep(cwd, request, safe(`Change ${use.name} to ${to}`, `Change to ${to}`, [{ text: `Write \`${to}\` in place of \`${use.written ?? 'the default branch'}\` in \`${PIPELINE_FILE}\`, line ${use.place.line ?? 1}.`, detail: `- ${use.name}@${use.written ?? ''}\n+ ${use.name}@${to}` }], 'The file is changed and not committed: take it back in the editor or with Git.', use.id === 'component:build' ? ['1.5.0 renamed the input `image_name` to `image`. This pipeline sets neither, so nothing else has to change.'] : []), () => {
+          if (use.id === 'component:build') {
+            this.buildVersion = to;
+          }
+          return { text: `${use.name} is at ${to} now. The change is in your working copy.` };
+        });
+      }
+      case 'repo.saveEnvironment': {
+        const rules = (typeof request['rules'] === 'object' && request['rules'] !== null ? request['rules'] : {}) as EnvironmentRules;
+        const where = word('folder') === '' ? 'this repository' : `everything below \`${word('folder')}\``;
+        return this.keep(cwd, request, safe('Save what holds here', 'Save', [{ text: `Save these answers for ${where}, in your own settings.`, detail: null }], 'Change the answers and save again. Nothing in the repository is touched.'), () => {
+          this.rules = { ...this.rules, ...rules };
+          return { text: 'Saved. Hints and suggestions follow these answers from now on.' };
+        });
+      }
+      case 'repo.shareProfile':
+        return this.keep(cwd, request, shared('Share these answers with the team', 'Write the File', [{ text: 'Write `.codevello/repository.json` with the registries and hosts named here. Your notes stay private.', detail: null }, { text: 'The file is not committed: you decide when it goes into a commit.', detail: null }], 'Delete the file, or leave it out of your commit.', ['Colleagues who use Codevello get these answers once the file is merged.']), () => {
+          this.shared = true;
+          return { text: 'The file is written. Commit it to share it.' };
+        });
+      case 'gitlab.retryJob':
+      case 'gitlab.runManualJob': {
+        this.server('api');
+        const job = JOBS.find((candidate) => candidate.id === Number(request['job']));
+        const again = request.kind === 'gitlab.retryJob';
+        return this.keep(cwd, request, shared(again ? `Run the job ${job?.name ?? ''} again` : `Start the job ${job?.name ?? ''}`, again ? 'Run Again' : 'Start Job', [{ text: `${again ? 'Start' : 'Run'} \`${job?.name ?? ''}\` in pipeline #8124${again ? ' once more, with the same commit' : ''}.`, detail: `POST /projects/${PROJECT}/jobs/${job?.id ?? 0}/${again ? 'retry' : 'play'}` }], 'A job that runs can be canceled.', ['It uses minutes of a shared runner.']), () => {
+          this.looks = 0;
+          return { text: `\`${job?.name ?? ''}\` is running.` };
+        });
+      }
+      case 'gitlab.cancelPipeline':
+        this.server('api');
+        return this.keep(cwd, request, shared('Cancel pipeline #8124', 'Cancel Pipeline', [{ text: 'Stop every job of pipeline #8124 that still runs or waits.', detail: `POST /projects/${PROJECT}/pipelines/8124/cancel` }], 'A canceled pipeline can be started again.', []), () => {
+          this.looks = 5;
+          return { text: 'Pipeline #8124 is canceled.' };
+        });
+      case 'gitlab.replaceVersion': {
+        this.server('api');
+        const version = word('tag', this.tags[0] ?? '');
+        const commit = word('commit', 'a41c9e7').slice(0, 7);
+        return this.keep(cwd, request, {
+          title: `Replace version ${version}`,
+          care: 'danger',
+          steps: [
+            { text: `Delete the package \`${version}\` from the registry of this project.`, detail: `DELETE /projects/${PROJECT}/packages/417` },
+            { text: `Delete the tag \`${version}\` at 5d0f3aa and its release.`, detail: `DELETE /projects/${PROJECT}/repository/tags/${version}` },
+            { text: `Create the tag \`${version}\` at ${commit}.`, detail: `POST /projects/${PROJECT}/repository/tags` },
+            { text: 'The pipeline of the tag builds and publishes the version again.', detail: null },
+          ],
+          warnings: [
+            `2 repositories on this machine use ${version} or follow this repository: shop/storefront, shop/deploy-config. Their next pipeline gets the new content without any change on their side.`,
+            'Repositories that exist only on the server are not known here.',
+            'Between the first step and the end of the pipeline, the version does not exist.',
+          ],
+          blocked: null,
+          undo: null,
+          button: `Replace Version ${version}`,
+          confirm: version,
+        }, () => {
+          if (this.halfway) {
+            this.halfway = false;
+            throw new Refusal(-32000, `${HOST} stopped answering after the first step.`, 'incomplete', {
+              done: [`Deleted the package ${version}`],
+              left: [`Delete the tag ${version} and its release`, `Create the tag ${version} at ${commit}`],
+              resume: { kind: 'gitlab.replaceVersion', tag: version, commit: word('commit', 'a41c9e7') },
+            });
+          }
+          return { text: `${version} is at ${commit} now. Pipeline 8126 publishes it now: watch it.`, url: `https://${HOST}/${PROJECT}/-/pipelines/8126` };
+        });
+      }
+    }
+  }
+
+  private nextVersion(): string {
+    const [major = 0, minor = 0] = (this.tags[0] ?? '0.0.0').split('.').map(Number);
+    return `${major}.${minor + 1}.0`;
+  }
+
+  private run(id: string, confirm: string | undefined, cwd: string): Outcome {
+    const waiting = this.prepared.get(id);
+    if (waiting === undefined || waiting.cwd !== cwd) {
+      throw refused('expired', 'This preview is no longer valid. Look at the change again.');
+    }
+    if (waiting.preview.blocked !== null) {
+      throw refused('blocked', waiting.preview.blocked);
+    }
+    if (waiting.preview.care === 'danger' && waiting.preview.confirm !== confirm) {
+      throw refused('unconfirmed', 'Type the name exactly as shown to go on.');
+    }
+    this.prepared.delete(id);
+    if (this.changeOnce) {
+      this.changeOnce = false;
+      this.behind += 1;
+      throw refused('changed', 'dev has a new commit since this was shown. Nothing was done.');
+    }
+    return waiting.run();
+  }
+}

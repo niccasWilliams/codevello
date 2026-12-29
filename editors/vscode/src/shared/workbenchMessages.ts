@@ -1,0 +1,265 @@
+// The messages between the workbench page and the extension host. The page asks the host to
+// look something up or to show a change; the host decides which it may, keeps what the
+// program said about a change, and sends the answer back. Messages of the page are checked
+// field by field before anything acts on them: a webview is a web page.
+
+import { isRecord } from './read';
+import { actionRequest } from './workbenchRead';
+import type { ActionRequest, RunState } from './workbench';
+
+export const WORKBENCH_PARTS = ['map', 'pipeline', 'branches', 'versions', 'environment'] as const;
+export type WorkbenchPart = (typeof WORKBENCH_PARTS)[number];
+
+/** What the page may look up. None of these changes anything. */
+export const READ_METHODS = [
+  'repo/overview',
+  'repo/environment',
+  'repo/map',
+  'repo/pipeline',
+  'repo/versions',
+  'git/status',
+  'git/strategy',
+  'git/branches',
+  'gitlab/status',
+  'gitlab/pipelines',
+  'gitlab/pipeline',
+  'gitlab/log',
+  'gitlab/refs',
+  'gitlab/mergeRequests',
+] as const;
+export type ReadMethod = (typeof READ_METHODS)[number];
+
+export const WORKBENCH_COMMANDS = ['showLog', 'restart', 'openFolder', 'manageTrust', 'openChat'] as const;
+export type WorkbenchCommand = (typeof WORKBENCH_COMMANDS)[number];
+
+/** What a token is asked for: to look only, or to act as well. */
+export type TokenScope = 'read_api' | 'api';
+
+export type FromWorkbench =
+  | { readonly type: 'ready' }
+  | { readonly type: 'read'; readonly id: number; readonly method: ReadMethod; readonly params: Record<string, unknown> }
+  /** Asks what a change would do. The answer is all the page ever learns of it. */
+  | { readonly type: 'preview'; readonly id: number; readonly request: ActionRequest }
+  /** Makes the change that was shown. `typed` is the name the user typed, where one is asked for. */
+  | { readonly type: 'run'; readonly id: number; readonly preview: string; readonly typed?: string }
+  | { readonly type: 'signIn'; readonly id: number; readonly host: string; readonly token: string }
+  | { readonly type: 'signOut'; readonly id: number; readonly host: string }
+  /** Opens the page of the server where a token is made. */
+  | { readonly type: 'tokenPage'; readonly scope: TokenScope }
+  /** Opens a place the program named. A path the program did not name is not opened. */
+  | { readonly type: 'open'; readonly path: string; readonly line?: number }
+  /** Opens an address the program named, in the browser. */
+  | { readonly type: 'openUrl'; readonly url: string }
+  /** Puts a question with a piece of a log into the prompt of the chat. Nothing is sent. */
+  | { readonly type: 'askChat'; readonly about: string; readonly log: string }
+  | { readonly type: 'command'; readonly name: WorkbenchCommand }
+  /** The part in sight, so that the tab comes back to it. */
+  | { readonly type: 'part'; readonly part: WorkbenchPart };
+
+/** Why something could not be looked up or done, as the page tells them apart. */
+export const FAILURE_REASONS = [
+  /** The program is older than this part of the workbench. */
+  'unsupported',
+  /** The program does not run. */
+  'stopped',
+  'signed_out',
+  'offline',
+  'forbidden',
+  /** The folder is no Git repository. */
+  'no_repository',
+  /** Git is not installed, or not found. */
+  'no_git',
+  /** The folder is not trusted, so nothing in it is run. */
+  'untrusted',
+  /** Git or the server took longer than is waited for. */
+  'too_slow',
+  /** Git said no; the message says what. */
+  'failed',
+  /** The repository has no remote on a server. */
+  'no_remote',
+  /** The server does not know the project, or does not show it to this user. */
+  'not_found',
+  /** The server asks to wait; `retryAfter` says how long. */
+  'rate_limited',
+  /** The address of the server is not one a token is sent to. */
+  'address',
+  /** Something is no longer as it was shown. */
+  'changed',
+  'expired',
+  'blocked',
+  'unconfirmed',
+  /** A value that was sent is not one the program takes. */
+  'invalid_value',
+  /** A file could not be read or written. */
+  'file',
+  /** The server said no, and nothing was changed. */
+  'refused',
+  /** A change of several steps stopped halfway. `done`, `left` and `resume` say where. */
+  'incomplete',
+  'other',
+] as const;
+export type FailureReason = (typeof FAILURE_REASONS)[number];
+
+export interface Failure {
+  readonly reason: FailureReason;
+  /** In the program's words. */
+  readonly message: string;
+  /** The right a token lacks, where that is the reason. */
+  readonly scope?: string;
+  /** Seconds to wait before asking the server again. */
+  readonly retryAfter?: number;
+  /** Of a change that stopped halfway: what was done, what is left, and the request that goes on. */
+  readonly done?: readonly string[];
+  readonly left?: readonly string[];
+  readonly resume?: ActionRequest;
+}
+
+/** What the page is told about where it runs. */
+export interface WorkbenchState {
+  /** The program runs, so it can be asked. */
+  readonly usable: boolean;
+  readonly why?: string;
+  readonly whyAction?: WorkbenchCommand;
+  /** The name of the project folder. */
+  readonly folder: string;
+  /** Where it lies, so that a rule can be kept for it or for a folder around it. */
+  readonly path?: string;
+}
+
+/** Something to open the workbench for: a form, or a change to show at once. */
+export type Intent =
+  | { readonly kind: 'newBranch'; readonly from?: string; readonly takeChanges?: boolean }
+  | { readonly kind: 'mergeRequest' }
+  | { readonly kind: 'newTag' }
+  | { readonly kind: 'signIn' }
+  | { readonly kind: 'changeVersion'; readonly use: string }
+  | { readonly kind: 'change'; readonly request: ActionRequest; readonly label: string };
+
+export type ToWorkbench =
+  | { readonly type: 'state'; readonly state: WorkbenchState }
+  | { readonly type: 'answer'; readonly id: number; readonly result?: unknown; readonly failure?: Failure }
+  | { readonly type: 'show'; readonly part?: WorkbenchPart; readonly intent?: Intent }
+  /** Whether the tab is in sight. Out of sight, the page asks for nothing. */
+  | { readonly type: 'visible'; readonly visible: boolean }
+  /** Something may have changed outside the page: a file was saved, the window came back. */
+  | { readonly type: 'stale' };
+
+/** The repository in a few facts, for the strip above the chat. */
+export interface Strip {
+  readonly name: string;
+  /** Why there is nothing to show, in place of everything below. */
+  readonly empty?: { readonly text: string; readonly reason: 'starting' | 'no_repository' | 'unsupported' | 'other' };
+  readonly branch?: string;
+  /** Against the branch it goes to next. */
+  readonly base?: { readonly name: string; readonly ahead: number; readonly behind: number };
+  readonly stages: readonly { readonly branch: string; readonly state: 'arrived' | 'partly' | 'missing' | 'noBranch' }[];
+  readonly pipeline?: { readonly state: RunState; readonly ref: string } | { readonly state: 'signedOut' | 'offline' | 'none' };
+  readonly version?: string;
+  readonly problems: number;
+  readonly next?: { readonly label: string; readonly why: string };
+}
+
+const MAX_PARAMS_CHARS = 100_000;
+const MAX_FIELD_CHARS = 4_096;
+/** What of a log goes to the chat at most; the model reads the rest itself if it needs to. */
+export const MAX_LOG_CHARS = 60_000;
+
+function short(value: unknown, most = MAX_FIELD_CHARS): value is string {
+  return typeof value === 'string' && value.length <= most;
+}
+
+function sized(value: Record<string, unknown>): boolean {
+  try {
+    return JSON.stringify(value).length <= MAX_PARAMS_CHARS;
+  } catch {
+    return false;
+  }
+}
+
+export function isPart(value: unknown): value is WorkbenchPart {
+  return WORKBENCH_PARTS.some((part) => part === value);
+}
+
+/** The message, or `undefined` for anything that is not exactly one of the known shapes. */
+export function fromWorkbench(value: unknown): FromWorkbench | undefined {
+  if (!isRecord(value) || typeof value['type'] !== 'string') {
+    return undefined;
+  }
+  const id = value['id'];
+  const hasId = typeof id === 'number' && Number.isSafeInteger(id) && id >= 0;
+  switch (value['type']) {
+    case 'ready':
+      return { type: 'ready' };
+    case 'read': {
+      const method = READ_METHODS.find((known) => known === value['method']);
+      const params = value['params'];
+      return hasId && method !== undefined && isRecord(params) && sized(params) ? { type: 'read', id, method, params } : undefined;
+    }
+    case 'preview': {
+      const request = actionRequest(value['request']);
+      return hasId && request !== undefined && sized(request) ? { type: 'preview', id, request } : undefined;
+    }
+    case 'run': {
+      const { preview, typed } = value;
+      return hasId && short(preview) && preview !== '' ? { type: 'run', id, preview, ...(short(typed) ? { typed } : {}) } : undefined;
+    }
+    case 'signIn': {
+      const { host, token } = value;
+      return hasId && short(host) && host !== '' && short(token) && token.trim() !== '' ? { type: 'signIn', id, host, token } : undefined;
+    }
+    case 'signOut':
+      return hasId && short(value['host']) && value['host'] !== '' ? { type: 'signOut', id, host: value['host'] } : undefined;
+    case 'tokenPage':
+      return value['scope'] === 'api' || value['scope'] === 'read_api' ? { type: 'tokenPage', scope: value['scope'] } : undefined;
+    case 'open': {
+      const { path, line } = value;
+      const at = typeof line === 'number' && Number.isSafeInteger(line) && line > 0 ? { line } : {};
+      return short(path) && path !== '' ? { type: 'open', path, ...at } : undefined;
+    }
+    case 'openUrl':
+      return short(value['url']) && value['url'] !== '' ? { type: 'openUrl', url: value['url'] } : undefined;
+    case 'askChat': {
+      const { about, log } = value;
+      return short(about) && short(log, MAX_LOG_CHARS) && log.trim() !== '' ? { type: 'askChat', about, log } : undefined;
+    }
+    case 'command': {
+      const name = WORKBENCH_COMMANDS.find((known) => known === value['name']);
+      return name === undefined ? undefined : { type: 'command', name };
+    }
+    case 'part':
+      return isPart(value['part']) ? { type: 'part', part: value['part'] } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** The JSON-RPC code of a method the other side does not have. */
+const METHOD_NOT_FOUND = -32601;
+
+/**
+ * Reads why the program refused, from the reason it gave and never from its words. A method
+ * it does not know is not an error of the user's: the program is older than the page.
+ */
+export function failureOf(error: { readonly code?: unknown; readonly message: string; readonly data?: unknown; readonly closed?: boolean }): Failure {
+  const data = isRecord(error.data) ? error.data : {};
+  const given = data['reason'];
+  const scope = typeof data['scope'] === 'string' ? { scope: data['scope'] } : {};
+  const message = error.message.replace(/^Invalid params: /, '');
+  if (error.closed === true) {
+    return { reason: 'stopped', message };
+  }
+  if (error.code === METHOD_NOT_FOUND) {
+    return { reason: 'unsupported', message: 'This version of the codevello program does not have this part yet.' };
+  }
+  const reason = FAILURE_REASONS.find((known) => known === given && known !== 'unsupported' && known !== 'stopped') ?? 'other';
+  const wait = data['retryAfter'];
+  const resume = actionRequest(data['resume']);
+  const lines = (value: unknown): string[] => (Array.isArray(value) ? value.filter((line): line is string => typeof line === 'string').slice(0, 50) : []);
+  return {
+    reason,
+    message,
+    ...scope,
+    ...(typeof wait === 'number' && Number.isFinite(wait) && wait >= 0 ? { retryAfter: Math.ceil(wait) } : {}),
+    ...(reason === 'incomplete' || reason === 'refused' ? { done: lines(data['done']), left: lines(data['left']), ...(resume === undefined ? {} : { resume }) } : {}),
+  };
+}

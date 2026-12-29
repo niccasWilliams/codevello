@@ -11,15 +11,22 @@ import { pickChat } from './chat/previous';
 import { ChatView, VIEW_ID } from './chat/view';
 import { SettingsPanel } from './settings/panel';
 import { isSection } from './shared/settingsMessages';
+import { isPart } from './shared/workbenchMessages';
 import { type Problem, type Request, request } from './shared/problems';
 import { GitlabHelp } from './gitlab/help';
 import { offerInTerminals, openInTerminal } from './terminal';
+import { VersionLenses } from './workbench/lenses';
+import { OverviewStrip } from './workbench/overview';
+import { WorkbenchPanel } from './workbench/panel';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
   readonly controller: ChatController;
   readonly view: ChatView;
   readonly settings: SettingsPanel;
+  readonly workbench: WorkbenchPanel;
+  readonly overview: OverviewStrip;
+  readonly lenses: VersionLenses;
 }
 
 /** How long the editor may move the cursor before the context shown follows. */
@@ -55,6 +62,16 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       warn: (message) => void vscode.window.showWarningMessage(message),
       previousChats: () => void vscode.commands.executeCommand('codevello.previousChats'),
       settings: (section) => settings.show(section),
+      workbench: (part, act) => {
+        if (act === 'close') {
+          void overview.set(false);
+        } else if (act === 'next' && overview.step !== undefined) {
+          // The step is the program's own: the workbench shows what it would do before anything happens.
+          workbench.show(undefined, { kind: 'change', request: overview.step.action, label: overview.step.label });
+        } else {
+          workbench.show(part);
+        }
+      },
     },
     diffs,
   );
@@ -75,6 +92,27 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
   });
   const view: ChatView = new ChatView(context.extensionUri, controller, (line) => log.warn(line));
+  const workbench: WorkbenchPanel = new WorkbenchPanel(context.extensionUri, controller, {
+    confirm,
+    log: (line) => log.warn(line),
+    command: (name) => {
+      const command = {
+        showLog: 'codevello.showLog',
+        restart: 'codevello.restart',
+        openFolder: 'workbench.action.files.openFolder',
+        manageTrust: 'workbench.trust.manage',
+        openChat: 'codevello.focus',
+      } as const;
+      void vscode.commands.executeCommand(command[name]);
+    },
+    compose: (request) => void view.compose({ request }),
+    changed: () => {
+      overview.soon();
+      lenses.again();
+    },
+  });
+  const overview: OverviewStrip = new OverviewStrip(context.workspaceState, controller, view, () => workbench.source, (line) => log.warn(line));
+  const lenses: VersionLenses = new VersionLenses(controller, () => workbench.source);
   const review = new Review(controller, diffs);
   let waited = 0;
   let keepsChats: boolean | undefined;
@@ -117,6 +155,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     log,
     view,
     settings,
+    workbench,
+    overview,
+    lenses,
     review,
     new GitlabHelp(context.extensionPath, (line) => log.info(line)),
     controller.onDidChange(() => {
@@ -187,11 +228,19 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('codevello.showLog', () => log.show(true)),
     vscode.commands.registerCommand('codevello.focus', () => view.focus()),
     vscode.commands.registerCommand('codevello.openSettings', (section?: unknown) => settings.show(isSection(section) ? section : undefined)),
+    vscode.commands.registerCommand('codevello.openWorkbench', (part?: unknown) => workbench.show(isPart(part) ? part : undefined)),
+    vscode.commands.registerCommand('codevello.newBranch', () => workbench.show('branches', { kind: 'newBranch' })),
+    vscode.commands.registerCommand('codevello.openMergeRequest', () => workbench.show('branches', { kind: 'mergeRequest' })),
+    vscode.commands.registerCommand('codevello.newTag', () => workbench.show('branches', { kind: 'newTag' })),
+    vscode.commands.registerCommand('codevello.gitlabSignIn', () => workbench.show(undefined, { kind: 'signIn' })),
+    vscode.commands.registerCommand('codevello.changeVersion', (use?: unknown) => workbench.show('versions', typeof use === 'string' && use !== '' ? { kind: 'changeVersion', use } : undefined)),
+    vscode.commands.registerCommand('codevello.showOverview', () => overview.set(true)),
+    vscode.commands.registerCommand('codevello.hideOverview', () => overview.set(false)),
     // The way to a first connection that the walkthroughs and older habits know.
     vscode.commands.registerCommand('codevello.setupConnection', () => settings.show('connections')),
   );
   offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
-  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, settings } : undefined;
+  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, settings, workbench, overview, lenses } : undefined;
 }
 
 export function deactivate(): void {

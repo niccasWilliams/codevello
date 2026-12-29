@@ -60,10 +60,10 @@ async function connect(port: number, what: string, wanted: (target: Target) => b
 const theWindow = (port: number): ReturnType<typeof connect> =>
   connect(port, 'the editor window', (target) => target.type === 'page' && target.url.includes('workbench'));
 
-/** The pages of the extension: the chat in the side bar, and the settings in a tab. */
-type Place = 'chat' | 'settings';
+/** The pages of the extension: the chat in the side bar, the settings and the workbench in a tab. */
+type Place = 'chat' | 'settings' | 'workbench';
 /** What only the page of each has, to tell them apart when both are open. */
-const MARK: Readonly<Record<Place, string>> = { chat: '.scroller', settings: '.settings' };
+const MARK: Readonly<Record<Place, string>> = { chat: '.scroller', settings: '.settings', workbench: '.wb' };
 
 async function theView(port: number, place: Place = 'chat'): Promise<Awaited<ReturnType<typeof connect>>> {
   const listed = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as Target[];
@@ -244,6 +244,7 @@ const KEYS: Readonly<Record<string, { code: string; windowsVirtualKeyCode: numbe
   Tab: { code: 'Tab', windowsVirtualKeyCode: 9 },
   ArrowDown: { code: 'ArrowDown', windowsVirtualKeyCode: 40 },
   ArrowUp: { code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  ArrowRight: { code: 'ArrowRight', windowsVirtualKeyCode: 39 },
   End: { code: 'End', windowsVirtualKeyCode: 35 },
   ...Object.fromEntries(Array.from({ length: 9 }, (_, index) => [String(index + 1), { code: `Digit${index + 1}`, windowsVirtualKeyCode: 49 + index }])),
 };
@@ -298,6 +299,10 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return click(port, asked, 'settings').then(() => null);
       case 'readSettings':
         return read(port, asked, 'settings');
+      case 'clickWorkbench':
+        return click(port, asked, 'workbench').then(() => null);
+      case 'readWorkbench':
+        return read(port, asked, 'workbench');
       case 'press':
         return press(port, asked).then(() => null);
       case 'write':
@@ -312,7 +317,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|clickSettings|press|write|read|readSettings|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|clickSettings|clickWorkbench|press|write|read|readSettings|readWorkbench|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }

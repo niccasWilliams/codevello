@@ -3,6 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { fromView, type ToView } from '../shared/messages';
+import type { Strip } from '../shared/workbenchMessages';
 import type { ChatController } from './controller';
 
 export const VIEW_ID = 'codevello.chat';
@@ -12,6 +13,11 @@ export class ChatView implements vscode.WebviewViewProvider {
   private loaded = false;
   /** What the page has to get once it runs: a page that is hidden or loading hears nothing. */
   private waiting: ToView[] = [];
+  /** What the strip above the chat shows. A page that comes anew is told again. */
+  private strip: Strip | null = null;
+  private readonly seen = new vscode.EventEmitter<boolean>();
+  /** Fires when the view comes into sight or goes out of it. */
+  readonly onDidChangeVisibility = this.seen.event;
   private readonly watch: vscode.Disposable;
   /** Shown in the status bar while the chat waits for the user, wherever the view is. */
   private readonly status = vscode.window.createStatusBarItem('codevello.waiting', vscode.StatusBarAlignment.Left);
@@ -31,6 +37,7 @@ export class ChatView implements vscode.WebviewViewProvider {
   dispose(): void {
     this.watch.dispose();
     this.status.dispose();
+    this.seen.dispose();
   }
 
   /**
@@ -80,6 +87,9 @@ export class ChatView implements vscode.WebviewViewProvider {
         return;
       }
       this.loaded = true;
+      if (message.type === 'ready') {
+        void view.webview.postMessage({ type: 'strip', strip: this.strip } satisfies ToView);
+      }
       this.controller
         .receive(message)
         .catch((error: unknown) => {
@@ -90,6 +100,7 @@ export class ChatView implements vscode.WebviewViewProvider {
     // A hidden view keeps no page; the next one reports in again.
     view.onDidChangeVisibility(() => {
       this.loaded = this.loaded && view.visible;
+      this.seen.fire(view.visible);
     });
     view.onDidDispose(() => {
       this.view = undefined;
@@ -104,6 +115,19 @@ export class ChatView implements vscode.WebviewViewProvider {
       for (const message of this.waiting.splice(0)) {
         void this.view.webview.postMessage(message);
       }
+    }
+  }
+
+  /** Whether the view is in sight. */
+  get visible(): boolean {
+    return this.view?.visible === true;
+  }
+
+  /** Shows the repository in a few facts above the chat, or takes that away with `null`. */
+  setStrip(strip: Strip | null): void {
+    this.strip = strip;
+    if (this.loaded && this.view !== undefined) {
+      void this.view.webview.postMessage({ type: 'strip', strip } satisfies ToView);
     }
   }
 

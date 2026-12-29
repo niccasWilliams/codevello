@@ -37,6 +37,7 @@ import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, Sett
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import { kept, undoDetail } from '../shared/undo';
 import { visible } from '../shared/untrusted';
+import type { WorkbenchPart } from '../shared/workbenchMessages';
 import { insertInTerminal } from '../terminal';
 import type { DiffDocuments } from './diffs';
 import * as editorContext from './editorContext';
@@ -86,6 +87,8 @@ export interface Host {
   previousChats(): void;
   /** Shows the settings, at one of their parts. */
   settings(section?: SettingsSection): void;
+  /** What the strip above the chat asks for: the workbench, the step it offers, or to be put away. */
+  workbench(part: WorkbenchPart | undefined, act: 'next' | 'close' | undefined): void;
 }
 
 /** What the program said outside a chat, for whoever shows its settings. */
@@ -298,6 +301,11 @@ export class ChatController {
   /** Whether `session` is still the chat on screen, after something was waited for. */
   private isChat(session: string): boolean {
     return this.peer !== undefined && this.sessionId === session;
+  }
+
+  /** The program runs and said what it is: what needs no chat can be asked of it. */
+  get greeted(): boolean {
+    return this.peer !== undefined && this.info !== undefined;
   }
 
   /** The program runs and a chat is open, so its own methods can be called. */
@@ -1042,6 +1050,8 @@ export class ChatController {
         return insertCode(message.text, message.where);
       case 'settings':
         return this.host.settings(message.section);
+      case 'workbench':
+        return this.host.workbench(message.part, message.act);
       case 'searchFiles':
         return this.searchFiles(message.seq, message.query);
       case 'dropProblems':

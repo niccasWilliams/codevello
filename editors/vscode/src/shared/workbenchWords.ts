@@ -1,0 +1,249 @@
+// How the workbench says things: a version that moves, a run that waits, a guess. One place,
+// so that the same fact reads the same in the strip, in the tab and beside a line of code.
+
+import type { Certainty, Origin, RunState, VersionUse } from './workbench';
+
+/** How a version is held, in words somebody new to pipelines understands. */
+export function pinWords(use: Pick<VersionUse, 'pin' | 'written'> & Partial<Pick<VersionUse, 'kind'>>): string {
+  const written = use.written ?? '';
+  if (inVariable(use)) {
+    return 'comes from a variable';
+  }
+  switch (use.pin) {
+    case 'tag':
+      return `stays at ${written}`;
+    case 'commit':
+      return `stays at commit ${written.slice(0, 8)}`;
+    case 'branch':
+      return `moves with every merge into ${written}`;
+    case 'latest':
+      return 'moves with every new version';
+    case 'range':
+      return `moves within ${written}`;
+    case 'none':
+      return use.kind === 'image' ? 'takes whatever is newest when the job starts' : use.kind === 'package' ? 'takes the newest version at every install' : 'moves with every merge into the default branch';
+  }
+}
+
+/** Whether the version is not written here at all, but held in a variable of the pipeline. */
+export function inVariable(use: Pick<VersionUse, 'written'>): boolean {
+  return use.written?.includes('$') === true;
+}
+
+/** Whether what is used changes without a change here. */
+export function moves(use: Pick<VersionUse, 'pin'>): boolean {
+  return use.pin === 'branch' || use.pin === 'latest' || use.pin === 'none' || use.pin === 'range';
+}
+
+export function useStateWords(use: Pick<VersionUse, 'state' | 'newest'> & Partial<Pick<VersionUse, 'kind' | 'written'>>): string {
+  switch (use.state) {
+    case 'current':
+      return 'Up to date';
+    case 'outdated':
+      return use.newest === undefined ? 'Outdated' : `Outdated, newest is ${use.newest}`;
+    case 'moving':
+      return 'Not pinned';
+    case 'missing':
+      return 'This version does not exist';
+    case 'unknown':
+      // Nothing is wrong in either case: it is only not something that can be told from here.
+      return inVariable(use) ? 'Decided when the pipeline runs' : use.kind === 'image' ? 'Newer tags are not looked up for images' : 'Newest version not known';
+  }
+}
+
+export const RUN_WORDS: Readonly<Record<RunState, string>> = {
+  created: 'Created',
+  waiting: 'Waiting',
+  pending: 'Waiting for a runner',
+  running: 'Running',
+  success: 'Passed',
+  failed: 'Failed',
+  canceled: 'Canceled',
+  skipped: 'Skipped',
+  manual: 'Waits for a click',
+};
+
+/** Whether a run can still change by itself, which is when it is worth asking again. */
+export function isLive(state: RunState): boolean {
+  return state === 'created' || state === 'waiting' || state === 'pending' || state === 'running';
+}
+
+export const CERTAINTY_WORDS: Readonly<Record<Certainty, string>> = {
+  stated: 'Confirmed by you',
+  read: 'Read from a file',
+  guessed: 'A guess',
+};
+
+export const ORIGIN_WORDS: Readonly<Record<Origin, string>> = {
+  private: 'Your own setting',
+  shared: 'Shared in the repository',
+  guessed: 'Recognised, not confirmed',
+};
+
+export function seconds(value: number): string {
+  const whole = Math.round(value);
+  if (whole < 60) {
+    return `${whole} s`;
+  }
+  const minutes = Math.floor(whole / 60);
+  return minutes < 60 ? `${minutes} min ${whole % 60} s` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** How long ago a time of the server was, in a few words. Empty where the time cannot be read. */
+export function since(time: string, now: number): string {
+  const at = Date.parse(time);
+  if (Number.isNaN(at)) {
+    return '';
+  }
+  const minutes = Math.max(0, Math.round((now - at) / 60_000));
+  if (minutes < 1) {
+    return 'just now';
+  }
+  if (minutes < 60) {
+    return `${minutes} min ago`;
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) {
+    return `${hours} h ago`;
+  }
+  const days = Math.round(hours / 24);
+  return days === 1 ? 'yesterday' : `${days} days ago`;
+}
+
+export function plural(amount: number, one: string, many = `${one}s`): string {
+  return `${amount} ${amount === 1 ? one : many}`;
+}
+
+/** The parts of a name for a branch: what is fixed, and what the user fills in. */
+export type NamePart = { readonly fixed: string } | { readonly field: string };
+
+/** Splits `feature/{ticket}-{text}` into its fixed pieces and its fields. */
+export function nameParts(template: string): NamePart[] {
+  const parts: NamePart[] = [];
+  for (const piece of template.split(/(\{[A-Za-z][\w-]*\})/)) {
+    if (piece === '') {
+      continue;
+    }
+    parts.push(/^\{[A-Za-z][\w-]*\}$/.test(piece) ? { field: piece.slice(1, -1) } : { fixed: piece });
+  }
+  return parts;
+}
+
+/** Of the words a user types, so many characters end up in the name. */
+const MAX_SLUG = 60;
+
+const FOLDED: Readonly<Record<string, string>> = {
+  ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss',
+  à: 'a', á: 'a', â: 'a', ã: 'a', å: 'a',
+  è: 'e', é: 'e', ê: 'e', ë: 'e',
+  ì: 'i', í: 'i', î: 'i', ï: 'i',
+  ò: 'o', ó: 'o', ô: 'o', õ: 'o', ø: 'o',
+  ù: 'u', ú: 'u', û: 'u',
+  ç: 'c', ñ: 'n',
+};
+
+function plainWord(word: string): string {
+  let clean = '';
+  for (const c of word.toLowerCase()) {
+    const folded = FOLDED[c];
+    if (folded !== undefined) {
+      clean += folded;
+    } else if (/[\p{L}\p{N}]/u.test(c)) {
+      clean += c;
+    } else if (c === '.' || c === '_') {
+      if (clean !== '' && !/[-._]$/.test(clean)) {
+        clean += c;
+      }
+    } else if (clean !== '' && !clean.endsWith('-')) {
+      clean += '-';
+    }
+  }
+  return clean.replace(/[-._]+$/, '');
+}
+
+/**
+ * What is typed into a field, as it will stand in the name of a branch: `Fix the login
+ * (ABC-12)` becomes `fix-the-login-ABC-12`. The program makes the name by the same rule, and
+ * has the last word; this one is for seeing the name while typing.
+ */
+export function namePiece(typed: string): string {
+  let slug = '';
+  for (const word of typed.split(/[\s/\\,;:()[\]{}"']+/)) {
+    const clean = /^[A-Z]{2,}-\d+$/.test(word) ? word : plainWord(word);
+    if (clean === '') {
+      continue;
+    }
+    if (Array.from(slug).length + Array.from(clean).length + 1 > MAX_SLUG && slug !== '') {
+      break;
+    }
+    slug += (slug === '' ? '' : '-') + Array.from(clean).slice(0, MAX_SLUG).join('');
+  }
+  return slug;
+}
+
+export interface BuiltName {
+  readonly name: string;
+  /** Why the name cannot be used yet, as the next thing to do. Empty when it can. */
+  readonly problem: string;
+}
+
+/** Whether Git, a file system and a command line all take `name` as a branch or tag. */
+export function isRefName(name: string): boolean {
+  return (
+    name !== '' &&
+    name.length <= 200 &&
+    !name.startsWith('-') &&
+    !name.startsWith('refs/') &&
+    !name.endsWith('.') &&
+    name !== '@' &&
+    name.toUpperCase() !== 'HEAD' &&
+    !/[\u0000-\u001f\u007f ~^:?*[\\\ufffd]/.test(name) &&
+    !name.includes('..') &&
+    !name.includes('@{') &&
+    name.split('/').every((part) => part !== '' && !part.startsWith('.') && !/\.lock$/i.test(part))
+  );
+}
+
+/** The name among `taken` that stands in the way: the same in any capitals, or one that would have to be a folder. */
+export function collision(name: string, taken: readonly string[]): string | undefined {
+  const wanted = name.toLowerCase();
+  return taken.find((other) => {
+    const known = other.toLowerCase();
+    return wanted === known || wanted.startsWith(`${known}/`) || known.startsWith(`${wanted}/`);
+  });
+}
+
+/**
+ * The name a branch would get, and what is still missing. A field without a value is left
+ * open when `open` names it: `{user}` is filled in by the program from what Git knows.
+ */
+export function branchName(template: string, values: Readonly<Record<string, string>>, taken: readonly string[] = [], open: readonly string[] = []): BuiltName {
+  let missing: string | undefined;
+  const name = nameParts(template.trim())
+    .map((part) => {
+      if ('fixed' in part) {
+        return part.fixed;
+      }
+      const piece = namePiece(values[part.field] ?? '');
+      if (piece === '') {
+        if (open.includes(part.field)) {
+          return `{${part.field}}`;
+        }
+        missing ??= part.field;
+      }
+      return piece;
+    })
+    .join('');
+  if (missing !== undefined) {
+    return { name, problem: missing === 'text' ? 'Say in a few words what the branch is for.' : `The ${missing} is still missing.` };
+  }
+  const whole = !name.includes('{');
+  if (whole && !isRefName(name)) {
+    return { name, problem: 'This is not a name a branch can have.' };
+  }
+  const other = whole ? collision(name, taken) : undefined;
+  if (other !== undefined) {
+    return { name, problem: other.toLowerCase() === name.toLowerCase() ? 'A branch with this name exists already.' : `The branch ${other} stands in the way of this name.` };
+  }
+  return { name, problem: '' };
+}
