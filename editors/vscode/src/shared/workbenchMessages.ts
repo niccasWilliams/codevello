@@ -17,6 +17,7 @@ export const READ_METHODS = [
   'repo/map',
   'repo/pipeline',
   'repo/versions',
+  'repo/terraform',
   'git/status',
   'git/strategy',
   'git/strategy/plan',
@@ -25,6 +26,7 @@ export const READ_METHODS = [
   'gitlab/pipelines',
   'gitlab/pipeline',
   'gitlab/log',
+  'gitlab/plan',
   'gitlab/refs',
   'gitlab/mergeRequests',
 ] as const;

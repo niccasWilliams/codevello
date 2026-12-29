@@ -39,7 +39,7 @@ export interface Ports {
 }
 
 /** What looks for other repositories, and so is told where else the user keeps them. */
-const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'repo/pipeline', 'repo/versions', 'git/strategy/plan']);
+const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'repo/pipeline', 'repo/versions', 'repo/terraform', 'git/strategy/plan']);
 /** Changes that look for other repositories as well. */
 const WIDE_CHANGES: ReadonlySet<string> = new Set(['repo.changeVersion', 'git.savePlan']);
 /** Changes that write files of the working copy. */

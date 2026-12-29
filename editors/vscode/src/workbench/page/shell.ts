@@ -39,6 +39,8 @@ export const KIND_SIGN: Readonly<Record<MapNode['kind'] | 'group', IconName>> = 
   registry: 'server',
   internet: 'globe',
   artifact: 'archive',
+  stack: 'layers',
+  module: 'blocks',
   group: 'folder',
 };
 
@@ -50,6 +52,8 @@ export const KIND_WORD: Readonly<Record<MapNode['kind'], string>> = {
   registry: 'Registry',
   internet: 'Internet',
   artifact: 'Artifact',
+  stack: 'Terraform stack',
+  module: 'Terraform module',
 };
 
 const RUN_SIGN: Readonly<Record<RunState, IconName | 'spin'>> = {

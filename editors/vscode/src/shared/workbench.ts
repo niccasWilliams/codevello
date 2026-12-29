@@ -66,7 +66,8 @@ export interface Environment {
 export type Origin = 'private' | 'shared' | 'guessed';
 
 // repo/map { scope?, folder? }. Without `folder`, the folder map shows all repositories that are
-// found. This one, `repo/overview`, `repo/pipeline`, `repo/versions` and `repo.changeVersion` also
+// found. This one, `repo/overview`, `repo/pipeline`, `repo/versions`, `repo/terraform` and
+// `repo.changeVersion` also
 // take `roots`: folders to look for repositories in, only ever from the settings of the user.
 export interface RepoMap {
   readonly scope: 'repository' | 'folder';
@@ -78,20 +79,30 @@ export interface RepoMap {
 }
 export interface MapNode {
   readonly id: string;
-  readonly kind: 'repository' | 'component' | 'package' | 'image' | 'registry' | 'internet' | 'artifact';
+  /** A `stack` is a folder Terraform is run in, a `module` one that others call. */
+  readonly kind: 'repository' | 'component' | 'package' | 'image' | 'registry' | 'internet' | 'artifact' | 'stack' | 'module';
   readonly label: string;
   readonly detail?: string;
   /** Repositories only: on this machine, so it can be opened. */
   readonly folder?: string;
   readonly repositoryKind?: Overview['kind'];
   readonly version?: string;
+  /** Stacks and modules only: where they are, if they are on this machine. */
+  readonly place?: Place;
+  /** Stacks only: the environments they are for, and how many resources their files name. */
+  readonly environments?: readonly string[];
+  readonly resources?: number;
   readonly certainty: Certainty;
   readonly findings: readonly Finding[];
 }
 export interface MapEdge {
   readonly from: string;
   readonly to: string;
-  readonly kind: 'includes' | 'component' | 'package' | 'image' | 'triggers' | 'publishes' | 'reaches';
+  /**
+   * `stack`: a repository has it. `module`: a stack or module calls it. `state`: a stack reads
+   * the outputs of another one from its state.
+   */
+  readonly kind: 'includes' | 'component' | 'package' | 'image' | 'triggers' | 'publishes' | 'reaches' | 'stack' | 'module' | 'state';
   readonly label?: string;
   /** `pinned` stays as it is, `moving` follows a branch or the latest version. */
   readonly pin?: 'pinned' | 'moving';
@@ -134,15 +145,141 @@ export interface Versions {
 }
 export interface VersionUse {
   readonly id: string;
-  readonly kind: 'component' | 'include' | 'image' | 'package';
+  /** A `module` and a `provider` are those of Terraform. */
+  readonly kind: 'component' | 'include' | 'image' | 'package' | 'module' | 'provider';
   readonly name: string;
   /** As written; absent where nothing is written and the default branch counts. */
   readonly written?: string;
   readonly pin: 'tag' | 'commit' | 'branch' | 'latest' | 'range' | 'none';
+  /** Providers only: the version the lock file holds, which counts whatever `written` admits. */
+  readonly locked?: string;
+  /**
+   * For a provider no registry is asked: it is the newest that a repository on this machine
+   * locks or names.
+   */
   readonly newest?: string;
   readonly state: 'current' | 'outdated' | 'moving' | 'missing' | 'unknown';
   /** Newest first, for a choice. */
   readonly available: readonly string[];
+  readonly place: Place;
+}
+
+// repo/terraform: the Terraform of this repository, read from its files. Nothing of Terraform runs,
+// and no value of a state or a `.tfvars` file is part of the answer.
+export interface Terraform {
+  /** Stacks first, then modules, then examples; each by folder. */
+  readonly modules: readonly TerraformModule[];
+  readonly findings: readonly Finding[];
+  /** Files that belong to it and are not understood, such as those of Terragrunt. */
+  readonly unread: readonly { readonly what: string; readonly place: Place }[];
+  /** Something was left out because a limit was reached. */
+  readonly truncated: boolean;
+}
+export interface TerraformModule {
+  /** The same as that of its node on the map. */
+  readonly id: string;
+  /** A `stack` is a folder Terraform is run in, a `module` is called by others. */
+  readonly role: 'stack' | 'module' | 'example';
+  readonly roleCertainty: Certainty;
+  readonly name: string;
+  /** Inside the repository, with `/`; empty for its root. */
+  readonly folder: string;
+  readonly place: Place;
+  readonly environments: readonly TerraformEnvironment[];
+  /** It asks for the workspace it runs in, so there may be environments no file names. */
+  readonly usesWorkspaces: boolean;
+  /** The versions of Terraform it accepts, as written. */
+  readonly requires?: string;
+  /** Where its state is kept. `state` is the name in there; it can be missing or hold a variable. */
+  readonly backend?: { readonly kind: string; readonly state?: string; readonly place: Place };
+  readonly providers: readonly TerraformProvider[];
+  readonly calls: readonly TerraformCall[];
+  readonly groups: readonly TerraformGroup[];
+  readonly counts: { readonly resources: number; readonly data: number; readonly variables: number; readonly outputs: number };
+  readonly variables: readonly TerraformVariable[];
+  readonly outputs: readonly { readonly name: string; readonly description?: string; readonly sensitive: boolean; readonly place: Place }[];
+  /** Outputs of other stacks it reads with `terraform_remote_state`. */
+  readonly reads: readonly TerraformRead[];
+  /** A file is being written or damaged, so there may be more. */
+  readonly incomplete: boolean;
+}
+export interface TerraformEnvironment {
+  readonly name: string;
+  /** What tells it apart: a folder of its own, a file of variables, a workspace, a file for the backend. */
+  readonly by: 'folder' | 'variables' | 'workspace' | 'backend';
+  /** `read` if the pipeline or a file names it as one, `guessed` if only a name sounds like it. */
+  readonly certainty: Certainty;
+  readonly place?: Place;
+}
+export interface TerraformProvider {
+  readonly name: string;
+  /** `hashicorp/azurerm`; without `registry.terraform.io` in front. */
+  readonly source: string;
+  readonly written?: string;
+  readonly locked?: string;
+  readonly place: Place;
+}
+export interface TerraformCall {
+  readonly name: string;
+  /** As written, without credentials. */
+  readonly source: string;
+  readonly from: 'local' | 'registry' | 'git' | 'other';
+  readonly version?: string;
+  /** The id of the module on the map. */
+  readonly module?: string;
+  /** The id of its entry in `repo/versions`, if it has a version. */
+  readonly use?: string;
+  readonly place: Place;
+}
+/** What belongs together: in the same resource group or the like, or else of the same service. */
+export interface TerraformGroup {
+  readonly id: string;
+  readonly kind: GroupKind;
+  readonly name: string;
+  /** `guessed` if it follows from something the resources hang on. */
+  readonly certainty: Certainty;
+  readonly count: number;
+  readonly types: readonly TerraformType[];
+}
+export type GroupKind = 'resourceGroup' | 'project' | 'namespace' | 'service';
+export interface TerraformType {
+  /** `azurerm_mssql_database`; for `azapi`, the type of Azure behind it. */
+  readonly type: string;
+  /** For people: `SQL database`. */
+  readonly name: string;
+  readonly provider: string;
+  /** `Databases`. */
+  readonly service: string;
+  /** Losing one loses data. */
+  readonly holdsData: boolean;
+  readonly resources: readonly TerraformResource[];
+}
+export interface TerraformResource {
+  readonly address: string;
+  /** It is written with `count` or `for_each`, so there can be several or none. */
+  readonly many: boolean;
+  /** Addresses in the same module it refers to. */
+  readonly uses: readonly string[];
+  readonly place: Place;
+}
+export interface TerraformVariable {
+  readonly name: string;
+  readonly type?: string;
+  readonly description?: string;
+  readonly required: boolean;
+  /** As written. Never there for a variable that is sensitive or looks like it. */
+  readonly default?: string;
+  readonly sensitive: boolean;
+  readonly place: Place;
+}
+export interface TerraformRead {
+  readonly name: string;
+  readonly backend: string;
+  readonly state?: string;
+  /** The id of the stack that writes this state, if it was found on this machine. */
+  readonly stack?: string;
+  /** `guessed` if a variable is part of the name or only the name fits. */
+  readonly certainty: Certainty;
   readonly place: Place;
 }
 
@@ -323,6 +460,73 @@ export interface JobLog {
   /** What it most likely is, where a known pattern fits. */
   readonly diagnosis?: { readonly text: string; readonly line: number };
 }
+// gitlab/plan { pipeline } or { mergeRequest } or { job }: what Terraform would change, as the jobs of
+// a pipeline planned it. Read from what the jobs kept; nothing is planned or applied. No value of
+// an attribute is ever part of the answer, only names.
+export interface PlanAnswer {
+  /** The pipeline that was looked at. */
+  readonly pipeline?: number;
+  /** The most dangerous first. */
+  readonly plans: readonly PipelinePlan[];
+  /** Why a job that looks like a plan has none here, or only part of one; in words. */
+  readonly notes: readonly string[];
+}
+export interface PipelinePlan {
+  /** Of this answer only: a job can plan several times. */
+  readonly id: string;
+  readonly job: { readonly id: number; readonly name: string; readonly state: RunState; readonly url: string };
+  /** The project of the job, if it is another one that this pipeline started. */
+  readonly project?: string;
+  /** What the name of the job sounds like, so always a guess. */
+  readonly environment?: { readonly name: string; readonly production: boolean };
+  /** `json`: the whole plan. `log`: read from the text of the job. `counts`: only numbers. */
+  readonly source: 'json' | 'log' | 'counts';
+  /** With the source `counts`, what is replaced is part of both `create` and `delete`. */
+  readonly counts: Readonly<Record<PlannedAction, number>>;
+  /** How many of the changes have a `danger`. */
+  readonly dangers: number;
+  /** The most dangerous first. Empty with the source `counts`. */
+  readonly changes: readonly PlannedChange[];
+  /** Names of outputs that change. */
+  readonly outputs: readonly string[];
+  /** Everything the plan changes is in `changes`. */
+  readonly complete: boolean;
+}
+/** `forget`: Terraform no longer looks after it, and it stays. */
+export type PlannedAction = 'create' | 'update' | 'replace' | 'delete' | 'forget' | 'none';
+export interface PlannedChange {
+  readonly address: string;
+  readonly action: PlannedAction;
+  readonly type: string;
+  /** For people: `SQL database`. */
+  readonly typeName: string;
+  readonly service: string;
+  readonly provider: string;
+  /** The path of the module it is in, if not in the stack itself. */
+  readonly module?: string;
+  readonly group: { readonly kind: GroupKind; readonly name: string };
+  readonly attributes: readonly PlannedAttribute[];
+  /** Attributes that change and are not listed. */
+  readonly moreAttributes: number;
+  /** Why it is replaced or deleted, where Terraform says more than the attributes do. */
+  readonly reason?: string;
+  /** What is lost, in a sentence. There for deleting or replacing something that holds data. */
+  readonly danger?: string;
+  /** Its address so far. */
+  readonly movedFrom?: string;
+  /** It exists already, and Terraform begins to look after it. */
+  readonly imported: boolean;
+}
+export interface PlannedAttribute {
+  /** `sku_name`, or `site_config.always_on` for one inside a block. */
+  readonly name: string;
+  /** This one is the reason that the resource is replaced. */
+  readonly forcesReplacement: boolean;
+  readonly sensitive: boolean;
+  /** Its new value is known before the change is made. */
+  readonly known: boolean;
+}
+
 // gitlab/refs
 export interface ProtectedRefs {
   readonly branches: readonly { readonly name: string; readonly protected: boolean; readonly push?: string; readonly merge?: string; readonly forcePush: boolean; readonly default: boolean }[];

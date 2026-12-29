@@ -159,6 +159,85 @@ A repository can publish several things with versions of their own. Tags such as
 compared with that part, and so are packages and components of that name; the others with the plain
 versions of the repository.
 
+## Terraform
+
+Codevello reads the Terraform of a repository, and what a pipeline planned with it. It never runs
+Terraform, never applies, and does not compare anything with the live cloud. `tofu` counts as
+Terraform everywhere here.
+
+### What is read from the files
+
+`repo/terraform` answers with every folder that has `.tf` or `.tf.json` files, as one of three:
+
+| `role` | What it is | How it is told |
+|---|---|---|
+| `stack` | A folder Terraform is run in | `read`: it has a backend or a lock file. `guessed`: it sets up a provider, or nothing else in the repository calls it and the repository has no modules for others |
+| `module` | A folder others call | `read`: another folder calls it. `guessed`: it is below `modules/`, or has inputs and no provider of its own |
+| `example` | Shows how a module is used | It is below `examples/` |
+
+A file that is being written does not break anything: what can be read is there, and `incomplete`
+says that there may be more. Files of Terragrunt are named in `unread` and not understood.
+
+**Resources** come in groups, so that several hundred stay calm. A group is the resource group of
+Azure, the project of Google Cloud or the namespace of Kubernetes, where the files name it. If a
+resource names none itself but hangs on one that does, such as a database on its server, it goes
+there too, `guessed`. All others are grouped by what they are for: `Databases`, `Network`. The name
+of a group can be that of a variable, because its value is not in the files.
+
+**Environments** are told apart by a folder of their own, a file of variables (`prod.tfvars`), a
+file for the backend (`prod.tfbackend`) or a workspace. `read` means that a pipeline file or a
+`.tf` file names it: `-var-file=prod.tfvars`, `TF_WORKSPACE: prod`. If only a name sounds like an
+environment it is `guessed`.
+
+**Remote state** becomes an edge `state` on the map, from the stack that reads to the one that
+writes, also across repositories. It is `read` if backend and name of the state agree word for
+word, and `guessed` if a variable is part of it or something that would tell is not written.
+
+**What is never part of an answer**: values of `.tfvars` files, settings of a backend other than
+the name of the state, and the default of a variable that is sensitive or whose name says that it
+holds a credential. Of `.tfvars` files only the name is read, and state files not at all.
+
+### Versions
+
+`repo/versions` has two more kinds. For both, `repo.changeVersion` changes one place, like any other.
+
+- A **module** from Git (`?ref=`) is compared with the local copy of its repository, like an
+  include. One from the registry of a GitLab server is looked for in the repositories below its
+  namespace: the project is called like the module, or `terraform-<system>-<module>`. Without a
+  `version` it takes the newest at every `init`, because the lock file does not cover modules.
+- A **provider** of a stack is held by the lock file, and `locked` says at what. Without a lock file it
+  is `moving`. It is `missing` if the lock file has none, or one that `written` does not
+  admit: then `init` stops. No registry is asked, so `newest` is the newest that a repository on
+  this machine locks or names. A module that others call names a range on purpose, so its
+  providers are never `moving`.
+
+In `~> 3.90` a new version is written as exactly as the old one: `4.12.0` becomes `~> 4.12`.
+
+### What a plan changes
+
+`gitlab/plan` takes one of `pipeline`, `mergeRequest` (its newest pipeline) or `job`, and looks
+at jobs that kept a Terraform report or whose name or stage sounds like a plan, also in
+pipelines that were started from there. It needs what the sign-in calls "Read job logs". For each job
+the best source counts:
+
+| `source` | Where from | What is there |
+|---|---|---|
+| `json` | An artifact with the output of `terraform show -json` | Everything |
+| `log` | The text of `terraform plan` in the job log | The same, as far as the log goes |
+| `counts` | The report for `artifacts:reports:terraform` | Numbers only. What is replaced counts as created and deleted |
+
+A report can only be downloaded if the job lists the file under `artifacts:paths` as well. `notes`
+says so, and names everything else that could not be read.
+
+A change has the names of the attributes that change and which of them force a replacement.
+**No value is ever part of the answer**, sensitive or not. A plan file holds
+secrets in clear text, so it is read in memory and not kept.
+
+Deleting or replacing something that holds data has a `danger`, with a sentence about what is lost:
+databases, storage, disks, key vaults, registries, and a resource group with what is in it. The
+one list of these types is in `crates/codevello-terraform/src/types.rs`. A type that is not in it
+is not marked, so no `danger` does not mean that nothing can be lost.
+
 ## Calling off a request
 
 `$/cancel_request` with the `requestId` ends every request under `repo/`, `git/` and `gitlab/`

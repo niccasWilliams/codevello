@@ -41,6 +41,9 @@ const VERB: Readonly<Record<MapEdge['kind'], string>> = {
   triggers: 'starts a pipeline in',
   publishes: 'publishes',
   reaches: 'comes from',
+  stack: 'has the stack',
+  module: 'calls the module',
+  state: 'reads outputs of',
 };
 
 const INTERNET: Readonly<Record<'yes' | 'no' | 'proxy' | 'unknown', string>> = {

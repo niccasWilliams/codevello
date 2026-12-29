@@ -13,6 +13,7 @@ import type {
   Finding,
   GitStatus,
   GitlabStatus,
+  GroupKind,
   JobLog,
   JobRun,
   MapEdge,
@@ -24,11 +25,16 @@ import type {
   Overview,
   PipelineDetail,
   PipelineRun,
+  PipelinePlan,
   Place,
+  PlanAnswer,
   PlanAnswers,
   PlanOption,
   PlanQuestion,
   PlanStep,
+  PlannedAction,
+  PlannedAttribute,
+  PlannedChange,
   Prepared,
   ProtectedRefs,
   RepoMap,
@@ -36,6 +42,11 @@ import type {
   Strategy,
   StrategyAnswer,
   StrategyPlan,
+  Terraform,
+  TerraformCall,
+  TerraformGroup,
+  TerraformModule,
+  TerraformType,
   VersionUse,
   Versions,
   WrittenJob,
@@ -160,8 +171,8 @@ export function overview(value: unknown): Overview {
   };
 }
 
-const NODE_KINDS = ['repository', 'component', 'package', 'image', 'registry', 'internet', 'artifact'] as const;
-const EDGE_KINDS = ['includes', 'component', 'package', 'image', 'triggers', 'publishes', 'reaches'] as const;
+const NODE_KINDS = ['repository', 'component', 'package', 'image', 'registry', 'internet', 'artifact', 'stack', 'module'] as const;
+const EDGE_KINDS = ['includes', 'component', 'package', 'image', 'triggers', 'publishes', 'reaches', 'stack', 'module', 'state'] as const;
 
 function mapNode(value: unknown): MapNode | undefined {
   const entry = record(value);
@@ -179,6 +190,9 @@ function mapNode(value: unknown): MapNode | undefined {
     ...optional('folder', text(entry['folder'])),
     ...optional('repositoryKind', repositoryKind),
     ...optional('version', text(entry['version'])),
+    ...optional('place', place(entry['place'])),
+    ...(Array.isArray(entry['environments']) ? { environments: texts(entry['environments']).slice(0, 50) } : {}),
+    ...optional('resources', count(entry['resources'])),
     certainty: certainty(entry['certainty']),
     findings: many(entry['findings'], finding, 50),
   };
@@ -256,7 +270,7 @@ const USE_STATES = ['current', 'outdated', 'moving', 'missing', 'unknown'] as co
 function versionUse(value: unknown): VersionUse | undefined {
   const entry = record(value);
   const [id, name, at] = [text(entry['id']), text(entry['name']), place(entry['place'])];
-  const kind = (['component', 'include', 'image', 'package'] as const).find((known) => known === entry['kind']);
+  const kind = (['component', 'include', 'image', 'package', 'module', 'provider'] as const).find((known) => known === entry['kind']);
   if (id === undefined || name === undefined || at === undefined || kind === undefined) {
     return undefined;
   }
@@ -266,6 +280,7 @@ function versionUse(value: unknown): VersionUse | undefined {
     name,
     ...optional('written', text(entry['written'])),
     pin: oneOf(PINS, entry['pin'], 'none'),
+    ...optional('locked', text(entry['locked'])),
     ...optional('newest', text(entry['newest'])),
     state: oneOf(USE_STATES, entry['state'], 'unknown'),
     available: texts(entry['available']).slice(0, 200),
@@ -282,6 +297,112 @@ export function versions(value: unknown): Versions {
       return project === undefined || folder === undefined || use === undefined ? undefined : { project, folder, use };
     }),
     usersAreLocalOnly: true,
+  };
+}
+
+const GROUP_KINDS = ['resourceGroup', 'project', 'namespace', 'service'] as const;
+const groupKind = (value: unknown): GroupKind => oneOf(GROUP_KINDS, value, 'service');
+
+/** An entry with a name and a place, which most of a Terraform module are. */
+function named<T>(value: unknown, read: (entry: Record<string, unknown>, name: string, at: Place) => T): T | undefined {
+  const entry = record(value);
+  const [name, at] = [text(entry['name']), place(entry['place'])];
+  return name === undefined || at === undefined ? undefined : read(entry, name, at);
+}
+
+function terraformType(value: unknown): TerraformType | undefined {
+  const entry = record(value);
+  const type = text(entry['type']);
+  return type === undefined
+    ? undefined
+    : {
+        type,
+        name: text(entry['name']) ?? type,
+        provider: text(entry['provider']) ?? '',
+        service: text(entry['service']) ?? '',
+        holdsData: entry['holdsData'] === true,
+        resources: many(entry['resources'], (resource) => {
+          const one = record(resource);
+          const [address, at] = [text(one['address']), place(one['place'])];
+          return address === undefined || at === undefined ? undefined : { address, many: one['many'] === true, uses: texts(one['uses']).slice(0, 200), place: at };
+        }),
+      };
+}
+
+function terraformGroup(value: unknown): TerraformGroup | undefined {
+  const entry = record(value);
+  const [id, name] = [text(entry['id']), text(entry['name'])];
+  return id === undefined || name === undefined
+    ? undefined
+    : { id, kind: groupKind(entry['kind']), name, certainty: certainty(entry['certainty']), count: whole(entry['count']), types: many(entry['types'], terraformType, 1_000) };
+}
+
+function terraformCall(value: unknown): TerraformCall | undefined {
+  return named(value, (entry, name, at) => ({
+    name,
+    source: text(entry['source']) ?? '',
+    from: oneOf(['local', 'registry', 'git', 'other'] as const, entry['from'], 'other'),
+    ...optional('version', text(entry['version'])),
+    ...optional('module', text(entry['module'])),
+    ...optional('use', text(entry['use'])),
+    place: at,
+  }));
+}
+
+function terraformModule(value: unknown): TerraformModule | undefined {
+  return named(value, (entry, name, at): TerraformModule | undefined => {
+    const id = text(entry['id']);
+    const backend = record(entry['backend']);
+    const [backendKind, backendPlace] = [text(backend['kind']), place(backend['place'])];
+    const counts = record(entry['counts']);
+    return id === undefined || id === ''
+      ? undefined
+      : {
+          id,
+          role: oneOf(['stack', 'module', 'example'] as const, entry['role'], 'module'),
+          roleCertainty: certainty(entry['roleCertainty']),
+          name,
+          folder: text(entry['folder']) ?? '',
+          place: at,
+          environments: many(entry['environments'], (environment) => {
+            const one = record(environment);
+            const called = text(one['name']);
+            return called === undefined
+              ? undefined
+              : { name: called, by: oneOf(['folder', 'variables', 'workspace', 'backend'] as const, one['by'], 'folder'), certainty: certainty(one['certainty']), ...optional('place', place(one['place'])) };
+          }, 100),
+          usesWorkspaces: entry['usesWorkspaces'] === true,
+          ...optional('requires', text(entry['requires'])),
+          ...(backendKind === undefined || backendPlace === undefined ? {} : { backend: { kind: backendKind, ...optional('state', text(backend['state'])), place: backendPlace } }),
+          providers: many(entry['providers'], (provider) =>
+            named(provider, (one, called, where) => ({ name: called, source: text(one['source']) ?? '', ...optional('written', text(one['written'])), ...optional('locked', text(one['locked'])), place: where })), 200),
+          calls: many(entry['calls'], terraformCall),
+          groups: many(entry['groups'], terraformGroup),
+          counts: { resources: whole(counts['resources']), data: whole(counts['data']), variables: whole(counts['variables']), outputs: whole(counts['outputs']) },
+          variables: many(entry['variables'], (variable) =>
+            named(variable, (one, called, where) => {
+              // Sensitive unless the program says it is not, and then nothing is shown of it.
+              const sensitive = one['sensitive'] !== false;
+              return { name: called, ...optional('type', text(one['type'])), ...optional('description', text(one['description'])), required: one['required'] === true, ...(sensitive ? {} : optional('default', text(one['default']))), sensitive, place: where };
+            })),
+          outputs: many(entry['outputs'], (output) => named(output, (one, called, where) => ({ name: called, ...optional('description', text(one['description'])), sensitive: one['sensitive'] !== false, place: where }))),
+          reads: many(entry['reads'], (read) =>
+            named(read, (one, called, where) => ({ name: called, backend: text(one['backend']) ?? '', ...optional('state', text(one['state'])), ...optional('stack', text(one['stack'])), certainty: certainty(one['certainty']), place: where }))),
+          incomplete: entry['incomplete'] === true,
+        };
+  });
+}
+
+export function terraform(value: unknown): Terraform {
+  const entry = record(value);
+  return {
+    modules: many(entry['modules'], terraformModule),
+    findings: many(entry['findings'], finding),
+    unread: many(entry['unread'], (file) => {
+      const [what, at] = [text(record(file)['what']), place(record(file)['place'])];
+      return what === undefined || at === undefined ? undefined : { what, place: at };
+    }, 200),
+    truncated: entry['truncated'] === true || list(entry['modules']).length > MAX_ENTRIES,
   };
 }
 
@@ -566,6 +687,71 @@ export function jobLog(value: unknown): JobLog {
     }, 100),
     ...(said === undefined ? {} : { diagnosis: { text: said, line: Math.max(1, whole(at)) } }),
   };
+}
+
+export const PLANNED_ACTIONS = ['delete', 'replace', 'update', 'create', 'forget', 'none'] as const;
+
+function plannedAttribute(value: unknown): PlannedAttribute | undefined {
+  const entry = record(value);
+  const name = text(entry['name']);
+  return name === undefined ? undefined : { name, forcesReplacement: entry['forcesReplacement'] === true, sensitive: entry['sensitive'] === true, known: entry['known'] !== false };
+}
+
+function plannedChange(value: unknown): PlannedChange | undefined {
+  const entry = record(value);
+  const address = text(entry['address']);
+  const type = text(entry['type']) ?? '';
+  const group = record(entry['group']);
+  return address === undefined
+    ? undefined
+    : {
+        address,
+        // What is not known may be the worst there is.
+        action: oneOf(PLANNED_ACTIONS, entry['action'], 'delete'),
+        type,
+        typeName: text(entry['typeName']) ?? type,
+        service: text(entry['service']) ?? '',
+        provider: text(entry['provider']) ?? '',
+        ...optional('module', text(entry['module'])),
+        group: { kind: groupKind(group['kind']), name: text(group['name']) ?? '' },
+        attributes: many(entry['attributes'], plannedAttribute, 200),
+        moreAttributes: whole(entry['moreAttributes']),
+        ...optional('reason', text(entry['reason'])),
+        ...optional('danger', text(entry['danger'])),
+        ...optional('movedFrom', text(entry['movedFrom'])),
+        imported: entry['imported'] === true,
+      };
+}
+
+function pipelinePlan(value: unknown): PipelinePlan | undefined {
+  const entry = record(value);
+  const job = record(entry['job']);
+  const [id, jobId, jobName] = [text(entry['id']), count(job['id']), text(job['name'])];
+  if (id === undefined || jobId === undefined || jobName === undefined) {
+    return undefined;
+  }
+  const environmentName = text(record(entry['environment'])['name']);
+  const counts = record(entry['counts']);
+  const changes = many(entry['changes'], plannedChange);
+  const counted = (action: PlannedAction): number => whole(counts[action]);
+  return {
+    id,
+    job: { id: jobId, name: jobName, state: runState(job['state']), url: text(job['url']) ?? '' },
+    ...optional('project', text(entry['project'])),
+    ...(environmentName === undefined ? {} : { environment: { name: environmentName, production: record(entry['environment'])['production'] === true } }),
+    source: oneOf(['json', 'log', 'counts'] as const, entry['source'], 'counts'),
+    counts: { create: counted('create'), update: counted('update'), replace: counted('replace'), delete: counted('delete'), forget: counted('forget'), none: counted('none') },
+    dangers: Math.max(whole(entry['dangers']), changes.filter((change) => change.danger !== undefined).length),
+    changes,
+    outputs: texts(entry['outputs']).slice(0, 500),
+    // Complete only if the program says so, and nothing was cut or left out here.
+    complete: entry['complete'] === true && changes.length === list(entry['changes']).length,
+  };
+}
+
+export function planAnswer(value: unknown): PlanAnswer {
+  const entry = record(value);
+  return { ...optional('pipeline', count(entry['pipeline'])), plans: many(entry['plans'], pipelinePlan, 100), notes: texts(entry['notes']).slice(0, 50) };
 }
 
 export function protectedRefs(value: unknown): ProtectedRefs {

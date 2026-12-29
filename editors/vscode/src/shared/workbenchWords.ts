@@ -4,10 +4,13 @@
 import type { Certainty, Origin, PlanStep, RunState, StrategyPlan, VersionUse } from './workbench';
 
 /** How a version is held, in words somebody new to pipelines understands. */
-export function pinWords(use: Pick<VersionUse, 'pin' | 'written'> & Partial<Pick<VersionUse, 'kind'>>): string {
+export function pinWords(use: Pick<VersionUse, 'pin' | 'written'> & Partial<Pick<VersionUse, 'kind' | 'locked'>>): string {
   const written = use.written ?? '';
   if (inVariable(use)) {
     return 'comes from a variable';
+  }
+  if (use.locked !== undefined) {
+    return `held at ${use.locked} by the lock file`;
   }
   switch (use.pin) {
     case 'tag':
@@ -21,7 +24,7 @@ export function pinWords(use: Pick<VersionUse, 'pin' | 'written'> & Partial<Pick
     case 'range':
       return `moves within ${written}`;
     case 'none':
-      return use.kind === 'image' ? 'takes whatever is newest when the job starts' : use.kind === 'package' ? 'takes the newest version at every install' : 'moves with every merge into the default branch';
+      return use.kind === 'image' ? 'takes whatever is newest when the job starts' : use.kind === 'package' ? 'takes the newest version at every install' : use.kind === 'provider' ? 'takes the newest version at every init' : 'moves with every merge into the default branch';
   }
 }
 
@@ -44,7 +47,7 @@ export function useStateWords(use: Pick<VersionUse, 'state' | 'newest'> & Partia
     case 'moving':
       return 'Not pinned';
     case 'missing':
-      return 'This version does not exist';
+      return use.kind === 'provider' ? 'The lock file does not have this version' : 'This version does not exist';
     case 'unknown':
       // Nothing is wrong in either case: it is only not something that can be told from here.
       return inVariable(use) ? 'Decided when the pipeline runs' : use.kind === 'image' ? 'Newer tags are not looked up for images' : 'Newest version not known';
