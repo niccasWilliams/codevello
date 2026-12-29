@@ -265,7 +265,7 @@ async fn run_task(engine: &mut AgentEngine, connection: &Connection) {
 }
 
 /// The limits are what was measured, rounded up: a change that sends more has to say why. The last
-/// one did for short words to the user between the steps, and the reminder of a silent model.
+/// one did for commands in the background: a small tool, a parameter and two sentences.
 #[tokio::test]
 async fn long_turns_stay_within_their_budget() {
     let whole = script();
@@ -277,7 +277,7 @@ async fn long_turns_stay_within_their_budget() {
     let cases = [
         ("one task", &ordinary, 1, 1_250_000),
         ("one task that opens a bundled file", &whole, 1, 1_340_000),
-        ("four tasks in one conversation", &ordinary, 4, 7_050_000),
+        ("four tasks in one conversation", &ordinary, 4, 7_100_000),
     ];
     for (what, script, tasks, limit) in cases {
         println!("{what}:");

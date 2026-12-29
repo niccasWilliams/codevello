@@ -62,6 +62,8 @@ impl ApprovalKind {
 }
 
 pub struct ApprovalRequest {
+    /// The call that waits for the answer.
+    pub call_id: String,
     pub tool_name: String,
     pub reason: String,
     pub kind: ApprovalKind,
@@ -74,6 +76,8 @@ pub struct ApprovalRequest {
 /// A question the model asks through `ask_user`. The answer is an option's label or the
 /// user's own words; `None`, like a dropped responder, means they declined to answer.
 pub struct Question {
+    /// The call that waits for the answer. `None` if the program asks on its own.
+    pub call_id: Option<String>,
     pub question: String,
     pub options: Vec<AnswerOption>,
     pub responder: oneshot::Sender<Option<String>>,
@@ -82,6 +86,8 @@ pub struct Question {
 /// A file the agent is about to change that has unsaved changes in the editor. `true` once the
 /// user has saved or discarded them; a dropped responder means the change is not wanted.
 pub struct UnsavedFile {
+    /// The call that wants to change it.
+    pub call_id: String,
     pub path: String,
     pub responder: oneshot::Sender<bool>,
 }
@@ -113,6 +119,8 @@ impl AttachedFileInfo {
     }
 }
 
+/// Calls that only read may run at the same time, so their events may alternate. Each names the
+/// call it belongs to.
 pub enum AgentEvent {
     ThinkingDelta(String),
     TextDelta(String),
@@ -175,6 +183,8 @@ pub enum AgentEvent {
         /// The model sees none at all, as opposed to not taking one of these.
         by_model: bool,
     },
+    /// What the [`crate::Inbox`] last handed over is part of the conversation from here on.
+    MessagesTaken,
     TurnCompleted,
     Error(String),
 }

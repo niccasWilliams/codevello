@@ -1,6 +1,7 @@
 //! Built-in workspace tools: typed calls, policy-confined file access and shell execution.
 
 mod arguments;
+mod background;
 mod diff;
 mod error;
 mod files;
@@ -11,6 +12,9 @@ mod shell;
 mod tool;
 
 pub use arguments::{tidied, usage};
+pub use background::{
+    BackgroundCommand, BackgroundCommands, BackgroundState, News, MAX_LIFETIME, MAX_RUNNING,
+};
 pub use diff::{DiffLine, DiffLineKind, UnifiedDiff};
 pub use error::ToolError;
 pub use files::{

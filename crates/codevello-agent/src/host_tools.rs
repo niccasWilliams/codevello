@@ -12,6 +12,8 @@ pub struct HostTool {
     /// The server it reads from with the user's sign-in. `None` for one that stays on this
     /// machine. No tool of a front end changes anything.
     pub server: Option<String>,
+    /// It hands something to the user, so it does not run beside other calls.
+    pub in_order: bool,
 }
 
 impl HostTool {

@@ -17,6 +17,7 @@
 
 mod attach;
 mod changes;
+mod commands;
 mod connections;
 mod context;
 mod discovery;
@@ -26,6 +27,7 @@ mod mcp;
 mod mcp_draft;
 mod mcp_import;
 mod mcp_view;
+mod messages;
 mod options;
 mod prompt;
 mod protocol;

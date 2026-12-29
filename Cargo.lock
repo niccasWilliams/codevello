@@ -503,6 +503,7 @@ dependencies = [
  "codevello-mcp",
  "codevello-tools",
  "dunce",
+ "futures-util",
  "serde",
  "serde_json",
  "tempfile",
@@ -685,6 +686,7 @@ dependencies = [
 name = "codevello-tui"
 version = "0.2.1"
 dependencies = [
+ "async-trait",
  "codevello-agent",
  "codevello-auth",
  "codevello-core",

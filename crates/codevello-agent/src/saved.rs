@@ -55,36 +55,42 @@ impl SavedHistory {
     }
 }
 
-/// `history` as every provider accepts it: each tool call is followed by exactly one result,
-/// and no result stands without its call. A turn that was stopped leaves calls open, and a
-/// file may have been cut or edited. The system prompt is never taken from a history.
+/// `history` as every provider accepts it: each tool call is followed by exactly one result, in
+/// the order of the calls, and no result stands without its call. A turn that was stopped leaves
+/// calls open, and a file may have been cut or edited. The system prompt is never taken from a
+/// history.
 pub(crate) fn well_formed(history: Vec<ChatMessage>) -> Vec<ChatMessage> {
     let mut formed: Vec<ChatMessage> = Vec::with_capacity(history.len());
-    let mut open: Vec<ToolCall> = Vec::new();
+    let mut asked: Vec<(ToolCall, Option<ChatMessage>)> = Vec::new();
     for mut message in history {
         match message.role {
             MessageRole::System => {}
             MessageRole::Tool => {
-                let answers = |call: &ToolCall| message.tool_call_id.as_ref() == Some(&call.id);
-                if let Some(at) = open.iter().position(answers) {
-                    open.remove(at);
-                    formed.push(message);
+                let open = asked.iter_mut().find(|(call, result)| {
+                    result.is_none() && message.tool_call_id.as_ref() == Some(&call.id)
+                });
+                if let Some((_, result)) = open {
+                    *result = Some(message);
                 }
             }
             MessageRole::User | MessageRole::Assistant => {
-                formed.extend(open.drain(..).map(interrupted));
+                formed.extend(asked.drain(..).map(answered));
                 if message.role == MessageRole::User {
                     message.tool_calls.clear();
                 } else {
                     message.images.clear();
                 }
-                open.clone_from(&message.tool_calls);
+                asked.extend(message.tool_calls.iter().map(|call| (call.clone(), None)));
                 formed.push(message);
             }
         }
     }
-    formed.extend(open.into_iter().map(interrupted));
+    formed.extend(asked.into_iter().map(answered));
     formed
+}
+
+fn answered((call, result): (ToolCall, Option<ChatMessage>)) -> ChatMessage {
+    result.unwrap_or_else(|| interrupted(call))
 }
 
 fn interrupted(call: ToolCall) -> ChatMessage {
@@ -135,6 +141,11 @@ mod tests {
         let cases = [
             (vec![user(), calling(&["1"]), result("1")], "u a 1"),
             (vec![user(), calling(&["1", "2"]), result("1")], "u a 1 2!"),
+            (
+                // The first of two that ran side by side was stopped.
+                vec![user(), calling(&["1", "2"]), result("2")],
+                "u a 1! 2",
+            ),
             (vec![user(), calling(&["1"]), user()], "u a 1! u"),
             (
                 // A model may number its calls from one in every answer.

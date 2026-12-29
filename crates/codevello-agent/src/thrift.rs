@@ -21,11 +21,18 @@ const TOKENS_PER_FREED_CHARS: usize = 4;
 /// that saves, roughly. The model can repeat a call whose result it needs again.
 ///
 /// Not while a model that thinks is at work: its recorded thoughts are only valid behind an
-/// unchanged history, and it would lose those of the running turn.
-pub(crate) fn shorten_old_results(history: &mut [ChatMessage], context_window: usize) -> usize {
-    let prompt = history.iter().rposition(|m| m.role == MessageRole::User);
-    let turn = history.get(prompt.unwrap_or(0)..).unwrap_or_default();
-    let is_running = turn.last().is_some_and(|m| m.role == MessageRole::Tool);
+/// unchanged history, and it would lose those of the running turn. The turn answers the last
+/// `prompts` messages of the user, of which all but one came while it ran.
+pub(crate) fn shorten_old_results(
+    history: &mut [ChatMessage],
+    context_window: usize,
+    prompts: usize,
+) -> usize {
+    let start = last_prompts(history, prompts).first().copied();
+    let turn = history.get(start.unwrap_or(0)..).unwrap_or_default();
+    let has_worked = turn.iter().any(|m| m.role == MessageRole::Tool);
+    let is_over = turn.last().is_none_or(|m| m.role == MessageRole::Assistant);
+    let is_running = has_worked && !is_over;
     if is_running && turn.iter().any(|message| message.replay.is_some()) {
         return 0;
     }
@@ -52,6 +59,15 @@ pub(crate) fn shorten_old_results(history: &mut [ChatMessage], context_window: u
         message.content = short;
     }
     freed / TOKENS_PER_FREED_CHARS
+}
+
+/// Where the last `count` messages of the user are, in order.
+pub(crate) fn last_prompts(history: &[ChatMessage], count: usize) -> Vec<usize> {
+    let users = history.iter().enumerate().rev();
+    let users = users.filter(|(_, message)| message.role == MessageRole::User);
+    let mut last: Vec<usize> = users.take(count.max(1)).map(|(at, _)| at).collect();
+    last.reverse();
+    last
 }
 
 fn shortened(text: &str) -> Option<String> {
@@ -132,7 +148,7 @@ mod tests {
     #[test]
     fn old_long_results_are_shortened_together_and_the_latest_stay() {
         let mut history = turn(15, 10_000);
-        assert!(shorten_old_results(&mut history, 0) > 10_000);
+        assert!(shorten_old_results(&mut history, 0, 1) > 10_000);
         let lengths = lengths(&history);
         assert!(
             lengths[..5].iter().all(|length| *length < 800),
@@ -142,7 +158,7 @@ mod tests {
 
         let before = history.clone();
         assert_eq!(
-            shorten_old_results(&mut history, 0),
+            shorten_old_results(&mut history, 0, 1),
             0,
             "nothing is left to gain"
         );
@@ -162,7 +178,7 @@ mod tests {
         ];
         for (rounds, length, window, expected) in cases {
             let mut history = turn(rounds, length);
-            let freed = shorten_old_results(&mut history, window);
+            let freed = shorten_old_results(&mut history, window, 1);
             assert_eq!(freed > 0, expected, "{rounds} × {length} in {window}");
         }
     }
@@ -175,9 +191,12 @@ mod tests {
             prefix: 1,
             blocks: Vec::new(),
         });
-        assert_eq!(shorten_old_results(&mut history, 0), 0);
+        assert_eq!(shorten_old_results(&mut history, 0, 1), 0);
+        // What the user writes in between does not end it.
+        history.push(ChatMessage::user("and hurry"));
+        assert_eq!(shorten_old_results(&mut history, 0, 2), 0);
         history.push(ChatMessage::assistant("Done."));
-        assert!(shorten_old_results(&mut history, 0) > 0);
+        assert!(shorten_old_results(&mut history, 0, 2) > 0);
     }
 
     #[test]

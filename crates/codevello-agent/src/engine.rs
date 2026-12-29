@@ -8,6 +8,7 @@ use crate::events::{
 };
 use crate::host_tools::{HostTool, HostTools};
 use crate::images::{self, Prompt, Sight};
+use crate::inbox::Inbox;
 use crate::loops::{self, Attempts, Effect};
 use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
 use crate::open_files::{self, OpenFiles};
@@ -25,19 +26,21 @@ use codevello_llm::{
 };
 use codevello_mcp::{McpError, McpManager};
 use codevello_tools::{
-    read_file, read_unsaved, run_shell_command, truncate_middle, AnswerOption, BuiltinTool,
-    CommandOutput, FileChange, PendingFileWrite, ShellResult, Staged, UnifiedDiff,
+    read_file, read_unsaved, run_shell_command, truncate_middle, AnswerOption, BackgroundCommands,
+    BuiltinTool, CommandOutput, FileChange, PendingFileWrite, ShellResult, Staged, UnifiedDiff,
 };
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio::time::MissedTickBehavior;
 
 mod attach;
+mod commands;
+mod together;
 
-pub use attach::{too_many_images, HandedOver, MAX_HANDED_OVER_BYTES};
+pub use attach::{sift_images, too_many_images, HandedOver, MAX_HANDED_OVER_BYTES};
 
 /// Model round trips per user prompt before the turn is cut off. Real work takes hundreds, and
 /// going round in circles is noticed much earlier by [`Attempts`]: this only ends what nobody
@@ -61,6 +64,8 @@ const MAX_MCP_RESULT_CHARS: usize = 40_000;
 const CUT_OFF: &str = "Not run: your response reached the output token limit while it was \
     requesting tools, so this call may be incomplete. Send it again, and write a large file in \
     several smaller steps.";
+const IN_BACKGROUND: &str = "It runs in the background until it ends, is stopped or the chat is \
+    closed.";
 const DECLINED: &str = "The user declined to answer. Decide yourself where that is safe; \
     otherwise stop and say what you need to know.";
 const STREAM_BUFFER: usize = 128;
@@ -85,6 +90,14 @@ pub struct AgentEngine {
     usage_covers: usize,
     /// The command that is running, or was when the turn was interrupted.
     running: Mutex<Option<RunningCommand>>,
+    /// Results of calls that run at the same time, with the place of the call among them. They
+    /// join the history together, or when the turn was stopped before the others had ended.
+    finished: Mutex<Vec<(usize, ChatMessage)>>,
+    /// Messages of the user the running or last turn answers: the prompt, and those taken from
+    /// the inbox since.
+    prompts: usize,
+    background: BackgroundCommands,
+    inbox: Option<Arc<dyn Inbox>>,
     open_files: Option<Arc<dyn OpenFiles>>,
     host_tools: Option<Arc<dyn HostTools>>,
     /// The tools of the front end the running turn offers.
@@ -106,6 +119,8 @@ struct ToolOutcome {
     change: Option<FileChange>,
     /// It worked and may have changed something, in the workspace or elsewhere.
     is_progress: bool,
+    /// What it means for a loop, where that does not follow from the rest.
+    effect: Option<Effect>,
 }
 
 impl ToolOutcome {
@@ -118,6 +133,7 @@ impl ToolOutcome {
             diff: None,
             change: None,
             is_progress: false,
+            effect: None,
         }
     }
 
@@ -130,6 +146,10 @@ impl ToolOutcome {
 
     fn effect(&self) -> Effect {
         match self {
+            Self {
+                effect: Some(effect),
+                ..
+            } => *effect,
             Self { is_error: true, .. } => Effect::Failed,
             Self {
                 is_progress: true, ..
@@ -176,6 +196,10 @@ impl AgentEngine {
             last_usage: TokenUsage::default(),
             usage_covers: 0,
             running: Mutex::new(None),
+            finished: Mutex::default(),
+            prompts: 1,
+            background: BackgroundCommands::default(),
+            inbox: None,
             open_files: None,
             host_tools: None,
             offered: Mutex::default(),
@@ -193,6 +217,11 @@ impl AgentEngine {
         self.host_tools = Some(tools);
     }
 
+    /// Has a running turn read what the user writes meanwhile.
+    pub fn set_inbox(&mut self, inbox: Arc<dyn Inbox>) {
+        self.inbox = Some(inbox);
+    }
+
     pub fn history(&self) -> &[ChatMessage] {
         &self.history
     }
@@ -201,7 +230,11 @@ impl AgentEngine {
         &self.last_usage
     }
 
+    /// Starts over. Commands in the background belong to the conversation and end with it.
     pub fn clear_history(&mut self) {
+        self.background.clear();
+        self.set_running(None);
+        self.finished().clear();
         self.history.clear();
         self.last_usage = TokenUsage::default();
     }
@@ -210,7 +243,7 @@ impl AgentEngine {
     pub fn saved_history(&self) -> SavedHistory {
         let used = self.last_usage.total_tokens;
         let mut history = self.history.clone();
-        history.extend(self.interrupted_command());
+        history.extend(self.interrupted());
         SavedHistory::of(&history, used, self.usage_covers)
     }
 
@@ -218,7 +251,10 @@ impl AgentEngine {
     /// it is not known here: the policy asks again.
     pub fn restore(&mut self, saved: SavedHistory) {
         self.set_running(None);
+        self.finished().clear();
+        self.prompts = 1;
         self.history = well_formed(saved.messages);
+        self.number_commands();
         self.last_usage = TokenUsage {
             total_tokens: saved.used_tokens,
             ..TokenUsage::default()
@@ -299,10 +335,11 @@ impl AgentEngine {
 
     /// Waits until a file the policy lets the agent change has no unsaved changes. `false` if
     /// the user would rather keep them.
-    async fn settled(&self, path: &str, events: &Events) -> bool {
+    async fn settled(&self, call: &ToolCall, path: &str, events: &Events) -> bool {
         while self.unsaved_text(path).await.is_some() {
             let (responder, answer) = oneshot::channel();
             let file = UnsavedFile {
+                call_id: call.id.clone(),
                 path: path.to_owned(),
                 responder,
             };
@@ -359,11 +396,11 @@ impl AgentEngine {
 
     /// Summarises the older history when the next request is unlikely to fit. Nobody asked
     /// for this, so a failed summary costs nothing but a message and the history stays
-    /// complete. `prompt` is the position of the message being worked on.
+    /// complete. `prompts` are the positions of the messages being worked on.
     async fn compact_automatically(
         &mut self,
         auto: &mut AutoCompaction,
-        prompt: Option<usize>,
+        prompts: &[usize],
         connection: &Connection,
         events: &Events,
     ) {
@@ -388,7 +425,7 @@ impl AgentEngine {
                 return;
             }
         }
-        let event = match compaction::try_compact(&mut self.history, prompt, connection).await {
+        let event = match compaction::try_compact(&mut self.history, prompts, connection).await {
             Ok(done) if done.after == done.before => return,
             Ok(done) => {
                 self.last_usage = TokenUsage::default();
@@ -408,7 +445,10 @@ impl AgentEngine {
 
     /// Makes room by shortening old tool results, which costs no request. Returns whether it did.
     fn shorten_old_results(&mut self, connection: &Connection) -> bool {
-        let freed = thrift::shorten_old_results(&mut self.history, connection.planned_window());
+        let freed = {
+            let window = connection.planned_window();
+            thrift::shorten_old_results(&mut self.history, window, self.prompts)
+        };
         if freed > 0 {
             self.last_usage = reduced(&self.last_usage, freed);
         }
@@ -428,9 +468,12 @@ impl AgentEngine {
             self.last_usage = reduced(&self.last_usage, freed);
         }
         // Before the prompt joins the history, so that it is never part of the summary.
-        self.compact_automatically(&mut auto, None, connection, &events)
+        self.compact_automatically(&mut auto, &[], connection, &events)
             .await;
-        self.history.push(user_prompt.into());
+        let prompt = self.with_endings(user_prompt.into());
+        self.history.push(prompt);
+        self.background.confirm();
+        self.prompts = 1;
         self.report_history(&events).await;
         self.answer(auto, connection, &events).await;
     }
@@ -460,8 +503,10 @@ impl AgentEngine {
 
     /// Closes the calls an aborted turn left without results, which providers reject outright.
     fn tidy_history(&mut self) {
-        self.history.extend(self.interrupted_command());
+        self.history.extend(self.interrupted());
         self.set_running(None);
+        self.finished().clear();
+        self.background.take_back();
         self.history = well_formed(std::mem::take(&mut self.history));
     }
 
@@ -485,14 +530,13 @@ impl AgentEngine {
         let mut attempts = Attempts::default();
         let mut made_room = false;
         for _ in 0..MAX_TOOL_ROUNDS {
+            if self.take_messages(connection, events).await {
+                attempts = Attempts::default();
+            }
             let mut reworked = self.shorten_old_results(connection);
-            // Only calls and results follow the prompt, so it is the last user message.
-            let prompt = self
-                .history
-                .iter()
-                .rposition(|message| message.role == MessageRole::User);
+            let prompts = thrift::last_prompts(&self.history, self.prompts);
             let messages = self.history.len();
-            self.compact_automatically(auto, prompt, connection, events)
+            self.compact_automatically(auto, &prompts, connection, events)
                 .await;
             reworked |= self.history.len() < messages;
             if reworked {
@@ -515,7 +559,9 @@ impl AgentEngine {
                 Ok(response) => response,
                 Err(LlmError::ContextTooLong { .. })
                     if !made_room
-                        && self.make_room(prompt, max_tokens, connection, events).await =>
+                        && self
+                            .make_room(&prompts, max_tokens, connection, events)
+                            .await =>
                 {
                     made_room = true;
                     attempts.forget();
@@ -555,19 +601,14 @@ impl AgentEngine {
                 return None;
             }
             self.report_history(events).await;
-            for call in tool_calls {
-                let (result, effect) = self.execute_tool_call(&call, cut_off, events).await;
-                let hint = attempts.note(&call, &result, effect);
-                let result = self.without_repetition(&call, result, hint);
-                self.history
-                    .push(ChatMessage::tool_result(call.id, call.name, result));
-                self.report_history(events).await;
-            }
+            self.run_calls(&tool_calls, cut_off, &mut attempts, events)
+                .await;
             if let Some(reminder) = reminder {
                 self.add_to_last(reminder);
             }
+            self.tell_endings();
             if let Some(question) = attempts.round_ended() {
-                let answer = ask_user(question, loops::ways_on(), events).await;
+                let answer = ask_user(None, question, loops::ways_on(), events).await;
                 let told = loops::go_on(answer.as_deref())?;
                 self.add_to_last(&told);
             }
@@ -576,6 +617,58 @@ impl AgentEngine {
             "Stopped after {MAX_TOOL_ROUNDS} tool rounds without a final answer. \
              Send a message to continue."
         ))
+    }
+
+    /// Runs the calls of one answer and adds their results to the history, in the order of the
+    /// calls: side by side those that only read, one after the other the rest.
+    async fn run_calls(
+        &mut self,
+        mut open: &[ToolCall],
+        cut_off: bool,
+        attempts: &mut Attempts,
+        events: &Events,
+    ) {
+        while !open.is_empty() {
+            let count = self.next_together(open, cut_off).await;
+            let (calls, later) = open.split_at(count);
+            let results = self.run_together(calls, cut_off, events).await;
+            // Up to the report nothing waits, so a stopped turn finds all of them or none.
+            self.finished().clear();
+            for (call, (result, effect)) in calls.iter().zip(results) {
+                let hint = attempts.note(call, &result, effect);
+                let result = self.without_repetition(call, result, hint);
+                let result = ChatMessage::tool_result(&call.id, &call.name, result);
+                self.history.push(result);
+            }
+            self.background.confirm();
+            self.report_history(events).await;
+            open = later;
+        }
+    }
+
+    /// Adds what the user has written meanwhile. Every call has its result by now, and behind
+    /// those all providers take a message of the user. Returns whether there was something.
+    async fn take_messages(&mut self, connection: &Connection, events: &Events) -> bool {
+        let Some(inbox) = self.inbox.clone() else {
+            return false;
+        };
+        let taken = inbox.take(self).await;
+        if taken.is_empty() {
+            return false;
+        }
+        // Nothing waits before they are in the history: they are in no other place any more.
+        let sight = connection.sight();
+        for prompt in taken {
+            let freed = images::drop_old(&mut self.history, &prompt.images, &sight);
+            if freed > 0 {
+                self.last_usage = reduced(&self.last_usage, freed);
+            }
+            self.history.push(prompt.into());
+            self.prompts += 1;
+        }
+        let _ = events.send(AgentEvent::MessagesTaken).await;
+        self.report_history(events).await;
+        true
     }
 
     /// Tells the model something after its calls. Nothing but results may follow them, so it goes
@@ -625,13 +718,13 @@ impl AgentEngine {
     /// claimed too much of the window.
     async fn make_room(
         &mut self,
-        prompt: Option<usize>,
+        prompts: &[usize],
         max_tokens: u32,
         connection: &Connection,
         events: &Events,
     ) -> bool {
         let freed = images::make_room(&mut self.history, &connection.sight());
-        let done = compaction::try_compact(&mut self.history, prompt, connection).await;
+        let done = compaction::try_compact(&mut self.history, prompts, connection).await;
         match done {
             Ok(done) if done.after < done.before => {
                 self.last_usage = TokenUsage::default();
@@ -648,23 +741,38 @@ impl AgentEngine {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = command;
     }
 
-    /// The result of the command an interrupted turn stopped: what it had printed by then.
-    /// `None` once the history has an answer to the call.
-    fn interrupted_command(&self) -> Option<ChatMessage> {
+    fn finished(&self) -> MutexGuard<'_, Vec<(usize, ChatMessage)>> {
+        self.finished.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The results an interrupted turn did not get to put into the history, in the order of
+    /// their calls: those of calls that had ended while others beside them ran, and that of the
+    /// command it stopped, with what it had printed by then.
+    fn interrupted(&self) -> Vec<ChatMessage> {
+        let mut results = self.finished().clone();
+        results.sort_by_key(|(at, _)| *at);
+        let mut results: Vec<ChatMessage> = results.into_iter().map(|(_, m)| m).collect();
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        let RunningCommand { call, output } = running.as_ref()?;
+        if let Some(RunningCommand { call, output }) = running.as_ref() {
+            let stopped = "Interrupted: the turn was stopped while this command was running, and \
+                           the command with it.";
+            let content = partial_output(stopped, &output.text(MAX_RESULT_CHARS));
+            results.push(ChatMessage::tool_result(&call.id, &call.name, content));
+        }
+        // Not those the history has an answer to, or of which it does not know the call.
         let answered = |message: &&ChatMessage| message.role == MessageRole::Tool;
-        let mut latest = self.history.iter().rev();
-        let results: Vec<_> = latest.by_ref().take_while(answered).collect();
-        let request = &self.history[..self.history.len() - results.len()];
-        let open = request.last()?.tool_calls.iter().any(|c| c.id == call.id)
-            && !results
-                .iter()
-                .any(|result| result.tool_call_id.as_ref() == Some(&call.id));
-        let stopped = "Interrupted: the turn was stopped while this command was running, and \
-                       the command with it.";
-        let content = partial_output(stopped, &output.text(MAX_RESULT_CHARS));
-        open.then(|| ChatMessage::tool_result(&call.id, &call.name, content))
+        let known = self.history.iter().rev().take_while(answered);
+        let known: Vec<&Option<String>> = known.map(|message| &message.tool_call_id).collect();
+        let request = &self.history[..self.history.len() - known.len()];
+        let calls = request
+            .last()
+            .map_or(&[][..], |request| &request.tool_calls);
+        results.retain(|result| {
+            let mut calls = calls.iter();
+            calls.any(|call| result.tool_call_id.as_ref() == Some(&call.id))
+                && !known.contains(&&result.tool_call_id)
+        });
+        results
     }
 
     /// Tells the front end what the conversation has come to, so that a program that is killed
@@ -728,9 +836,9 @@ impl AgentEngine {
         sight: &Sight,
     ) -> (Vec<ContextPart>, TokenUsage) {
         let mut history = self.history.clone();
-        history.extend(self.interrupted_command());
+        history.extend(self.interrupted());
         let mut history = well_formed(history);
-        let freed = thrift::shorten_old_results(&mut history, context_window)
+        let freed = thrift::shorten_old_results(&mut history, context_window, self.prompts)
             + images::drop_old(&mut history, &[], sight);
         let usage = match freed {
             0 => self.last_usage.clone(),
@@ -754,8 +862,10 @@ impl AgentEngine {
     /// brought. A call
     /// from a response that was `cut_off` at the output limit is answered without running:
     /// its arguments may be incomplete, and the calls before it were planned together with it.
+    /// `at` is its place among the calls that run together.
     async fn execute_tool_call(
         &self,
+        at: usize,
         call: &ToolCall,
         cut_off: bool,
         events: &Events,
@@ -801,6 +911,10 @@ impl AgentEngine {
         };
 
         let effect = outcome.effect();
+        let result = self.releasable(&outcome.content);
+        // Kept first: it has taken effect, whether or not the turn goes on.
+        let kept = ChatMessage::tool_result(&call.id, &call.name, &result);
+        self.finished().push((at, kept));
         let _ = events
             .send(AgentEvent::ToolFinished {
                 call_id: call.id.clone(),
@@ -813,7 +927,7 @@ impl AgentEngine {
                 change: outcome.change,
             })
             .await;
-        (self.releasable(&outcome.content), effect)
+        (result, effect)
     }
 
     /// `text` as the model may see it. Redacted first, so that the cut can never leave half a
@@ -859,7 +973,7 @@ impl AgentEngine {
         }
         // Before the change is computed: what the user has typed may be what it is about.
         if action.risk == ToolRisk::Write && self.unsaved_text(&target).await.is_some() {
-            if self.settled(&target, events).await {
+            if self.settled(call, &target, events).await {
                 // The mode may be another one by now.
                 approval = match self.decide(&action).await {
                     Ok(approval) => approval,
@@ -874,10 +988,16 @@ impl AgentEngine {
             }
         }
         let staged = {
-            let policy = self.policy.read().await;
-            match tool.stage(&policy) {
-                Ok(staged) => staged,
-                Err(error) => return ToolOutcome::failed(error.to_string(), "Failed"),
+            let policy = self.policy.read().await.clone();
+            // Reading and searching files block, which others that run beside must not feel.
+            let staged = tokio::task::spawn_blocking(move || tool.stage(&policy)).await;
+            match staged {
+                Ok(Ok(staged)) => staged,
+                Ok(Err(error)) => return ToolOutcome::failed(error.to_string(), "Failed"),
+                Err(_) => {
+                    let content = "The tool ended on an internal error.".to_owned();
+                    return ToolOutcome::failed(content, "Failed");
+                }
             }
         };
 
@@ -892,7 +1012,7 @@ impl AgentEngine {
                     diff: pending.diff.clone(),
                 };
                 let change = Some(pending.change());
-                let approved = self.approved(approval, name, kind, change, events).await;
+                let approved = self.approved(approval, call, kind, change, events).await;
                 // Typed while the question was open.
                 if approved && self.unsaved_text(&target).await.is_some() {
                     let content = format!(
@@ -903,7 +1023,11 @@ impl AgentEngine {
                 }
                 write_outcome(&pending, approved).with_change(pending)
             }
-            Staged::Shell { command, timeout } => {
+            Staged::Shell {
+                command,
+                timeout,
+                background,
+            } => {
                 let policy = self.policy.read().await;
                 let kind = ApprovalKind::ShellCommand {
                     command: command.clone(),
@@ -911,13 +1035,24 @@ impl AgentEngine {
                     directory: policy.command_directory(&command),
                 };
                 drop(policy);
-                if !self.approved(approval, name, kind, None, events).await {
+                let approval = approval.map(|reason| {
+                    if background {
+                        format!("{reason} {IN_BACKGROUND}")
+                    } else {
+                        reason
+                    }
+                });
+                if !self.approved(approval, call, kind, None, events).await {
                     let content = format!("The user rejected the command `{command}`.");
                     return ToolOutcome::failed(content, "Rejected");
                 }
+                if background {
+                    return self.start_in_background(&command, timeout).await;
+                }
                 self.run_command(call, &command, timeout, events).await
             }
-            Staged::Ask { question, options } => ask(question, options, events).await,
+            Staged::Background { ids, wait, stop } => self.ask_background(&ids, wait, stop).await,
+            Staged::Ask { question, options } => ask(&call.id, question, options, events).await,
         }
     }
 
@@ -1051,10 +1186,7 @@ impl AgentEngine {
             tool: tool.raw_tool_name.clone(),
             args_preview: call.arguments.to_string(),
         };
-        if !self
-            .approved(approval, &call.name, kind, None, events)
-            .await
-        {
+        if !self.approved(approval, call, kind, None, events).await {
             return ToolOutcome::failed(format!("The user rejected the {label} call."), "Rejected");
         }
         // Given for the session, an approval counts for the server the user was asked about, not
@@ -1088,7 +1220,7 @@ impl AgentEngine {
     async fn approved(
         &self,
         approval: Option<String>,
-        tool_name: &str,
+        call: &ToolCall,
         kind: ApprovalKind,
         change: Option<FileChange>,
         events: &Events,
@@ -1102,7 +1234,8 @@ impl AgentEngine {
             _ => None,
         };
         let request = ApprovalRequest {
-            tool_name: tool_name.to_string(),
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
             reason,
             kind,
             change,
@@ -1120,7 +1253,7 @@ impl AgentEngine {
             Ok(decision @ (ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike)) => {
                 let mut policy = self.policy.write().await;
                 match (command, decision) {
-                    (None, _) => policy.allow_for_session(tool_name),
+                    (None, _) => policy.allow_for_session(&call.name),
                     (Some(command), ApprovalDecision::AllowAlike) => {
                         policy.allow_commands_like(&command);
                     }
@@ -1153,8 +1286,13 @@ fn builtin_definitions() -> impl Iterator<Item = ToolDefinition> {
 }
 
 /// Puts the model's question to the user and waits for the answer.
-async fn ask(question: String, options: Vec<AnswerOption>, events: &Events) -> ToolOutcome {
-    match ask_user(question, options, events).await {
+async fn ask(
+    call_id: &str,
+    question: String,
+    options: Vec<AnswerOption>,
+    events: &Events,
+) -> ToolOutcome {
+    match ask_user(Some(call_id.to_owned()), question, options, events).await {
         Some(answer) => {
             let summary = answer.chars().take(MAX_ANSWER_SUMMARY_CHARS).collect();
             ToolOutcome::ok(format!("The user answered: {answer}"), summary).progress()
@@ -1163,9 +1301,15 @@ async fn ask(question: String, options: Vec<AnswerOption>, events: &Events) -> T
     }
 }
 
-async fn ask_user(question: String, options: Vec<AnswerOption>, events: &Events) -> Option<String> {
+async fn ask_user(
+    call_id: Option<String>,
+    question: String,
+    options: Vec<AnswerOption>,
+    events: &Events,
+) -> Option<String> {
     let (responder, answer) = oneshot::channel();
     let asked = Question {
+        call_id,
         question,
         options,
         responder,

@@ -3,6 +3,7 @@
 use crate::composer::{Completions, Composer};
 use crate::layout::LayoutCache;
 use crate::modal::{Approval, Asking, Guard, Modal};
+use crate::queue::Queue;
 use codevello_agent::{facts_by_name, AgentEvent, AttachedFileInfo, Compaction, Question};
 use codevello_core::{
     AppConfig, BrandIdentity, ConfigPaths, ContextBundle, PermissionMode, SavedMessage,
@@ -11,9 +12,8 @@ use codevello_core::{
 };
 use codevello_llm::{ContextWindow, TokenUsage};
 use codevello_mcp::McpServerStatus;
-use codevello_tools::UnifiedDiff;
+use codevello_tools::{BackgroundCommands, UnifiedDiff};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -147,7 +147,8 @@ pub(crate) struct AppState {
     pub context_window: Option<(String, ContextWindow)>,
     pub composer: Composer,
     /// Messages sent while a turn was running; each starts a turn of its own when one ends.
-    pub queue: VecDeque<String>,
+    pub queue: Queue,
+    pub background: BackgroundCommands,
     /// What the running turn waits on: an approval or, never at the same time, a question
     /// from the model. It is shown once no dialog covers it.
     pub approval: Option<Approval>,
@@ -281,10 +282,30 @@ impl AppState {
         Some(asking.question)
     }
 
+    pub fn show_message(&mut self, text: String, attachments: Vec<AttachedFileInfo>) {
+        self.record("user", text.clone());
+        self.timeline.push(TimelineItem::User { text, attachments });
+    }
+
+    /// Shows what the running turn has read of the queue, behind what it had said by then.
+    pub fn show_taken(&mut self) {
+        for taken in self.queue.taken() {
+            self.record_reply();
+            for problem in taken.problems {
+                self.not_attached(problem);
+            }
+            self.show_message(taken.text, taken.attachments);
+        }
+    }
+
+    pub fn not_attached(&mut self, why: String) {
+        self.notify(NoticeLevel::Warning, "Not attached", why);
+    }
+
     /// Hands the queued messages back to the composer, ahead of the draft, instead of
     /// sending them.
     pub fn unqueue(&mut self) {
-        let mut parts: Vec<String> = self.queue.drain(..).collect();
+        let mut parts = self.queue.drain();
         if !parts.is_empty() {
             parts.push(std::mem::take(&mut self.composer.text));
             self.composer.set(parts.join("\n").trim_end());
@@ -372,6 +393,7 @@ impl AppState {
             | AgentEvent::UnsavedChanges(_)
             | AgentEvent::Proposed { .. }
             | AgentEvent::ImagesRefused { .. } => {}
+            AgentEvent::MessagesTaken => self.show_taken(),
             AgentEvent::TurnCompleted => {
                 self.record_reply();
                 self.finish_turn();

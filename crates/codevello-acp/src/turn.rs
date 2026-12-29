@@ -1,6 +1,7 @@
 //! One turn of the agent, told to the editor as it happens.
 
 use crate::context;
+use crate::messages::tell_taken;
 use crate::prompt::{assemble, Assembled};
 use crate::protocol::{
     approval_call, approval_decision, approval_options, diff_content, goes_on, output_content,
@@ -15,7 +16,8 @@ use codevello_agent::{
     AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Prompt, Question,
 };
 use codevello_core::{
-    BrandIdentity, ChangeTexts, SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER,
+    BrandIdentity, ChangeTexts, PermissionMode, SavedChange, SavedMessage, ROLE_ASSISTANT,
+    ROLE_USER,
 };
 use codevello_llm::{ContextWindow, TokenUsage};
 use serde_json::{json, Value};
@@ -100,7 +102,6 @@ pub(crate) async fn run(
         channel,
         session,
         open: HashMap::new(),
-        call: None,
         error: None,
         refused_images: None,
     };
@@ -114,7 +115,7 @@ pub(crate) async fn run(
                 again: work,
             });
         }
-        let mut prompt = reporter.prompted(assembled).await;
+        let mut prompt = prompted(channel, session, assembled).await;
         if without_images {
             prompt.leave_out_images();
         }
@@ -148,6 +149,57 @@ pub(crate) async fn run(
     })
 }
 
+/// Adds a prompt to the conversation, says what is missing in it, and returns what goes to the
+/// model.
+async fn prompted(channel: &Channel, session: &Session, assembled: Assembled) -> Prompt {
+    let is_first = session.transcript.title().is_none();
+    note_prompt(session, &assembled, session.mode().await);
+    announce_prompt(channel, session, &assembled, is_first).await;
+    assembled.prompt
+}
+
+pub(crate) fn note_prompt(session: &Session, assembled: &Assembled, mode: PermissionMode) {
+    let config = session.config();
+    session.transcript.note(|record| {
+        let (profile, connection) = config.active_model_profile();
+        profile.clone_into(&mut record.profile);
+        record.model.clone_from(&connection.model);
+        record.mode = Some(mode);
+        record.messages.push(SavedMessage {
+            attachments: assembled.attached.clone(),
+            images: assembled.prompt.images.clone(),
+            ..SavedMessage::new(ROLE_USER, assembled.written.clone())
+        });
+    });
+}
+
+/// The rest of a prompt that [`note_prompt`] has added. The first one of a conversation gives
+/// it its title.
+pub(crate) async fn announce_prompt(
+    channel: &Channel,
+    session: &Session,
+    assembled: &Assembled,
+    is_first: bool,
+) {
+    let notice = |severity, title, body| channel.notice(session, severity, title, body);
+    for refused in &assembled.refused {
+        notice("warning", "Not attached", refused).await;
+    }
+    for shortened in &assembled.shortened {
+        notice("info", "Attached in part", shortened).await;
+    }
+    let images = &assembled.prompt.images;
+    if !images.is_empty() {
+        // Saved first: until then the conversation has no place on the disk.
+        channel.save(session).await;
+        session.transcript.keep_images(images.clone()).await;
+    }
+    if let Some(title) = session.transcript.title().filter(|_| is_first) {
+        let fields = json!({ "title": title });
+        channel.update(session, "session_info_update", fields).await;
+    }
+}
+
 fn unseen(session: &Session) -> String {
     let model = session.sight().model;
     format!(
@@ -165,7 +217,6 @@ pub(crate) async fn compact(channel: &Channel, session: &Session, connection: Co
         channel,
         session,
         open: HashMap::new(),
-        call: None,
         error: None,
         refused_images: None,
     };
@@ -195,6 +246,8 @@ fn call_id_for_editor() -> String {
 /// Ends the turn in the conversation, whether it finished, failed or was cancelled, and saves
 /// it with everything the engine has to go on with.
 pub(crate) async fn close(channel: &Channel, session: &Session) {
+    // Read by a turn that was stopped before it could say so.
+    tell_taken(channel, session).await;
     let history = session.engine.lock().await.saved_history();
     let mode = session.mode().await;
     session.transcript.note(|record| {
@@ -226,13 +279,18 @@ pub(crate) fn usage_fields(usage: &TokenUsage, window: ContextWindow) -> Value {
     })
 }
 
+struct OpenCall {
+    /// The id the editor knows it by.
+    id: String,
+    /// Where it stands in the conversation.
+    at: usize,
+}
+
 struct Reporter<'a> {
     channel: &'a Channel,
     session: &'a Session,
-    /// Calls that have started and not finished: the model's id, and the id the editor knows.
-    open: HashMap<String, String>,
-    /// The tool call that is running; approvals and questions belong to it.
-    call: Option<String>,
+    /// Calls that have started and not finished, by the model's id.
+    open: HashMap<String, OpenCall>,
     error: Option<String>,
     /// Set if images were the reason: because of the model, or because of one image.
     refused_images: Option<bool>,
@@ -243,47 +301,9 @@ impl Reporter<'_> {
         self.channel.update(self.session, kind, fields).await;
     }
 
-    /// Adds the prompt to the conversation, says what is missing in it, and returns what goes
-    /// to the model. The first prompt gives the conversation its title.
-    async fn prompted(&self, assembled: Assembled) -> Prompt {
-        for refused in &assembled.refused {
-            self.notice("warning", "Not attached", refused).await;
-        }
-        for shortened in &assembled.shortened {
-            self.notice("info", "Attached in part", shortened).await;
-        }
-        let Assembled {
-            prompt,
-            written,
-            attached: attachments,
-            ..
-        } = assembled;
-        let images = prompt.images.clone();
-        let transcript = &self.session.transcript;
-        let untitled = transcript.title().is_none();
-        let config = self.session.config();
-        let mode = self.session.mode().await;
-        transcript.note(|record| {
-            let (profile, connection) = config.active_model_profile();
-            profile.clone_into(&mut record.profile);
-            record.model.clone_from(&connection.model);
-            record.mode = Some(mode);
-            record.messages.push(SavedMessage {
-                attachments,
-                images: images.clone(),
-                ..SavedMessage::new(ROLE_USER, written)
-            });
-        });
-        if !images.is_empty() {
-            // Saved first: until then the conversation has no place on the disk.
-            self.channel.save(self.session).await;
-            transcript.keep_images(images).await;
-        }
-        if let Some(title) = transcript.title().filter(|_| untitled) {
-            let fields = json!({ "title": title });
-            self.update("session_info_update", fields).await;
-        }
-        prompt
+    /// The id the editor has for a call of the model.
+    fn known(&self, call_id: &str) -> &str {
+        self.open.get(call_id).map_or("", |call| &call.id)
     }
 
     async fn report(&mut self, event: AgentEvent) {
@@ -308,7 +328,7 @@ impl Reporter<'_> {
             AgentEvent::ApprovalRequested(request) => self.ask_approval(request).await,
             AgentEvent::QuestionAsked(question) => self.ask_question(question).await,
             AgentEvent::UnsavedChanges(file) => {
-                let call = self.call.as_deref().unwrap_or_default();
+                let call = self.known(&file.call_id);
                 let params = unsaved_request(&self.session.id, call, &file.path);
                 let answer = self
                     .channel
@@ -348,13 +368,14 @@ impl Reporter<'_> {
                 self.channel.save(self.session).await;
             }
             AgentEvent::Proposed { call_id, proposal } => {
-                let Some(known) = self.open.get(&call_id) else {
+                let Some(OpenCall { id: known, .. }) = self.open.get(&call_id) else {
                     return;
                 };
                 let meta = json!({ format!("{META_PREFIX}proposal"): proposal });
                 let fields = json!({ "toolCallId": known, "_meta": meta });
                 self.update("tool_call_update", fields).await;
             }
+            AgentEvent::MessagesTaken => tell_taken(self.channel, self.session).await,
             AgentEvent::TurnCompleted => {}
         }
     }
@@ -390,12 +411,12 @@ impl Reporter<'_> {
             "kind": tool_kind(tool_name),
             "status": "in_progress",
         });
+        let mut at = 0;
         self.session
             .transcript
-            .note(|record| transcript::tool_started(record, tool_name, summary));
+            .note(|record| at = transcript::tool_started(record, tool_name, summary));
         self.update("tool_call", fields).await;
-        self.open.insert(call_id, known.clone());
-        self.call = Some(known);
+        self.open.insert(call_id, OpenCall { id: known, at });
         // Should the program be killed during the call, the user still finds it.
         self.channel.save(self.session).await;
     }
@@ -434,8 +455,11 @@ impl Reporter<'_> {
         if let Some(changed) = &changed {
             meta[format!("{META_PREFIX}change")] = transcript::change_meta(changed);
         }
+        let Some(OpenCall { id: known, at }) = self.open.remove(&call_id) else {
+            return;
+        };
         self.session.transcript.note(|record| {
-            transcript::tool_finished(record, is_error, &summary, duration_ms, changed);
+            transcript::tool_finished(record, at, is_error, &summary, duration_ms, changed);
         });
         let result = match &change {
             Some(change) => diff_content(change, &summary),
@@ -447,10 +471,6 @@ impl Reporter<'_> {
         if let Some(output) = output {
             raw["output"] = output.into();
         }
-        let known = self
-            .open
-            .remove(&call_id)
-            .unwrap_or_else(call_id_for_editor);
         let fields = json!({
             "toolCallId": known,
             "status": if is_error { "failed" } else { "completed" },
@@ -459,13 +479,12 @@ impl Reporter<'_> {
             "_meta": meta,
         });
         self.update("tool_call_update", fields).await;
-        self.call = None;
     }
 
     /// What a running command has printed so far. The protocol has an update replace the
     /// content of a call, so each one carries all of it.
     async fn tool_output(&self, call_id: &str, output: &str) {
-        let Some(known) = self.open.get(call_id) else {
+        let Some(OpenCall { id: known, .. }) = self.open.get(call_id) else {
             return;
         };
         let fields = json!({
@@ -481,7 +500,7 @@ impl Reporter<'_> {
     async fn ask_approval(&self, request: ApprovalRequest) {
         let mode = self.session.mode().await;
         let options = approval_options(&request.kind, mode);
-        let call_id = self.call.as_deref().unwrap_or_default();
+        let call_id = self.known(&request.call_id);
         let params = json!({
             "sessionId": self.session.id,
             "toolCall": approval_call(
@@ -508,7 +527,7 @@ impl Reporter<'_> {
         let answer = if self.channel.features.forms {
             let form = question_form(
                 &self.session.id,
-                self.call.as_deref(),
+                asked.call_id.as_deref().map(|call| self.known(call)),
                 &asked.question,
                 &asked.options,
             );

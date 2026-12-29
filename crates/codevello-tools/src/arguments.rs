@@ -21,6 +21,8 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("old_text", &["old_string", "old_str"]),
     ("new_text", &["new_string", "new_str"]),
     ("command", &["cmd"]),
+    ("background", &["run_in_background"]),
+    ("ids", &["id"]),
 ];
 /// Remarks a model adds for the reader; they change nothing about the call.
 const REMARKS: &[&str] = &["description", "explanation", "reason"];
@@ -76,7 +78,8 @@ fn converted(schema: &Value, value: Value) -> Value {
         },
         (Some("array"), Value::String(text)) => {
             let list: Option<Value> = serde_json::from_str(text).ok();
-            list.filter(Value::is_array)
+            let single = || (schema["items"]["type"] == "string").then(|| json!([text]));
+            list.filter(Value::is_array).or_else(single)
         }
         _ => None,
     };

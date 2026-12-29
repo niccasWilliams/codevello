@@ -12,6 +12,9 @@ way to reach them, and no file of a project changes what they do.
 - [Options and usage of a session](#options-and-usage-of-a-session)
 - [Images and files in a message](#images-and-files-in-a-message)
 - [Trying a failed request again](#trying-a-failed-request-again)
+- [Messages while a turn runs](#messages-while-a-turn-runs)
+- [Commands in the background](#commands-in-the-background)
+- [Calls that run at the same time](#calls-that-run-at-the-same-time)
 - [Modes and approvals](#modes-and-approvals)
 - [File changes](#file-changes)
 - [MCP servers](#mcp-servers)
@@ -29,8 +32,8 @@ way an editor has to know about.
 
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
-  "changes": 1, "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1,
-  "images": 1, "mcp": 1, "mcpImport": 1,
+  "changes": 1, "commands": 1, "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1,
+  "images": 1, "mcp": 1, "mcpImport": 1, "messages": 1,
   "modelDiscovery": 1, "modelRefresh": 1, "retry": 1, "settings": 1
 } } } }
 ```
@@ -69,6 +72,7 @@ know in an answer.
 | `no_oauth`, `sign_in_failed`, `cancelled` | About a sign-in. |
 | `invalid_json`, `unsupported` | About an import; `invalid_json` may have `line` and `column`. |
 | `folder_not_found`, `file` | About a path. |
+| `too_many_messages`, `unknown_command` | About a [waiting message](#messages-while-a-turn-runs) or a [command in the background](#commands-in-the-background). |
 | `images_unsupported`, `image_refused` | A prompt failed because of its [images](#a-model-that-sees-no-images). |
 
 An error without a `reason` is one of the protocol, such as an unknown session (`-32002`), or about
@@ -516,6 +520,156 @@ without content repeats the request that failed.
 ```json
 { "code": -32600, "message": "Invalid request: there is no failed request to try again" }
 ```
+
+## Messages while a turn runs
+
+`"messages": 1` in the capabilities. The user can go on writing while a turn runs, and the model
+reads it before its next request: after the calls that are running, not after the whole turn.
+
+Send an ordinary `session/prompt` with an id of your own in `_meta`:
+
+```json
+{ "sessionId": "sess_1", "prompt": [{ "type": "text", "text": "Only the timeout, please." }],
+  "_meta": { "codevello/queue": "m1" } }
+```
+
+It takes everything a prompt takes: images, files, `/compact`. The id is a text that is not empty and
+that no other waiting message of the session has. Without a turn running it changes nothing, so an
+editor can always send one. Without the id a second prompt is refused with `-32600`, as before.
+
+Every such request is answered exactly once, and `codevello/message` in the `_meta` of the answer
+says what became of it:
+
+| What happened | Notification before it | Answer to `session/prompt` |
+|---|---|---|
+| The running turn has read it. | `state: "taken"` | at once: `stopReason: "end_turn"`, `"codevello/message": "taken"` |
+| The turn ended first, so it starts the next one. | `state: "started"` | when its own turn ends, like any prompt, without `codevello/message` |
+| You withdrew it. | none | `stopReason: "cancelled"`, `"withdrawn"` |
+| The turn was cancelled or failed, or the session was closed. | none | `stopReason: "cancelled"`, `"returned"` |
+
+```json
+{ "method": "_codevello/messages/changed",
+  "params": { "sessionId": "sess_1", "id": "m1", "state": "taken" } }
+```
+```json
+{ "stopReason": "end_turn", "_meta": { "codevello/message": "taken" } }
+```
+
+- Show a message as waiting from the moment you send it. On `messages/changed` move it into the
+  conversation, at the place the notification has among the updates: what comes before it was
+  written without knowing the message. The program sends no `user_message_chunk` for it.
+- The answer `taken` ends the request, not the turn. The turn ends with the answer to the prompt that
+  started it.
+- With `returned` the model has not seen the message, and nobody will send it. Put the text and its
+  attachments back into the input field.
+- Several waiting messages are read together, in order. `/compact` needs a turn of its own: it waits
+  for the end of the running one, and so does everything behind it.
+- The turn that starts with a waiting message begins right after the answer to the one before it; there
+  is no moment in between in which the session is free.
+- A message that is written while the model waits for a
+  [command in the background](#commands-in-the-background) ends that wait.
+- If the model does not see images, a message that is `taken` goes without them, and a notice says so.
+  One that is `started` fails with `images_unsupported` like any prompt.
+- Up to 20 can wait; then `data.reason` is `too_many_messages`. `codevello/retry` cannot wait: with
+  an id it is refused with `-32602`.
+- While `changes/undo` is at work, a message with an id waits too, and starts its turn afterwards.
+
+### `_codevello/messages/withdraw`
+
+```json
+{ "sessionId": "sess_1", "id": "m1" }
+```
+```json
+{ "withdrawn": true }
+```
+
+`false` means it is too late, or that there is no such message; the state then comes, or has come, as
+above. The withdrawn prompt is answered before this request. `$/cancel_request` with the id of the
+prompt request does the same.
+
+## Commands in the background
+
+`"commands": 1` in the capabilities. The model can start a command and go on working. For the
+approval it is a command like any other; its `reason` says that it runs in the background. The tool
+call that starts it ends at once.
+
+The command goes on when the turn ends or is cancelled. It ends by itself, when somebody stops it,
+after 4 hours, with the chat (`session/close`, `session/delete`) and with the program, always with
+everything it started. Opening the session again in the same program keeps it running. The model is
+told of an end with its next results, or with the next message of the user; the program never starts a
+turn by itself. So after a turn, show what still runs.
+
+An editor that shows them says so, and only then gets `_codevello/commands/changed`:
+
+```json
+{ "clientCapabilities": { "_meta": { "codevello/extensions": { "commands": 1 } } } }
+```
+```json
+{ "method": "_codevello/commands/changed",
+  "params": { "sessionId": "sess_1", "commands": [
+    { "id": "c1", "command": "npm run dev", "state": "running", "exitCode": null,
+      "startedAt": "2026-03-02T08:15:00Z", "endedAt": null, "lastLine": "ready on port 5173" },
+    { "id": "c2", "command": "npm test", "state": "exited", "exitCode": 1,
+      "startedAt": "2026-03-02T08:15:04Z", "endedAt": "2026-03-02T08:16:10Z",
+      "lastLine": "2 failed, 40 passed" }] } }
+```
+
+- `commands` is the complete list in the order they were started; replace what you have. An empty
+  list means there are none any more.
+- It is sent at once when a command starts or ends, and at most once a second when only `lastLine`
+  has changed. After `session/new`, `session/load` and `session/resume` it comes only if the list is
+  not empty.
+- `state` is `running`, `exited`, `timedOut`, `stoppedByUser` or `stoppedByModel`. `exitCode` is a
+  number only for `exited`; there it is `null` if a signal ended the command or it could not be
+  started.
+- `lastLine` is the last line that is not blank, without colours, at most 200 characters, or `null`.
+- `id` is unique in the session. `command` can have several lines.
+- Up to 8 run at a time. The last 16 that have ended stay in the list.
+
+### `_codevello/commands/list`
+
+Needs no capability of the editor.
+
+```json
+{ "sessionId": "sess_1" }
+```
+```json
+{ "commands": [] }
+```
+
+### `_codevello/commands/output`
+
+All that was printed, at most 16,000 characters, with a note in the middle where something is
+missing.
+
+```json
+{ "sessionId": "sess_1", "id": "c2" }
+```
+```json
+{ "id": "c2", "output": "…" }
+```
+
+### `_codevello/commands/stop`
+
+Answers once the command has ended. `stopped` is `false` if it had ended before.
+
+```json
+{ "sessionId": "sess_1", "id": "c1" }
+```
+```json
+{ "stopped": true, "commands": [] }
+```
+```json
+{ "code": -32602, "message": "This command is no longer known.", "data": { "reason": "unknown_command" } }
+```
+
+Known secrets are removed from all output, as in the output of any command.
+
+## Calls that run at the same time
+
+Calls that only read can run side by side: up to six `tool_call`s are then `in_progress`, and their
+updates alternate. Go by `toolCallId`, not by the call that came last. Calls that change something,
+run a command or ask never overlap with another one.
 
 ## Modes and approvals
 
