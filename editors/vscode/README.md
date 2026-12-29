@@ -185,7 +185,9 @@ of its own. A strip above the chat has the short form: the branch and how far it
 the last pipeline, and the one step that is sensible next. Without a model the workbench works all
 the same.
 
-- **Map**: the repository in the middle, around it the components, included files, images and
+![The map of a repository: what its pipelines take from where, and what the build network cannot reach](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/workbench.png)
+
+- **Map**: what the repository takes from where: the components, included files, images and
   packages its pipelines take, and the repositories on your machine that use it. Pick one to see
   its versions, who depends on it, and whether your build network can reach it.
 - **Pipeline**: stages and jobs as the files say, and how the last run went, with the log of a

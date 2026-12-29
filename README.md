@@ -203,6 +203,8 @@ would happen, who notices and how to take it back. Most of it is read from the f
 machine; runs, logs and protection need a sign-in to your GitLab server.
 [docs/workbench.md](docs/workbench.md) has the rules it follows.
 
+![The map of a repository: what its pipelines take from where, and what the build network cannot reach](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/workbench.png)
+
 ### GitLab pipelines
 
 In `.gitlab-ci.yml` and the files it includes, the extension suggests templates, inputs, variables
