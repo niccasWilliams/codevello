@@ -60,6 +60,32 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether two servers are the same one. What nobody knows is no reason to tell two apart.
+pub(crate) fn is_same_host(a: Option<&str>, b: Option<&str>) -> bool {
+    let without_port = |host: &str| host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    match (a, b) {
+        (Some(a), Some(b)) => without_port(a) == without_port(b),
+        _ => true,
+    }
+}
+
+/// Whether a remote may go to `host` by another name: an alias out of the settings of SSH has no
+/// dot, and some servers have a name of their own for SSH, such as `ssh.git.example.com`.
+pub(crate) fn may_be_same_host(remote: Option<&str>, host: Option<&str>) -> bool {
+    let (Some(remote), Some(wanted)) = (remote, host) else {
+        return true;
+    };
+    let is_below = |one: &str, other: &str| {
+        one.strip_suffix(other)
+            .is_some_and(|before| before.ends_with('.'))
+    };
+    is_same_host(Some(remote), Some(wanted))
+        || !remote.contains('.')
+        || !wanted.contains('.')
+        || is_below(remote, wanted)
+        || is_below(wanted, remote)
+}
+
 fn home() -> Option<PathBuf> {
     let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
     home.and_then(|home| dunce::canonicalize(home).ok())
@@ -318,7 +344,9 @@ impl Snapshot {
             let mut projects = projects.filter(|known| known.path.eq_ignore_ascii_case(path));
             host.is_none() || projects.any(|known| Some(known.host.as_str()) == host)
         };
-        found.clone().find(on_host).or_else(|| found.clone().next())
+        let near = |facts: &&Arc<Facts>| may_be_same_host(facts.host(), host);
+        let best = found.clone().find(on_host);
+        best.or_else(|| found.clone().find(near))
     }
 
     /// The repository that publishes a package.
@@ -376,11 +404,13 @@ impl Snapshot {
                     .filter(|known| known.path.to_ascii_lowercase().starts_with(&below))
                     .peekable();
                 projects.peek()?;
-                Some((facts, projects.any(|known| known.host == wanted)))
+                let is_there = projects.any(|known| known.host == wanted);
+                let is_near = is_there || may_be_same_host(facts.host(), Some(wanted));
+                is_near.then_some((facts, is_there))
             })
             .collect();
         let sure = found.iter().find(|(_, is_there)| *is_there);
-        // On another host only if there is no better, as for everything else.
+        // By another name of the host only if there is no better, as for everything else.
         let found = sure.or(found.first().filter(|_| !is_public));
         found.map(|(facts, _)| *facts)
     }

@@ -2,6 +2,7 @@
 //! how repositories are set up here.
 
 use crate::facts::Facts;
+use crate::index::may_be_same_host;
 use crate::index::{Index, Snapshot};
 use crate::jobs::{holds_nothing_up, purposes, Purpose};
 use crate::model::{join, tidy, Certainty, Place};
@@ -98,6 +99,8 @@ pub(crate) struct Part {
     pub settings: Option<Settings>,
     /// The project whose include brings it, in lower case.
     pub from: Option<String>,
+    /// The server that project is on. The same path on another one is another project.
+    pub server: Option<String>,
     pub comment: Option<String>,
     /// The id of the use, where another version can be written.
     pub usage: Option<String>,
@@ -121,6 +124,7 @@ impl Part {
             list: Vec::new(),
             settings: None,
             from: None,
+            server: None,
             comment: None,
             usage: None,
             excerpt: None,
@@ -150,7 +154,11 @@ pub(crate) struct Parts {
 impl Parts {
     pub fn find(&self, part: &Part) -> Option<&Part> {
         let mut all = self.list.iter();
-        all.find(|one| one.aspect == part.aspect && one.name.eq_ignore_ascii_case(&part.name))
+        all.find(|one| {
+            one.aspect == part.aspect
+                && one.name.eq_ignore_ascii_case(&part.name)
+                && may_be_same_host(one.server.as_deref(), part.server.as_deref())
+        })
     }
 }
 
@@ -335,6 +343,7 @@ fn from_includes(snapshot: &Snapshot, facts: &Facts, includes: Vec<Written>, par
         }
         part.place = Some(Place::inside(&facts.root, &one.path, one.line));
         part.version = one.version;
+        part.server = one.host;
         part.comment = one.comment;
         part.from = Some(one.project.to_lowercase());
         part.excerpt = Some(Excerpt {

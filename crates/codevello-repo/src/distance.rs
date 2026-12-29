@@ -3,7 +3,7 @@
 //! Compared is what things mean. What a repository has beyond its template is its own business and
 //! never mentioned, and what somebody declared as intended is kept apart.
 
-use crate::index::{Index, Snapshot};
+use crate::index::{may_be_same_host, Index, Snapshot};
 use crate::model::{tidy, Certainty, Place};
 use crate::parts::{parts, Aspect, Excerpt, Part, Parts, Way};
 use crate::template::{NamedTemplate, PrivateTemplates, Standard, TemplateAnswer};
@@ -126,13 +126,20 @@ pub fn distance(
         snapshot,
         there: &there,
         here: &here,
-        missing: missing_projects(&there, &here, &standard),
+        missing: missing_projects(&there, &here, &standard, own.host()),
     };
+    let mut away = BTreeSet::new();
     let mut all = Vec::new();
     let mut alike = Vec::new();
     for part in &there.list {
         let key = part.key();
         if !standard.counts(&key, part.is_unusual) {
+            continue;
+        }
+        // GitLab takes these only from its own server. What they bring is compared by itself.
+        let is_include = matches!(part.aspect, Aspect::Component | Aspect::Include);
+        if is_include && !may_be_same_host(part.server.as_deref(), own.host()) {
+            away.extend(part.server.as_deref().map(|server| tidy(server, 100)));
             continue;
         }
         match sides.compare(part) {
@@ -177,6 +184,11 @@ pub fn distance(
     }
     let mut unseen = there.unseen.clone();
     unseen.extend(here.unseen.iter().cloned());
+    for server in away {
+        unseen.push(format!(
+            "The template takes shared parts from {server}. This repository is on another server and cannot include them, so they were not compared."
+        ));
+    }
     if ways.there.is_none() || ways.here.is_none() {
         unseen.push(
             "How changes travel is not known on both sides, so branches were not compared."
@@ -196,8 +208,16 @@ pub fn distance(
 }
 
 /// The projects the template includes something from and this repository does not.
-fn missing_projects(there: &Parts, here: &Parts, standard: &Standard) -> BTreeSet<String> {
-    let is_include = |part: &&Part| matches!(part.aspect, Aspect::Include | Aspect::Component);
+fn missing_projects(
+    there: &Parts,
+    here: &Parts,
+    standard: &Standard,
+    host: Option<&str>,
+) -> BTreeSet<String> {
+    let is_include = |part: &&Part| {
+        matches!(part.aspect, Aspect::Include | Aspect::Component)
+            && may_be_same_host(part.server.as_deref(), host)
+    };
     let missing =
         there.list.iter().filter(is_include).filter(|part| {
             here.find(part).is_none() && standard.counts(&part.key(), part.is_unusual)

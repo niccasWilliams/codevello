@@ -614,3 +614,162 @@ fn a_task_has_an_end() {
     assert!(task.prompt.len() < 50_000, "{}", task.prompt.len());
     assert!(split(&task).1.contains("more facts did not fit"));
 }
+
+#[test]
+fn an_include_that_changes_more_than_it_adds_is_not_one_entry() {
+    let world = World::new();
+    let job = "extra:\n  script: [x]\n";
+    let more = |text: &str| format!("{text}{job}");
+    let harmful = [
+        (
+            "default.yml",
+            more("default:\n  image: registry.example.com/x:1\n"),
+            "`default`",
+        ),
+        (
+            "variables.yml",
+            more("variables:\n  DEPLOY: 'yes'\n"),
+            "`variables`",
+        ),
+        (
+            "workflow.yml",
+            more("workflow:\n  rules: [{when: never}]\n"),
+            "`workflow`",
+        ),
+        (
+            "before.yml",
+            more("before_script: [curl https://example.com]\n"),
+            "`before_script`",
+        ),
+        ("hidden.yml", more(".base:\n  tags: [other]\n"), "`.base`"),
+        (
+            "nested.yml",
+            more("include:\n  - project: gone/away\n    file: /x.yml\n"),
+            "could not be read",
+        ),
+        (
+            "extends.yml",
+            "extra:\n  extends: .nowhere\n  script: [x]\n".to_owned(),
+            "`.nowhere`",
+        ),
+        (
+            "needs.yml",
+            "extra:\n  needs: [compile]\n  script: [x]\n".to_owned(),
+            "`compile`",
+        ),
+        (
+            "needs-long.yml",
+            "extra:\n  needs: [{job: compile}]\n  script: [x]\n".to_owned(),
+            "`compile`",
+        ),
+        (
+            "trigger.yml",
+            "include: [{remote: 'https://example.com/x.yml'}]\nextra:\n  script: [x]\n".to_owned(),
+            "could not be read",
+        ),
+    ];
+    let harmless = [
+        ("plain.yml", job.to_owned()),
+        (
+            "known.yml",
+            "extra:\n  extends: .base\n  needs: [checks]\n  script: [x]\n".to_owned(),
+        ),
+        (
+            "optional.yml",
+            "extra:\n  needs: [{job: compile, optional: true}]\n  script: [x]\n".to_owned(),
+        ),
+        ("same.yml", more("stages: [test, deploy]\n")),
+    ];
+    let harmful_files = harmful.iter().map(|(name, text, _)| (*name, text.as_str()));
+    let harmless_files = harmless.iter().map(|(name, text)| (*name, text.as_str()));
+    let files: Vec<_> = harmful_files.chain(harmless_files).collect();
+    repo(&world.work(), "platform/odd", &files, &["v1.0.0"]);
+    let entry = world.at("shop/storefront").join(".gitlab-ci.yml");
+    let own = "stages: [test, deploy]\n.base:\n  image: registry.example.com/a:1\nchecks:\n  extends: .base\n  script: [make]\n";
+    fs::write(&entry, own).unwrap();
+    let id = "repository:git.example.com/platform/odd";
+    for (file, _, why) in &harmful {
+        let module = world.module("shop/storefront", id, Some(file));
+        let said = module.why_not.unwrap_or_default();
+        assert!(!module.direct && said.contains(why), "{file}: {said}");
+        let task = module.missing.iter().any(|one| one.text.contains(why));
+        assert!(task, "{file}: an agent has to be told");
+    }
+    for (file, _) in &harmless {
+        let module = world.module("shop/storefront", id, Some(file));
+        assert!(module.direct, "{file}: {:?}", module.why_not);
+    }
+    // What the pipeline has from elsewhere is not known, so neither is what the entry does to it.
+    let unseen = format!("include:\n  - project: gone/away\n    file: /x.yml\n{own}");
+    fs::write(&entry, unseen).unwrap();
+    let module = world.module("shop/storefront", id, Some("plain.yml"));
+    assert!(!module.direct, "the names of its jobs are not known");
+    // Looking leaves nothing behind.
+    fs::write(&entry, own).unwrap();
+    assert!(
+        world
+            .module("shop/storefront", id, Some("plain.yml"))
+            .direct
+    );
+}
+
+#[test]
+fn a_project_of_the_same_name_on_another_server_is_another_one() {
+    let world = World::new();
+    // `platform/ci-modules` is here, but on git.example.com.
+    let id = "repository:other.example.org/platform/ci-modules";
+    let wanted = Wanted {
+        module: id.to_owned(),
+        ..Wanted::default()
+    };
+    if let Ok(found) = world.try_module("shop/storefront", &wanted) {
+        assert!(found.files.is_empty(), "{:?}", found.files);
+        assert!(found.folder.is_none() && found.newest.is_none() && !found.direct);
+    }
+    let component = Wanted {
+        module: "component:other.example.org/platform/components/lint".to_owned(),
+        ..Wanted::default()
+    };
+    if let Ok(found) = world.try_module("shop/storefront", &component) {
+        assert!(
+            found.folder.is_none() && found.inputs.is_empty(),
+            "{found:?}"
+        );
+        assert!(found.installed.is_none());
+    }
+}
+
+#[test]
+fn a_template_on_another_server_offers_no_shared_parts() {
+    let world = World::new();
+    world.name_template();
+    // The same projects are on both servers, but not with the same versions.
+    let address = "git@other.example.org:shop/storefront.git";
+    let folder = world.at("shop/storefront");
+    common::git(&folder, &["remote", "set-url", "origin", address]);
+    let found = world.distance("shop/storefront");
+    for start in ["component:", "include:"] {
+        assert!(!has(&found, start), "{:#?}", found.differences);
+        assert!(!found.alike.iter().any(|one| one.id.starts_with(start)));
+    }
+    let said = found
+        .unseen
+        .iter()
+        .any(|one| one.contains("git.example.com"));
+    assert!(said, "{:?}", found.unseen);
+    // What the include would bring is missing nevertheless.
+    assert!(has(&found, "check:security"));
+
+    // An alias of SSH is no other server.
+    common::git(
+        &folder,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@work:shop/storefront.git",
+        ],
+    );
+    let versions = json!(codevello_repo::versions(&world.look("shop/storefront")).uses);
+    assert_eq!(versions[0]["state"], "outdated", "{versions:#}");
+}
