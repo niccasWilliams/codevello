@@ -109,6 +109,9 @@ export class Inside {
     this.trail = [];
     this.group = undefined;
     this.picked = undefined;
+    // From here on it says that it reads. A refresh may be the one to bring the answer, and has to
+    // draw it, also if it is what was drawn when one was here before.
+    this.drawn.forget();
     this.draw();
     try {
       const data = await this.shell.terraform(repo.folder);
@@ -138,6 +141,7 @@ export class Inside {
       return;
     }
     const seq = ++this.seq;
+    let first = false;
     try {
       const data = await this.shell.terraform(this.repo.folder);
       if (seq !== this.seq) {
@@ -150,6 +154,7 @@ export class Inside {
       const again = (old: TerraformModule): TerraformModule | undefined => data.modules.find((module) => module.id === old.id);
       // Read again before the first answer was there, or after it failed: then nothing was found yet.
       const trail = this.trail.length === 0 ? [data.modules.find((module) => module.id === id)] : this.trail.map(again);
+      first = this.data === undefined;
       this.data = data;
       this.trail = trail.every((module): module is TerraformModule => module !== undefined) ? trail : trail[0] === undefined ? [] : [trail[0]];
       this.group = this.module?.groups.find((group) => group.id === this.group?.id);
@@ -166,6 +171,10 @@ export class Inside {
     }
     this.draw();
     this.host.changed();
+    if (first) {
+      // Whoever went in is still waiting for it.
+      this.focusFirst();
+    }
   }
 
   close(): void {

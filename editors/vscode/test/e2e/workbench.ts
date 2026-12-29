@@ -362,6 +362,24 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await tools.key('Escape');
   await until('the map again after Escape', async () => (await count('.inside-crumbs')) === 0 && (await count(stack)) >= 1);
 
+  // Into the same stack again, and a file is saved while it is being read: the answer to the
+  // second question says what was drawn the last time, and is drawn all the same.
+  await until('the stack to be picked still', async () => (await text('.map-caption .caption-name')) === 'infra');
+  // The page forgets the Terraform it knew, and has drawn whatever comes of that.
+  api.workbench.stale();
+  await pause(600);
+  standin.set({ delay: 1500 });
+  const askedBefore = calls('repo/terraform');
+  await press('Look Inside', '.map-caption');
+  await until('the page to ask for the inside again', () => calls('repo/terraform') > askedBefore);
+  api.workbench.stale();
+  await until('the page to ask once more', () => calls('repo/terraform') > askedBefore + 1);
+  standin.set({ delay: 0 });
+  await until('the inside of the stack across a refresh', async () => (await count('.district')) >= 3, 10_000);
+  assert.equal(await read<boolean>(`doc.activeElement?.closest('.inside') != null`), true, 'the keys go on inside');
+  await tools.key('Escape');
+  await until('the map after the second look inside', async () => (await count('.inside-crumbs')) === 0 && (await count(stack)) >= 1);
+
   // A plan of a merge request over the map. Nothing of it is a value, and nothing is applied.
   await click('.map-plan');
   await until('the plans to choose from', async () => (await count('.menu .menu-item')) >= 2);
@@ -653,6 +671,19 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   // the size of the window. What is asked for is what one sees, at any size.
   await until('the form for using it to be put away', async () => (await count('.install')) === 0);
   await until('the picture again, with the component still picked in it', async () => (await count('.map-svg .node.sel')) === 1 && /lint/.test(await text('.map-caption .caption-name')));
+
+  // The same form again, and something changes while it is read: the same answer comes to the
+  // second question, and the form is there all the same.
+  standin.set({ delay: 1500 });
+  const askedWhat = calls('repo/module');
+  await press('Use It in a Repository\u2026');
+  await until('the page to ask what it takes', () => calls('repo/module') > askedWhat);
+  api.workbench.stale();
+  await until('the page to ask what it takes once more', () => calls('repo/module') > askedWhat + 1);
+  standin.set({ delay: 0 });
+  await until('what it takes to use it across a refresh', async () => (await count('.install .tick-row')) >= 2, 10_000);
+  await click('.install-close');
+  await until('the form to be put away again', async () => (await count('.install')) === 0);
 
   // ----- the window goes to a chat of another folder: nothing of the repository before stays in sight -----
 

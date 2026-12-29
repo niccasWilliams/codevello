@@ -101,6 +101,7 @@ export class TemplatePart implements Part {
     this.asks.drop();
     this.old = false;
     if (!this.loaded) {
+      this.drawn.forget();
       set(this.element, this.head(), reading('the template'));
     }
     try {

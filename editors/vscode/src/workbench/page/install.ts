@@ -124,6 +124,8 @@ export class Install {
     }
     const seq = ++this.seq;
     this.asks.drop();
+    // A refresh that takes the place of the first question brings the first answer.
+    fresh ||= this.answer === undefined && this.failure === undefined;
     if (fresh || this.answer === undefined) {
       this.draw();
     }
