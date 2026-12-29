@@ -1933,6 +1933,7 @@ async function aSettingIsSavedAtOnceAndSaysSo(api: TestApi): Promise<void> {
   assert.equal(before.source, 'default');
   await page('clickSettings', '#tab-behavior');
   await saidInSettings('the settings', 'Confirm every change');
+  await saidInSettings('the switch for reading GitLab in a chat', 'Read GitLab in a chat');
   await shot('settings-behavior');
   await page('clickSettings', `#setting-${KEY}`);
   await until('it to be saved', async () => (await read()).source === 'user');
