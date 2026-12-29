@@ -70,6 +70,8 @@ export type FromView =
     }
   | { readonly type: 'decline'; readonly requestId: string }
   | { readonly type: 'openDiff'; readonly id: string }
+  /** Shows what a suggestion of the model would do; `id` names the step that made it. */
+  | { readonly type: 'proposal'; readonly id: string }
   /** Opens all changes of an answer at once; `id` names the item that lists them. */
   | { readonly type: 'viewChanges'; readonly id: string }
   /** Takes the changes of an answer back, after the user was shown what that means. */
@@ -204,6 +206,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'decline':
       return short(value['requestId']) ? { type: 'decline', requestId: value['requestId'] } : undefined;
     case 'openDiff':
+    case 'proposal':
     case 'viewChanges':
     case 'undoChanges':
     case 'openChat':

@@ -2,8 +2,8 @@
 
 import { type Picture, sizeText } from '../shared/attachments';
 import { plural, took } from '../shared/format';
-import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item } from '../shared/model';
-import { goingOn, stepsLine } from '../shared/steps';
+import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item, type Proposal } from '../shared/model';
+import { goingOn, spanned, stepsLine } from '../shared/steps';
 import { send } from './api';
 import { pictureUrl } from './attach';
 import { add, button, copyText, h, icon, iconButton, type IconName, worded } from './dom';
@@ -50,6 +50,7 @@ function folds(item: Item | undefined): item is Tool {
     item.status === 'done' &&
     item.toolKind !== 'edit' &&
     item.diff === undefined &&
+    item.proposal === undefined &&
     (item.approval === undefined || item.approval.outcome === 'allowed' || item.approval.outcome === 'allowed-session')
   );
 }
@@ -60,6 +61,8 @@ export interface Activity {
   readonly what: string;
   /** Since when, by the clock of the extension host, where that is known. */
   readonly since?: number;
+  /** How many other steps run at the same time. */
+  readonly more?: number;
 }
 
 /** A row opens with the arrow to the right and closes with the one to the left, as a tree does. */
@@ -316,16 +319,25 @@ export class TranscriptView {
     this.settleScroll(follow);
   }
 
-  /** What the agent is doing right now: the newest step that runs, or what it writes. */
+  /**
+   * What the agent is doing right now: the step that runs, or what it writes. Several
+   * steps can run at once: then the one that has run longest is named, with its time, and
+   * the others are counted.
+   */
   activity(): Activity | undefined {
+    const running: Tool[] = [];
     for (const id of [...this.order].reverse()) {
       const item = this.items.get(id);
       if (item?.kind === 'user') {
         break;
       }
       if (item?.kind === 'tool' && item.status === 'running') {
-        return { what: goingOn(item), ...(item.startedAt === undefined ? {} : { since: item.startedAt }) };
+        running.unshift(item);
       }
+    }
+    const [first, ...others] = running.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    if (first !== undefined) {
+      return { what: goingOn(first), ...(others.length === 0 ? {} : { more: others.length }), ...(first.startedAt === undefined ? {} : { since: first.startedAt }) };
     }
     const last = this.items.get(this.order[this.order.length - 1] ?? '');
     return last?.kind === 'thought' ? { what: 'Thinking' } : last?.kind === 'assistant' ? { what: 'Writing' } : last?.kind === 'user' ? { what: 'Waiting for the model' } : undefined;
@@ -591,7 +603,7 @@ export class TranscriptView {
       this.memberOf.set(member, key);
     }
     const open = this.expanded.has(name);
-    const time = took(steps.reduce((sum, tool) => sum + (tool.durationMs ?? 0), 0));
+    const time = took(spanned(steps));
     const toggle = h(
       'button',
       { type: 'button', class: 'row-head', 'aria-expanded': String(open), 'data-focus': 'group' },
@@ -816,7 +828,32 @@ export class TranscriptView {
       item.diff?.canOpen === true &&
       iconButton('Open diff', 'diff', () => send({ type: 'openDiff', id: item.id }), { 'data-focus': 'diff' });
     const status = refused ? 'refused' : item.status;
-    return this.foldable(item.id, 'tool', [h('span', { class: 'sign' }, sign), title, meta], body, [diff], status);
+    const row = this.foldable(item.id, 'tool', [h('span', { class: 'sign' }, sign), title, meta], body, [diff], status);
+    if (item.proposal === undefined || item.status !== 'done') {
+      return row;
+    }
+    row.classList.add('proposes');
+    row.appendChild(this.proposal(item.id, item.proposal));
+    return row;
+  }
+
+  /**
+   * What the model suggests, with its reason and the one way on: to look at what it would
+   * do. Nothing holds by the suggestion, and the button changes nothing either.
+   */
+  private proposal(id: string, proposal: Proposal): HTMLElement {
+    const title = h('strong', { class: 'proposal-title' });
+    title.appendChild(exact(proposal.title));
+    const why = h('p', { class: 'proposal-why' });
+    why.appendChild(exact(proposal.why));
+    const look = button(`Preview: ${proposal.label}`, { class: 'quiet small', 'data-focus': 'proposal', title: 'Shows what would happen. Nothing changes before you confirm it there.' }, () => send({ type: 'proposal', id }), icon('eye'), h('span', {}, 'Preview'));
+    return h(
+      'div',
+      { class: 'proposal', role: 'group', 'aria-label': `Suggestion: ${proposal.title}` },
+      title,
+      proposal.why !== '' && why,
+      h('div', { class: 'proposal-foot' }, look, h('span', { class: 'proposal-note' }, 'Nothing changes yet')),
+    );
   }
 
   /**

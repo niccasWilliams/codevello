@@ -38,6 +38,7 @@ import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, Sett
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import { kept, undoDetail } from '../shared/undo';
 import { visible } from '../shared/untrusted';
+import type { ActionRequest } from '../shared/workbench';
 import type { WorkbenchPart } from '../shared/workbenchMessages';
 import { insertInTerminal } from '../terminal';
 import type { DiffDocuments } from './diffs';
@@ -88,6 +89,11 @@ export interface Host {
   previousChats(): void;
   /** Shows the settings, at one of their parts. */
   settings(section?: SettingsSection): void;
+  /**
+   * Shows what a change would do before anything happens: the workbench's preview, where
+   * the user confirms or leaves it. Never the change itself.
+   */
+  preview(request: ActionRequest, label: string): void;
   /** What the strip above the chat asks for: the workbench, the step it offers, or to be put away. */
   workbench(part: WorkbenchPart | undefined, act: 'next' | 'close' | undefined): void;
 }
@@ -1073,6 +1079,10 @@ export class ChatController {
         return this.answer(message.requestId, undefined, undefined);
       case 'openDiff':
         return this.openDiff(message.id);
+      case 'proposal': {
+        const proposal = this.transcript.proposal(message.id);
+        return proposal === undefined ? undefined : this.host.preview(proposal.request, proposal.label);
+      }
       case 'viewChanges':
         return this.viewChanges(message.id);
       case 'undoChanges':

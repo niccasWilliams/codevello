@@ -593,3 +593,47 @@ test('a request that failed for its images can be repeated without them', () => 
   assert.ok(plain?.kind === 'notice');
   assert.equal(plain.withoutImages, undefined);
 });
+
+test('steps that run at the same time are told apart by their call, whatever order their news come in', () => {
+  let clock = 0;
+  const log = new Transcript((path) => path, () => (clock += 1000));
+  const call = (id: string, more: Record<string, unknown>): void => void log.update({ sessionUpdate: more['title'] === undefined ? 'tool_call_update' : 'tool_call', toolCallId: id, ...more });
+  call('a', { title: '$ npm test --workspace=cart', kind: 'execute', status: 'in_progress' });
+  call('b', { title: 'Read guide.md', kind: 'read', status: 'in_progress' });
+  call('c', { title: '$ npm test --workspace=stock', kind: 'execute', status: 'in_progress' });
+  // The second ends first, the first writes meanwhile, and the third waits for a yes.
+  call('b', { status: 'completed', rawOutput: { output: 'guide' } });
+  call('a', { rawOutput: { output: 'cart: 12 of 40' } });
+  log.approvalRequested('r1', { ...COMMAND, toolCall: { ...COMMAND.toolCall, toolCallId: 'c' } });
+  call('a', { status: 'completed', rawOutput: { output: 'cart: ok' } });
+  const [a, b, c] = [tool(log.snapshot(), 0), tool(log.snapshot(), 1), tool(log.snapshot(), 2)];
+  assert.deepEqual([a.status, b.status, c.status], ['done', 'done', 'waiting']);
+  assert.deepEqual([a.detail, b.detail], ['cart: ok', 'guide']);
+  assert.equal(c.approval?.requestId, 'r1');
+  assert.equal(a.approval, undefined);
+  assert.deepEqual([a.startedAt, b.startedAt, c.startedAt], [1000, 2000, 3000]);
+  assert.equal(log.snapshot().length, 3, 'no step is listed twice');
+  // The answer goes to the step that asked, and that one runs from then on.
+  log.approvalResolved('r1', 'allowed');
+  assert.equal(tool(log.snapshot(), 2).status, 'running');
+  assert.equal(tool(log.snapshot(), 0).status, 'done');
+  call('c', { status: 'failed', rawOutput: { output: 'stock: 1 failed' } });
+  assert.deepEqual(log.snapshot().map((item) => (item.kind === 'tool' ? item.status : '')), ['done', 'done', 'failed']);
+});
+
+test('a suggestion of the model is shown with its reason, and what it would do stays with the host', () => {
+  const log = new Transcript((path) => path);
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'p', title: 'Propose a strategy', kind: 'other', status: 'in_progress' });
+  const proposal = { kind: 'strategy', title: 'Remember how this repository works', why: 'Most merges went from dev to main.', action: { kind: 'git.saveStrategy', origin: 'private', strategy: {}, label: 'Save' } };
+  log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'p', status: 'completed', _meta: { 'codevello/proposal': proposal } });
+  const item = tool(log.snapshot());
+  assert.deepEqual(item.proposal, { title: 'Remember how this repository works', why: 'Most merges went from dev to main.', label: 'Save' });
+  assert.deepEqual(log.proposal(item.id), { request: proposal.action, label: 'Save' });
+  // What names no change the workbench knows is no suggestion, and neither is one without a title.
+  const other = new Transcript((path) => path);
+  other.update({ sessionUpdate: 'tool_call', toolCallId: 'q', title: 'Propose', kind: 'other', _meta: { 'codevello/proposal': { ...proposal, action: { kind: 'shell.run', command: 'rm -rf /' } } } });
+  other.update({ sessionUpdate: 'tool_call', toolCallId: 'r', title: 'Propose', kind: 'other', _meta: { 'codevello/proposal': { ...proposal, title: ' ' } } });
+  assert.equal(tool(other.snapshot(), 0).proposal, undefined);
+  assert.equal(tool(other.snapshot(), 1).proposal, undefined);
+  assert.equal(other.proposal(tool(other.snapshot(), 0).id), undefined);
+});

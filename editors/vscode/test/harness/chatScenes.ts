@@ -292,6 +292,32 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   risky: scene(risky(), { running: true, runningSince: NOW - 9000, ...(FRAME.mode === undefined ? {} : { mode: { ...FRAME.mode, current: 'auto' } }) }),
   question: scene(questions(), { running: true, runningSince: NOW - 30_000 }),
   'question-plain': scene(plainQuestion(), { running: true, runningSince: NOW - 5000 }),
+  // Three steps at once, which end in another order than they began.
+  parallel: scene(
+    [
+      user('Check the three services.'),
+      says('I am running the checks of all three at once.'),
+      step('execute', '$ npm test --workspace=cart', { status: 'running', startedAt: NOW - 21_000 }),
+      step('execute', '$ npm test --workspace=checkout', { status: 'running', startedAt: NOW - 20_000 }),
+      step('execute', '$ npm test --workspace=stock', { status: 'running', startedAt: NOW - 19_000 }),
+    ],
+    { running: true, runningSince: NOW - 25_000 },
+    [
+      { after: 1200, message: { type: 'changes', changes: [{ type: 'patch', id: `i${nextId - 2}`, patch: { status: 'done', detail: 'ok', durationMs: 20_100 } }] } },
+      { after: 1300, message: { type: 'changes', changes: [{ type: 'patch', id: `i${nextId - 3}`, patch: { detail: 'cart: 12 of 40' } }] } },
+      { after: 2200, message: { type: 'changes', changes: [{ type: 'patch', id: `i${nextId - 1}`, patch: { status: 'failed', note: 'exit code 1', detail: 'stock: 1 failed' } }] } },
+      { after: 3200, message: { type: 'changes', changes: [{ type: 'patch', id: `i${nextId - 3}`, patch: { status: 'done', detail: 'ok', durationMs: 24_000 } }] } },
+    ],
+  ),
+  proposal: scene([
+    user('How do we usually merge here?'),
+    step('read', 'Look at repository branches', { detail: 'dev, main, 6 feature branches' }),
+    step('other', 'Propose a strategy', {
+      detail: 'Offered to the user. Nothing holds yet.',
+      proposal: { title: 'Remember how this repository works', why: 'Most merges went from dev to main, and every release was tagged on main. With that written down I can tell you when a branch starts in the wrong place.', label: 'Save' },
+    }),
+    says('Work is merged into `dev` and released from `main`. I have suggested to remember that; look at it before it holds.'),
+  ]),
   'context-near': scene(finished(), { usage: { used: 85_800, size: 128_000, estimated: false }, canSetWindow: true }),
   'context-later': scene(finished(), { usage: { used: 85_800, size: 128_000, estimated: false }, compactLater: true, canSetWindow: true }),
   'context-full': scene(finished(), { usage: { used: 121_000, size: 128_000, estimated: false }, compactLater: true, canSetWindow: true }),

@@ -22,10 +22,13 @@ import type {
   DiffSummary,
   Item,
   ItemPatch,
+  Proposal,
   ToolStatus,
 } from '../shared/model';
 import { type Picture, Pictures } from '../shared/attachments';
 import { PROBLEMS_LABEL, withoutProblems } from '../shared/problems';
+import type { ActionRequest } from '../shared/workbench';
+import { actionRequest } from '../shared/workbenchRead';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -117,6 +120,8 @@ export class Transcript {
   private readonly diffs = new Map<string, FileDiff>();
   /** Item ids by the program's ids of the prompts it tells again. */
   private readonly prompts = new Map<string, string>();
+  /** What each suggestion of the model would do, by the item that shows it. */
+  private readonly proposals = new Map<string, ActionRequest>();
   /** The content of the images shown, for as long as this chat is on screen. */
   readonly pictures = new Pictures();
   private nextPicture = 1;
@@ -472,7 +477,9 @@ export class Transcript {
     const before = this.items.find((candidate) => candidate.id === itemId);
     const known = before?.kind === 'tool' ? before.diff : undefined;
     const diff = content.diff === undefined ? this.kept(meta(update, 'change')) : this.summary(content.diff, update['rawInput'], known, meta(update, 'change'));
+    const proposal = this.proposed(itemId, meta(update, 'proposal'));
     return {
+      ...(proposal === undefined ? {} : { proposal }),
       ...(status === undefined ? {} : { status }),
       ...(title === undefined ? {} : { title }),
       ...(detail === '' ? {} : { detail }),
@@ -480,6 +487,28 @@ export class Transcript {
       ...(diff === undefined ? {} : { diff }),
       ...(duration === undefined ? {} : { durationMs: duration }),
     };
+  }
+
+  /**
+   * A suggestion of the model, as the program checked it. Only what names a change the
+   * workbench knows and says what it is for is shown; the change itself stays here.
+   */
+  private proposed(itemId: string, value: unknown): Proposal | undefined {
+    const said = record(value);
+    const request = actionRequest(said['action']);
+    const title = text(said['title'])?.trim() ?? '';
+    if (request === undefined || title === '') {
+      return undefined;
+    }
+    this.proposals.set(itemId, request);
+    return { title, why: text(said['why'])?.trim() ?? '', label: text(record(said['action'])['label'])?.trim() || 'Apply' };
+  }
+
+  /** What the suggestion an item shows would do, for the workbench to preview. */
+  proposal(itemId: string): { readonly request: ActionRequest; readonly label: string } | undefined {
+    const request = this.proposals.get(itemId);
+    const item = this.items.find((candidate) => candidate.id === itemId);
+    return request === undefined || item?.kind !== 'tool' || item.proposal === undefined ? undefined : { request, label: item.proposal.label };
   }
 
   private startTool(callId: string, update: Record<string, unknown>): Change[] {

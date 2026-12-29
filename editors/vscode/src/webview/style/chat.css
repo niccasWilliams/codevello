@@ -1565,3 +1565,59 @@ button.picture:hover:not(:disabled) {
   object-fit: contain;
   cursor: default;
 }
+
+/* ----- what the model suggests for the repository ----- */
+
+.proposal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: var(--s2) 0 var(--s2) 22px;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line-strong);
+  border-radius: var(--radius);
+  content-visibility: visible;
+}
+
+.proposal-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.proposal-why {
+  color: var(--muted);
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.proposal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-top: var(--s1);
+}
+
+.proposal-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.proposal-foot .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.proposal-note {
+  color: var(--muted);
+  font-size: var(--micro);
+}
+
+.working-more {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--small);
+  white-space: nowrap;
+}

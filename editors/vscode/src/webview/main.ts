@@ -27,9 +27,11 @@ const composer = new Composer();
 // Only what goes on is announced when it changes. The time beside it counts on in silence.
 const workingSign = h('span', { class: 'sign' });
 const workingWhat = h('span', { class: 'working-what', role: 'status' });
+/** How many other steps run beside the one that is named. It keeps its place when the name is cut. */
+const workingMore = h('span', { class: 'working-more' });
 const workingTime = h('span', { class: 'working-time' });
 const workingKey = h('kbd', {}, 'Esc');
-const working = h('div', { class: 'working' }, workingSign, workingWhat, workingTime, workingKey);
+const working = h('div', { class: 'working' }, workingSign, workingWhat, workingMore, workingTime, workingKey);
 const toEnd = button('Jump to the latest message', { class: 'to-end' }, () => transcript.toEnd(), icon('toEnd'), h('span', { class: 'to-end-new' }, 'New'));
 const stage = h('div', { class: 'stage' }, scroller, toEnd);
 
@@ -75,13 +77,17 @@ function tick(): void {
   const waiting = transcript.waiting;
   const activity = waiting ? undefined : transcript.activity();
   const what = waiting ? 'Waiting for you' : frame.compacting === true ? 'Compacting the conversation' : (activity?.what ?? 'Working');
+  const more = activity?.more === undefined || frame.compacting === true ? '' : `+${activity.more} more`;
   const since = activity?.since ?? frame.runningSince ?? seenRunning;
   const took = waiting || now - since < WORTH_SAYING_MS ? '' : elapsed(now - since);
-  if (what !== said) {
-    said = what;
+  if (`${what}${more}` !== said) {
+    said = `${what}${more}`;
     set(workingSign, h('span', { class: waiting ? 'dot' : 'spin' }));
-    set(workingWhat, exact(what));
-    working.title = what;
+    // Read out as one sentence; drawn in two parts, of which the count is never cut.
+    set(workingWhat, exact(what), more !== '' && h('span', { class: 'sr-only' }, ` and ${activity?.more ?? 0} more`));
+    workingMore.textContent = more;
+    workingMore.hidden = more === '';
+    working.title = more === '' ? what : `${what} and ${activity?.more ?? 0} more`;
     working.classList.toggle('waiting', waiting);
     workingKey.hidden = waiting;
   }

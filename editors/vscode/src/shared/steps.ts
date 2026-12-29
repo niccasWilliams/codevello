@@ -81,3 +81,19 @@ export function elapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
+
+/**
+ * How long steps took together, by the clock: steps that ran at the same time count once.
+ * A step that does not say when it began counts with all of its time.
+ */
+export function spanned(steps: readonly { readonly startedAt?: number; readonly durationMs?: number }[]): number {
+  const timed = steps.filter((step) => step.durationMs !== undefined && step.durationMs > 0);
+  const placed = timed.filter((step) => step.startedAt !== undefined).map((step) => [step.startedAt ?? 0, (step.startedAt ?? 0) + (step.durationMs ?? 0)] as const);
+  let total = timed.filter((step) => step.startedAt === undefined).reduce((sum, step) => sum + (step.durationMs ?? 0), 0);
+  let end = Number.NEGATIVE_INFINITY;
+  for (const [from, to] of placed.sort((a, b) => a[0] - b[0])) {
+    total += Math.max(0, to - Math.max(from, end));
+    end = Math.max(end, to);
+  }
+  return total;
+}

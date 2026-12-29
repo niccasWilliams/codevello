@@ -48,6 +48,14 @@ export interface Approval {
   readonly outcome?: ApprovalOutcome;
 }
 
+/** A suggestion of the model that the user can look at before anything holds. */
+export interface Proposal {
+  readonly title: string;
+  readonly why: string;
+  /** What the step is called where it is confirmed, such as `Save`. */
+  readonly label: string;
+}
+
 export interface DiffSummary {
   /** The path as the user knows it, relative to the workspace where it is inside. */
   readonly label: string;
@@ -90,6 +98,8 @@ export type Item =
       readonly title: string;
       /** The protocol's category: read, search, edit, execute or other. */
       readonly toolKind: string;
+      /** What the model suggests for the repository. The user looks at it in the workbench; here nothing happens. */
+      readonly proposal?: Proposal;
       readonly status: ToolStatus;
       /** What the tool wrote, or how it ended if it wrote nothing. */
       readonly detail: string;
