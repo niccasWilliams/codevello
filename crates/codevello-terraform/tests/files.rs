@@ -1,4 +1,8 @@
 //! Invented repositories, read from their files alone.
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed setup step should fail the test"
+)]
 
 use codevello_terraform::environment::{mentions, By};
 use codevello_terraform::module::{At, File, GroupKind};

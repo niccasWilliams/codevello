@@ -60,7 +60,11 @@ fn strict_shape(body: &hcl_edit::structure::Body, depth: usize, into: &mut Strin
         let _ = writeln!(into, "{depth} {} = {text}", attribute.key.as_str());
     }
     for block in body.blocks() {
-        let labels: Vec<&str> = block.labels.iter().map(|label| label.as_str()).collect();
+        let labels: Vec<&str> = block
+            .labels
+            .iter()
+            .map(hcl_edit::structure::BlockLabel::as_str)
+            .collect();
         let _ = writeln!(into, "{depth} {} {labels:?}", block.ident.as_str());
         strict_shape(&block.body, depth + 1, into);
     }

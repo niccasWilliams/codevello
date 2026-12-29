@@ -56,7 +56,7 @@ impl Source {
             })
             || address.starts_with("git@")
             || address.starts_with("ssh://")
-            || address.contains("://") && address.ends_with(".git");
+            || address.contains("://") && address.strip_suffix(".git").is_some();
         if is_git {
             let reference = query.split('&').find_map(|one| one.strip_prefix("ref="));
             let is_short = !address.contains("://") && !address.contains('@');

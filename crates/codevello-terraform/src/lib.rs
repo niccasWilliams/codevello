@@ -7,6 +7,7 @@
 pub mod environment;
 pub mod hcl;
 pub mod module;
+pub mod plan;
 pub mod source;
 pub mod state;
 pub mod tree;

@@ -7,7 +7,6 @@ use crate::source::{resolve, Source};
 use crate::state::Keeps;
 use regex::Regex;
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 use std::sync::LazyLock;
 
 /// What a file is for Terraform, by its name.
@@ -83,10 +82,20 @@ pub struct Missing {
 
 #[derive(Debug, Clone, Default)]
 pub struct Tree {
+    /// In the order of their folders.
     pub units: Vec<Unit>,
     pub missing: Vec<Missing>,
     /// Files of Terragrunt.
     pub terragrunt: Vec<At>,
+}
+
+impl Tree {
+    pub fn unit(&self, folder: &str) -> Option<&Unit> {
+        let found = self
+            .units
+            .binary_search_by(|unit| unit.module.folder.as_str().cmp(folder));
+        found.ok().map(|place| &self.units[place])
+    }
 }
 
 fn folder_of(path: &str) -> &str {
@@ -335,7 +344,7 @@ fn workspaces_in(file: &File) -> Vec<Environment> {
             by: By::Workspace,
             is_read: true,
             at: Some(At {
-                path: Path::new(&file.path).to_str()?.into(),
+                path: file.path.as_str().into(),
                 line: file.text[..name.start()].matches('\n').count() + 1,
             }),
         })

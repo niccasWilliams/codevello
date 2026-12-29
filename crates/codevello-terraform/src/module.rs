@@ -6,6 +6,7 @@ use crate::state::Keeps;
 use crate::types::{azure_type, provider_of};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Steps from a resource over what it hangs on to one that names its group.
@@ -121,6 +122,8 @@ pub struct Variable {
     pub default: Option<String>,
     pub is_required: bool,
     pub is_sensitive: bool,
+    /// It has one that is not shown, so a secret stands in the file.
+    pub hides_default: bool,
     pub at: At,
 }
 
@@ -169,7 +172,7 @@ pub struct Module {
 }
 
 /// A file with its blocks.
-struct Text<'a> {
+struct Parsed<'a> {
     text: &'a str,
     path: Arc<str>,
     /// Where its lines begin.
@@ -178,7 +181,7 @@ struct Text<'a> {
     body: Body,
 }
 
-impl Text<'_> {
+impl Parsed<'_> {
     fn at(&self, offset: usize) -> At {
         At {
             path: Arc::clone(&self.path),
@@ -202,15 +205,20 @@ impl Text<'_> {
     }
 }
 
-fn read_file(file: &File) -> (Text<'_>, bool) {
-    let is_json = file.path.ends_with(".json");
+fn is_json(path: &str) -> bool {
+    let extension = Path::new(path).extension();
+    extension.is_some_and(|extension| extension == "json")
+}
+
+fn read_file(file: &File) -> (Parsed<'_>, bool) {
+    let is_json = is_json(&file.path);
     let document = if is_json {
         parse_json(&file.text)
     } else {
         parse(&file.text)
     };
     let breaks = file.text.match_indices('\n').map(|(at, _)| at + 1);
-    let source = Text {
+    let source = Parsed {
         text: &file.text,
         path: file.path.as_str().into(),
         lines: std::iter::once(0).chain(breaks).collect(),
@@ -269,7 +277,7 @@ impl Module {
             uses_workspaces: false,
             is_incomplete: false,
         };
-        let sources: Vec<Text> = files
+        let sources: Vec<Parsed> = files
             .iter()
             .map(|file| {
                 let (source, is_damaged) = read_file(file);
@@ -288,7 +296,7 @@ impl Module {
         Some(module)
     }
 
-    fn block(&mut self, source: &Text, block: &Block, names: &Names) {
+    fn block(&mut self, source: &Parsed, block: &Block, names: &Names) {
         let at = source.at(block.start);
         let body = &block.body;
         self.uses_workspaces |= body
@@ -328,7 +336,7 @@ impl Module {
         }
     }
 
-    fn settings(&mut self, source: &Text, body: &Body) {
+    fn settings(&mut self, source: &Parsed, body: &Body) {
         self.requires = body
             .text("required_version")
             .map(str::to_owned)
@@ -364,7 +372,7 @@ impl Module {
 
     /// Providers that are used and not named in `required_providers`, and what the lock file
     /// holds for all.
-    fn implied_providers(&mut self, sources: &[Text]) {
+    fn implied_providers(&mut self, sources: &[Parsed]) {
         let mut known: HashSet<String> =
             self.providers.iter().map(|one| one.name.clone()).collect();
         let set_up = sources.iter().flat_map(|source| {
@@ -467,7 +475,7 @@ fn address_of(reference: &Reference) -> Option<String> {
 }
 
 impl Names {
-    fn of(sources: &[Text]) -> Self {
+    fn of(sources: &[Parsed]) -> Self {
         let mut names = Self {
             addresses: HashSet::new(),
             named: HashMap::new(),
@@ -513,8 +521,7 @@ impl Names {
         let mut value = value;
         for _ in 0..MAX_STEPS {
             match &value.value {
-                Value::Text(text) => return Some(text.clone()),
-                Value::Template(text) => return Some(text.clone()),
+                Value::Text(text) | Value::Template(text) => return Some(text.clone()),
                 _ => {}
             }
             let references = value.references();
@@ -591,7 +598,7 @@ fn own_group(body: &Body, kind: &str, address: &str, names: &Names) -> Option<Gr
     is_group.then(|| found(names.named.get(&above).cloned().unwrap_or(label)))
 }
 
-fn provider(source: &Text, attribute: &Attribute) -> Provider {
+fn provider(source: &Parsed, attribute: &Attribute) -> Provider {
     let value = &attribute.value;
     // Before 0.13 only the version stood there.
     let version = value.entry("version").unwrap_or(value);
@@ -607,7 +614,7 @@ fn provider(source: &Text, attribute: &Attribute) -> Provider {
     }
 }
 
-fn call(source: &Text, name: &str, body: &Body, at: At) -> Option<Call> {
+fn call(source: &Parsed, name: &str, body: &Body, at: At) -> Option<Call> {
     let attribute = body.attribute("source")?;
     let written = source.written(&attribute.value).unwrap_or_else(|| Written {
         text: source.raw(&attribute.value).trim_matches('"').to_owned(),
@@ -676,12 +683,14 @@ fn sounds_secret(name: &str) -> bool {
     .any(|word| name.split('_').any(|part| part == *word) || word.len() > 3 && name.contains(word))
 }
 
-fn variable(source: &Text, name: &str, body: &Body, at: At) -> Variable {
+fn variable(source: &Parsed, name: &str, body: &Body, at: At) -> Variable {
     let default = body.get("default").map(|value| source.raw(value));
     let is_empty = |text: &str| ["\"\"", "null", "[]", "{}", ""].contains(&text);
     let is_sensitive = body.is_true("sensitive", source.text)
         || sounds_secret(name) && default.as_deref().is_none_or(|text| !is_flag(text));
+    let hides_default = is_sensitive && default.as_deref().is_some_and(|text| !is_empty(text));
     Variable {
+        hides_default,
         name: name.to_owned(),
         kind: body.get("type").map(|value| source.raw(value)),
         description: body.text("description").map(str::to_owned),

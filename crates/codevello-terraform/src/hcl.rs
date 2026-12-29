@@ -507,11 +507,12 @@ impl Reader<'_> {
     /// Like [`Self::end`], where everything is known to be closed. `None` if it is not.
     fn entry_end(&self, start: usize, limit: usize) -> Option<usize> {
         let mut depth = 0usize;
-        for next in start..limit {
-            match self.tokens[next].kind {
+        let tokens = self.tokens[start..limit].iter();
+        for (offset, token) in tokens.enumerate() {
+            match token.kind {
                 Kind::Open(_) | Kind::TextStart | Kind::CodeStart => depth += 1,
                 Kind::Close(_) | Kind::TextEnd | Kind::CodeEnd => depth = depth.checked_sub(1)?,
-                Kind::Newline | Kind::Comma if depth == 0 => return Some(next),
+                Kind::Newline | Kind::Comma if depth == 0 => return Some(start + offset),
                 _ => {}
             }
         }

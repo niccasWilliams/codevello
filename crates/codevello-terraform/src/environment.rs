@@ -102,6 +102,18 @@ pub fn mentions(line: &str) -> Vec<Mention> {
         Regex::new(r"\$\[\[[^\]]*\]\]|\$\{[^}]*\}|\$\w+").expect("the pattern is valid")
     });
     let mut found = Vec::new();
+    // Nearly every line has none of them, and all lines of all pipelines come by here.
+    let words = [
+        "-var-file",
+        "-backend-config",
+        "workspace",
+        "TF_",
+        "-chdir",
+        "cd ",
+    ];
+    if !words.iter().any(|word| line.contains(word)) {
+        return found;
+    }
     for (by, pattern) in ALL.iter() {
         for one in pattern.captures_iter(line) {
             let what = VARIABLE.replace_all(&one[1], "*").into_owned();

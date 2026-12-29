@@ -141,6 +141,18 @@ impl Keeps {
         Some(short.split('?').next().unwrap_or(short)).filter(|name| *name != "*")
     }
 
+    /// The project whose states GitLab keeps at this address, with its host, as far as it is named
+    /// by its path. An id says nothing without asking.
+    pub fn gitlab_project(&self) -> Option<(String, String)> {
+        let (Setting::Known(address) | Setting::Pattern(address)) = self.get("address")?;
+        let (before, rest) = address.split_once("/projects/")?;
+        let (project, _) = rest.split_once("/terraform/state/")?;
+        let host = before.split_once("://")?.1.split('/').next()?;
+        let host = host.rsplit('@').next()?.to_ascii_lowercase();
+        let path = project.replace("%2F", "/").replace("%2f", "/");
+        (path.contains('/') && !path.contains('*')).then_some((host, path))
+    }
+
     /// Whether both mean the same state, as far as it is written.
     pub fn matches(&self, other: &Self) -> Option<Match> {
         if self.kind != other.kind || self.kind == "local" {
