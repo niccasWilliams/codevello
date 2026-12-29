@@ -2,6 +2,7 @@
 // provider and then only for what that provider needs; what is rare is folded away.
 
 import { plural, tokens } from '../../shared/format';
+import { Latest } from '../../shared/latest';
 import { count, isRecord, list, record, text, texts } from '../../shared/read';
 import type { MenuGroup } from '../../webview/menu';
 import { browse, call, Refused, said } from './host';
@@ -130,6 +131,9 @@ export class Connections {
   private active = '';
   private all: Connection[] = [];
   private editing = false;
+  private readonly latest = new Latest();
+  /** Asked again after a wait: a form may have been opened meanwhile. */
+  private readonly inForm = (): boolean => this.editing;
   private readonly feedback = new Feedback();
 
   constructor(private readonly canEdit: () => boolean) {}
@@ -142,15 +146,33 @@ export class Connections {
       reading(this.element, heading('Connections'), 'the connections');
     }
     try {
-      this.take(await call('connections/list'));
-      this.drawList();
+      await this.latest.read(
+        () => call('connections/list'),
+        (answer) => {
+          this.take(answer);
+          if (!this.inForm()) {
+            this.drawList();
+          }
+        },
+      );
     } catch (error) {
+      if (this.inForm()) {
+        // A form that was opened meanwhile stays.
+        return;
+      }
       this.element.replaceChildren(heading('Connections'), unread(error, () => void this.load()));
     }
   }
 
   /** The program said that the options of the chat changed, as after a list of models arrived. */
   changedElsewhere(): void {
+    void this.load();
+  }
+
+  /** Shows the list as a change left it. A list asked for before is older, so it is read once more. */
+  private changed(answer: unknown): void {
+    this.take(answer);
+    this.drawList();
     void this.load();
   }
 
@@ -211,8 +233,7 @@ export class Connections {
 
   private async use(entry: Connection, target: HTMLButtonElement): Promise<void> {
     try {
-      this.take(await during(target, () => call('connections/activate', { name: entry.name })));
-      this.drawList();
+      this.changed(await during(target, () => call('connections/activate', { name: entry.name })));
       this.feedback.flash('ok', `${shownName(entry)} is in use now, in every open chat.`);
     } catch (error) {
       this.feedback.say('err', said(error));
@@ -370,9 +391,8 @@ export class Connections {
             toSave = { ...draft, name: newName };
           }
           const wanted = form.ownModels;
-          this.take(await call('connections/save', { connection: toSave, ...credentials(), activate: form.activate }));
+          this.changed(await call('connections/save', { connection: toSave, ...credentials(), activate: form.activate }));
           const kept = texts(this.all.find((entry) => entry.name === newName)?.raw['models']).filter((model) => !wanted.includes(model) && model !== form.model);
-          this.drawList();
           const title = form.label.trim() !== '' ? form.label.trim() : newName;
           if (kept.length > 0 && !managed) {
             this.feedback.say('warn', `${title} is saved. ${kept.join(', ')} could not be taken off the list: this version of the codevello program keeps every model that was entered.`);
@@ -394,8 +414,7 @@ export class Connections {
         if (answer['declined'] === true) {
           return;
         }
-        this.take(answer);
-        this.drawList();
+        this.changed(answer);
         this.feedback.flash('ok', `${shownName(known)} is deleted, with its key.`);
       } catch (error) {
         result.say('err', said(error));

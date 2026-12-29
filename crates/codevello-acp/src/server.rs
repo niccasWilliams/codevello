@@ -236,6 +236,10 @@ impl Server {
             }
             "session/close" => self.out.respond(&id, self.close(params)).await,
             method if method.starts_with(EXTENSION_PREFIX) => {
+                if method.strip_prefix(EXTENSION_PREFIX) == Some("mcp/list") {
+                    return self
+                        .in_background(async move { server.answer_list(&id, &params).await });
+                }
                 let method = method.to_owned();
                 let at = id.clone();
                 if workbench::only_looks(&method) {

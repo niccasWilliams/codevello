@@ -3,6 +3,7 @@
 // when it takes effect.
 
 import { plural } from '../../shared/format';
+import { Latest } from '../../shared/latest';
 import { count, list, record, text } from '../../shared/read';
 import type { SettingsFile } from '../../shared/settingsMessages';
 import { SETTINGS_FILES } from '../../shared/settingsMessages';
@@ -47,6 +48,7 @@ export class Behavior {
   readonly element = h('div', { class: 'section' });
   private settings: Record<string, unknown>[] = [];
   private files: Record<string, unknown>[] = [];
+  private readonly latest = new Latest();
   private readonly said = new Map<string, Feedback>();
 
   constructor(private readonly section: 'behavior' | 'context') {}
@@ -56,10 +58,15 @@ export class Behavior {
       reading(this.element, this.head(), 'the settings');
     }
     try {
-      const answer = record(await call('settings/get'));
-      this.settings = list(answer['settings']).map(record);
-      this.files = list(answer['files']).map(record);
-      this.draw();
+      await this.latest.read(
+        () => call('settings/get'),
+        (said_) => {
+          const answer = record(said_);
+          this.settings = list(answer['settings']).map(record);
+          this.files = list(answer['files']).map(record);
+          this.draw();
+        },
+      );
     } catch (error) {
       this.element.replaceChildren(this.head(), unread(error, () => void this.load()));
     }

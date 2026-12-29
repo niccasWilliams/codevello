@@ -9,7 +9,7 @@
 use async_trait::async_trait;
 use codevello_acp::{serve, Host, MAX_MESSAGE_BYTES};
 use codevello_agent::Connection;
-use codevello_auth::{MemorySecretStore, SecretStore};
+use codevello_auth::{MemorySecretStore, SecretStore, SecretStoreError};
 use codevello_core::{
     BrandIdentity, ConfigPaths, Effort, SavedMessage, SecretRedactor, SessionRecord, SessionStore,
 };
@@ -205,6 +205,62 @@ fn deny() -> Value {
     json!({ "outcome": { "outcome": "selected", "optionId": "deny" } })
 }
 
+/// A credential store that is slow when asked to be: the next look at `account` waits.
+#[derive(Clone)]
+struct Vault {
+    store: MemorySecretStore,
+    held: Arc<Mutex<Option<Hold>>>,
+}
+
+struct Hold {
+    account: String,
+    reached: tokio::sync::oneshot::Sender<()>,
+    released: std::sync::mpsc::Receiver<()>,
+}
+
+impl Vault {
+    /// Resolves once somebody looks at `account`, who then waits until the sender is dropped.
+    fn hold(
+        &self,
+        account: String,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (reached, somebody) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *self.held.lock().unwrap() = Some(Hold {
+            account,
+            reached,
+            released,
+        });
+        (somebody, release)
+    }
+}
+
+impl SecretStore for Vault {
+    fn get_secret(&self, account: &str) -> Result<Option<String>, SecretStoreError> {
+        let hold = {
+            let mut held = self.held.lock().unwrap();
+            held.take_if(|hold| hold.account == account)
+        };
+        let found = self.store.get_secret(account);
+        if let Some(hold) = hold {
+            let _ = hold.reached.send(());
+            let _ = hold.released.recv();
+        }
+        found
+    }
+
+    fn set_secret(&self, account: &str, secret: &str) -> Result<(), SecretStoreError> {
+        self.store.set_secret(account, secret)
+    }
+
+    fn delete_secret(&self, account: &str) -> Result<(), SecretStoreError> {
+        self.store.delete_secret(account)
+    }
+}
+
 /// The editor's side of the pipe, in a workspace containing `guide.md` and `.env`.
 struct Editor {
     dir: Arc<TempDir>,
@@ -212,7 +268,7 @@ struct Editor {
     from_agent: Lines<BufReader<DuplexStream>>,
     served: JoinHandle<std::io::Result<()>>,
     provider: Arc<Scripted>,
-    secrets: MemorySecretStore,
+    secrets: Vault,
     next_id: i64,
     /// Every line the agent wrote, as it wrote it.
     lines: Vec<String>,
@@ -283,7 +339,10 @@ impl Editor {
             fs::write(org.join("config.toml"), NO_DISCOVERY).unwrap();
         }
         let redactor = SecretRedactor::new();
-        let secrets = MemorySecretStore::new(redactor.clone());
+        let secrets = Vault {
+            store: MemorySecretStore::new(redactor.clone()),
+            held: Arc::default(),
+        };
         let scripted = provider.clone();
         let refuse_connection = Arc::new(AtomicBool::new(false));
         let refused = refuse_connection.clone();

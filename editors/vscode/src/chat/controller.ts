@@ -35,6 +35,7 @@ import { ConnectionClosed, ErrorCode, RpcError } from '../agent/rpc';
 import type { Pending } from '../shared/attachments';
 import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
 import { withRequest } from '../shared/draft';
+import { Latest } from '../shared/latest';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, SameFile, Select, SettingsSection, WaitingMessage } from '../shared/model';
 import type { ChatState, ChatSummary, Place } from '../shared/openChats';
@@ -208,6 +209,7 @@ export class ChatController {
   private holder: Turn | undefined;
   /** Commands the model left running in this chat, as the program last listed them. */
   private background: readonly BackgroundCommand[] = [];
+  private readonly commandNews = new Latest();
   /** Images and files that go with the next prompt. They stay while the view is hidden. */
   private readonly attached: Attachments = new Attachments({
     limits: () => this.agent.info?.attach,
@@ -1071,6 +1073,7 @@ export class ChatController {
     }
     if (method === `${EXTENSION_PREFIX}commands/changed`) {
       if (session === this.sessionId) {
+        this.commandNews.tell();
         this.background = backgroundCommands(message['commands']);
         this.refresh();
       }
@@ -1470,11 +1473,16 @@ export class ChatController {
       return;
     }
     try {
-      const listed = backgroundCommands(record(await this.peer.request(`${EXTENSION_PREFIX}commands/list`, { sessionId: session }))['commands']);
-      if (session === this.sessionId) {
-        this.background = listed;
-        this.refresh();
-      }
+      const peer = this.peer;
+      await this.commandNews.read(
+        () => peer.request(`${EXTENSION_PREFIX}commands/list`, { sessionId: session }),
+        (answer) => {
+          if (session === this.sessionId) {
+            this.background = backgroundCommands(record(answer)['commands']);
+            this.refresh();
+          }
+        },
+      );
     } catch (error) {
       this.host.log(`the commands in the background could not be read: ${describe(error)}`);
     }
