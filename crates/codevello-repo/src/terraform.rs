@@ -1,6 +1,7 @@
 //! The Terraform of a repository, and how it hangs together with that of others.
 
 mod answer;
+mod module;
 
 use crate::facts::{project_id, Facts};
 use crate::index::Snapshot;
@@ -17,7 +18,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
-pub use answer::{terraform, Terraform};
+pub use answer::{terraform, Terraform, TerraformUnit};
+pub(crate) use module::{module, Named as NamedModule};
 
 /// Read of one repository, all files together.
 const MAX_BYTES: usize = 24 * 1024 * 1024;

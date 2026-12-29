@@ -60,10 +60,23 @@ fn regex(pattern: &str) -> Regex {
 
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"^\s*Plan: (?:\d+ to import, )?(\d+) to add, (\d+) to change, (\d+) to destroy(?:, \d+ to forget)?\.",
+        r"^\s*Plan: (?:\d+ to import, )?(\d+) to add, (\d+) to change, (\d+) to destroy(?:, \d+ to forget)?\.(?: Actions: ([1-9]))?",
     )
 });
-static NO_CHANGES: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*No changes\. "));
+/// The whole beginning, because other programs of a job have no changes either.
+static NO_CHANGES: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^\s*No changes\. (?:Your infrastructure |Infrastructure is |No objects need )")
+});
+/// Says that more is planned than what is listed.
+static ONLY_PART: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"^[\s│|]*(?:Warning: )?(?:Resource targeting is in effect|Planning failed\.|Note: This is a partial plan)",
+    )
+});
+/// Above the changes of a plan.
+static INTRODUCTION: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^\s*(?:Terraform|OpenTofu) (?:will perform|(planned)) the following actions\b")
+});
 static RESOURCE: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"^\s*(?:[-+~]|-/\+|\+/-)?\s*(resource|data) "([^"]+)" "[^"]+" \{"#));
 static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
@@ -99,6 +112,8 @@ struct Reader {
     summary: Option<[usize; 3]>,
     has_begun: bool,
     in_outputs: bool,
+    /// The text says itself that the plan is not whole.
+    is_part: bool,
 }
 
 /// The plans in a text, line by line. A log can hold several.
@@ -137,6 +152,16 @@ impl Reader {
         // Further in than the resource, it is a line of some value.
         let base = self.open.as_ref().and_then(|open| open.base);
         let above = header(line).filter(|_| base.is_none_or(|base| indent(line) < base));
+        if self.open.is_none() {
+            if let Some(found) = INTRODUCTION.captures(line) {
+                if self.summary.is_some() {
+                    self.finish();
+                }
+                // `planned the following actions, but then encountered a problem`.
+                self.is_part |= found.get(1).is_some();
+            }
+            self.is_part |= ONLY_PART.is_match(line);
+        }
         if let Some((address, action, why)) = above {
             self.close();
             if self.summary.is_some() {
@@ -151,6 +176,8 @@ impl Reader {
             let number = |at: usize| numbers[at].parse().unwrap_or(usize::MAX);
             self.summary = Some([number(1), number(2), number(3)]);
             self.has_begun = true;
+            // Which actions are run is not listed.
+            self.is_part |= numbers.get(4).is_some();
         } else if NO_CHANGES.is_match(line) {
             self.finish();
             self.summary = Some([0; 3]);
@@ -240,7 +267,8 @@ impl Reader {
             ];
             // Without the summary, the plan failed or its end is missing.
             let has_outputs = !plan.outputs.is_empty() && seen == [0; 3];
-            plan.is_complete = summary == Some(seen) || summary.is_none() && has_outputs;
+            let fits = summary == Some(seen) || summary.is_none() && has_outputs;
+            plan.is_complete = !std::mem::take(&mut self.is_part) && fits;
             if let Some([create, update, delete]) = summary.filter(|numbers| *numbers != seen) {
                 plan.counts = Counts {
                     create: create.saturating_sub(own.replace),

@@ -22,6 +22,15 @@ Notable changes are listed here. The format follows
     like any other version.
   - What a plan in a GitLab pipeline would change, with a warning before something that holds data
     is deleted or replaced. Values are never shown.
+  - Calling a module from another repository, as a task for an agent that may not apply anything, and
+    modules, providers, backend and environments in the comparison with a template.
+  - The agent can read the Terraform of the repository and the plan of a pipeline, without values and
+    with what is incomplete or of another commit said first.
+
+### Fixed
+
+- `npm install -g codevello` right after a release could bring a package without its program. The main
+  package now appears only once the files of all platform packages can be fetched.
 
 ## [0.3.1] - 2026-12-29
 

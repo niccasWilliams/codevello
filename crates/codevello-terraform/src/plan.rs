@@ -11,7 +11,7 @@ use crate::types::{about, azure_type, provider_of};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserializer, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 pub use text::parse as parse_text;
@@ -263,7 +263,8 @@ impl<'de> Visitor<'de> for Top {
                     let outputs: Value = map.next_value()?;
                     read.plan.outputs = changed_outputs(&outputs);
                 }
-                "planned_values" | "terraform_version" => {
+                // The state is written the same way, with `values`; it plans nothing.
+                "planned_values" => {
                     read.is_plan = true;
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -271,10 +272,15 @@ impl<'de> Visitor<'de> for Top {
                     let errored: Value = map.next_value()?;
                     read.plan.is_complete &= errored != Value::Bool(true);
                 }
-                "deferred_changes" => {
-                    let deferred: Value = map.next_value()?;
-                    let is_empty = deferred.as_array().is_none_or(Vec::is_empty);
-                    read.plan.is_complete &= is_empty;
+                // It was asked for a part only, or could plan no more.
+                "complete" => {
+                    let complete: Value = map.next_value()?;
+                    read.plan.is_complete &= complete != Value::Bool(false);
+                }
+                // What is put off, and actions that are run: neither is among the changes.
+                "deferred_changes" | "action_invocations" | "deferred_action_invocations" => {
+                    let more: Value = map.next_value()?;
+                    read.plan.is_complete &= more.as_array().is_none_or(Vec::is_empty);
                 }
                 "create" | "update" | "delete" => {
                     let place = ["create", "update", "delete"];
@@ -399,7 +405,7 @@ fn change(value: &Value) -> Option<Found> {
 /// The group a resource is in, from the setting that names it or from the id of something in it.
 fn group(kind: &str, side: &Value, hidden: &[&Value]) -> Option<InGroup> {
     let (group, setting) = GroupKind::of(provider_of(kind))?;
-    let is_open = |name: &str| hidden.iter().all(|marks| marks[name] != Value::Bool(true));
+    let is_open = |name: &str| hidden.iter().all(|marks| !has_true(&marks[name]));
     let found = |name: &str| {
         (!name.is_empty()).then(|| InGroup {
             kind: group,
@@ -468,19 +474,18 @@ struct Sides<'a> {
 #[derive(Default)]
 struct Diff {
     found: Vec<Attribute>,
-    names: HashSet<String>,
+    /// Where each name is in `found`.
+    names: HashMap<String, usize>,
 }
 
 impl Diff {
     fn add(&mut self, name: &str, sensitive: bool, known: bool) {
         let name = cut(name);
-        if self.names.contains(&name) {
-            for one in self.found.iter_mut().filter(|one| one.name == name) {
-                one.sensitive |= sensitive;
-                one.known &= known;
-            }
+        if let Some(one) = self.names.get(&name).map(|at| &mut self.found[*at]) {
+            one.sensitive |= sensitive;
+            one.known &= known;
         } else {
-            self.names.insert(name.clone());
+            self.names.insert(name.clone(), self.found.len());
             self.found.push(Attribute {
                 name,
                 forces_replacement: false,

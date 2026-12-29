@@ -6,8 +6,9 @@
 )]
 
 use codevello_repo::{
-    change_version, environment, map, private_rules, terraform, versions, Index, Look, NewVersion,
-    Scope, Snapshot, To,
+    change_version, distance, environment, install, map, module, private_rules, private_templates,
+    template as template_of, terraform, versions, Error, Index, Look, ModuleAnswer, NewVersion,
+    Scope, Snapshot, To, Wanted, Ways,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -400,4 +401,283 @@ fn a_huge_repository_stays_within_bounds() {
     assert!(map["nodes"].as_array().unwrap().len() > 1_000);
     world.map("shop/infra", Scope::Folder);
     assert!(started.elapsed().as_secs() < 60);
+}
+
+fn ask(
+    world: &World,
+    project: &str,
+    id: &str,
+    version: Option<&str>,
+) -> Result<ModuleAnswer, Error> {
+    let snapshot = world.look(project);
+    let here = environment(&private_rules(world.dir.path()), snapshot.own());
+    let wanted = Wanted {
+        module: id.to_owned(),
+        version: version.map(str::to_owned),
+        file: None,
+    };
+    module(&world.index, &snapshot, &here, &wanted)
+}
+
+const HUB: &str = "module:git.example.com/platform/tf-modules//network/hub";
+const DATABASE: &str = "module:git.example.com/platform/terraform-azurerm-database";
+
+#[test]
+fn a_module_says_what_it_takes_to_call_it() {
+    let world = World::new();
+    let hub = r#"terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
+    }
+    random = {
+      source = "hashicorp/random"
+    }
+  }
+}
+variable "name" {}
+variable "admin_password" {
+  default = "hidden-default"
+}
+variable "size" {
+  default     = "small"
+  description = "How large"
+}
+"#;
+    let folder = world.folder("platform/tf-modules");
+    fs::write(folder.join("network/hub/main.tf"), hub).unwrap();
+    git(&folder, &["commit", "--quiet", "-am", "More"]);
+    git(&folder, &["tag", "v2.1.0"]);
+    // What is only on this machine is in no version.
+    fs::write(
+        folder.join("network/hub/more.tf"),
+        "variable \"later\" {}\n",
+    )
+    .unwrap();
+    let app = "terraform {\n  backend \"azurerm\" {}\n}\nmodule \"net\" {\n  source = \"git::https://git.example.com/platform/tf-modules.git//network/hub?ref=v2.0.0\"\n  name   = var.name\n  size   = \"hidden-size\"\n}\n";
+    world.repo(
+        "shop/app",
+        &[("main.tf", app), (".terraform.lock.hcl", &lock("3.90.1"))],
+        &[],
+    );
+
+    let ids: Vec<String> = world.map("shop/app", Scope::Folder)["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        ids.contains(&HUB.to_owned()) && ids.contains(&DATABASE.to_owned()),
+        "{ids:#?}"
+    );
+
+    let found = ask(&world, "shop/app", HUB, None).unwrap();
+    assert_eq!(found.version.as_deref(), Some("v2.1.0"));
+    assert!(found.installed.is_some() && !found.direct);
+    let network = ask(&world, "platform/network", HUB, None).unwrap();
+    let answer = json!(network);
+    assert_eq!(answer["kind"], "terraform");
+    assert_eq!(
+        answer["source"],
+        "git::https://git.example.com/platform/tf-modules.git//network/hub"
+    );
+    assert_eq!(answer["inputsComplete"], true);
+    let names: Vec<_> = network
+        .inputs
+        .iter()
+        .map(|one| (one.name.as_str(), one.required, one.sensitive))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("name", true, false),
+            ("admin_password", false, true),
+            ("size", false, false)
+        ]
+    );
+    let user = find(&answer["users"], |one| one["project"] == "shop/app");
+    assert_eq!(user["inputs"], json!({ "name": "var.name" }));
+    let missing: Vec<_> = network.missing.iter().map(|one| one.id).collect();
+    assert_eq!(
+        missing,
+        ["input", "terraform", "provider"],
+        "{:#?}",
+        network.missing
+    );
+    assert!(network.missing[2].text.contains("random"));
+    assert!(!answer.to_string().contains("hidden"), "{answer:#}");
+
+    // In another version it takes something else.
+    let old = ask(&world, "platform/network", HUB, Some("v1.0.0")).unwrap();
+    assert_eq!(old.inputs.len(), 1);
+    assert!(ask(&world, "platform/network", HUB, Some("v9.0.0")).is_err());
+
+    // From a registry it is called by another name, and its versions have no `v`.
+    let database = json!(ask(&world, "shop/app", DATABASE, None).unwrap());
+    assert_eq!(
+        database["source"],
+        "git.example.com/platform/database/azurerm"
+    );
+    assert_eq!(database["newest"], "1.4.0");
+}
+
+#[test]
+fn only_a_module_of_somebody_else_can_be_called() {
+    let world = World::new();
+    for wrong in [
+        "module:git.example.com/platform/network",
+        "module:git.example.com/platform/tf-modules//network/none",
+        "module:git.example.com/platform/tf-modules//../../etc",
+        "module:other.example.org/platform/tf-modules//network/hub",
+        "module:",
+    ] {
+        assert!(
+            matches!(
+                ask(&world, "shop/infra", wrong, None),
+                Err(Error::Invalid(_))
+            ),
+            "{wrong}"
+        );
+    }
+    let own = "module:git.example.com/shop/infra//modules/web";
+    assert!(matches!(
+        ask(&world, "shop/infra", own, None),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_provider_that_does_not_fit_is_said_before() {
+    let world = World::new();
+    let needs = "variable \"name\" {}\nterraform {\n  required_providers {\n    azurerm = {\n      source  = \"hashicorp/azurerm\"\n      version = \">= 4.0\"\n    }\n  }\n}\n";
+    world.repo("platform/tf-queue", &[("main.tf", needs)], &["v1.0.0"]);
+    let id = "module:git.example.com/platform/tf-queue";
+    let found = ask(&world, "shop/infra", id, None).unwrap();
+    let text = &found
+        .missing
+        .iter()
+        .find(|one| one.id == "provider")
+        .unwrap()
+        .text;
+    assert!(
+        text.contains("3.90.1") && text.contains("envs/prod"),
+        "{text}"
+    );
+}
+
+#[test]
+fn calling_a_module_is_a_task_that_runs_nothing() {
+    let world = World::new();
+    let snapshot = world.look("shop/infra");
+    let hub = ask(&world, "shop/infra", HUB, None).unwrap();
+    let task = install(
+        &snapshot,
+        &hub,
+        &[("name".to_owned(), "hub".to_owned())].into(),
+        Some("main"),
+    )
+    .unwrap();
+    for words in [
+        "`platform/tf-modules//network/hub`",
+        "Do not run `terraform apply`",
+        "`envs/prod`",
+        "called here already",
+        "plan of the pipeline",
+        "git::https://git.example.com/platform/tf-modules.git//network/hub",
+    ] {
+        assert!(task.prompt.contains(words), "{words}: {}", task.prompt);
+    }
+    assert!(!task.prompt.contains("hidden"), "{}", task.prompt);
+    let folder = world.folder("platform/tf-modules");
+    fs::write(
+        folder.join("network/hub/main.tf"),
+        "variable \"door\" {\n  sensitive = true\n}\n",
+    )
+    .unwrap();
+    git(&folder, &["commit", "--quiet", "-am", "Door"]);
+    git(&folder, &["tag", "v3.0.0"]);
+    let hub = ask(&world, "shop/infra", HUB, None).unwrap();
+    let give = |value: &str| {
+        install(
+            &snapshot,
+            &hub,
+            &[("door".to_owned(), value.to_owned())].into(),
+            None,
+        )
+    };
+    assert!(give("open sesame").is_err());
+    assert!(give("var.door").is_ok());
+}
+
+#[test]
+fn stacks_are_compared_by_how_they_are_run() {
+    let world = World::new();
+    let template = r#"terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
+    }
+  }
+  backend "azurerm" {}
+}
+module "hub" {
+  source = "git::https://git.example.com/platform/tf-modules.git//network/hub?ref=v2.0.0"
+}
+module "queue" {
+  source = "git::https://git.example.com/platform/tf-queue.git?ref=v1.0.0"
+}
+"#;
+    world.repo(
+        "platform/stack-template",
+        &[
+            ("main.tf", template),
+            ("env/dev.tfvars", ""),
+            ("env/prod.tfvars", ""),
+        ],
+        &[],
+    );
+    let local = SHOP.replace("backend \"azurerm\" {", "other {");
+    fs::write(world.folder("shop/infra").join("envs/prod/main.tf"), &local).unwrap();
+    let compare = |project: &str| -> Value {
+        let snapshot = world.look(project);
+        let private = private_templates(&world.dir.path().join("config"));
+        let with = world.folder("platform/stack-template");
+        let answer = template_of(&world.index, &snapshot, &private, Some(&with), None).unwrap();
+        json!(distance(&world.index, &snapshot, &private, &answer, &Ways::default()).unwrap())
+    };
+    let found = compare("shop/infra");
+    let of = |id: &str| find(&found["differences"], |one| one["id"] == id).clone();
+    let hub = of("module:platform/tf-modules//network/hub|older");
+    assert_eq!(
+        (&hub["use"], &hub["fix"]["to"]),
+        (&json!("high"), &json!("v2.0.0"))
+    );
+    assert_eq!(
+        of("provider:hashicorp/azurerm|older")["here"]["text"],
+        "~> 3.90"
+    );
+    assert_eq!(of("module:platform/tf-queue|missing")["use"], "low");
+    assert_eq!(of("backend:kind|missing")["use"], "high");
+    let layout = of("environments:layout|changed");
+    let text = layout["text"].as_str().unwrap();
+    assert!(
+        text.contains("a folder for each") && text.contains("files of variables"),
+        "{text}"
+    );
+    assert!(!found.to_string().contains("hidden"));
+
+    fs::write(world.folder("shop/infra").join("envs/prod/main.tf"), SHOP).unwrap();
+    find(&compare("shop/infra")["alike"], |one| {
+        one["id"] == "backend:kind"
+    });
+    // Without Terraform there is nothing to compare.
+    world.repo("shop/web", &[("README.md", "# Web\n")], &[]);
+    let found = compare("shop/web").to_string();
+    for word in ["module:", "provider:", "backend:", "environments:"] {
+        assert!(!found.contains(word), "{word}: {found}");
+    }
 }

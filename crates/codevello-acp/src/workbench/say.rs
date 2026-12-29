@@ -1,11 +1,16 @@
 //! Answers of the workbench as text for the model: complete sentences where a word would be
 //! read wrongly, otherwise as few tokens as it takes, and never more than one page.
 
+mod terraform;
+
+pub(super) use terraform::{plans, terraform};
+
 use codevello_forge::{JobLog, MergeRequest, PipelineDetail, PipelineRun, ProtectedRefs};
 use codevello_git::guide::{self, GuidePlan};
 use codevello_git::{
     Conflicts, Origin as From, State as Arrived, Status, Strategy, StrategyAnswer,
 };
+use codevello_gitlab::text::is_hidden;
 use codevello_repo::{
     Certainty, Distance, Environment, Evidence, Finding, Internet, Origin, Overview, Pin, Place,
     RepoMap, RepositoryKind, Severity, State, VersionUse, Versions, WrittenPipeline,
@@ -62,11 +67,15 @@ impl Page {
     }
 }
 
-/// `text` without line breaks and control characters, cut to `limit`.
+/// `text` without line breaks, control characters and what a person would not see, cut to `limit`.
 pub(super) fn one_line(text: &str, limit: usize) -> String {
     let clean = |c: char| if c.is_control() { ' ' } else { c };
-    let mut line: String = text.trim_end().chars().take(limit).map(clean).collect();
-    if text.trim_end().chars().count() > limit {
+    let seen = || {
+        let chars = text.trim_end().chars();
+        chars.filter(|c| c.is_control() || !is_hidden(*c))
+    };
+    let mut line: String = seen().take(limit).map(clean).collect();
+    if seen().count() > limit {
         line.push('…');
     }
     line
@@ -782,5 +791,6 @@ mod tests {
     fn a_line_stays_one_line() {
         assert_eq!(one_line("a\n<b>\u{1b}[2J", 40), "a <b> [2J");
         assert_eq!(one_line("abcdef", 3), "abc…");
+        assert_eq!(one_line("a\u{202e}b\u{e0041}", 40), "ab");
     }
 }

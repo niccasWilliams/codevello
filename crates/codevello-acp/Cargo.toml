@@ -29,6 +29,7 @@ codevello-gitlab.workspace = true
 codevello-llm.workspace = true
 codevello-mcp.workspace = true
 codevello-repo.workspace = true
+codevello-terraform.workspace = true
 codevello-tools.workspace = true
 
 [dev-dependencies]

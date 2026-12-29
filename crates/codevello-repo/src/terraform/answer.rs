@@ -29,6 +29,73 @@ pub struct Terraform {
     truncated: bool,
 }
 
+impl Terraform {
+    /// Every folder with Terraform in it, without what is set in its files.
+    pub fn units(&self) -> Vec<TerraformUnit<'_>> {
+        self.modules.iter().map(TerraformUnit::of).collect()
+    }
+
+    /// What there is to say about it, what is not read at all, and whether something is missing.
+    pub fn gaps(
+        &self,
+    ) -> (
+        &[Finding],
+        impl Iterator<Item = (&'static str, &Place)>,
+        bool,
+    ) {
+        let unread = self.unread.iter().map(|one| (one.what, &one.place));
+        (&self.findings, unread, self.truncated)
+    }
+}
+
+/// One folder with Terraform, for a text about it.
+pub struct TerraformUnit<'a> {
+    pub role: &'static str,
+    pub role_certainty: Certainty,
+    pub name: &'a str,
+    pub environments: &'a [TerraformEnvironment],
+    pub requires: Option<&'a str>,
+    pub backend: Option<&'a TerraformBackend>,
+    pub providers: &'a [TerraformProvider],
+    pub calls: &'a [TerraformCall],
+    pub groups: &'a [TerraformGroup],
+    pub resources: usize,
+    pub addresses: Vec<&'a TerraformResource>,
+    pub variables: &'a [TerraformVariable],
+    pub outputs: Vec<String>,
+    pub incomplete: bool,
+}
+
+impl<'a> TerraformUnit<'a> {
+    fn of(one: &'a Module) -> Self {
+        let types = one.groups.iter().flat_map(|group| &group.types);
+        Self {
+            role: match one.role {
+                Role::Stack => "stack",
+                Role::Module => "module",
+                Role::Example => "example",
+            },
+            role_certainty: one.role_certainty,
+            name: &one.name,
+            environments: &one.environments,
+            requires: one.requires.as_deref(),
+            backend: one.backend.as_ref(),
+            providers: &one.providers,
+            calls: &one.calls,
+            groups: &one.groups,
+            resources: one.counts.resources,
+            addresses: types.flat_map(|kind| &kind.resources).collect(),
+            variables: &one.variables,
+            outputs: one
+                .outputs
+                .iter()
+                .map(|output| output.name.clone())
+                .collect(),
+            incomplete: one.incomplete,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct Unread {
     what: &'static str,
@@ -44,71 +111,71 @@ struct Module {
     name: String,
     folder: String,
     place: Place,
-    environments: Vec<Environment>,
+    environments: Vec<TerraformEnvironment>,
     uses_workspaces: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     requires: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    backend: Option<Backend>,
-    providers: Vec<Provider>,
-    calls: Vec<Called>,
-    groups: Vec<ResourceGroup>,
+    backend: Option<TerraformBackend>,
+    providers: Vec<TerraformProvider>,
+    calls: Vec<TerraformCall>,
+    groups: Vec<TerraformGroup>,
     counts: Counts,
-    variables: Vec<Variable>,
+    variables: Vec<TerraformVariable>,
     outputs: Vec<Output>,
     reads: Vec<Reads>,
     incomplete: bool,
 }
 
 #[derive(Debug, Serialize)]
-struct Environment {
-    name: String,
+pub struct TerraformEnvironment {
+    pub name: String,
     by: By,
-    certainty: Certainty,
+    pub certainty: Certainty,
     #[serde(skip_serializing_if = "Option::is_none")]
     place: Option<Place>,
 }
 
 #[derive(Debug, Serialize)]
-struct Backend {
-    kind: String,
+pub struct TerraformBackend {
+    pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
     place: Place,
 }
 
 #[derive(Debug, Serialize)]
-struct Provider {
+pub struct TerraformProvider {
     name: String,
-    source: String,
+    pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    written: Option<String>,
+    pub written: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    locked: Option<String>,
+    pub locked: Option<String>,
     place: Place,
 }
 
 #[derive(Debug, Serialize)]
-struct Called {
-    name: String,
-    source: String,
+pub struct TerraformCall {
+    pub name: String,
+    pub source: String,
     from: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    version: Option<String>,
+    pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     module: Option<String>,
     #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
     usage: Option<String>,
-    place: Place,
+    pub place: Place,
 }
 
 #[derive(Debug, Serialize)]
-struct ResourceGroup {
+pub struct TerraformGroup {
     id: String,
     kind: GroupKind,
-    name: String,
-    certainty: Certainty,
-    count: usize,
+    pub name: String,
+    pub certainty: Certainty,
+    pub count: usize,
     types: Vec<Type>,
 }
 
@@ -121,15 +188,15 @@ struct Type {
     provider: String,
     service: &'static str,
     holds_data: bool,
-    resources: Vec<OneResource>,
+    resources: Vec<TerraformResource>,
 }
 
 #[derive(Debug, Serialize)]
-struct OneResource {
-    address: String,
-    many: bool,
+pub struct TerraformResource {
+    pub address: String,
+    pub many: bool,
     uses: Vec<String>,
-    place: Place,
+    pub place: Place,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,16 +208,16 @@ struct Counts {
 }
 
 #[derive(Debug, Serialize)]
-struct Variable {
-    name: String,
+pub struct TerraformVariable {
+    pub name: String,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    required: bool,
+    pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     default: Option<String>,
-    sensitive: bool,
+    pub sensitive: bool,
     place: Place,
 }
 
@@ -259,13 +326,13 @@ impl Maker<'_> {
             || module.outputs.len() > MAX_VARIABLES;
         let groups = self.groups(*left);
         *left -= count.min(*left);
-        let environments = unit.environments.iter().map(|one| Environment {
+        let environments = unit.environments.iter().map(|one| TerraformEnvironment {
             name: short(&one.name),
             by: one.by,
             certainty: certain(one.is_read),
             place: one.at.as_ref().map(|at| self.place(at)),
         });
-        let backend = module.backend.as_ref().map(|one| Backend {
+        let backend = module.backend.as_ref().map(|one| TerraformBackend {
             kind: short(&one.keeps.kind),
             state: one.keeps.name().map(short),
             place: self.place(&one.at),
@@ -297,9 +364,9 @@ impl Maker<'_> {
         }
     }
 
-    fn providers(&self) -> Vec<Provider> {
+    fn providers(&self) -> Vec<TerraformProvider> {
         let providers = self.unit.module.providers.iter();
-        let one = |one: &codevello_terraform::module::Provider| Provider {
+        let one = |one: &codevello_terraform::module::Provider| TerraformProvider {
             name: short(&one.name),
             source: short(&one.source),
             written: one.written.as_ref().map(|written| short(&written.text)),
@@ -309,7 +376,7 @@ impl Maker<'_> {
         providers.map(one).collect()
     }
 
-    fn call(&self, call: &Call) -> Called {
+    fn call(&self, call: &Call) -> TerraformCall {
         let (from, module) = match &call.from {
             Source::Local(_) => {
                 let called = self.own.terraform.called(self.unit, call);
@@ -325,7 +392,7 @@ impl Maker<'_> {
         };
         let at = self.place(place_of(call));
         let usage = self.ids.get(&(at.path.as_str(), at.line));
-        Called {
+        TerraformCall {
             name: short(&call.name),
             source: short(&call.source.text),
             from,
@@ -342,7 +409,7 @@ impl Maker<'_> {
         outside(self.snapshot, self.own, call).map(|one| one.id)
     }
 
-    fn groups(&self, limit: usize) -> Vec<ResourceGroup> {
+    fn groups(&self, limit: usize) -> Vec<TerraformGroup> {
         type Types<'a> = BTreeMap<&'a str, (About, Vec<&'a Resource>)>;
         let mut groups: BTreeMap<(GroupKind, String), (bool, Types)> = BTreeMap::new();
         let resources = self.unit.module.resources.iter();
@@ -369,7 +436,7 @@ impl Maker<'_> {
             .into_iter()
             .map(|((kind, name), (is_read, types))| {
                 let name = short(&name);
-                ResourceGroup {
+                TerraformGroup {
                     id: format!("{}:{name}", kind_name(kind)),
                     kind,
                     name,
@@ -390,7 +457,7 @@ impl Maker<'_> {
     }
 
     fn of_type(&self, kind: &str, about: &About, resources: &[&Resource]) -> Type {
-        let resource = |one: &&Resource| OneResource {
+        let resource = |one: &&Resource| TerraformResource {
             address: short(&one.address),
             many: one.many,
             uses: one.uses.iter().map(|one| short(one)).collect(),
@@ -406,9 +473,9 @@ impl Maker<'_> {
         }
     }
 
-    fn variables(&self) -> Vec<Variable> {
+    fn variables(&self) -> Vec<TerraformVariable> {
         let variables = self.unit.module.variables.iter().take(MAX_VARIABLES);
-        let one = |one: &codevello_terraform::module::Variable| Variable {
+        let one = |one: &codevello_terraform::module::Variable| TerraformVariable {
             name: short(&one.name),
             kind: one.kind.as_deref().map(short),
             description: one.description.as_deref().map(short),

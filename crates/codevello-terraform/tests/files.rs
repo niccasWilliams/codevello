@@ -302,3 +302,78 @@ fn nothing_hostile_stops_the_reading() {
     assert_eq!(tree.units.len(), 6);
     assert!(tree.missing.is_empty());
 }
+
+#[test]
+fn a_secret_inside_something_harmless_stays_there_too() {
+    let text = r#"
+variable "database" {
+  default = {
+    user     = "app"
+    password = "hidden-one"
+  }
+}
+variable "settings" {
+  type = object({
+    name  = string
+    token = optional(string, "hidden-two")
+  })
+}
+variable "db_pass" {
+  default = "hidden-three"
+}
+variable "headers" {
+  default = ["Authorization: Bearer hidden-four"]
+}
+variable "url" {
+  default = "https://app:hidden-five@db.example.com"
+}
+variable "compass" {
+  default = "north"
+}
+terraform {
+  backend "http" {
+    address = "https://ci:hidden-six@state.example.com/shop"
+  }
+}
+"#;
+    let tree = tree(&[("main.tf", text)]);
+    let module = &unit(&tree, "").module;
+    let of = |name: &str| {
+        module
+            .variables
+            .iter()
+            .find(|one| one.name == name)
+            .unwrap()
+    };
+    for name in ["database", "db_pass", "headers", "url"] {
+        assert!(
+            of(name).default.is_none() && of(name).hides_default,
+            "{name}"
+        );
+    }
+    let kind = of("settings").kind.as_deref().unwrap();
+    assert!(
+        !kind.contains("hidden") && kind.contains("name  = string"),
+        "{kind}"
+    );
+    assert_eq!(of("compass").default.as_deref(), Some("\"north\""));
+    let state = module.backend.as_ref().unwrap().keeps.name().unwrap();
+    assert_eq!(state, "https://state.example.com/shop");
+}
+
+#[test]
+fn a_folder_can_be_written_with_backslashes() {
+    let tree = tree(&[
+        (
+            "envs/dev/main.tf",
+            "module \"net\" {\n  source = \"..\\\\..\\\\modules\\\\net\"\n}\n",
+        ),
+        ("modules/net/main.tf", "variable \"x\" {}\n"),
+    ]);
+    assert!(tree.missing.is_empty());
+    assert_eq!(unit(&tree, "envs/dev").module.calls.len(), 1);
+    assert!(matches!(
+        unit(&tree, "envs/dev").module.calls[0].from,
+        codevello_terraform::source::Source::Local(_)
+    ));
+}

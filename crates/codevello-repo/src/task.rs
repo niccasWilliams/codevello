@@ -192,6 +192,14 @@ fn given(module: &ModuleAnswer, values: &BTreeMap<String, String>) -> Result<Vec
                 name(input)
             )));
         }
+        let points = ["var.", "local.", "data.", "module."];
+        let is_open = !points.iter().any(|start| value.starts_with(start));
+        if known.is_some_and(|one| one.sensitive) && is_open {
+            return Err(Error::Invalid(format!(
+                "The value for {} is a secret. Name the variable it comes from, such as `var.name`.",
+                name(input)
+            )));
+        }
         given.push(fact(
             "chosen by the user",
             Certainty::Stated,
@@ -217,11 +225,14 @@ fn install_facts(
         None,
         &json!({
             "kind": module.kind, "name": module.name, "project": module.project,
-            "file": module.file, "version": module.version, "newest": module.newest,
+            "file": module.file, "source": module.source, "version": module.version, "newest": module.newest,
             "description": module.description,
         }),
     ));
     data.extend(given);
+    for stack in &module.stacks {
+        data.push(fact("stack here", Certainty::Read, None, &json!(stack)));
+    }
     for input in &module.inputs {
         data.push(fact("input", module.version_certainty, None, &json!(input)));
     }
@@ -268,7 +279,9 @@ fn install_facts(
 fn install_steps(module: &ModuleAnswer) -> Vec<String> {
     let mut steps = Vec::new();
     let is_in = |id: &str| module.missing.iter().any(|one| one.id == id);
-    if module.kind == ModuleKind::Package {
+    if module.kind == ModuleKind::Terraform {
+        steps.extend(terraform_steps(module));
+    } else if module.kind == ModuleKind::Package {
         steps.push("Look at how this repository names its packages, and add this one the same way. Let the package manager write the lock file.".to_owned());
         if is_in("registry") {
             steps.push("This repository does not know the index the package comes from. The data names it: set it up the way the others do, without a credential in a file.".to_owned());
@@ -299,6 +312,21 @@ fn install_steps(module: &ModuleAnswer) -> Vec<String> {
     steps
 }
 
+fn terraform_steps(module: &ModuleAnswer) -> Vec<String> {
+    let mut steps = vec![match module.stacks.as_slice() {
+        [] => "No folder here runs Terraform yet. Ask the user where a stack belongs and where its state is kept before you write one.".to_owned(),
+        [one] => format!("Call it from the stack {}, in the style of the calls that are there.", name(one)),
+        _ => "The data lists the stacks of this repository. Ask the user which of them it belongs to, and change only that one.".to_owned(),
+    }];
+    steps.push("Write one `module` block with the `source` and the version of the data: `version = …` for a registry, `?ref=…` at the end of the source for Git.".to_owned());
+    steps.push("Give every required input a value that fits this stack, from its variables and resources where they have it. How others call it shows where they take a value from, not which one is right.".to_owned());
+    steps.push("What is sensitive comes from a variable that is marked `sensitive`, and never stands in a file, not in one for variables either.".to_owned());
+    if module.missing.iter().any(|one| one.id == "provider") {
+        steps.push("The providers of the stack do not fit yet; the data says which. Changing them concerns everything in the stack, so settle that with the user first. The lock file is part of that change.".to_owned());
+    }
+    steps
+}
+
 /// The task to use `module` in the repository of `snapshot`.
 pub fn install(
     snapshot: &Snapshot,
@@ -312,7 +340,8 @@ pub fn install(
             "Choose the file to include first.".to_owned(),
         ));
     }
-    if module.installed.is_some() {
+    // A module can be called more than once.
+    if module.installed.is_some() && module.kind != ModuleKind::Terraform {
         let why = module.why_not.clone().unwrap_or_default();
         return Err(Error::Blocked(format!(
             "{why} Another version is chosen under versions."
@@ -329,6 +358,7 @@ pub fn install(
         ModuleKind::Component => "the pipeline component",
         ModuleKind::Include => "the pipeline file",
         ModuleKind::Package => "the package",
+        ModuleKind::Terraform => "the Terraform module",
     };
     brief.goal.push(match &version {
         Some(version) => format!("This repository uses {what} {label} in the version {version}."),
@@ -337,9 +367,25 @@ pub fn install(
     brief
         .goal
         .push("What worked before still works.".to_owned());
+    if module.kind == ModuleKind::Terraform {
+        brief
+            .goal
+            .push("Nothing that exists is changed, replaced or deleted for it.".to_owned());
+        if let Some(installed) = &module.installed {
+            brief.goal.push(format!(
+                "It is called here already, in {}. Ask the user first whether this is meant to be a second one.",
+                name(&at(&own.root, &installed.place))
+            ));
+        }
+        brief.limits.push("Do not run `terraform apply`, `destroy`, `import` or `state`, and nothing else that changes what exists or its state. `terraform init` and `plan` reach the backend and the cloud: ask before each. The plan that counts is that of the pipeline.".to_owned());
+    }
     brief.steps = install_steps(module);
     brief.in_a_repository(base);
-    if is_package {
+    if module.kind == ModuleKind::Terraform {
+        brief.done.push(format!("The tool `repository` with the view `terraform` lists the call of {label} and no finding that was not there before."));
+        brief.done.push("`terraform fmt` leaves the file as it is, and the lock file fits, if the user let you run Terraform.".to_owned());
+        brief.done.push("The user knows that the plan of the pipeline has to be read before anybody applies it, and what it should show.".to_owned());
+    } else if is_package {
         brief.done.push(
             "The package manager installs without an error, and the lock file names the version."
                 .to_owned(),

@@ -221,7 +221,8 @@ export interface Distance {
   /** What could not be compared, in words. */
   readonly unseen: readonly string[];
 }
-export type Aspect = 'check' | 'component' | 'include' | 'release' | 'package' | 'image' | 'versions' | 'branches' | 'tool' | 'stages' | 'job' | 'file' | 'folder';
+/** Of Terraform are `module`, `provider`, `backend` (where the state is kept) and `environments` (what tells them apart). */
+export type Aspect = 'check' | 'component' | 'include' | 'release' | 'package' | 'module' | 'provider' | 'image' | 'versions' | 'branches' | 'tool' | 'stages' | 'backend' | 'environments' | 'job' | 'file' | 'folder';
 export interface Difference {
   /** Lasts as long as the difference: `check:tests|missing`. */
   readonly id: string;
@@ -248,11 +249,12 @@ export interface Evidence {
 }
 
 // repo/module { module, file?, version?, roots? }: what it takes to use something of another
-// repository here. `module` is the id of a node of the map: a component, a package, or a repository
-// together with the `file` to include from it.
+// repository here. `module` is the id of a node of the map: a component, a package, a module of
+// Terraform, or a repository together with the `file` to include from it.
 export interface ModuleAnswer {
   readonly id: string;
-  readonly kind: 'component' | 'include' | 'package';
+  /** `terraform`: a module of Terraform. It is never `direct`, because only a plan shows what it does. */
+  readonly kind: 'component' | 'include' | 'package' | 'terraform';
   readonly name: string;
   readonly project?: string;
   /** Its repository, if it is on this machine. */
@@ -261,6 +263,8 @@ export interface ModuleAnswer {
   /** For a repository: the file that is meant. Without one, choose from `files`, the most used first. */
   readonly file?: string;
   readonly files: readonly string[];
+  /** With `terraform`: how a call names it, without the version. */
+  readonly source?: string;
   /** The version all of this is about: the one asked for, or the newest. */
   readonly version?: string;
   readonly newest?: string;
@@ -270,7 +274,10 @@ export interface ModuleAnswer {
   readonly inputs: readonly ModuleInput[];
   /** False if its file could not be read in that version, so there may be more. */
   readonly inputsComplete: boolean;
-  /** Repositories on this machine that use it, the newest version first. */
+  /**
+   * Repositories on this machine that use it, the newest version first. With `terraform`, `inputs`
+   * has only those that come from elsewhere, such as `var.region`: a value is not told.
+   */
   readonly users: readonly { readonly project: string; readonly folder: string; readonly version?: string; readonly inputs: Readonly<Record<string, string>>; readonly place: Place }[];
   /** It is used here already. */
   readonly installed?: { readonly version?: string; readonly place: Place };
@@ -290,6 +297,8 @@ export interface ModuleInput {
   readonly options: readonly string[];
   /** What most others give it. */
   readonly usual?: string;
+  /** With `terraform`: it is a secret, so it is named by a variable and never written. */
+  readonly sensitive?: true;
 }
 
 // Changes from the above.
@@ -611,6 +620,8 @@ export interface JobLog {
 export interface PlanAnswer {
   /** The pipeline that was looked at. */
   readonly pipeline?: number;
+  /** The commit it ran for, in full. What was committed later is not in the plans. */
+  readonly commit?: string;
   /** The most dangerous first. */
   readonly plans: readonly PipelinePlan[];
   /** Why a job that looks like a plan has none here, or only part of one; in words. */

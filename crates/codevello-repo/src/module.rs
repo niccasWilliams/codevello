@@ -1,33 +1,38 @@
-//! What it takes to use something of another repository here: a component, a file to include, or a
-//! package. Everything is found out from the repositories on this machine and how they use it.
+//! What it takes to use something of another repository here: a component, a file to include, a
+//! package, or a module of Terraform. Everything is found out from the repositories on this machine and how they use it.
 
 use crate::change::{check, needs_quotes};
 use crate::environment::{is_public_index, Environment, Internet, Rules};
 use crate::facts::Facts;
-use crate::index::{Index, Snapshot};
+use crate::index::{is_same_host, may_be_same_host, Index, Snapshot};
 use crate::model::{tidy, Certainty, Place};
 use crate::packages::{key, Ecosystem};
 use crate::parts::{has_manifest, written_includes, Aspect, Excerpt, Written};
 use crate::plan::{editable, replace, Plan, Step};
 use crate::quote::without_secrets;
+use crate::terraform::{self, NamedModule};
 use crate::uses::{listed, Target, UseKind};
 use crate::version::{offered, Version};
 use crate::Error;
 use codevello_gitlab::git::RefKind;
 use codevello_gitlab::images::written as images_in;
 use codevello_gitlab::include::{includes, Ask, At, Located, Site, Standing, Workspace};
-use codevello_gitlab::pipeline::{parts as documents, Input};
+use codevello_gitlab::pipeline::{
+    parts as documents, ExtendsProblem, Input, Pipeline, GLOBAL_KEYS,
+};
 use codevello_gitlab::view::{looks_like_pipeline, shown, ENTRY};
-use codevello_gitlab::yaml::{self, FileId, Node};
+use codevello_gitlab::yaml::{self, Entry, FileId, Node, Value};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
 const MAX_AVAILABLE: usize = 40;
-const MAX_USERS: usize = 100;
+pub(crate) const MAX_USERS: usize = 100;
 const MAX_FILES: usize = 100;
-const MAX_NAMED: usize = 5;
+pub(crate) const MAX_NAMED: usize = 5;
+/// Values of a pipeline that are compared before giving up.
+const MAX_COMPARED: usize = 1_000_000;
 
 /// What to look at.
 #[derive(Debug, Clone, Default)]
@@ -44,6 +49,7 @@ pub enum ModuleKind {
     Component,
     Include,
     Package,
+    Terraform,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -88,6 +94,9 @@ pub struct ModuleInput {
     pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usual: Option<String>,
+    /// Terraform only: its value is a secret.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -133,6 +142,9 @@ pub struct ModuleAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub files: Vec<String>,
+    /// Terraform only: how a call names it, without a version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,6 +169,9 @@ pub struct ModuleAnswer {
     /// Hosts its package comes from.
     #[serde(skip)]
     pub(crate) indexes: Vec<String>,
+    /// The folders of this repository that a module of Terraform can be called from.
+    #[serde(skip)]
+    pub(crate) stacks: Vec<String>,
 }
 
 impl ModuleAnswer {
@@ -185,6 +200,11 @@ enum Id {
         ecosystem: Ecosystem,
         key: String,
     },
+    Terraform {
+        host: Option<String>,
+        path: String,
+        folder: String,
+    },
 }
 
 /// Whether `text` is a path or name as projects, files and packages have it, so that it can stand
@@ -203,7 +223,7 @@ fn parse(id: &str) -> Result<Id, Error> {
     let nothing = || {
         let id = tidy(id, 120);
         Error::Invalid(format!(
-            "`{id}` cannot be used elsewhere. Choose a component, a package, or a repository with a remote."
+            "`{id}` cannot be used elsewhere. Choose a component, a package, a module, or a repository with a remote."
         ))
     };
     let (kind, rest) = id.split_once(':').ok_or_else(nothing)?;
@@ -229,6 +249,18 @@ fn parse(id: &str) -> Result<Id, Error> {
         "repository" => {
             let (host, project) = on_host(rest).ok_or_else(nothing)?;
             Ok(Id::Project { host, project })
+        }
+        "module" => {
+            let (place, folder) = rest.split_once("//").unwrap_or((rest, ""));
+            let (host, path) = on_host(place).ok_or_else(nothing)?;
+            if !folder.is_empty() && !is_path(folder) {
+                return Err(nothing());
+            }
+            Ok(Id::Terraform {
+                host,
+                path,
+                folder: folder.to_owned(),
+            })
         }
         "package" => {
             let (ecosystem, name) = rest.split_once(':').ok_or_else(nothing)?;
@@ -292,17 +324,27 @@ pub fn module(
             None,
         ),
         Id::Package { ecosystem, key } => package(snapshot, environment, wanted, ecosystem, &key),
+        Id::Terraform { host, path, folder } => terraform::module(
+            snapshot,
+            environment,
+            wanted,
+            &NamedModule {
+                host: host.as_deref(),
+                path: &path,
+                folder: &folder,
+            },
+        ),
     }
 }
 
 /// The versions somebody can choose from, newest first, and how sure they are.
-struct Known {
-    newest: Option<String>,
-    available: Vec<String>,
-    certainty: Certainty,
+pub(crate) struct Known {
+    pub newest: Option<String>,
+    pub available: Vec<String>,
+    pub certainty: Certainty,
 }
 
-fn versions(source: Option<&Facts>, name: Option<&str>, used: &[String]) -> Known {
+pub(crate) fn versions(source: Option<&Facts>, name: Option<&str>, used: &[String]) -> Known {
     let tags = source.map(|source| source.versions_of(name, None));
     let tags = tags.unwrap_or_default();
     let mut found: Vec<Version> = tags.to_vec();
@@ -334,7 +376,7 @@ fn versions(source: Option<&Facts>, name: Option<&str>, used: &[String]) -> Know
 }
 
 /// The newest first; what cannot be compared last.
-fn sort_users(users: &mut [ModuleUser]) {
+pub(crate) fn sort_users(users: &mut [ModuleUser]) {
     let version = |user: &ModuleUser| {
         let version = user.version.as_deref()?;
         let bare = version.trim_start_matches(['^', '~', '=', '>', ' ']);
@@ -402,7 +444,7 @@ fn included(
     };
     let fits = |one: &Written| {
         one.aspect == aspect
-            && is_same_host(one.host.as_deref(), host)
+            && may_be_same_host(one.host.as_deref(), host)
             && one.project.eq_ignore_ascii_case(&project)
             && component.as_ref().is_none_or(|name| *name == one.name)
     };
@@ -437,7 +479,7 @@ fn included(
         files = files_of(
             &mut workspace,
             &site,
-            &project,
+            (host, &project),
             version.as_deref(),
             &elsewhere,
         );
@@ -471,6 +513,8 @@ fn included(
         }),
         (None, None) => None,
     };
+    // The server of this repository is the only one an include can ask.
+    let ask = ask.filter(|_| may_be_same_host(own.host(), host));
     let located = ask.and_then(|ask| workspace.locate(&ask, &site, &site).ok()?.pop());
     let located = located.filter(|one| !matches!(one.standing, Standing::Other { .. }));
     if is_chosen && located.is_none() && source.is_some() && wanted.version.is_some() {
@@ -507,6 +551,7 @@ fn included(
             .and_then(|source| source.description.clone()),
         file,
         files,
+        source: None,
         version,
         newest: known.newest,
         available: known.available,
@@ -525,6 +570,7 @@ fn included(
         excerpt: None,
         jobs: Vec::new(),
         indexes: Vec::new(),
+        stacks: Vec::new(),
     };
     let mut images = Vec::new();
     let mut stages = Vec::new();
@@ -545,11 +591,22 @@ fn included(
         |one| matches!(&one.standing, Standing::Fetched { kind, .. } if *kind == RefKind::Tag),
     );
     answer.why_not = why_not(&answer, is_chosen, is_tag);
-    drop(workspace);
     if answer.why_not.is_none() {
-        // Whether the entry fits into the file as it is written.
-        answer.why_not = new_entry(own, &answer).err().map(|error| error.to_string());
+        // Whether the entry fits into the file as it is written, and does no more than it says.
+        answer.why_not = match new_entry(own, &answer) {
+            Ok(new) => {
+                let more = side_effect(&mut workspace, own, &new);
+                answer.missing.extend(more.clone().map(|text| Lacking {
+                    id: "effect",
+                    text,
+                    place: None,
+                }));
+                more
+            }
+            Err(error) => Some(error.to_string()),
+        };
     }
+    drop(workspace);
     answer.direct = answer.why_not.is_none();
     answer.users.truncate(MAX_USERS);
     Ok(answer)
@@ -559,7 +616,7 @@ fn included(
 fn files_of(
     workspace: &mut Workspace,
     site: &Site,
-    project: &str,
+    (host, project): (Option<&str>, &str),
     version: Option<&str>,
     elsewhere: &[(Arc<Facts>, Written)],
 ) -> Vec<String> {
@@ -567,7 +624,12 @@ fn files_of(
     for (_, one) in elsewhere {
         *counts.entry(one.name.clone()).or_default() += 1;
     }
-    if let Ok((source, _)) = workspace.project(project, None, version, site) {
+    let source = workspace.project(project, host, version, site).ok();
+    let source = source.filter(|(source, _)| {
+        let known = source.repo.as_ref().and_then(|repo| repo.host());
+        may_be_same_host(known, host)
+    });
+    if let Some((source, _)) = source {
         let listing = workspace.listing(&source);
         let paths = listing.iter().filter(|path| {
             path.as_str() != ENTRY && !path.starts_with("templates/") && is_path(path)
@@ -676,6 +738,7 @@ fn described(input: &Input, users: &[ModuleUser]) -> ModuleInput {
             .map(|one| tidy(one, 100))
             .collect(),
         usual: usual(users, &input.name),
+        sensitive: false,
     }
 }
 
@@ -691,11 +754,12 @@ fn as_others_do(users: &[ModuleUser]) -> Vec<ModuleInput> {
         default: None,
         options: Vec::new(),
         usual: usual(users, name),
+        sensitive: false,
     });
     inputs.collect()
 }
 
-fn overall(reasons: Vec<Reason>) -> Reach {
+pub(crate) fn overall(reasons: Vec<Reason>) -> Reach {
     let has = |state| reasons.iter().any(|reason| reason.state == state);
     let state = if has(Reached::No) {
         Reached::No
@@ -705,18 +769,6 @@ fn overall(reasons: Vec<Reason>) -> Reach {
         Reached::Yes
     };
     Reach { state, reasons }
-}
-
-/// What nobody knows is no reason to tell two apart.
-fn is_same_host(a: Option<&str>, b: Option<&str>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => without_port(a).eq_ignore_ascii_case(without_port(b)),
-        _ => true,
-    }
-}
-
-fn without_port(host: &str) -> &str {
-    host.split(':').next().unwrap_or(host)
 }
 
 /// Whether the server and the jobs of `own` get what they need for it.
@@ -733,6 +785,14 @@ fn reach(
         (Some(own), Some(host)) if is_same_host(Some(own), Some(host)) => {
             say(Reached::Yes, format!("It is on the same server, {}.", tidy(own, 100)));
         }
+        (Some(one), Some(two)) if may_be_same_host(Some(one), Some(two)) => say(
+            Reached::Unknown,
+            format!(
+                "It is not known whether {} and {} are the same server.",
+                tidy(two, 100),
+                tidy(one, 100)
+            ),
+        ),
         (Some(own), Some(host)) => say(
             Reached::No,
             format!(
@@ -876,6 +936,105 @@ fn why_not(answer: &ModuleAnswer, is_chosen: bool, is_tag: bool) -> Option<Strin
         return Some("Its file could not be read in exactly this version, so nobody can say that one entry is enough.".to_owned());
     }
     None
+}
+
+/// What the pipeline would do differently with the entry, besides having more jobs. An included
+/// file is merged into the pipeline, so it can reach every job in it.
+fn side_effect(workspace: &mut Workspace, own: &Facts, new: &NewEntry) -> Option<String> {
+    let entry = own.root.join(ENTRY);
+    let before = workspace.view(&entry)?.pipeline;
+    if !before.is_whole() {
+        return Some("Something this pipeline includes could not be read, so nobody can say whether the new jobs change one that comes from there.".to_owned());
+    }
+    workspace.files.open(entry.clone(), new.after.clone());
+    let after = workspace.view(&entry).map(|view| view.pipeline);
+    workspace.files.close(&entry);
+    let after = after?;
+    if !after.is_whole() {
+        return Some("It includes something itself that could not be read in the version it names, so nobody can say what else comes with it.".to_owned());
+    }
+    let mut steps = MAX_COMPARED;
+    let named = |name: &str| tidy(name, 100);
+    for one in after.root.map().into_iter().flatten() {
+        let known = before.get(&one.key);
+        if known.is_some_and(|known| is_same(known, &one.value, &mut steps)) {
+            continue;
+        }
+        let name = named(&one.key);
+        if GLOBAL_KEYS.contains(&one.key.as_str()) {
+            return Some(format!(
+                "It also sets `{name}`, which counts for every job of this pipeline."
+            ));
+        }
+        if known.is_some() {
+            return Some(format!(
+                "There is `{name}` here already. Two of one name become one."
+            ));
+        }
+        if let Some(why) = hangs_on(&after, &one.key) {
+            return Some(why);
+        }
+    }
+    None
+}
+
+/// What a job needs that is not in `pipeline`.
+fn hangs_on(pipeline: &Pipeline, name: &str) -> Option<String> {
+    let job = pipeline.job(name)?;
+    let named = |name: &str| tidy(name, 100);
+    let name = named(name);
+    match job.problems.first() {
+        Some(ExtendsProblem::Unknown { name: base, .. }) => {
+            let base = named(base);
+            return Some(format!(
+                "Its job `{name}` extends `{base}`, which is not here."
+            ));
+        }
+        Some(_) => return Some(format!("What its job `{name}` extends leads nowhere.")),
+        None => {}
+    }
+    let lists = ["needs", "dependencies"];
+    let waits_for = lists.iter().filter_map(|key| job.node.get(key));
+    for need in waits_for.flat_map(|list| list.items()) {
+        let is_optional = need.get("optional").and_then(|one| one.text()) == Some("true");
+        let is_elsewhere = ["project", "pipeline"]
+            .iter()
+            .any(|key| need.get(key).is_some());
+        let wanted = need.text().or_else(|| need.get("job")?.text());
+        let wanted = wanted.filter(|wanted| !pipeline.has_job(wanted));
+        if let Some(wanted) = wanted.filter(|_| !is_optional && !is_elsewhere) {
+            let wanted = named(wanted);
+            return Some(format!(
+                "Its job `{name}` waits for `{wanted}`, which is not here."
+            ));
+        }
+    }
+    None
+}
+
+/// Whether two values say the same, wherever they are written. Gives up on what is shared so
+/// often that it takes too long, and calls it different.
+fn is_same(one: &Arc<Node>, two: &Arc<Node>, steps: &mut usize) -> bool {
+    if Arc::ptr_eq(one, two) {
+        return true;
+    }
+    *steps = steps.saturating_sub(1);
+    if *steps == 0 || one.tag != two.tag {
+        return false;
+    }
+    match (&one.value, &two.value) {
+        (Value::Null, Value::Null) => true,
+        (Value::Scalar(one), Value::Scalar(two)) => one == two,
+        (Value::Seq(one), Value::Seq(two)) => {
+            one.len() == two.len() && one.iter().zip(two).all(|(a, b)| is_same(a, b, steps))
+        }
+        (Value::Map(one), Value::Map(two)) => {
+            let same =
+                |(a, b): (&Entry, &Entry)| a.key == b.key && is_same(&a.value, &b.value, steps);
+            one.0.len() == two.0.len() && one.0.iter().zip(&two.0).all(same)
+        }
+        _ => false,
+    }
 }
 
 /// What this repository lacks to take a package from one of `indexes`.
@@ -1049,6 +1208,7 @@ fn package(
             .and_then(|source| source.description.clone()),
         file: None,
         files: Vec::new(),
+        source: None,
         version,
         newest,
         available: known.available.iter().map(bare).collect(),
@@ -1068,6 +1228,7 @@ fn package(
         excerpt: None,
         jobs: Vec::new(),
         indexes,
+        stacks: Vec::new(),
     })
 }
 

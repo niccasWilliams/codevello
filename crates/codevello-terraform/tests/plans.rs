@@ -344,3 +344,77 @@ fn a_text_with_gaps_says_so() {
         assert!(!format!("{:?}", parse_text(LOG[..end].lines())).contains(SECRET));
     }
 }
+
+#[test]
+fn what_only_looks_like_a_plan_is_none() {
+    // `terraform show -json` without a plan writes the state, which changes nothing by itself.
+    let state = json!({ "format_version": "1.0", "terraform_version": "1.9.0",
+        "values": { "root_module": { "resources": [{ "address": "a.b.c" }] } } });
+    let raw = json!({ "version": 4, "terraform_version": "1.9.0", "resources": [] });
+    for other in [state, raw] {
+        assert!(
+            parse_json(other.to_string().as_bytes()).is_none(),
+            "{other}"
+        );
+    }
+    for line in [
+        "No changes. Your branch is up to date.",
+        "lint: No changes. All files are formatted.",
+    ] {
+        assert!(parse_text([line].into_iter()).is_empty(), "{line}");
+    }
+    for line in [
+        "No changes. Your infrastructure matches the configuration.",
+        "No changes. Your infrastructure still matches the configuration.",
+        "No changes. Infrastructure is up-to-date.",
+        "No changes. No objects need to be destroyed.",
+    ] {
+        let plans = parse_text([line].into_iter());
+        assert!(plans.len() == 1 && plans[0].is_complete, "{line}");
+    }
+}
+
+#[test]
+fn a_plan_of_only_a_part_is_not_complete() {
+    let part = full(&json!({ "resource_changes": [], "complete": false }));
+    assert!(!part.is_complete);
+    assert!(full(&json!({ "resource_changes": [], "complete": true })).is_complete);
+    // An action runs something, and which that is is not listed here.
+    let runs = json!({ "resource_changes": [], "action_invocations": [{ "address": "a.b.c" }] });
+    assert!(!full(&runs).is_complete);
+
+    let end = "Plan: 0 to add, 0 to change, 1 to destroy.\n";
+    let change = "  # aws_vpc.a will be destroyed\n  - resource \"aws_vpc\" \"a\" {\n    }\n\n";
+    let targeted = "Warning: Resource targeting is in effect\n";
+    for (text, is_complete) in [
+        (format!("Terraform will perform the following actions:\n\n{change}{end}"), true),
+        (format!("Terraform planned the following actions, but then encountered a problem:\n\n{change}{end}"), false),
+        (format!("OpenTofu planned the following actions, but then encountered a problem:\n\n{change}{end}"), false),
+        (format!("{change}{end}\n{targeted}"), false),
+        (format!("{change}{end}│ {targeted}"), false),
+        (format!("No changes. Your infrastructure matches the configuration.\n\n{targeted}"), false),
+        (format!("{change}Plan: 0 to add, 0 to change, 1 to destroy. Actions: 1 to invoke.\n"), false),
+        (format!("Note: This is a partial plan, parts can only be known in the next plan / apply cycle.\n\n{change}{end}"), false),
+        (format!("{change}{end}\nPlanning failed. Terraform encountered an error while generating this plan.\n"), false),
+    ] {
+        let plans = parse_text(text.lines());
+        assert_eq!(plans.len(), 1, "{text}");
+        assert_eq!(plans[0].is_complete, is_complete, "{text}");
+    }
+    // What is said of one plan is not said of the next.
+    let two = format!("{change}{end}{targeted}{change}{end}");
+    let two = parse_text(two.lines());
+    assert_eq!((two[0].is_complete, two[1].is_complete), (false, true));
+}
+
+#[test]
+fn a_hidden_name_of_a_group_stays_hidden() {
+    let mut one = resource(
+        "kubernetes_secret.a",
+        &["create"],
+        &Value::Null,
+        &json!({ "metadata": [{ "namespace": SECRET }] }),
+    );
+    one["change"]["after_sensitive"] = json!({ "metadata": [{ "namespace": true }] });
+    assert!(!format!("{:?}", of(&[one])).contains(SECRET));
+}

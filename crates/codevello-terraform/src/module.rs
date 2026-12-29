@@ -4,10 +4,11 @@ use crate::hcl::{parse, parse_json, Attribute, Block, Body, Expression, Referenc
 use crate::source::Source;
 use crate::state::Keeps;
 use crate::types::{azure_type, provider_of};
+use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Steps from a resource over what it hangs on to one that names its group.
 const MAX_STEPS: usize = 4;
@@ -54,6 +55,9 @@ pub struct Call {
     pub version: Option<Written>,
     /// Where a version can be added to one that has none: the offset, and what goes before it.
     pub new_version: Option<(usize, String)>,
+    /// What it is given by name, and where that comes from: `var.region`. A value that stands
+    /// there itself is not kept.
+    pub gives: Vec<(String, Option<String>)>,
     pub at: At,
 }
 
@@ -639,8 +643,35 @@ fn call(source: &Parsed, name: &str, body: &Body, at: At) -> Option<Call> {
         from,
         version,
         new_version,
+        gives: gives(source, body),
         at,
     })
+}
+
+/// The arguments of a call that are not Terraform's own.
+fn gives(source: &Parsed, body: &Body) -> Vec<(String, Option<String>)> {
+    let own = [
+        "source",
+        "version",
+        "count",
+        "for_each",
+        "providers",
+        "depends_on",
+    ];
+    let given = body
+        .attributes
+        .iter()
+        .filter(|one| !own.contains(&one.name.as_str()));
+    let given = given.map(|one| {
+        let raw = source.raw(&one.value);
+        let is_reference = raw.contains('.')
+            && raw.starts_with(|c: char| c.is_ascii_alphabetic())
+            && raw
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_-.[]*".contains(c));
+        (one.name.clone(), is_reference.then_some(raw))
+    });
+    given.take(MAX_USES).collect()
 }
 
 /// The end of the line `source = …` stands on, and a `version = "` to go on a line of its own.
@@ -677,28 +708,63 @@ fn sounds_secret(name: &str) -> bool {
         "connection_string",
         "account_key",
         "client_key",
-        "sas",
     ]
     .iter()
-    .any(|word| name.split('_').any(|part| part == *word) || word.len() > 3 && name.contains(word))
+    .any(|word| name.contains(word))
+        || name
+            .split(['_', '-'])
+            .any(|part| ["sas", "pass", "pwd"].contains(&part))
+}
+
+/// `name = value` and `"name": "value"`, wherever they stand.
+static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""?([A-Za-z_][\w-]*)"?\s*[=:]\s*("(?:[^"\\]|\\.)*"|\{\}|\[\]|[^\s,}\]]+)"#)
+        .expect("the pattern is valid")
+});
+/// A password in an address or a header.
+static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"://[^\s/"@]*:[^\s/"@]+@|(?i:bearer|basic)\s+[A-Za-z0-9+/=_.-]{8,}|-----BEGIN "#)
+        .expect("the pattern is valid")
+});
+static QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("the pattern is valid"));
+
+fn is_empty(text: &str) -> bool {
+    ["\"\"", "null", "[]", "{}", ""].contains(&text)
+}
+
+/// Whether a secret stands somewhere inside a value, whatever the value is called.
+fn holds_secret(value: &str) -> bool {
+    CREDENTIAL.is_match(value)
+        || ENTRY
+            .captures_iter(value)
+            .any(|entry| sounds_secret(&entry[1]) && !is_empty(&entry[2]) && !is_flag(&entry[2]))
 }
 
 fn variable(source: &Parsed, name: &str, body: &Body, at: At) -> Variable {
     let default = body.get("default").map(|value| source.raw(value));
-    let is_empty = |text: &str| ["\"\"", "null", "[]", "{}", ""].contains(&text);
     let is_sensitive = body.is_true("sensitive", source.text)
-        || sounds_secret(name) && default.as_deref().is_none_or(|text| !is_flag(text));
+        || sounds_secret(name) && default.as_deref().is_none_or(|text| !is_flag(text))
+        || default.as_deref().is_some_and(holds_secret);
     let hides_default = is_sensitive && default.as_deref().is_some_and(|text| !is_empty(text));
     Variable {
         hides_default,
         name: name.to_owned(),
-        kind: body.get("type").map(|value| source.raw(value)),
+        kind: body.get("type").map(|value| shape(&source.raw(value))),
         description: body.text("description").map(str::to_owned),
         is_required: default.is_none(),
         // That a secret has nothing by default is no secret.
         default: default.filter(|text| !is_sensitive || is_empty(text)),
         is_sensitive,
         at,
+    }
+}
+
+/// A type as written, without the defaults an `optional(string, "…")` in it can have.
+fn shape(kind: &str) -> String {
+    match kind.find("<<") {
+        Some(at) => format!("{}…", &kind[..at]),
+        None => QUOTED.replace_all(kind, "\"…\"").into_owned(),
     }
 }
 

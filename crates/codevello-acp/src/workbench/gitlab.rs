@@ -17,6 +17,8 @@ use codevello_forge::{
     READ, WRITE,
 };
 use codevello_git::guide;
+use codevello_gitlab::git::Git;
+use codevello_gitlab::repos::Repo;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use servers::Remote;
@@ -198,6 +200,47 @@ pub(super) fn known_server(server: &Server, root: &Path) -> Option<String> {
     servers::known(server, &servers::remotes(root))
 }
 
+/// The pipeline the model asks for, by default the newest.
+async fn pipeline_asked(
+    client: &Client,
+    project: u64,
+    wanted: &Value,
+) -> Result<Option<u64>, ForgeError> {
+    if let Some(id) = wanted["id"].as_u64() {
+        return Ok(Some(id));
+    }
+    let reference = wanted["ref"].as_str().filter(|name| !name.is_empty());
+    let runs = client.pipelines(project, reference, Some(1)).await?;
+    Ok(runs.first().map(|run| run.id))
+}
+
+async fn tell_plan(
+    client: &Client,
+    project: u64,
+    root: &Path,
+    wanted: &Value,
+) -> Result<String, RpcError> {
+    let of = if let Some(id) = wanted["merge_request"].as_u64() {
+        PlansOf::MergeRequest(id)
+    } else {
+        let id = pipeline_asked(client, project, wanted).await;
+        match id.map_err(|error| refused(&error))? {
+            Some(id) => PlansOf::Pipeline(id),
+            None => return Ok("There is no pipeline, so there is no plan.".to_owned()),
+        }
+    };
+    let answer = client.plans(project, of).await;
+    let answer = answer.map_err(|error| refused(&error))?;
+    let folder = root.to_owned();
+    let head = tokio::task::spawn_blocking(move || {
+        let git = Git::open(&folder).or_else(|| Some(Repo::around(&folder)?.git))?;
+        git.head()
+    });
+    let head = head.await.ok().flatten();
+    let name = wanted["name"].as_str().filter(|name| !name.is_empty());
+    Ok(say::plans(&answer, head.as_deref(), name))
+}
+
 /// What the project says, for the model. Asks the server with the token of the user.
 pub(super) async fn tell(
     server: &Arc<Server>,
@@ -217,22 +260,15 @@ pub(super) async fn tell(
                 .await;
             runs.map(|runs| say::pipelines(&runs))
         }
-        "pipeline" => {
-            let newest = if let Some(id) = number("id") {
-                Ok(Some(id))
-            } else {
-                let runs = client.pipelines(project, reference, Some(1)).await;
-                runs.map(|runs| runs.first().map(|run| run.id))
-            };
-            match newest {
-                Ok(Some(id)) => {
-                    let detail = client.pipeline(project, id).await;
-                    detail.map(|detail| say::pipeline_run(&detail))
-                }
-                Ok(None) => Ok("There is no pipeline.".to_owned()),
-                Err(error) => Err(error),
+        "terraform_plan" => return tell_plan(&client, project, root, wanted).await,
+        "pipeline" => match pipeline_asked(&client, project, wanted).await {
+            Ok(Some(id)) => {
+                let detail = client.pipeline(project, id).await;
+                detail.map(|detail| say::pipeline_run(&detail))
             }
-        }
+            Ok(None) => Ok("There is no pipeline.".to_owned()),
+            Err(error) => Err(error),
+        },
         "log" => {
             let Some(job) = number("id") else {
                 let why = "`log` needs the `id` of a job; the view `pipeline` lists them.";

@@ -7,6 +7,17 @@ use crate::yaml::{Map, Node, Span, Style, Value};
 const MAX_LINES: usize = 60;
 const MAX_WIDTH: usize = 100;
 
+/// Whether `c` draws nothing or changes the order of what is drawn, so that a person reads
+/// something else than the model.
+pub fn is_hidden(c: char) -> bool {
+    matches!(c,
+        '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{34f}'
+        | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
 /// Text from a file as plain text in Markdown. It may come from another repository, and must not
 /// bring links or pictures with it.
 pub fn plain(text: &str) -> String {

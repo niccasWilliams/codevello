@@ -54,7 +54,7 @@ pub use template::{
     templates_to_share, Candidate, NamedTemplate, PrivateTemplates, Standard, TemplateAnswer,
     TemplateLayer, TemplateName,
 };
-pub use terraform::{terraform, Terraform};
+pub use terraform::{terraform, Terraform, TerraformUnit};
 pub use uses::{
     consumers, versions, Consumer, Pin, State, Takes, UseKind, User, VersionUse, Versions,
 };

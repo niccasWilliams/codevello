@@ -72,7 +72,8 @@ fn repository() -> HostTool {
         `versions` (what it uses with the newest version, and who uses it), `branch` (where the \
         current branch stands and how changes travel to the main branch), `plan` (how to protect \
         the main branch and those who use this repository, step by step), `template` (what \
-        differs from the repository it should look like).";
+        differs from the repository it should look like), `terraform` (stacks, modules, \
+        resources).";
     HostTool {
         definition: definition(
             REPOSITORY,
@@ -81,12 +82,11 @@ fn repository() -> HostTool {
             &json!({
                 "view": {
                     "type": "string",
-                    "enum": ["overview", "pipeline", "map", "versions", "branch", "plan", "template"],
+                    "enum": ["overview", "pipeline", "map", "versions", "branch", "plan", "template", "terraform"],
                 },
                 "name": {
                     "type": "string",
-                    "description": "Only jobs, components or projects with this in their name, \
-                                    in more detail.",
+                    "description": "Only what has this in its name, in more detail.",
                 },
             }),
         ),
@@ -99,7 +99,7 @@ fn gitlab_tool(server: String) -> HostTool {
     let description = "Reads the GitLab project of this repository; changes nothing. Views: \
         `pipelines` (the newest), `pipeline` (its jobs), `log` (the parts of a job's log that \
         matter), `refs` (branches and tags with who may change them), `merge_requests` (open \
-        ones).";
+        ones), `terraform_plan` (what its Terraform would change).";
     HostTool {
         definition: definition(
             GITLAB,
@@ -108,13 +108,15 @@ fn gitlab_tool(server: String) -> HostTool {
             &json!({
                 "view": {
                     "type": "string",
-                    "enum": ["pipelines", "pipeline", "log", "refs", "merge_requests"],
+                    "enum": ["pipelines", "pipeline", "log", "refs", "merge_requests", "terraform_plan"],
                 },
                 "ref": { "type": "string", "description": "Pipelines of this branch or tag." },
                 "id": {
                     "type": "integer",
                     "description": "Of the pipeline, by default the newest; for `log` of the job.",
                 },
+                "merge_request": { "type": "integer", "description": "Whose plan." },
+                "name": { "type": "string", "description": "Only this job or resource of a plan." },
                 "from": { "type": "integer", "description": "Log line to start at, unreduced." },
                 "lines": { "type": "integer", "description": "How many, up to 500." },
             }),

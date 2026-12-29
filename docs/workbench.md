@@ -98,11 +98,15 @@ Order, comments and formatting never count, nor does what a repository has beyon
 | `component`, `include` | Project and file, then the version: older, or following a branch where the template does not |
 | `package`, `image` | Internal packages, and base images both use; the version |
 | `versions`, `branches` | Tags and how they are written; the branches changes travel over |
+| `module`, `provider` | Modules and providers of Terraform; the version. Of several stacks the one furthest behind counts |
+| `backend`, `environments` | In what kind of place Terraform keeps its state, and what tells environments apart: folders, files of variables, workspaces or settings of the backend |
 | `tool` | Settings of the template that are missing or have another value |
 | `stages`, `file`, `folder`, `job` | Whether they are there |
 
 Every difference names what is written on both sides, with file and line, and how sure it is. If an
-include could not be read, what is missing is only `guessed`. `repo.keepDifference` declares a
+include could not be read, what is missing is only `guessed`. Shared parts that the template takes from
+another GitLab server are not compared, because an include cannot come from there; `unseen` says so.
+Terraform is compared only where the repository runs any, and never which resources it makes. `repo.keepDifference` declares a
 difference as intended. It then moves to `intended` and stays there, but speaks up again if it becomes
 another one: a component that is meant to be missing and later is there in an old version. There is no
 score.
@@ -116,6 +120,9 @@ the file as it will be was read again and nothing but the entry is new, and if
 - the version is a tag that is there on this machine, and the file was read in that version,
 - it needs no input,
 - its stages exist and none of its jobs has the name of a job here,
+- it changes nothing for the jobs that are here: it sets no `workflow`, `default`, `variables` or
+  `stages`, fills in no hidden job, and every include of both files could be read,
+- it is on the same GitLab server,
 - and nothing says that it is out of reach.
 
 Everything else takes judgement and becomes a **task**: `repo.install`, `repo.align` and
@@ -126,6 +133,12 @@ it has changed, with the reason `changed`. The editor opens a chat for each:
 ```json
 { "title": "Add platform/components/lint", "prompt": "…", "cwd": "/home/me/work/shop/storefront" }
 ```
+
+A module of Terraform is always a task, because only a plan shows what it does. `repo/module` says how
+a call names it (`source`), what it takes in the chosen version and what is missing: a stack, a
+provider or its version, the version of Terraform. Of others who call it, it tells which variable or
+resource an input comes from and never a value. The task forbids `apply`, `destroy`, `import` and changes to
+the state, has the agent ask before `init` and `plan`, and leaves the plan that counts to the pipeline.
 
 A task says what to reach, the limits (a new branch from a fresh base, no push, no merge, nothing in
 other repositories) and how to see that it is done. Names in it are checked to be names. Everything
@@ -145,12 +158,17 @@ to hand the user a [proposal](#proposals). None changes anything. Their answers 
 
 | Tool | Offered | Views |
 |---|---|---|
-| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`, `plan`, `template`; `name` narrows them |
-| `gitlab` | if the user is signed in to the server of a remote, unless `allow_gitlab_reads = false` | `pipelines`, `pipeline`, `log`, `refs`, `merge_requests`; `ref`, `id`, and for a log `from` and `lines` |
+| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`, `plan`, `template`, `terraform`; `name` narrows them |
+| `gitlab` | if the user is signed in to the server of a remote, unless `allow_gitlab_reads = false` | `pipelines`, `pipeline`, `log`, `refs`, `merge_requests`, `terraform_plan`; `ref`, `id`, for a log `from` and `lines`, for a plan `merge_request` and `name` |
 
 `repository` sees the repositories the user sees: it looks in the `roots` the editor named last for
 the project. What `gitlab` answers is wrapped in `<server_text>`, which the model is told is data.
 More about that is in [SECURITY.md](../SECURITY.md).
+
+Terraform is told in names and numbers, without a value and without the default of an input. A plan
+begins with the commit it is for and whether that is the one checked out here. Then come the
+`notes`, and with each plan that is not whole a line that says `INCOMPLETE`. Finding no plan is not
+told as "nothing changes".
 
 The system prompt has a section `<repository>` of a few lines with what always matters: whether jobs
 have internet, where images may come from, and in one sentence how changes travel and where new
@@ -317,7 +335,12 @@ tried. On older ones it has to be `plan.json`, `tfplan.json` or `plan-full.json`
 of `terraform plan -json`, one JSON object a line, is not understood.
 
 A report can only be downloaded if the job lists the file under `artifacts:paths` as well. `notes`
-says so, and names everything else that could not be read.
+says so, and names everything else that could not be read. `commit` is what the pipeline ran for: what was
+pushed later is not in its plans, and `notes` says if a merge request has moved on.
+
+`complete` is `false` if there may be more changes than are listed: numbers only, a log that was cut, a
+plan that failed, was made with `-target` or had to put something off. An empty plan is harmless
+only if it is complete. A state file and the plan of another program are no plan.
 
 A change has the names of the attributes that change and which of them force a replacement.
 **No value is ever part of the answer**, sensitive or not. A plan file holds

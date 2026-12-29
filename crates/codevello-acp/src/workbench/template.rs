@@ -194,6 +194,10 @@ pub(super) async fn prepare_include(
     let desk = Desk::new(server, params(request)?);
     let snapshot = desk.look(root).await?;
     let module = desk.module(&snapshot).await?;
+    if module.kind == ModuleKind::Terraform {
+        let why = "A module of Terraform is no include. An agent calls it, with `repo.install`.";
+        return Err(RpcError::refused("invalid_value", why));
+    }
     if module.kind == ModuleKind::Package {
         let why = module.why_not.unwrap_or_default();
         return Err(RpcError::refused("invalid_value", why));

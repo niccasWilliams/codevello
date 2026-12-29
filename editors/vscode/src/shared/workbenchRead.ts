@@ -362,7 +362,7 @@ export function templateAnswer(value: unknown): TemplateAnswer {
   };
 }
 
-const ASPECTS = ['check', 'component', 'include', 'release', 'package', 'image', 'versions', 'branches', 'tool', 'stages', 'job', 'file', 'folder'] as const satisfies readonly Aspect[];
+const ASPECTS = ['check', 'component', 'include', 'release', 'package', 'module', 'provider', 'image', 'versions', 'branches', 'tool', 'stages', 'backend', 'environments', 'job', 'file', 'folder'] as const satisfies readonly Aspect[];
 
 function evidence(value: unknown): Evidence {
   const entry = record(value);
@@ -431,13 +431,14 @@ function moduleInput(value: unknown): ModuleInput | undefined {
         ...optional('default', text(entry['default'])),
         options: texts(entry['options']).slice(0, 200),
         ...optional('usual', text(entry['usual'])),
+        ...(entry['sensitive'] === true ? { sensitive: true } : {}),
       };
 }
 
 export function moduleAnswer(value: unknown): ModuleAnswer | undefined {
   const entry = record(value);
   const [id, name] = [text(entry['id']), text(entry['name'])];
-  const kind = (['component', 'include', 'package'] as const).find((known) => known === entry['kind']);
+  const kind = (['component', 'include', 'package', 'terraform'] as const).find((known) => known === entry['kind']);
   if (id === undefined || name === undefined || kind === undefined) {
     return undefined;
   }
@@ -454,6 +455,7 @@ export function moduleAnswer(value: unknown): ModuleAnswer | undefined {
     ...optional('description', text(entry['description'])),
     ...optional('file', text(entry['file'])),
     files: texts(entry['files']).slice(0, 200),
+    ...optional('source', text(entry['source'])),
     ...optional('version', text(entry['version'])),
     ...optional('newest', text(entry['newest'])),
     available: texts(entry['available']).slice(0, 200),
@@ -949,7 +951,7 @@ function pipelinePlan(value: unknown): PipelinePlan | undefined {
 
 export function planAnswer(value: unknown): PlanAnswer {
   const entry = record(value);
-  return { ...optional('pipeline', count(entry['pipeline'])), plans: many(entry['plans'], pipelinePlan, 100), notes: texts(entry['notes']).slice(0, 50) };
+  return { ...optional('pipeline', count(entry['pipeline'])), ...optional('commit', text(entry['commit'])), plans: many(entry['plans'], pipelinePlan, 100), notes: texts(entry['notes']).slice(0, 50) };
 }
 
 export function protectedRefs(value: unknown): ProtectedRefs {

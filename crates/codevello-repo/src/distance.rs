@@ -3,7 +3,7 @@
 //! Compared is what things mean. What a repository has beyond its template is its own business and
 //! never mentioned, and what somebody declared as intended is kept apart.
 
-use crate::index::{Index, Snapshot};
+use crate::index::{may_be_same_host, Index, Snapshot};
 use crate::model::{tidy, Certainty, Place};
 use crate::parts::{parts, Aspect, Excerpt, Part, Parts, Way};
 use crate::template::{NamedTemplate, PrivateTemplates, Standard, TemplateAnswer};
@@ -126,13 +126,20 @@ pub fn distance(
         snapshot,
         there: &there,
         here: &here,
-        missing: missing_projects(&there, &here, &standard),
+        missing: missing_projects(&there, &here, &standard, own.host()),
     };
+    let mut away = BTreeSet::new();
     let mut all = Vec::new();
     let mut alike = Vec::new();
     for part in &there.list {
         let key = part.key();
         if !standard.counts(&key, part.is_unusual) {
+            continue;
+        }
+        // GitLab takes these only from its own server. What they bring is compared by itself.
+        let is_include = matches!(part.aspect, Aspect::Component | Aspect::Include);
+        if is_include && !may_be_same_host(part.server.as_deref(), own.host()) {
+            away.extend(part.server.as_deref().map(|server| tidy(server, 100)));
             continue;
         }
         match sides.compare(part) {
@@ -177,6 +184,11 @@ pub fn distance(
     }
     let mut unseen = there.unseen.clone();
     unseen.extend(here.unseen.iter().cloned());
+    for server in away {
+        unseen.push(format!(
+            "The template takes shared parts from {server}. This repository is on another server and cannot include them, so they were not compared."
+        ));
+    }
     if ways.there.is_none() || ways.here.is_none() {
         unseen.push(
             "How changes travel is not known on both sides, so branches were not compared."
@@ -196,8 +208,16 @@ pub fn distance(
 }
 
 /// The projects the template includes something from and this repository does not.
-fn missing_projects(there: &Parts, here: &Parts, standard: &Standard) -> BTreeSet<String> {
-    let is_include = |part: &&Part| matches!(part.aspect, Aspect::Include | Aspect::Component);
+fn missing_projects(
+    there: &Parts,
+    here: &Parts,
+    standard: &Standard,
+    host: Option<&str>,
+) -> BTreeSet<String> {
+    let is_include = |part: &&Part| {
+        matches!(part.aspect, Aspect::Include | Aspect::Component)
+            && may_be_same_host(part.server.as_deref(), host)
+    };
     let missing =
         there.list.iter().filter(is_include).filter(|part| {
             here.find(part).is_none() && standard.counts(&part.key(), part.is_unusual)
@@ -240,9 +260,30 @@ impl Sides<'_> {
             return self.missing(there);
         };
         let changed = match there.aspect {
-            Aspect::Component | Aspect::Include | Aspect::Package | Aspect::Image => {
-                Self::version(there, here)
-            }
+            Aspect::Component
+            | Aspect::Include
+            | Aspect::Package
+            | Aspect::Module
+            | Aspect::Provider
+            | Aspect::Image => Self::version(there, here),
+            Aspect::Backend if there.list != here.list => Some((
+                Standing::Changed,
+                Use::Medium,
+                format!(
+                    "The state is kept in {}, in the template in {}.",
+                    quoted(&here.list.join(", ")),
+                    quoted(&there.list.join(", "))
+                ),
+            )),
+            Aspect::Environments if there.list != here.list => Some((
+                Standing::Changed,
+                Use::Low,
+                format!(
+                    "Environments are told apart by {}, in the template by {}.",
+                    here.list.join(" and "),
+                    there.list.join(" and ")
+                ),
+            )),
             Aspect::Check => loosened(there, here),
             Aspect::Tool if there.version.is_some() => Self::version(there, here),
             Aspect::Tool => set_differently(there, here),
@@ -415,7 +456,14 @@ impl Sides<'_> {
                     format!("The package {} is not used.", quoted(name)),
                 )
             }
-            Aspect::Image | Aspect::Branches => return Compared::Silent,
+            Aspect::Module | Aspect::Backend | Aspect::Environments => {
+                // Where nothing runs Terraform, how it is run is no difference.
+                if self.here.stacks == 0 {
+                    return Compared::Silent;
+                }
+                missing_in_stacks(there)
+            }
+            Aspect::Image | Aspect::Branches | Aspect::Provider => return Compared::Silent,
             Aspect::Versions => (Use::Medium, "There are no version tags.".to_owned()),
             Aspect::Tool => {
                 let name = there.said.split(" is set up").next().unwrap_or_default();
@@ -478,7 +526,10 @@ impl Sides<'_> {
         let bare = |text: &str| Version::of_tag(text).map(|(_, version)| version);
         let is_major =
             matches!((bare(&now), bare(&wanted)), (Some(a), Some(b)) if a.is_major_jump(&b));
-        let is_shared = matches!(there.aspect, Aspect::Component | Aspect::Include);
+        let is_shared = matches!(
+            there.aspect,
+            Aspect::Component | Aspect::Include | Aspect::Module
+        );
         let usefulness = if is_major && is_shared {
             Use::High
         } else {
@@ -515,6 +566,25 @@ impl Sides<'_> {
                 "label": format!("Change to {}", tidy(&to, 40)),
             })
         })
+    }
+}
+
+/// What the stacks of a repository lack.
+fn missing_in_stacks(there: &Part) -> (Use, String) {
+    match there.aspect {
+        Aspect::Module => {
+            let name = quoted(&there.name);
+            (Use::Low, format!("The module {name} is not called."))
+        }
+        Aspect::Backend => (
+            Use::High,
+            "No stack says where its state is kept. It then stays on the machine that runs Terraform, and nobody else has it.".to_owned(),
+        ),
+        _ => {
+            let ways = there.list.join(" and ");
+            let text = format!("Nothing tells environments apart, the template does so by {ways}.");
+            (Use::Low, text)
+        }
     }
 }
 
