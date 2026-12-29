@@ -110,7 +110,7 @@ export class WorkbenchPanel implements vscode.Disposable {
     const { label, ...asked } = request;
     const kind = request.kind;
     const part: WorkbenchPart =
-      kind === 'repo.changeVersion' || kind === 'gitlab.replaceVersion' ? 'versions' : kind === 'repo.saveEnvironment' || kind === 'repo.shareProfile' ? 'environment' : kind === 'gitlab.retryJob' || kind === 'gitlab.runManualJob' || kind === 'gitlab.cancelPipeline' ? 'pipeline' : 'branches';
+      kind === 'repo.changeVersion' || kind === 'gitlab.replaceVersion' ? 'versions' : kind === 'repo.saveEnvironment' || kind === 'repo.shareProfile' ? 'environment' : kind.startsWith('repo.') ? 'map' : kind === 'gitlab.retryJob' || kind === 'gitlab.runManualJob' || kind === 'gitlab.cancelPipeline' ? 'pipeline' : 'branches';
     this.show(part, { kind: 'change', request: { ...asked, kind }, label: typeof label === 'string' ? label : '' });
     return true;
   }

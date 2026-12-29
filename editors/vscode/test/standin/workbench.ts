@@ -38,6 +38,7 @@ import type {
   WrittenPipeline,
 } from '../../src/shared/workbench';
 import { branchName } from '../../src/shared/workbenchWords';
+import { distanceOf, moduleOf, templateAction, templateOf } from './template';
 
 export interface StandInOptions {
   /** Whether a token is stored. With `read`, one that may only look. */
@@ -295,6 +296,12 @@ export class StandIn {
         return this.written(cwd);
       case 'repo/versions':
         return this.versions(cwd);
+      case 'repo/template':
+        return templateOf(cwd);
+      case 'repo/distance':
+        return distanceOf((line) => this.place(cwd, line));
+      case 'repo/module':
+        return moduleOf(typeof params['module'] === 'string' ? params['module'] : '', (line) => this.place(cwd, line));
       case 'git/status':
         return this.status();
       case 'git/strategy':
@@ -1057,6 +1064,15 @@ export class StandIn {
           }
           return { text: `${use.name} is at ${to} now. The change is in your working copy.` };
         });
+      }
+      case 'repo.saveTemplate':
+      case 'repo.keepDifference':
+      case 'repo.addInclude':
+      case 'repo.install':
+      case 'repo.align':
+      case 'repo.startFromTemplate': {
+        const { preview, ...done } = templateAction(request, cwd);
+        return this.keep(cwd, request, preview, () => done);
       }
       case 'repo.saveEnvironment': {
         const rules = (typeof request['rules'] === 'object' && request['rules'] !== null ? request['rules'] : {}) as EnvironmentRules;

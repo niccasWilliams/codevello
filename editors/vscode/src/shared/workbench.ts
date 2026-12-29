@@ -38,9 +38,10 @@ export interface Overview {
 }
 
 // repo/environment, and the actions `repo.saveEnvironment` with { folder, rules } and
-// `repo.shareProfile` with { rules?, strategy? }; without `rules` it shares what holds here, without
-// `strategy` the one the user chose, and `strategy: null` leaves it out. An empty list says
-// nothing, like a missing one.
+// `repo.shareProfile` with { rules?, strategy?, templates?, intended? }; without `rules` it shares what
+// holds here, without `strategy` the one the user chose, and `strategy: null` leaves it out. An empty
+// list says nothing, like a missing one. `templates` (a TemplateName with a project for each kind, or
+// `null` for none) and `intended: true` (the differences the user declared) are only in it if asked for.
 /** Rules for everything below a folder. A nearer folder and the repository itself win, value by value. */
 export interface EnvironmentRules {
   readonly name?: string;
@@ -144,6 +145,150 @@ export interface VersionUse {
   /** Newest first, for a choice. */
   readonly available: readonly string[];
   readonly place: Place;
+}
+
+// repo/template { with?, roots? }: the repository that shows how others of its kind should look.
+// `with`, here and below, is the folder of a repository to take as template instead of the one that
+// holds. Named with `repo.saveTemplate` { folder, for, template }: `for` is a kind of repository and
+// `template` a TemplateName, or `null` to forget it. It holds for everything below `folder`.
+export interface TemplateAnswer {
+  readonly kind: Overview['kind'];
+  readonly kindCertainty: Certainty;
+  /** What holds for this repository. Absent if nobody named one for its kind. */
+  readonly template?: NamedTemplate;
+  /** Why the one that is named cannot be used, such as that it is not on this machine. */
+  readonly problem?: string;
+  /** From the outermost folder to the repository, like the layers of the environment. */
+  readonly layers: readonly { readonly folder: string; readonly origin: Origin; readonly templates: Readonly<Partial<Record<Overview['kind'], TemplateName>>> }[];
+  /** Repositories on this machine that could be one, the most likely first. A guess, not a choice. */
+  readonly candidates: readonly { readonly name: TemplateName; readonly label: string; readonly folder: string; readonly version?: string; readonly why: string }[];
+}
+/** Named by `project`, so that it is found wherever it is checked out, or by `folder` without a remote. */
+export interface TemplateName {
+  readonly project?: string;
+  readonly host?: string;
+  readonly folder?: string;
+}
+export interface NamedTemplate {
+  readonly name: TemplateName;
+  readonly label: string;
+  /** Absent if it is not on this machine. */
+  readonly folder?: string;
+  readonly origin: Origin;
+  readonly version?: string;
+  /** This repository is the template itself. */
+  readonly own: boolean;
+  /** What the template says about itself, if it says anything. */
+  readonly standard?: TemplateStandard;
+}
+/** `standard` in `.codevello/repository.json` of the template. Patterns such as `check:tests`, `file:*`. */
+export interface TemplateStandard {
+  /** If there are any, only these count. */
+  readonly parts: readonly string[];
+  /** Is meant to be different everywhere, and never mentioned. */
+  readonly differs: readonly string[];
+  readonly optional: readonly string[];
+  readonly notes?: string;
+}
+
+// repo/distance { with?, roots? }: how far the repository is from its template, by meaning.
+export interface Distance {
+  readonly template: NamedTemplate;
+  /** The most useful first. */
+  readonly differences: readonly Difference[];
+  /** What is there as in the template. */
+  readonly alike: readonly { readonly id: string; readonly aspect: Aspect; readonly text: string; readonly place?: Place }[];
+  /** Differences somebody declared as intended. They count nowhere else. */
+  readonly intended: readonly (Difference & { readonly origin: Origin; readonly reason?: string })[];
+  /** What could not be compared, in words. */
+  readonly unseen: readonly string[];
+}
+export type Aspect = 'check' | 'component' | 'include' | 'release' | 'package' | 'image' | 'versions' | 'branches' | 'tool' | 'stages' | 'job' | 'file' | 'folder';
+export interface Difference {
+  /** Lasts as long as the difference: `check:tests|missing`. */
+  readonly id: string;
+  readonly aspect: Aspect;
+  readonly state: 'missing' | 'older' | 'changed';
+  readonly text: string;
+  /** What one has from settling it. */
+  readonly why: string;
+  readonly use: 'high' | 'medium' | 'low';
+  /** The template calls this part optional. */
+  readonly optional: boolean;
+  readonly certainty: Certainty;
+  /** In the template, and here. Without a place where nothing is written, such as for tags. */
+  readonly there: Evidence;
+  readonly here: Evidence;
+  /** The comment above it in this repository, which may say why it differs. */
+  readonly comment?: string;
+  /** Where it is exact: one change to a file, without an agent. */
+  readonly fix?: ActionRequest & { readonly label: string };
+}
+export interface Evidence {
+  readonly text: string;
+  readonly place?: Place;
+}
+
+// repo/module { module, file?, version?, roots? }: what it takes to use something of another
+// repository here. `module` is the id of a node of the map: a component, a package, or a repository
+// together with the `file` to include from it.
+export interface ModuleAnswer {
+  readonly id: string;
+  readonly kind: 'component' | 'include' | 'package';
+  readonly name: string;
+  readonly project?: string;
+  /** Its repository, if it is on this machine. */
+  readonly folder?: string;
+  readonly description?: string;
+  /** For a repository: the file that is meant. Without one, choose from `files`, the most used first. */
+  readonly file?: string;
+  readonly files: readonly string[];
+  /** The version all of this is about: the one asked for, or the newest. */
+  readonly version?: string;
+  readonly newest?: string;
+  readonly available: readonly string[];
+  /** `read` from the tags of its repository, `guessed` from what others use. */
+  readonly versionCertainty: Certainty;
+  readonly inputs: readonly ModuleInput[];
+  /** False if its file could not be read in that version, so there may be more. */
+  readonly inputsComplete: boolean;
+  /** Repositories on this machine that use it, the newest version first. */
+  readonly users: readonly { readonly project: string; readonly folder: string; readonly version?: string; readonly inputs: Readonly<Record<string, string>>; readonly place: Place }[];
+  /** It is used here already. */
+  readonly installed?: { readonly version?: string; readonly place: Place };
+  readonly reach: { readonly state: 'yes' | 'no' | 'unknown'; readonly reasons: readonly { readonly state: 'yes' | 'no' | 'unknown'; readonly text: string }[] };
+  /** What stands between this repository and using it. */
+  readonly missing: readonly { readonly id: string; readonly text: string; readonly place?: Place }[];
+  /** `repo.addInclude` can do it. Otherwise `whyNot`, and `repo.install` hands it to an agent. */
+  readonly direct: boolean;
+  readonly whyNot?: string;
+}
+export interface ModuleInput {
+  readonly name: string;
+  readonly type: string;
+  readonly required: boolean;
+  readonly description?: string;
+  readonly default?: string;
+  readonly options: readonly string[];
+  /** What most others give it. */
+  readonly usual?: string;
+}
+
+// Changes from the above.
+//   `repo.keepDifference` { difference, reason?, keep? }: declares it as intended; `keep: false` takes that back.
+//   `repo.addInclude` { module, file?, version? }: adds one entry to the pipeline file, nothing else.
+// These make a task for an agent and change no file. `targets` are folders of repositories, at most 20.
+//   `repo.install` { module, file?, version?, inputs?, targets? }
+//   `repo.align` { differences?, with?, targets? }: ids; without them all that are not intended.
+//   `repo.startFromTemplate` { folder, with?, for? }: a folder that does not exist yet.
+/** What a chat is opened with. The user has read `prompt` in the preview. */
+export interface Task {
+  readonly title: string;
+  readonly prompt: string;
+  /** The folder the chat works in. */
+  readonly cwd: string;
+  /** Files to attach, by their absolute path. */
+  readonly attachments?: readonly string[];
 }
 
 // git/status
@@ -347,6 +492,7 @@ export interface MergeRequest {
 /** Every change goes through both. What is not listed here does not exist. */
 export const ACTIONS = [
   'repo.saveEnvironment', 'repo.shareProfile', 'repo.changeVersion',
+  'repo.saveTemplate', 'repo.keepDifference', 'repo.addInclude', 'repo.install', 'repo.align', 'repo.startFromTemplate',
   'git.fetch', 'git.newBranch', 'git.switchBranch', 'git.updateBranch', 'git.push', 'git.openMergeRequest',
   'git.takeRemote', 'git.deleteBranch', 'git.newTag', 'git.saveStrategy', 'git.savePlan', 'git.abort',
   'gitlab.retryJob', 'gitlab.runManualJob', 'gitlab.cancelPipeline', 'gitlab.createMergeRequest', 'gitlab.replaceVersion',
@@ -371,6 +517,8 @@ export interface Preview {
   readonly confirm: string | null;
   /** A gentler way to the same end, to preview instead. */
   readonly alternative?: ActionRequest & { readonly label: string };
+  /** What agents will be asked, one chat for each. The user must be able to read every one of them. */
+  readonly tasks?: readonly Task[];
 }
 /**
  * What the model thinks should hold here. It comes with a `tool_call_update` of its tool `propose`,
@@ -391,4 +539,6 @@ export interface Outcome {
   readonly text: string;
   readonly url?: string;
   readonly next?: NextStep;
+  /** Chats to open now, exactly as the preview showed them. */
+  readonly tasks?: readonly Task[];
 }

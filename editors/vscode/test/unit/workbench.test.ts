@@ -4,7 +4,7 @@ import { layout, type Layout, NODE_HEIGHT, NODE_WIDTH, type Placed, reach, touch
 import { versionHints } from '../../src/shared/versionHints';
 import type { MapEdge, MapNode, RepoMap, VersionUse } from '../../src/shared/workbench';
 import { failureOf, fromWorkbench, isPart, READ_METHODS } from '../../src/shared/workbenchMessages';
-import { gitlabStatus, gitStatus, jobLog, overview, pipelineDetail, pipelineRuns, planAnswers, prepared, protectedRefs, repoMap, strategyPlan, versions } from '../../src/shared/workbenchRead';
+import { distance, gitlabStatus, gitStatus, jobLog, moduleAnswer, outcome, overview, pipelineDetail, pipelineRuns, planAnswers, prepared, protectedRefs, repoMap, strategyPlan, templateAnswer, versions } from '../../src/shared/workbenchRead';
 import { branchName, isRefName, namePiece, nextStep, pinWords, planProgress, since, useStateWords } from '../../src/shared/workbenchWords';
 import { StandIn } from '../standin/workbench';
 
@@ -80,6 +80,10 @@ test('every answer of the stand-in reads whole, and an answer of the wrong shape
   assert.equal(runs[0]?.id, 8124);
   const detail = pipelineDetail(await program.call('gitlab/pipeline', { cwd: CWD, id: 8124 }));
   assert.deepEqual(detail?.stages.map((stage) => stage.name), ['build', 'test', 'package', 'deploy']);
+  const far = distance(await program.call('repo/distance', { cwd: CWD }));
+  assert.deepEqual([far?.differences.length, far?.intended.length], [4, 1]);
+  assert.equal(templateAnswer(await program.call('repo/template', { cwd: CWD })).candidates.length, 1);
+  assert.equal(moduleAnswer(await program.call('repo/module', { cwd: CWD, module: 'component:x' }))?.inputs.length, 2);
   const refs = protectedRefs(await program.call('gitlab/refs', { cwd: CWD }));
   assert.ok(refs.branches.some((branch) => branch.name === 'main' && branch.protected && !branch.forcePush));
 
@@ -101,6 +105,35 @@ test('every answer of the stand-in reads whole, and an answer of the wrong shape
   assert.equal(unknown.preview.confirm, null);
   assert.equal(prepared({ id: 'p1', preview: { care: 'safe', steps: [], button: 'Push' } }), undefined, 'a preview without a title is none');
   assert.equal(prepared({ id: '', preview: { title: 'Push', care: 'safe', button: 'Push' } }), undefined);
+});
+
+test('a template, a distance and a module read whole, and what is not said is the careful answer', () => {
+  const name = { project: 'platform/service-template', host: 'git.example.com' };
+  const template = { name, label: 'platform/service-template', origin: 'private', own: false, folder: '/work/platform/service-template' };
+  const answer = templateAnswer({ kind: 'application', kindCertainty: 'read', template, layers: [{ folder: '/work', origin: 'private', templates: { application: name, other: name, library: {} } }], candidates: [{ why: 'no name' }] });
+  assert.equal(answer.template?.label, 'platform/service-template');
+  assert.deepEqual(answer.layers[0]?.templates, { application: name });
+  assert.deepEqual(answer.candidates, []);
+
+  const one = { id: 'component:git.example.com/platform/components/lint|older', aspect: 'component', state: 'older', text: 'Older.', use: 'medium', certainty: 'read', there: { text: '2.0.0' }, here: { text: '1.0.0', place: { path: '/a', line: 3 } } };
+  const far = distance({ template, differences: [{ ...one, fix: { kind: 'repo.changeVersion', use: 'u', to: '2.0.0', label: 'Change' } }, { ...one, aspect: 'mood' }, { ...one, fix: { kind: 'shell.run', label: 'Go' } }], intended: [{ ...one, origin: 'shared', reason: 'On purpose' }] });
+  assert.deepEqual(far?.differences.map((entry) => entry.fix?.kind), ['repo.changeVersion', undefined]);
+  assert.equal(far.intended[0]?.reason, 'On purpose');
+  assert.equal(distance({ differences: [one] }), undefined, 'far from nothing');
+
+  const module = moduleAnswer({ id: 'component:x', kind: 'component', name: 'lint', inputs: [{ name: 'stage' }], users: [{ project: 'a/b', folder: '/b', place: { path: '/b/x' }, inputs: { stage: 'test', level: 3 } }] });
+  assert.equal(module?.inputs[0]?.required, true);
+  assert.deepEqual([module.direct, module.reach.state, module.inputsComplete, module.versionCertainty], [false, 'unknown', false, 'guessed']);
+  assert.deepEqual(module.users[0]?.inputs, { stage: 'test' });
+  assert.equal(moduleAnswer({ id: 'x', kind: 'virus', name: 'x' }), undefined);
+});
+
+test('a task counts only whole, in the preview and in what comes of it', () => {
+  const task = { title: 'Add lint', prompt: 'Do it.', cwd: '/work/shop/storefront' };
+  const shown = prepared({ id: 'p', preview: { title: 'Add lint', care: 'safe', button: 'Start chat', tasks: [task, { ...task, cwd: '' }, { ...task, prompt: ' ' }] } });
+  assert.deepEqual(shown?.preview.tasks, [task]);
+  assert.deepEqual(outcome({ text: 'Ready.', tasks: [task, 7] }).tasks, [task]);
+  assert.equal('tasks' in outcome({ text: 'Done.' }), false);
 });
 
 test('a branch name is built as the program builds it', () => {

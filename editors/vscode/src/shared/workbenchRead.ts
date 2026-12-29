@@ -6,10 +6,14 @@ import { ACTIONS } from './workbench';
 import type {
   ActionKind,
   ActionRequest,
+  Aspect,
   Branch,
   Certainty,
+  Difference,
+  Distance,
   Environment,
   EnvironmentRules,
+  Evidence,
   Finding,
   GitStatus,
   GitlabStatus,
@@ -18,6 +22,9 @@ import type {
   MapEdge,
   MapNode,
   MergeRequest,
+  ModuleAnswer,
+  ModuleInput,
+  NamedTemplate,
   NextStep,
   Origin,
   Outcome,
@@ -36,6 +43,9 @@ import type {
   Strategy,
   StrategyAnswer,
   StrategyPlan,
+  Task,
+  TemplateAnswer,
+  TemplateName,
   VersionUse,
   Versions,
   WrittenJob,
@@ -283,6 +293,194 @@ export function versions(value: unknown): Versions {
     }),
     usersAreLocalOnly: true,
   };
+}
+
+function templateName(value: unknown): TemplateName | undefined {
+  const entry = record(value);
+  const name = { ...optional('project', text(entry['project'])), ...optional('host', text(entry['host'])), ...optional('folder', text(entry['folder'])) };
+  return name.project === undefined && name.folder === undefined ? undefined : name;
+}
+
+function namedTemplate(value: unknown): NamedTemplate | undefined {
+  const entry = record(value);
+  const [name, label] = [templateName(entry['name']), text(entry['label'])];
+  if (name === undefined || label === undefined) {
+    return undefined;
+  }
+  const standard = record(entry['standard']);
+  return {
+    name,
+    label,
+    ...optional('folder', text(entry['folder'])),
+    origin: origin(entry['origin']),
+    ...optional('version', text(entry['version'])),
+    own: entry['own'] === true,
+    ...(isRecord(entry['standard'])
+      ? { standard: { parts: texts(standard['parts']), differs: texts(standard['differs']), optional: texts(standard['optional']), ...optional('notes', text(standard['notes'])) } }
+      : {}),
+  };
+}
+
+export function templateAnswer(value: unknown): TemplateAnswer {
+  const entry = record(value);
+  return {
+    kind: oneOf(KINDS, entry['kind'], 'unknown'),
+    kindCertainty: certainty(entry['kindCertainty']),
+    ...optional('template', namedTemplate(entry['template'])),
+    ...optional('problem', text(entry['problem'])),
+    layers: many(entry['layers'], (layer) => {
+      const folder = text(record(layer)['folder']);
+      const templates: Partial<Record<(typeof KINDS)[number], TemplateName>> = {};
+      for (const kind of KINDS) {
+        const name = templateName(record(record(layer)['templates'])[kind]);
+        if (name !== undefined) {
+          templates[kind] = name;
+        }
+      }
+      return folder === undefined ? undefined : { folder, origin: origin(record(layer)['origin']), templates };
+    }, 64),
+    candidates: many(entry['candidates'], (candidate) => {
+      const one = record(candidate);
+      const [name, label, folder] = [templateName(one['name']), text(one['label']), text(one['folder'])];
+      return name === undefined || label === undefined || folder === undefined ? undefined : { name, label, folder, ...optional('version', text(one['version'])), why: text(one['why']) ?? '' };
+    }, 50),
+  };
+}
+
+const ASPECTS = ['check', 'component', 'include', 'release', 'package', 'image', 'versions', 'branches', 'tool', 'stages', 'job', 'file', 'folder'] as const satisfies readonly Aspect[];
+
+function evidence(value: unknown): Evidence {
+  const entry = record(value);
+  return { text: text(entry['text']) ?? '', ...optional('place', place(entry['place'])) };
+}
+
+function difference(value: unknown): Difference | undefined {
+  const entry = record(value);
+  const [id, said] = [text(entry['id']), text(entry['text'])];
+  const aspect = ASPECTS.find((known) => known === entry['aspect']);
+  if (id === undefined || id === '' || said === undefined || aspect === undefined) {
+    return undefined;
+  }
+  const fix = actionRequest(entry['fix']);
+  const label = text(record(entry['fix'])['label']);
+  return {
+    id,
+    aspect,
+    state: oneOf(['missing', 'older', 'changed'] as const, entry['state'], 'changed'),
+    text: said,
+    why: text(entry['why']) ?? '',
+    use: oneOf(['high', 'medium', 'low'] as const, entry['use'], 'low'),
+    optional: entry['optional'] === true,
+    certainty: certainty(entry['certainty']),
+    there: evidence(entry['there']),
+    here: evidence(entry['here']),
+    ...optional('comment', text(entry['comment'])),
+    ...(fix === undefined || label === undefined || label.trim() === '' ? {} : { fix: { ...fix, label } }),
+  };
+}
+
+/** The distance to a template. Without a template there is nothing to be far from. */
+export function distance(value: unknown): Distance | undefined {
+  const entry = record(value);
+  const template = namedTemplate(entry['template']);
+  return template === undefined
+    ? undefined
+    : {
+        template,
+        differences: many(entry['differences'], difference, 500),
+        alike: many(entry['alike'], (part) => {
+          const one = record(part);
+          const [id, said] = [text(one['id']), text(one['text'])];
+          const aspect = ASPECTS.find((known) => known === one['aspect']);
+          return id === undefined || said === undefined || aspect === undefined ? undefined : { id, aspect, text: said, ...optional('place', place(one['place'])) };
+        }, 500),
+        intended: many(entry['intended'], (kept) => {
+          const one = difference(kept);
+          return one === undefined ? undefined : { ...one, origin: origin(record(kept)['origin']), ...optional('reason', text(record(kept)['reason'])) };
+        }, 500),
+        unseen: texts(entry['unseen']).slice(0, 50),
+      };
+}
+
+function moduleInput(value: unknown): ModuleInput | undefined {
+  const entry = record(value);
+  const name = text(entry['name']);
+  return name === undefined
+    ? undefined
+    : {
+        name,
+        type: text(entry['type']) ?? 'string',
+        // An input nobody said is optional has to be asked for.
+        required: entry['required'] !== false,
+        ...optional('description', text(entry['description'])),
+        ...optional('default', text(entry['default'])),
+        options: texts(entry['options']).slice(0, 200),
+        ...optional('usual', text(entry['usual'])),
+      };
+}
+
+export function moduleAnswer(value: unknown): ModuleAnswer | undefined {
+  const entry = record(value);
+  const [id, name] = [text(entry['id']), text(entry['name'])];
+  const kind = (['component', 'include', 'package'] as const).find((known) => known === entry['kind']);
+  if (id === undefined || name === undefined || kind === undefined) {
+    return undefined;
+  }
+  const reach = record(entry['reach']);
+  const installed = record(entry['installed']);
+  const installedAt = place(installed['place']);
+  const reachable = (state: unknown): 'yes' | 'no' | 'unknown' => oneOf(['yes', 'no', 'unknown'] as const, state, 'unknown');
+  return {
+    id,
+    kind,
+    name,
+    ...optional('project', text(entry['project'])),
+    ...optional('folder', text(entry['folder'])),
+    ...optional('description', text(entry['description'])),
+    ...optional('file', text(entry['file'])),
+    files: texts(entry['files']).slice(0, 200),
+    ...optional('version', text(entry['version'])),
+    ...optional('newest', text(entry['newest'])),
+    available: texts(entry['available']).slice(0, 200),
+    versionCertainty: certainty(entry['versionCertainty']),
+    inputs: many(entry['inputs'], moduleInput, 200),
+    inputsComplete: entry['inputsComplete'] === true,
+    users: many(entry['users'], (user) => {
+      const one = record(user);
+      const [project, folder, at] = [text(one['project']), text(one['folder']), place(one['place'])];
+      const given = Object.entries(record(one['inputs'])).filter((input): input is [string, string] => typeof input[1] === 'string');
+      return project === undefined || folder === undefined || at === undefined ? undefined : { project, folder, ...optional('version', text(one['version'])), inputs: Object.fromEntries(given), place: at };
+    }, 200),
+    ...(installedAt === undefined ? {} : { installed: { ...optional('version', text(installed['version'])), place: installedAt } }),
+    reach: {
+      state: reachable(reach['state']),
+      reasons: many(reach['reasons'], (reason) => {
+        const said = text(record(reason)['text']);
+        return said === undefined ? undefined : { state: reachable(record(reason)['state']), text: said };
+      }, 50),
+    },
+    missing: many(entry['missing'], (one) => {
+      const [what, said] = [text(record(one)['id']), text(record(one)['text'])];
+      return what === undefined || said === undefined ? undefined : { id: what, text: said, ...optional('place', place(record(one)['place'])) };
+    }, 100),
+    direct: entry['direct'] === true,
+    ...optional('whyNot', text(entry['whyNot'])),
+  };
+}
+
+/** What an agent is to be asked. Without a prompt or a folder to work in there is no task. */
+export function task(value: unknown): Task | undefined {
+  const entry = record(value);
+  const [title, prompt, cwd] = [text(entry['title']), text(entry['prompt']), text(entry['cwd'])];
+  if (title === undefined || prompt === undefined || prompt.trim() === '' || cwd === undefined || cwd === '') {
+    return undefined;
+  }
+  return { title, prompt, cwd, ...(Array.isArray(entry['attachments']) ? { attachments: texts(entry['attachments']).slice(0, 20) } : {}) };
+}
+
+function tasks(value: unknown): { readonly tasks?: readonly Task[] } {
+  const all = many(value, task, 20);
+  return all.length === 0 ? {} : { tasks: all };
 }
 
 export function gitStatus(value: unknown): GitStatus {
@@ -634,11 +832,12 @@ export function prepared(value: unknown): Prepared | undefined {
       button,
       confirm: text(preview['confirm']) ?? null,
       ...(other === undefined || otherLabel === undefined || otherLabel.trim() === '' ? {} : { alternative: { ...other, label: otherLabel } }),
+      ...tasks(preview['tasks']),
     },
   };
 }
 
 export function outcome(value: unknown): Outcome {
   const entry = record(value);
-  return { text: text(entry['text']) ?? 'Done.', ...optional('url', text(entry['url'])), ...optional('next', nextStep(entry['next'])) };
+  return { text: text(entry['text']) ?? 'Done.', ...optional('url', text(entry['url'])), ...optional('next', nextStep(entry['next'])), ...tasks(entry['tasks']) };
 }
