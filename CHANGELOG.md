@@ -15,6 +15,13 @@ Notable changes are listed here. The format follows
 - In editors, files and texts attached by hand, also from outside the project or without a file.
   Long logs are reduced to what matters, other long texts to their first lines, and the model is
   told so. Protected files stay refused.
+- Commands in the background: the agent starts a server, a build or the tests and goes on working,
+  looks at the output, waits for the end or stops them. They need the same approval as any command
+  and end with the chat and the program, also after a crash. `/jobs` lists and stops them.
+- Messages in between: what you write while the agent works reaches it before its next step instead
+  of after the whole turn, with images and files, and can be taken back until then.
+- Calls that only read run side by side, up to six at a time.
+- Editors get the same through `_codevello/messages/…` and `_codevello/commands/…`.
 
 ### Fixed
 
