@@ -143,7 +143,8 @@ export class WorkbenchPanel implements vscode.Disposable {
         changed: () => this.host.changed(),
         roots,
         saved: (paths) => this.saved(paths),
-        startChats: (tasks) => this.host.chats.start(tasks),
+        startChats: (tasks, again) => this.host.chats.start(tasks, again),
+        chatsAhead: (tasks) => this.host.chats.ahead(tasks),
       },
     );
   }
