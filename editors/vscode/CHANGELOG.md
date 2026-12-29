@@ -4,7 +4,7 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
-## Unreleased
+## 0.4.0
 
 - **Several chats at the same time.** **New Chat** opens a chat beside the others and stops
   nothing: answers are written on, commands in the background go on and approvals wait. Up to

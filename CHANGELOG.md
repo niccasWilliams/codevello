@@ -6,6 +6,8 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 
 - Several chats at the same time over one connection: up to 12 open and 4 answering. An editor is told

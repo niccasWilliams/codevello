@@ -16,7 +16,7 @@ type Tool = Extract<Item, { kind: 'tool' }>;
 const NOW = Date.now();
 
 const FRAME: Frame = {
-  agent: 'Codevello 0.3.1',
+  agent: 'Codevello 0.4.0',
   folder: 'checkout-service',
   folders: 1,
   running: false,
