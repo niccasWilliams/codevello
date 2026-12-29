@@ -115,7 +115,8 @@ export class BranchesPart implements Part {
     this.draw(true);
     if (open) {
       this.planner.element.querySelector<HTMLElement>('.plan-back')?.focus();
-      window.scrollTo(0, 0);
+      // The plan is a page of its own: it starts at its top, wherever the button was.
+      this.element.closest('.wb-panel')?.scrollTo(0, 0);
     } else {
       this.body.querySelector<HTMLElement>('[data-plan="open"]')?.focus();
     }

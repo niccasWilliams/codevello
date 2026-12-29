@@ -2485,17 +2485,23 @@ button.busy {
   background: var(--tint);
 }
 
+/* The ring stays beside the name however long that is; what is said about the way goes below. */
 .plan-option-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s2) var(--s3);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s1) var(--s3);
+}
+
+.plan-option-head .tag {
+  grid-column: 2;
+  justify-self: start;
 }
 
 .plan-radio {
-  flex: none;
   width: 13px;
   height: 13px;
+  margin-top: 3px;
   border: 1.5px solid var(--line-strong);
   border-radius: 50%;
 }
