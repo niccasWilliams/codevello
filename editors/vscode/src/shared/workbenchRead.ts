@@ -25,12 +25,17 @@ import type {
   PipelineDetail,
   PipelineRun,
   Place,
+  PlanAnswers,
+  PlanOption,
+  PlanQuestion,
+  PlanStep,
   Prepared,
   ProtectedRefs,
   RepoMap,
   RunState,
   Strategy,
   StrategyAnswer,
+  StrategyPlan,
   VersionUse,
   Versions,
   WrittenJob,
@@ -335,6 +340,115 @@ export function strategyAnswer(value: unknown): StrategyAnswer {
   };
 }
 
+const PLAN_QUESTIONS = ['role', 'tryOut', 'review', 'oldVersions'] as const;
+const PLAN_OPTIONS = ['asIs', 'versions', 'releaseBranches', 'trunk', 'stages'] as const;
+
+/** A web address of a page to set something by hand, or nothing. */
+function webPage(value: unknown): string | undefined {
+  const address = text(value);
+  return address !== undefined && /^https?:\/\//i.test(address) ? address : undefined;
+}
+
+function planStep(value: unknown): PlanStep | undefined {
+  const entry = record(value);
+  const [id, said] = [text(entry['id']), text(entry['text'])];
+  if (id === undefined || id === '' || said === undefined) {
+    return undefined;
+  }
+  const action = actionRequest(entry['action']);
+  const label = text(record(entry['action'])['label']);
+  const folder = text(entry['in']);
+  return {
+    id,
+    text: said,
+    ...optional('detail', text(entry['detail'])),
+    // A step whose state is not one of the three is not counted as done.
+    state: oneOf(['done', 'todo', 'others'] as const, entry['state'], 'todo'),
+    certainty: certainty(entry['certainty']),
+    ...optional('who', text(entry['who'])),
+    affects: text(entry['affects']) ?? '',
+    undo: text(entry['undo']) ?? '',
+    ...(action === undefined || label === undefined || label.trim() === '' ? {} : { action: { ...action, label } }),
+    ...(folder === undefined || folder === '' ? {} : { in: folder }),
+    ...optional('url', webPage(entry['url'])),
+    ...(Array.isArray(entry['after']) ? { after: texts(entry['after']).slice(0, 50) } : {}),
+    ask: entry['ask'] === true,
+  };
+}
+
+/** A plan for another way of working. Without options or with a choice nobody offered it is none. */
+export function strategyPlan(value: unknown): StrategyPlan | undefined {
+  const entry = record(value);
+  const options = many(entry['options'], (option): PlanOption | undefined => {
+    const given = record(option);
+    const id = PLAN_OPTIONS.find((known) => known === given['id']);
+    const name = text(given['name']);
+    return id === undefined || name === undefined
+      ? undefined
+      : {
+          id,
+          name,
+          // Changing nothing has no strategy, whatever is sent with it.
+          strategy: id === 'asIs' || !isRecord(given['strategy']) ? null : strategy(given['strategy']),
+          why: text(given['why']) ?? '',
+          costs: many(given['costs'], (cost) => {
+            const [who, what] = [text(record(cost)['who']), text(record(cost)['what'])];
+            return who === undefined || what === undefined ? undefined : { who, what };
+          }, 12),
+          suggested: given['suggested'] === true,
+        };
+  }, 8);
+  const choice = text(entry['choice']);
+  if (options.length === 0 || !options.some((option) => option.id === choice) || choice === undefined) {
+    return undefined;
+  }
+  const questions = many(entry['questions'], (question): PlanQuestion | undefined => {
+    const given = record(question);
+    const id = PLAN_QUESTIONS.find((known) => known === given['id']);
+    const said = text(given['text']);
+    const answers = many(given['options'], (answer) => {
+      const [answerValue, label] = [text(record(answer)['value']), text(record(answer)['label'])];
+      return answerValue === undefined || label === undefined ? undefined : { value: answerValue, label, means: text(record(answer)['means']) ?? '' };
+    }, 8);
+    const known = (answer: unknown): string | undefined => answers.find((candidate) => candidate.value === answer)?.value;
+    const suggested = known(given['suggested']);
+    return id === undefined || said === undefined || answers.length === 0 || suggested === undefined
+      ? undefined
+      : { id, text: said, why: text(given['why']) ?? '', options: answers, ...optional('answer', known(given['answer'])), suggested };
+  }, 3);
+  const steps = many(entry['steps'], planStep, 100);
+  return {
+    now: many(entry['now'], (fact) => {
+      const given = record(fact);
+      const [id, said] = [text(given['id']), text(given['text'])];
+      return id === undefined || said === undefined
+        ? undefined
+        : { id, text: said, ...(Array.isArray(given['evidence']) ? { evidence: texts(given['evidence']).slice(0, 20) } : {}), certainty: certainty(given['certainty']) };
+    }, 20),
+    questions,
+    options,
+    choice,
+    steps,
+    unseen: texts(entry['unseen']).slice(0, 20),
+    // Only steps there are can be said to be done.
+    done: texts(entry['done']).filter((id) => steps.some((step) => step.id === id)),
+    ...optional('savedAt', text(entry['savedAt'])),
+    since: texts(entry['since']).slice(0, 20),
+  };
+}
+
+/** The answers a user gave, as they are sent back: only questions and values the plan knows. */
+export function planAnswers(plan: StrategyPlan, given: Readonly<Record<string, string>>): PlanAnswers {
+  const kept: Record<string, string> = {};
+  for (const question of plan.questions) {
+    const answer = given[question.id] ?? question.answer;
+    if (answer !== undefined && question.options.some((option) => option.value === answer)) {
+      kept[question.id] = answer;
+    }
+  }
+  return kept as PlanAnswers;
+}
+
 export function branches(value: unknown): Branch[] {
   const from = Array.isArray(value) ? value : record(value)['branches'];
   return many(from, (branch) => {
@@ -502,6 +616,9 @@ export function prepared(value: unknown): Prepared | undefined {
   }
   // A grade of care that is not known is the highest: nothing unknown may look harmless.
   const care = oneOf(['safe', 'shared', 'danger'] as const, preview['care'], 'danger');
+  // A gentler way counts only whole: an action the workbench knows, with words for its button.
+  const other = actionRequest(preview['alternative']);
+  const otherLabel = text(record(preview['alternative'])['label']);
   return {
     id,
     preview: {
@@ -516,6 +633,7 @@ export function prepared(value: unknown): Prepared | undefined {
       undo: text(preview['undo']) ?? null,
       button,
       confirm: text(preview['confirm']) ?? null,
+      ...(other === undefined || otherLabel === undefined || otherLabel.trim() === '' ? {} : { alternative: { ...other, label: otherLabel } }),
     },
   };
 }
