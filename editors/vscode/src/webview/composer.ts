@@ -170,8 +170,8 @@ export class Composer {
   }
 
   /**
-   * What waits in the prompt of the chat that is shown from here on, as the host kept it.
-   * `tell` reports it back, for a prompt only this page knew.
+   * What waits in the prompt of the chat that is shown from here on. `tell` reports it back,
+   * where the host does not have it like this.
    */
   write(text: string, tell = false): void {
     if (this.input.value !== text) {
@@ -965,9 +965,10 @@ export class Composer {
       this.strips.querySelector<HTMLElement>('[data-strip="images"] button:not(:disabled)')?.focus();
       return;
     }
-    send({ type: 'send', text: text.trim() === '' ? '' : text, withFile: this.withFile(), withSelection: this.withSelection(), ...(withoutImages ? { withoutImages } : {}) });
     this.input.value = '';
+    // Said first: a message that cannot be sent comes back into the prompt, and that must be the last word.
     keepDraft('');
+    send({ type: 'send', text: text.trim() === '' ? '' : text, withFile: this.withFile(), withSelection: this.withSelection(), ...(withoutImages ? { withoutImages } : {}) });
     this.grow();
     this.closeSuggestions();
     this.enableSubmit();

@@ -54,6 +54,10 @@ Notable changes are listed here. The format follows
 
 ### Fixed
 
+- What you type into the prompt in VS Code is no longer lost or put back by a few letters when the
+  chat is drawn, shown again, moved to a tab or replaced by a new one at that very moment. A message
+  sent at such a moment is back in the prompt, and what you write while a message waits stays when
+  that message is sent.
 - A press in the workbench of the editor was lost when the page looked again at that moment.
 - A server that connected at the very moment its list was read stayed "Connecting" in the settings of
   the editor, without its tools, until something else changed.

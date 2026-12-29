@@ -246,6 +246,8 @@ export class Chats implements vscode.Disposable {
         ...(title === undefined ? {} : { title }),
         ...(name === undefined ? {} : { name }),
         ...(draft.trim() === '' ? {} : { draft: draft.slice(0, MAX_KEPT_DRAFT_CHARS) }),
+        // Of one that is cut the page may still have the whole: then that is the later word.
+        ...(chat.draftAt === 0 ? {} : { draftAt: draft.length > MAX_KEPT_DRAFT_CHARS ? chat.draftAt - 1 : chat.draftAt }),
       };
       // An empty chat is worth a place only where it is the one in sight.
       return worthKeeping(entry) || chat === this.sideChat || chat.place === 'tab' ? [entry] : [];
@@ -534,8 +536,9 @@ export class Chats implements vscode.Disposable {
 
   /** Puts a chat that was never used in the place of another, which is closed. */
   private replace(old: ChatController, folder: vscode.WorkspaceFolder | undefined): ChatController {
-    // What was written and not sent is the user's, whichever chat it is sent in.
-    const fresh = this.create(folder, { draft: old.draft });
+    // What was written and not sent is the user's, whichever chat it is sent in. The key stays
+    // as well: a letter that is on its way from the page finds the chat by it.
+    const fresh = this.create(folder, { key: old.key, draft: old.draft, draftAt: old.draftAt });
     this.forget(old, fresh);
     return fresh;
   }

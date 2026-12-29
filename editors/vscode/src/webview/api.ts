@@ -1,5 +1,6 @@
 // The one channel out of the page: messages to the extension host.
 
+import { withRequest } from '../shared/draft';
 import type { FromView } from '../shared/messages';
 
 interface VsCodeApi {
@@ -15,16 +16,25 @@ const api = acquireVsCodeApi();
 interface Kept {
   readonly chat?: string;
   readonly draft?: string;
+  /** When the prompt was written, in the count of `keepDraft`. */
+  readonly at?: number;
 }
 
 function kept(): Kept {
   const state = api.getState();
-  const { chat, draft } = typeof state === 'object' && state !== null ? (state as { chat?: unknown; draft?: unknown }) : {};
-  return { ...(typeof chat === 'string' ? { chat } : {}), ...(typeof draft === 'string' ? { draft } : {}) };
+  const { chat, draft, at } = typeof state === 'object' && state !== null ? (state as { chat?: unknown; draft?: unknown; at?: unknown }) : {};
+  return { ...(typeof chat === 'string' ? { chat } : {}), ...(typeof draft === 'string' ? { draft } : {}), ...(typeof at === 'number' ? { at } : {}) };
 }
 
 /** The chat this page shows, as the host named it. */
 let chat = kept().chat;
+
+/** The last prompt written here, by chat: the host may not have it yet when it draws that chat. */
+const written = new Map<string, { readonly text: string; readonly at: number }>();
+let last = kept().at ?? 0;
+if (chat !== undefined && last > 0) {
+  written.set(chat, { text: kept().draft ?? '', at: last });
+}
 
 /** A prompt this page kept before the host kept prompts: one that belongs to no chat yet. */
 let unclaimed = chat === undefined ? (kept().draft ?? '') : '';
@@ -35,6 +45,11 @@ let unclaimed = chat === undefined ? (kept().draft ?? '') : '';
  */
 export function send(message: FromView): void {
   api.postMessage(chat === undefined ? message : { ...message, chat });
+}
+
+/** Whether the page shows this chat. */
+export function shows(key: string | undefined): boolean {
+  return key === chat;
 }
 
 /** The page shows this chat from here on. A tab the editor restores says by it which chat it was. */
@@ -63,6 +78,26 @@ export function claimDraft(): string {
 /** Keeps the prompt here for the first moment of a page that comes back, and in the host for good. */
 export function keepDraft(text: string): void {
   unclaimed = chat === undefined ? text : '';
-  api.setState({ ...(chat === undefined ? {} : { chat }), draft: text });
-  send({ type: 'draft', text });
+  // The clock lets the count go on in the next page, which knows nothing of this one.
+  last = Math.max(Date.now(), last + 1);
+  if (chat !== undefined) {
+    written.set(chat, { text, at: last });
+  }
+  api.setState({ ...(chat === undefined ? {} : { chat }), draft: text, at: last });
+  send({ type: 'draft', text, at: last });
+}
+
+/**
+ * What belongs into the prompt of the chat that is shown, when the host says it is `draft`.
+ * What was written here since the host last `heard` of it is newer, and stays, with what was
+ * `returned` to the prompt below it. `tell` says that the host does not have it like this.
+ */
+export function promptOf(draft: string, heard: number, returned: readonly string[] = []): { readonly text: string; readonly tell: boolean } {
+  last = Math.max(last, heard);
+  const own = chat === undefined ? undefined : written.get(chat);
+  if (own !== undefined && own.at > heard) {
+    return { text: returned.reduce(withRequest, own.text), tell: true };
+  }
+  const before = chat === undefined ? '' : claimDraft();
+  return { text: withRequest(draft, before), tell: before !== '' };
 }

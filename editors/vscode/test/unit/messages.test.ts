@@ -53,8 +53,8 @@ test('known messages pass with exactly their fields', () => {
     [{ type: 'commandOutput', id: 'c1' }, { type: 'commandOutput', id: 'c1' }],
     [{ type: 'stopCommand', id: 'c1', all: true }, { type: 'stopCommand', id: 'c1' }],
     // What waits in the prompt, kept by the host for the chat it was written in.
-    [{ type: 'draft', text: 'half a question', chat: 'c2' }, { type: 'draft', text: 'half a question' }],
-    [{ type: 'draft', text: '' }, { type: 'draft', text: '' }],
+    [{ type: 'draft', text: 'half a question', at: 5, chat: 'c2' }, { type: 'draft', text: 'half a question', at: 5 }],
+    [{ type: 'draft', text: '', at: 6 }, { type: 'draft', text: '', at: 6 }],
     [{ type: 'command', name: 'openChats' }, { type: 'command', name: 'openChats' }],
     [{ type: 'command', name: 'toTab' }, { type: 'command', name: 'toTab' }],
     [{ type: 'command', name: 'toSide' }, { type: 'command', name: 'toSide' }],
@@ -70,8 +70,9 @@ test('a message names the chat it was sent in, and one that names none belongs t
   for (const raw of [{ type: 'approve' }, { type: 'approve', chat: '' }, { type: 'approve', chat: 7 }, { type: 'approve', chat: ['c2'] }, { type: 'approve', chat: 'c'.repeat(5000) }, null, 'c2']) {
     assert.equal(chatOf(raw), undefined, JSON.stringify(raw));
   }
-  assert.equal(fromView({ type: 'draft', text: 'x'.repeat(MAX_PROMPT_CHARS + 1) }), undefined);
-  assert.equal(fromView({ type: 'draft', text: 7 }), undefined);
+  assert.equal(fromView({ type: 'draft', text: 'x'.repeat(MAX_PROMPT_CHARS + 1), at: 1 }), undefined);
+  assert.equal(fromView({ type: 'draft', text: 7, at: 1 }), undefined);
+  assert.equal(fromView({ type: 'draft', text: 'x' }), undefined);
 });
 
 test('anything else is dropped', () => {

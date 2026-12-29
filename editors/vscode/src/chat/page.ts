@@ -59,8 +59,10 @@ export class ChatPage {
     this.chat = undefined;
   }
 
-  private readonly post = (message: ToView): void => {
+  /** Says whether there is a page to hear it. */
+  private readonly post = (message: ToView): boolean => {
     void this.webview.postMessage(message);
+    return this.loaded;
   };
 
   /** The chat this page shows from here on, or none. The one before is no longer shown here. */
@@ -83,7 +85,7 @@ export class ChatPage {
   /** Has the page draw its chat from the beginning, as a page does that comes anew. */
   private tell(): void {
     if (this.chat === undefined) {
-      return this.post({ type: 'reset', frame: elsewhere(this.chats.count), items: [], now: Date.now() });
+      return void this.post({ type: 'reset', frame: elsewhere(this.chats.count), items: [], now: Date.now() });
     }
     void this.chat.receive({ type: 'ready' });
   }
@@ -109,9 +111,20 @@ export class ChatPage {
     if (message.type === 'draft') {
       // What was written belongs to the chat it was written in, also when the page shows another by now.
       const chat = about === undefined ? undefined : this.chats.byKey(about);
-      return void chat?.receive(message);
+      const before = chat?.draft;
+      void chat?.receive(message);
+      if (chat !== undefined && chat !== this.chat && chat.draft !== before) {
+        // It moved to another page meanwhile, which was drawn without these words.
+        void chat.receive({ type: 'ready' });
+      }
+      return;
     }
     const chat = this.chat;
+    if (message.type === 'send' && about !== undefined && about !== chat?.key) {
+      // The page has emptied its prompt already: what was to be sent waits there again.
+      this.log('a message was meant for a chat that is no longer shown here, and is back in its prompt');
+      return this.chats.byKey(about)?.toPrompt(message.text);
+    }
     if (chat === undefined) {
       // A page without a chat offers two things: a new chat, and the list of those that are open.
       if (message.type === 'newChat') {

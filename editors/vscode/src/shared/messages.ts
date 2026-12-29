@@ -10,8 +10,12 @@ export type ToView =
    * `now` is the clock of the extension host when this was sent. Times in items and in the
    * frame are of that clock, which need not be the one of the machine the view is drawn on.
    */
-  /** `draft` is what waits in the prompt of this chat: a page that shows another chat so far takes it over. */
-  | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[]; readonly now?: number; readonly draft?: string }
+  /**
+   * `draft` is what waits in the prompt of this chat, and `heard` is the `at` of the last
+   * `draft` that went into it. A page that wrote later than that keeps what it has, with
+   * what came back into the prompt meanwhile, `returned`, below it.
+   */
+  | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[]; readonly now?: number; readonly draft?: string; readonly heard?: number; readonly returned?: readonly string[] }
   | { readonly type: 'frame'; readonly frame: Frame; readonly now?: number }
   | { readonly type: 'changes'; readonly changes: readonly Change[] }
   | { readonly type: 'files'; readonly seq: number; readonly paths: readonly string[] }
@@ -45,8 +49,11 @@ export type FromView =
   | { readonly type: 'ready' }
   /** The page has the focus, as `ask` wanted it. */
   | { readonly type: 'arrived'; readonly ask: number }
-  /** What is written in the prompt and not sent, kept with its chat so it is there after a switch or a reload. */
-  | { readonly type: 'draft'; readonly text: string }
+  /**
+   * What is written in the prompt and not sent, kept with its chat so it is there after a
+   * switch or a reload. `at` grows with every one, also from one page to the next.
+   */
+  | { readonly type: 'draft'; readonly text: string; readonly at: number }
   | {
       readonly type: 'send';
       readonly text: string;
@@ -185,7 +192,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'arrived':
       return typeof value['ask'] === 'number' ? { type: 'arrived', ask: value['ask'] } : undefined;
     case 'draft':
-      return typeof value['text'] === 'string' && value['text'].length <= MAX_PROMPT_CHARS ? { type: 'draft', text: value['text'] } : undefined;
+      return typeof value['text'] === 'string' && value['text'].length <= MAX_PROMPT_CHARS && Number.isSafeInteger(value['at']) ? { type: 'draft', text: value['text'], at: value['at'] as number } : undefined;
     case 'retry':
       return { type: 'retry', ...(value['withoutImages'] === true ? { withoutImages: true } : {}) };
     case 'send': {

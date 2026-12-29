@@ -3,7 +3,7 @@
 
 import type { ToView } from '../shared/messages';
 import type { Frame } from '../shared/model';
-import { claimDraft, send, showing } from './api';
+import { promptOf, send, showing, shows } from './api';
 import { keepOnly, pictureTold } from './attach';
 import { closePicture } from './lightbox';
 import { Composer } from './composer';
@@ -224,10 +224,8 @@ function receive(message: ToView): void {
       frame = message.frame;
       ahead = message.now === undefined ? ahead : message.now - Date.now();
       if (message.draft !== undefined) {
-        // A prompt the page kept before the host kept prompts is not lost to an empty one.
-        const before = message.frame.chat === undefined ? '' : claimDraft();
-        const mine = message.draft === '' && before !== '';
-        composer.write(mine ? before : message.draft, mine);
+        const { text, tell } = promptOf(message.draft, message.heard ?? 0, message.returned);
+        composer.write(text, tell);
       }
       closePicture();
       keepOnly(new Set([...message.items.flatMap((item) => (item.kind === 'user' ? (item.pictures ?? []) : [])), ...(message.frame.attachments ?? [])].map((picture) => picture.id)));
@@ -237,7 +235,10 @@ function receive(message: ToView): void {
       return transcript.toEnd();
     }
     case 'frame':
-      showing(message.frame.chat);
+      if (!shows(message.frame.chat)) {
+        // Of a chat that is about to be drawn: until then the prompt here is that of another one.
+        return;
+      }
       frame = message.frame;
       ahead = message.now === undefined ? ahead : message.now - Date.now();
       return layout();
