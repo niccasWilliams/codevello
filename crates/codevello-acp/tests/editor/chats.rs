@@ -645,3 +645,48 @@ async fn closing_one_chat_stops_its_commands_and_hanging_up_those_of_all() {
         assert!(gone(&pid).await, "it outlived the editor");
     }
 }
+
+/// The view asks for the chat again, and just then somebody edits the configuration.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_that_cannot_be_opened_again_stays_as_it_was() {
+    let command = json!({ "command": "echo $$ > running; sleep 600", "background": true });
+    let replies = [call("run_shell", command), Reply::Say(say("started"))];
+    let mut editor = Editor::greeted(replies).await;
+    editor.answer = Some(allow_once);
+    let (session, server) = editor.with_server("session/new", None).await;
+    editor.turn(&session, "go").await.result();
+    let command = pid_in(&editor.work().join("running")).await;
+    let mut others = Vec::new();
+    for _ in 1..MAX_OPEN {
+        others.push(editor.session().await);
+    }
+
+    let saved = editor.saved(&session);
+    let whole = fs::read_to_string(&saved).unwrap();
+    for reason in ["config_invalid", "damaged"] {
+        match reason {
+            "damaged" => fs::write(&saved, &whole[..whole.len() / 2]).unwrap(),
+            _ => editor.write_config("config", "active_profile = "),
+        }
+        for method in ["session/load", "session/resume"] {
+            let refused = editor.reopen(method, &session).await;
+            assert_eq!(self::reason(&refused).0, reason);
+        }
+        editor.write_config("config", "");
+        assert!(alive(&command), "{reason}: the command was ended");
+        assert!(alive(&server), "{reason}: the server was ended");
+        let new = json!({ "cwd": editor.work(), "mcpServers": [] });
+        let full = editor.call("session/new", new).await;
+        assert_eq!(self::reason(&full).0, "too_many_chats", "it has its place");
+        editor.turn(&session, "still there?").await.result();
+        let kept = fs::read_to_string(&saved).unwrap();
+        assert!(kept.contains("still there?"), "it is saved as before");
+    }
+
+    editor.reopen("session/load", &session).await.result();
+    assert!(gone(&server).await);
+    assert!(alive(&command));
+    editor.close(&session).await;
+    assert!(gone(&command).await);
+}

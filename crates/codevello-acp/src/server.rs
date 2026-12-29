@@ -30,7 +30,7 @@ use codevello_core::{
     RETIRED_MODE, RETIRED_MODE_NOTICE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
-use codevello_tools::{AllChats, BackgroundCommands};
+use codevello_tools::AllChats;
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -449,7 +449,7 @@ impl Server {
         let mut opened = session_state(&session).await;
         let id = session.id.clone();
         opened["sessionId"] = id.as_str().into();
-        settle(place, session, None)?;
+        settle(place, Arc::new(session), None)?;
         Ok((id, opened))
     }
 
@@ -462,16 +462,31 @@ impl Server {
         awaited: Awaited,
     ) -> Result<(String, Value), RpcError> {
         let SavedSession { session_id, setup } = params(request)?;
-        let refused = |error| RpcError::saved_session(&session_id, &error);
         let root = workspace_root(&setup.cwd)?;
-        let (place, commands, files) = self.step_aside(&awaited, &session_id, &root)?;
-        let (id, at) = (session_id.clone(), root.clone());
-        let saved = self.patiently(move |host| Saved::open(&host.sessions(), &id, &at));
-        let saved = saved.await.map_err(refused)?;
+        let (place, before) = self.step_aside(&awaited, &session_id, &root)?;
+        // All that can fail comes first, so that the chat goes on as it was if it does.
+        let read = self.read_again(&session_id, &root, before.as_deref()).await;
+        let (config, saved) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                if let Some(before) = before {
+                    settle(place, before, Some(&awaited))?;
+                }
+                return Err(error);
+            }
+        };
+        let (commands, files) = match before {
+            Some(before) => {
+                before.mcp.close();
+                (before.commands.clone(), before.files.hand_over())
+            }
+            None => (self.commands.chat(), Files::default()),
+        };
         let mut record = saved.record.clone();
         let (channel, servers) = (self.channel(), &setup.mcp_servers);
-        let reopened = Session::reopen(&self.host, channel.clone(), root, servers, saved, commands);
-        let (mut session, connected) = reopened.await?;
+        let opened = channel.clone();
+        let reopened = Session::reopen(&self.host, opened, root, config, servers, saved, commands);
+        let (mut session, connected) = reopened.await;
         session.files = files;
         workbench::attach(self, &session).await;
 
@@ -515,30 +530,42 @@ impl Server {
                 .await;
         }
         let state = session_state(&session).await;
-        settle(place, session, Some(&awaited))?;
+        settle(place, Arc::new(session), Some(&awaited))?;
         Ok((session_id, state))
     }
 
     /// Makes way for a session of this connection that is opened again, as a view does that
-    /// was closed and comes back. One that is working is left alone. What it has running in the
-    /// background goes on in the new one; its MCP servers are started again. The old one is
-    /// gone on return: until then it holds the saved conversation.
+    /// was closed and comes back, and returns the one that was open. One that is working is
+    /// left alone.
     fn step_aside(
         &self,
         awaited: &Awaited,
         id: &str,
         root: &Path,
-    ) -> Result<(Place, BackgroundCommands, Files), RpcError> {
+    ) -> Result<(Place, Option<Arc<Session>>), RpcError> {
         let known = self.host.sessions().contains(id);
         if !known.map_err(|error| RpcError::saved_session(id, &error))? {
             return Err(RpcError::unknown_session(id));
         }
-        let (place, before) = self.chats.place_of(awaited, root)?;
-        let Some(before) = before else {
-            return Ok((place, self.commands.chat(), Files::default()));
-        };
-        before.mcp.close();
-        Ok((place, before.commands.clone(), before.files.hand_over()))
+        self.chats.place_of(awaited, root)
+    }
+
+    /// The configuration and the saved conversation `id`, taken over from `before` if it is
+    /// open. If either cannot be had, nothing has changed.
+    async fn read_again(
+        &self,
+        id: &str,
+        root: &Path,
+        before: Option<&Session>,
+    ) -> Result<(AppConfig, Saved), RpcError> {
+        let config = load_config(&self.host, root)?;
+        let before = before.map(|session| session.transcript.clone());
+        let (name, root) = (id.to_owned(), root.to_owned());
+        let saved = self
+            .patiently(move |host| Saved::open(&host.sessions(), &name, &root, before.as_deref()));
+        let saved = saved.await;
+        let saved = saved.map_err(|error| RpcError::saved_session(id, &error))?;
+        Ok((config, saved))
     }
 
     /// Does `work` on the saved sessions, again for a while where another process holds the
@@ -1171,8 +1198,8 @@ enum Adopted<'a> {
 
 /// Opens `session` in its place, or ends it if the editor has gone or closed it while it was
 /// opened.
-fn settle(place: Place, session: Session, awaited: Option<&Awaited>) -> Result<(), RpcError> {
-    place.fill(Arc::new(session), awaited).map_err(|session| {
+fn settle(place: Place, session: Arc<Session>, awaited: Option<&Awaited>) -> Result<(), RpcError> {
+    place.fill(session, awaited).map_err(|session| {
         session.close();
         RpcError::cancelled()
     })
