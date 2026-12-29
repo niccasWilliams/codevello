@@ -1484,6 +1484,12 @@ details.plan-group[open] > summary > .icon,
   overflow-wrap: anywhere;
 }
 
+/* Before the press: where the tasks would go, when they do not all start. */
+.tasks-ahead {
+  max-width: 78ch;
+  font-size: var(--small);
+}
+
 /* What became of a task, below its box: there while the task is folded. */
 .task-handed {
   display: flex;

@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{watch, OwnedMutexGuard, RwLock};
 use tokio::task::AbortHandle;
 
 /// Where local MCP servers start, below the user's configuration directory.
@@ -52,6 +52,9 @@ struct Shared {
     servers: Mutex<BTreeMap<String, Known>>,
     /// The session has ended. Its id may name another one by now, so nothing is told any more.
     closed: AtomicBool,
+    /// Held from the look at a server until what was seen is on its way to the editor, so that
+    /// what arrives last is how it is.
+    telling: Arc<tokio::sync::Mutex<()>>,
     /// Counts what happened to the servers, for whoever waits for one.
     changes: watch::Sender<u64>,
 }
@@ -116,6 +119,7 @@ impl McpHub {
                 policy,
                 servers: Mutex::default(),
                 closed: AtomicBool::new(false),
+                telling: Arc::default(),
                 changes: watch::Sender::new(0),
             }),
             connecting: Mutex::new(Some(HashMap::new())),
@@ -244,6 +248,12 @@ impl McpHub {
         }
     }
 
+    /// Nothing is told of the servers for as long as this is kept. Whoever answers how they are
+    /// takes it before the look and keeps it until the answer is sent.
+    pub(crate) async fn hold_news(&self) -> OwnedMutexGuard<()> {
+        self.shared.telling.clone().lock_owned().await
+    }
+
     /// The servers of this session by name.
     pub(crate) async fn snapshots(&self) -> BTreeMap<String, Snapshot> {
         let names: Vec<String> = locked(&self.shared.servers).keys().cloned().collect();
@@ -315,6 +325,7 @@ impl Shared {
         if !self.channel.features.mcp {
             return;
         }
+        let _telling = self.telling.lock().await;
         let server = match self.snapshot(name).await {
             Some(snapshot) => {
                 let layers = ConfigLayers::read(&self.host.paths).unwrap_or_default();

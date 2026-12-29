@@ -35,7 +35,9 @@ version. What changed in the program is in the
 - **Use It in a Repository**, from the map: who uses a component, a package or a Terraform module,
   what it needs, its newest version and whether jobs reach it, for one repository or several.
 - Tasks for an agent are shown in full before anything starts. Each then gets a chat of its own
-  in the folder it is for, and the workbench leads to every one of them.
+  in the folder it is for, and the workbench leads to every one of them. The button counts the
+  chats that would start, and a task that gets none says why before you press. A task that has a
+  chat open leads to it instead of starting a second one.
 - A press in the workbench is no longer lost when the page looks again at that moment, as after a
   file was saved or when the window comes back: nothing on it is made anew for the same facts,
   and what the program answers waits while the pointer is down.

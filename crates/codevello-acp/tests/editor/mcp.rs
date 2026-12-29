@@ -14,6 +14,8 @@ struct Remote {
     url: String,
     /// The `Authorization` header of each request, empty where there was none.
     seen: Arc<Mutex<Vec<String>>>,
+    /// Lets nobody in for as long as it is set.
+    shut: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -29,16 +31,23 @@ impl Remote {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
+        let (log, shut) = (seen.clone(), Arc::new(AtomicBool::new(false)));
+        let is_shut = shut.clone();
         let task = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let accepted = if is_shut.load(Ordering::SeqCst) {
+                    Some("nobody")
+                } else {
+                    accepted
+                };
                 tokio::spawn(answer_http(stream, accepted, log.clone()));
             }
         });
         Self {
             url: format!("{origin}/mcp"),
             seen,
+            shut,
             task,
         }
     }
@@ -526,6 +535,91 @@ async fn a_change_made_in_another_window_is_not_overwritten() {
         config.contains("ours") && config.contains("[mcp_servers.b]"),
         "{config}"
     );
+}
+
+impl Editor {
+    /// Reads until all of `requests` are answered and `docs` was told to be in `state`, and
+    /// returns what was last said of `docs`, by a notification or by a list. While `release`
+    /// holds something back, it is let go once nothing more comes.
+    async fn last_word(
+        &mut self,
+        mut requests: Vec<i64>,
+        state: &str,
+        release: std::sync::mpsc::Sender<()>,
+    ) -> String {
+        let (mut release, mut last, mut came) = (Some(release), String::new(), false);
+        while !(requests.is_empty() && came) {
+            let quiet = Duration::from_millis(300);
+            let message = if release.is_none() {
+                self.read().await
+            } else if let Ok(message) = tokio::time::timeout(quiet, self.read()).await {
+                message
+            } else {
+                release = None;
+                continue;
+            };
+            if message.get("method").is_none() {
+                requests.retain(|id| message["id"] != *id);
+            }
+            let said = match message["method"].as_str() {
+                Some("_codevello/mcp/changed") => &message["params"]["server"]["state"],
+                _ => &message["result"]["servers"][0]["state"],
+            };
+            if let Some(said) = said.as_str() {
+                said.clone_into(&mut last);
+                came |= last == state;
+            }
+        }
+        last
+    }
+
+    /// A chat with the server `docs` connected, which has a stored key.
+    async fn with_docs(
+        replies: impl IntoIterator<Item = Reply>,
+        remote: &Remote,
+    ) -> (Self, String) {
+        let mut editor = Self::greeted(replies).await;
+        let session = editor.session().await;
+        let request = json!({ "sessionId": session, "server": remote_draft(&remote.url) });
+        editor.own("mcp/save", request).await;
+        editor.await_state("docs", "connected").await;
+        (editor, session)
+    }
+}
+
+#[tokio::test]
+async fn what_is_told_last_of_a_server_is_how_it_is() {
+    let remote = Remote::start(Some(ACCEPTED)).await;
+    let find = call("mcp__docs__find", json!({}));
+    let (mut editor, session) = Editor::with_docs([find], &remote).await;
+
+    // A call finds the server shut. While that is on its way to the editor, it connects again.
+    let (told, release) = editor.secrets.hold(secret_account("docs", "Authorization"));
+    remote.shut.store(true, Ordering::SeqCst);
+    let turn = editor.prompt(&session, "find it").await;
+    told.await.unwrap();
+    remote.shut.store(false, Ordering::SeqCst);
+    let at = json!({ "sessionId": session, "name": "docs" });
+    let again = editor.request("_codevello/mcp/reconnect", at).await;
+
+    let last = editor.last_word(vec![turn, again], "connected", release);
+    assert_eq!(last.await, "connected");
+}
+
+#[tokio::test]
+async fn a_list_of_servers_never_comes_after_news_it_does_not_have() {
+    let remote = Remote::start(Some(ACCEPTED)).await;
+    let (mut editor, session) = Editor::with_docs([], &remote).await;
+
+    let (looked, release) = editor.secrets.hold(secret_account("docs", "Authorization"));
+    let at = json!({ "sessionId": session });
+    let listed = editor.request("_codevello/mcp/list", at).await;
+    looked.await.unwrap();
+    let off = json!({ "sessionId": session, "name": "docs", "enabled": false });
+    let off = editor.request("_codevello/mcp/set_enabled", off).await;
+
+    let last = editor.last_word(vec![listed, off], "disabled", release);
+    assert_eq!(last.await, "disabled");
 }
 
 #[tokio::test]

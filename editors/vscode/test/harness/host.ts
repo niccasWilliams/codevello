@@ -49,20 +49,29 @@ const desk = new Desk(standin, {
   showChat: (key) => void did.push(`showChat ${key}`),
   // As the editor does it, with invented chats: `?open=["/work/shop/storefront"]` names the folders
   // the window has open beside this one, `?mayAnswer=1` how many chats may answer at once.
-  startChats: (tasks) => chats.start(tasks),
+  startChats: (tasks, again) => chats.start(tasks, again),
+  chatsAhead: (tasks) => chats.ahead(tasks),
 });
 const open = new Set<string>([cwd, ...(JSON.parse(asked.get('open') ?? '[]') as string[])]);
 let chatKey = 0;
+/** The chats that were opened and not closed: `harness.closeChat('c1')` closes one. */
+const openChats = new Set<string>();
 const chats = taskChats<string>({
   several: () => asked.get('chats') !== 'one',
   folder: (path) => (open.has(path) ? path : undefined),
   inFront: (folder) => folder === cwd,
   mayAnswer: () => (asked.has('mayAnswer') ? Number(asked.get('mayAnswer')) : 4),
   answering: () => 0,
+  room: () => Math.max(0, Number(asked.get('mayOpen') ?? 12) - chatKey),
+  isOpen: (key) => openChats.has(key),
   open: (task) => {
+    if (chatKey >= Number(asked.get('mayOpen') ?? 12)) {
+      return Promise.resolve(undefined);
+    }
     chatKey += 1;
     did.push(`${task.send ? 'send' : 'compose'} ${task.title} in ${task.folder}`);
-    return Promise.resolve(chatKey > Number(asked.get('mayOpen') ?? 12) ? undefined : { key: `c${chatKey}`, sent: task.send });
+    openChats.add(`c${chatKey}`);
+    return Promise.resolve({ key: `c${chatKey}`, sent: task.send });
   },
 });
 
@@ -92,4 +101,4 @@ const api = {
   },
 };
 
-Object.assign(window, { acquireVsCodeApi: () => api, harness: { standin, send, did } });
+Object.assign(window, { acquireVsCodeApi: () => api, harness: { standin, send, did, closeChat: (key: string) => openChats.delete(key) } });

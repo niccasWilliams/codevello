@@ -271,13 +271,45 @@ export function nextStep(plan: StrategyPlan): PlanStep | undefined {
 
 /** What became of the tasks of a change, in one sentence, and whether all of them are with a chat. */
 export function tasksSaid(handed: readonly Handed[]): { readonly text: string; readonly tone: 'ok' | 'warn' } {
-  const started = handed.filter((how) => how.state === 'started').length;
+  const had = handed.filter((how) => how.already === true).length;
+  const started = handed.filter((how) => how.state === 'started' && how.already !== true).length;
   const composed = handed.filter((how) => how.state === 'composed').length;
-  const waiting = handed.length - started - composed;
+  const waiting = handed.length - had - started - composed;
   const parts = [
     started > 0 ? (started === 1 ? 'A chat is working on ' + (handed.length === 1 ? 'it' : '1 task') : `${started} chats are working, one on each task`) : '',
     composed > 0 ? `${composed === 1 && handed.length === 1 ? 'It stands' : plural(composed, 'task') + (composed === 1 ? ' stands' : ' stand')} unsent in the prompt of ${composed === 1 ? 'a chat' : 'chats'}` : '',
     waiting > 0 ? (handed.length === 1 ? 'No chat was opened for it' : `${plural(waiting, 'task')} got no chat`) : '',
+    had > 0 ? (handed.length === 1 ? 'A chat was open on it already, so no second one was opened' : `${plural(had, 'task')} had a chat open already`) : '',
   ].filter((part) => part !== '');
   return { text: `${parts.join('. ')}.`, tone: composed + waiting > 0 ? 'warn' : 'ok' };
+}
+
+/**
+ * What the button of a change with tasks would start if it were pressed right now, counted
+ * from what the window said. `go` is what the button says: `undefined` as the program worded
+ * it, because every task starts, and `null` for no button, because no task would reach a
+ * chat by it. `text` says in a sentence where the tasks go, when they do not all start.
+ */
+export function tasksAhead(ahead: readonly Handed[]): { readonly go: string | null | undefined; readonly text?: string; readonly tone: 'ok' | 'warn' } {
+  const all = ahead.length;
+  const had = ahead.filter((how) => how.already === true).length;
+  const started = ahead.filter((how) => how.state === 'started' && how.already !== true).length;
+  const composed = ahead.filter((how) => how.state === 'composed').length;
+  const waiting = all - had - started - composed;
+  if (started === all) {
+    return { go: undefined, tone: 'ok' };
+  }
+  const go = started > 0 ? `Start ${started} of ${all} Chats` : composed === 0 ? null : composed === all ? 'Hand Over Unsent' : `Hand Over ${composed} of ${all} Unsent`;
+  const tone = composed + waiting > 0 ? 'warn' : 'ok';
+  // A task is longer than a window, and what becomes of it stands below it: it is said above as well.
+  if (all === 1) {
+    return { go, text: had > 0 ? 'This task has a chat that is open.' : composed > 0 ? 'The task waits unsent in its chat.' : 'The task gets no chat from here.', tone };
+  }
+  const parts = [
+    started > 0 ? `${started} of ${all} tasks ${started === 1 ? 'starts' : 'start'} with the button` : '',
+    composed > 0 ? `${plural(composed, 'task')} ${composed === 1 ? 'waits unsent in its chat' : 'wait unsent in their chats'}` : '',
+    waiting > 0 ? `${plural(waiting, 'task')} ${waiting === 1 ? 'gets' : 'get'} no chat from here` : '',
+    had > 0 ? (had === all ? 'Each of these tasks has a chat that is open' : `${plural(had, 'task')} ${had === 1 ? 'has' : 'have'} a chat that is open`) : '',
+  ].filter((part) => part !== '');
+  return { go, text: `${parts.join('. ')}.`, tone };
 }

@@ -7,7 +7,7 @@ use crate::mcp_draft::{self, Draft, Prepared};
 use crate::mcp_import::{self, Found};
 use crate::mcp_view::{self, is_switched_off, Shown, Source};
 use crate::protocol::params;
-use crate::rpc::RpcError;
+use crate::rpc::{Id, RpcError};
 use crate::server::{locked, Host, Server};
 use crate::session::{config_error, Session};
 use crate::EXTENSION_PREFIX;
@@ -149,7 +149,6 @@ impl Server {
         request: Value,
     ) -> Result<Value, RpcError> {
         match method {
-            "list" => self.list_servers(&request).await,
             "test" => self.test_server(request).await,
             "save" => self.save_server(request).await,
             "set_enabled" => self.switch_server(request).await,
@@ -191,6 +190,19 @@ impl Server {
         })
     }
 
+    /// `mcp/list`, answered from here: no news of a server may come between the look at it and
+    /// the answer, or the editor would take the older one for the newer.
+    pub(crate) async fn answer_list(&self, id: &Id, request: &Value) {
+        let (outcome, _held) = match self.session_of(request) {
+            Ok(Some(session)) => {
+                let held = session.mcp.hold_news().await;
+                (self.list_servers(request).await, Some(held))
+            }
+            _ => (self.list_servers(request).await, None),
+        };
+        self.out.respond(id, outcome).await;
+    }
+
     async fn list_servers(&self, request: &Value) -> Result<Value, RpcError> {
         let scope = self.scope(request).await?;
         let mut snapshots = BTreeMap::new();
@@ -200,7 +212,9 @@ impl Server {
                 if snapshot.from_editor || scope.config.mcp_servers.contains_key(&name) {
                     snapshots.insert(name, snapshot);
                 } else {
-                    session.mcp.adopt(&name, None).await;
+                    // Told of like any other change, so after this answer.
+                    let session = session.clone();
+                    self.in_background(async move { session.mcp.adopt(&name, None).await });
                 }
             }
         }

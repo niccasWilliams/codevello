@@ -57,6 +57,8 @@ export class RpcPeer {
   private nextId = 1;
   private readonly pending = new Map<Id, Pending>();
   private closed: string | undefined;
+  /** What came right behind an answer, until whoever waited for that has taken it up. */
+  private behind: string[] | undefined;
 
   /** `write` puts one line on the wire and says whether it could. */
   constructor(
@@ -104,8 +106,28 @@ export class RpcPeer {
     }
   }
 
-  /** Takes one line from the program. */
+  /**
+   * Takes one line from the program. An answer is taken up only after the code at hand, so a
+   * line that was read together with it waits that long: otherwise what was told after an
+   * answer would be heard before it, and the older one would win.
+   */
   receive(text: string): void {
+    if (this.behind !== undefined) {
+      this.behind.push(text);
+      return;
+    }
+    this.take(text);
+  }
+
+  private goOn(): void {
+    const lines = this.behind ?? [];
+    this.behind = undefined;
+    for (const line of lines) {
+      this.receive(line);
+    }
+  }
+
+  private take(text: string): void {
     if (text.trim() === '') {
       return;
     }
@@ -150,6 +172,8 @@ export class RpcPeer {
       return;
     }
     this.pending.delete(id);
+    this.behind = [];
+    setImmediate(() => this.goOn());
     const error = message['error'];
     if (isRecord(error)) {
       const code = typeof error['code'] === 'number' ? error['code'] : ErrorCode.InternalError;
@@ -180,6 +204,10 @@ export class RpcPeer {
   close(reason: string): void {
     if (this.closed !== undefined) {
       return;
+    }
+    // What was read before the end is still heard.
+    while (this.behind !== undefined) {
+      this.goOn();
     }
     this.closed = reason;
     const waiting = [...this.pending.values()];

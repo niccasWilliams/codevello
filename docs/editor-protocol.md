@@ -1152,7 +1152,10 @@ was waiting. `logout` takes `{ "name": "docs" }`, removes the tokens stored here
 ```
 
 `server` is complete, or `null` once it was removed. The first ones may arrive before the answer to
-`session/new`: call `mcp/list` once the session is open, then follow the notifications.
+`session/new`: call `mcp/list` once the session is open, then follow the notifications. What
+arrives last is how a server is, whether a notification or an answer to `mcp/list`: take them up in
+that order. A program up to 0.3 may send the answer after newer notifications. With one, ask again if a
+notification arrived meanwhile.
 
 ### Notification `_codevello/mcp/login_finished`
 

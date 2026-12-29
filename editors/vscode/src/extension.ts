@@ -130,6 +130,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       inFront: (folder) => controller.project?.uri.toString() === folder.uri.toString(),
       mayAnswer: () => controller.limits?.maxRunning,
       answering: () => controller.list().filter((chat) => chat.state === 'running' || chat.state === 'waiting').length,
+      room: () => {
+        const most = controller.limits?.maxOpen;
+        return most === undefined ? undefined : Math.max(0, most - controller.count);
+      },
+      isOpen: (key) => controller.byKey(key) !== undefined,
       open: (task) => controller.openWith({ title: task.title, prompt: task.prompt, folder: task.folder, attachments: task.attachments.map((path) => vscode.Uri.file(path)), send: task.send }),
     }),
     changed: () => {
