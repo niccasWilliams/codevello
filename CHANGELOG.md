@@ -12,6 +12,11 @@ Notable changes are listed here. The format follows
   the limits, and a refusal says what to do.
 - The approval of a file change names the other open chats that have changed the same file or ask to.
   [docs/editor-protocol.md](docs/editor-protocol.md#several-chats-at-the-same-time) has the details.
+- VS Code: several chats side by side. **New Chat** stops nothing, a list of the open chats says what
+  each does and which one waits, and a chat moves into a tab, a window of its own and back. The open
+  chats are back after a reload, each with what waited in its prompt.
+- VS Code: the workbench names the chats at work on the repository, and **Ask Codevello** opens a chat
+  named after the matter.
 
 ### Changed
 
@@ -20,6 +25,9 @@ Notable changes are listed here. The format follows
 
 ### Fixed
 
+- A question of the model is shown once in VS Code, with the answer set apart from it, and is kept in
+  full with the chat: a chat that is loaded says what was asked and answered in
+  `_meta["codevello/question"]` of the call.
 - A file the model writes as a whole no longer replaces what somebody else, such as another chat, has
   written since the model saw it. The model is told to read it again.
 - Two changes to one file that are approved in the same moment no longer overwrite each other, and a
