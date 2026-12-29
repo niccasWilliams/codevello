@@ -4,6 +4,8 @@
 import { editor, folder, type Folder, type Panel } from '../standin/editor';
 import { type Call, type Order, programIn } from '../standin/program';
 import assert from 'node:assert/strict';
+import type { ChildProcess } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +32,22 @@ async function until<T>(what: string, probe: () => T | undefined | false | Promi
   }
 }
 
+/** Follows every program that is started from here on, and waits until the last one has ended. */
+function programs(): { ended(): Promise<void> } {
+  const running: Promise<void>[] = [];
+  const started = (message: unknown): void => {
+    const { process: child } = message as { process: ChildProcess };
+    running.push(new Promise((done) => child.once('exit', () => done())));
+  };
+  subscribe('child_process', started);
+  return {
+    ended: async () => {
+      unsubscribe('child_process', started);
+      await Promise.all(running);
+    },
+  };
+}
+
 const KEPT = 'codevello.openChats';
 
 /** A window on these folders, with what it kept from before. */
@@ -43,6 +61,7 @@ function open(context: TestContext, kept?: (folder: Folder) => KeptChats, refuse
   editor.folders = [shop];
   editor.settings = { 'codevello.executablePath': programIn(at('storage'), refused) };
   editor.panels = [];
+  const started = programs();
   const memory = new Map<string, unknown>(kept === undefined ? [] : [[KEPT, kept(shop)]]);
   const warned: string[] = [];
   const pages = new Map<ChatController, ToView[]>();
@@ -78,8 +97,10 @@ function open(context: TestContext, kept?: (folder: Folder) => KeptChats, refuse
       chats.dispose();
     }
   };
-  context.after(() => {
+  context.after(async () => {
     close();
+    // The program works in this folder, and Windows removes no folder somebody works in.
+    await started.ended();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const order = (asked: Order): Promise<unknown> => chats.call(asked.method, asked.params, false);
@@ -227,8 +248,8 @@ test('what is open is written down while an answer is written, too', async (cont
   const chat = await ready(window);
   send(chat, 'Go on.');
   const writing = setInterval(() => void window.order({ method: 'test/tell', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'word ' } } } }), 40);
-  context.after(() => clearInterval(writing));
-  await pause(1200);
+  // Not in a hook: one that fails takes those after it along, and this would run for ever.
+  await pause(1200).finally(() => clearInterval(writing));
   assert.equal(window.inMemory().chats[0]?.session, 's1');
 });
 

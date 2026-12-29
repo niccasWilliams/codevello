@@ -676,7 +676,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
     "bundle": "node scripts/bundle.mjs",
-    "test": "node scripts/bundle.mjs --tests && node --test \"out/unit/*.test.js\"",
+    "test": "node scripts/bundle.mjs --tests && node --test --test-timeout=90000 \"out/unit/*.test.js\"",
     "test:e2e": "node scripts/bundle.mjs --tests && node out/e2e/run.js",
     "check": "npm run typecheck && npm run lint && npm test && npm run bundle"
   },
