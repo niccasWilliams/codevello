@@ -63,7 +63,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       previousChats: () => void vscode.commands.executeCommand('codevello.previousChats'),
       settings: (section) => settings.show(section),
       // The one place the chat reaches into the workbench: its preview of a change.
-      preview: (request, label) => workbench.show(undefined, { kind: 'change', request, label }),
+      preview: (action) => workbench.propose(action),
       workbench: (part, act) => {
         if (act === 'close') {
           void overview.set(false);

@@ -96,7 +96,7 @@ export interface Host {
    * Shows what a change would do before anything happens: the workbench's preview, where
    * the user confirms or leaves it. Never the change itself.
    */
-  preview(request: ActionRequest, label: string): void;
+  preview(action: ActionRequest): boolean;
   /** What the strip above the chat asks for: the workbench, the step it offers, or to be put away. */
   workbench(part: WorkbenchPart | undefined, act: 'next' | 'close' | undefined): void;
 }
@@ -1131,7 +1131,10 @@ export class ChatController {
         return this.openDiff(message.id);
       case 'proposal': {
         const proposal = this.transcript.proposal(message.id);
-        return proposal === undefined ? undefined : this.host.preview(proposal.request, proposal.label);
+        if (proposal !== undefined && !this.host.preview(proposal)) {
+          this.apply(this.transcript.notice('warning', 'No preview for this', 'The workbench does not know this kind of change.'));
+        }
+        return;
       }
       case 'viewChanges':
         return this.viewChanges(message.id);

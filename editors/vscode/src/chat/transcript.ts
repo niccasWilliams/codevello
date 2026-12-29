@@ -513,11 +513,10 @@ export class Transcript {
     return { title, why: text(said['why'])?.trim() ?? '', label: text(record(said['action'])['label'])?.trim() || 'Apply' };
   }
 
-  /** What the suggestion an item shows would do, for the workbench to preview. */
-  proposal(itemId: string): { readonly request: ActionRequest; readonly label: string } | undefined {
-    const request = this.proposals.get(itemId);
+  /** What the suggestion an item shows would do, as the program named it, for the workbench to preview. */
+  proposal(itemId: string): ActionRequest | undefined {
     const item = this.items.find((candidate) => candidate.id === itemId);
-    return request === undefined || item?.kind !== 'tool' || item.proposal === undefined ? undefined : { request, label: item.proposal.label };
+    return item?.kind !== 'tool' || item.proposal === undefined ? undefined : this.proposals.get(itemId);
   }
 
   private startTool(callId: string, update: Record<string, unknown>): Change[] {

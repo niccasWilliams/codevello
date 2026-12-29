@@ -628,7 +628,7 @@ test('a suggestion of the model is shown with its reason, and what it would do s
   log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'p', status: 'completed', _meta: { 'codevello/proposal': proposal } });
   const item = tool(log.snapshot());
   assert.deepEqual(item.proposal, { title: 'Remember how this repository works', why: 'Most merges went from dev to main.', label: 'Save' });
-  assert.deepEqual(log.proposal(item.id), { request: proposal.action, label: 'Save' });
+  assert.deepEqual(log.proposal(item.id), proposal.action);
   // What names no change the workbench knows is no suggestion, and neither is one without a title.
   const other = new Transcript((path) => path);
   other.update({ sessionUpdate: 'tool_call', toolCallId: 'q', title: 'Propose', kind: 'other', _meta: { 'codevello/proposal': { ...proposal, action: { kind: 'shell.run', command: 'rm -rf /' } } } });
