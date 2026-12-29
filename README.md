@@ -1,3 +1,7 @@
+<!-- readme-header:start (generated: the picture follows the repository description and package.json) -->
+<p><picture><source media="(prefers-color-scheme: dark)" srcset=".github/readme/header-dark.svg"><img src=".github/readme/header-light.svg" alt="codevello: Terminal coding agent for your own OpenAI-compatible model endpoint. Version 0.2.1, dependencies 0 at runtime, licence Apache-2.0, language Rust." width="100%"></picture></p>
+<!-- readme-header:end -->
+
 # Codevello
 
 A coding agent for your terminal that talks to **your own model endpoint**. Point it at any
