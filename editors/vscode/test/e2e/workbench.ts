@@ -30,6 +30,8 @@ export interface Tools extends Base {
 }
 
 const SIZE = { width: 1280, height: 860, scale: 2, withoutTitle: true };
+/** The themes beside the dark one that pictures are taken in. */
+const OTHER_LOOKS = [['light', 'Default Light Modern'], ['hc-dark', 'Default High Contrast'], ['hc-light', 'Default High Contrast Light']] as const;
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const quoted = (text: string): string => JSON.stringify(text);
 
@@ -55,6 +57,14 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
     // A tab may carry a count behind its name.
     await click(`#wb-tab-${name.toLowerCase()}`);
     await until(`the part ${name}`, async () => (await text('.wb-tab[aria-selected="true"]')).startsWith(name));
+  };
+  /** What is in sight, once more in each other theme. Only pictures: a person looks at them. */
+  const inEveryLook = async (name: string): Promise<void> => {
+    for (const [short, look] of OTHER_LOOKS) {
+      await theme(look);
+      await shot(`${name}-${short}`, SIZE);
+    }
+    await theme('Default Dark Modern');
   };
   const typeInto = (selector: string, value: string): Promise<string> =>
     read<string>(`(() => { const input = doc.querySelector(${quoted(selector)}); input.focus(); input.value = ${quoted(value)}; input.dispatchEvent(new win.Event('input', { bubbles: true })); return input.value; })()`);
@@ -304,6 +314,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.doesNotMatch(await text('.map-over'), /`/);
   assert.ok((await read<number>(`doc.querySelector('.map-over').getBoundingClientRect().height`)) < 110, 'the strip leaves the room to the map');
   await shot('workbench-terraform-plan-map-dark', SIZE);
+  await inEveryLook('workbench-terraform-plan-map');
   await press('Read the Plan', '.map-over');
   await until('the plan in the pipeline part', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Pipeline') && (await count('.planned .plan-card')) >= 3, 20_000);
   assert.match(await text('.planned .plan-sentence'), /Would create 3, change 6, replace 4, delete 2 and let go of 1 resources\./);
@@ -312,6 +323,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(await read<boolean>(`/Nothing changes/.test(doc.querySelector('.planned').textContent)`), false, 'a plan that is only numbers is never called empty');
   assert.equal(standin.calls.some((call) => call.method === 'actions/run' && /apply/.test(JSON.stringify(call.params))), false);
   await shot('workbench-plan-dark', SIZE);
+  await inEveryLook('workbench-plan');
   await tab('Map');
   await until('the map with the plan still over it', async () => (await count('.map-over')) === 1);
   await press('Take Off', '.map-over');
@@ -415,7 +427,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await tab('Branches');
   await until('the invented branches', async () => (await count('.path > li')) === 4);
   await shot('workbench-branches-dark', SIZE);
-  for (const [name, look] of [['light', 'Default Light Modern'], ['hc-dark', 'Default High Contrast'], ['hc-light', 'Default High Contrast Light']] as const) {
+  for (const [name, look] of OTHER_LOOKS) {
     await theme(look);
     await tab('Branches');
     await shot(`workbench-branches-${name}`, SIZE);
@@ -467,6 +479,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   // One of the eleven is gone: the component was brought to its newest version above.
   assert.match(await text('.wb-panel'), /10 differences/);
   await shot('workbench-template-dark', SIZE);
+  await inEveryLook('workbench-template');
   const starts = (): number => standin.calls.filter((call) => call.method === 'actions/run').length;
   const ran = starts();
   assert.match(await text('.template-align .primary'), /^Bring \d+ in Line\u2026$/);
@@ -525,6 +538,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(api.controller.list().every((chat) => chat.folder === vscode.workspace.workspaceFolders?.[0]?.uri.toString()), true, 'still no chat in another folder');
   assert.match(await text('.change-done-text'), /A chat is working on 1 task\. 1 task got no chat\./, 'what became of the tasks is said as it is');
   await shot('workbench-install-handed-dark', SIZE);
+  await inEveryLook('workbench-install-handed');
   await click('.change .change-close');
   await click('.install-close');
   await until('the map again after installing', async () => (await count('.install-close')) === 0 && (await count('.map-svg .node')) >= 30);
