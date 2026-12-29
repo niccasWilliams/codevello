@@ -1383,6 +1383,30 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
 }
 
 /**
+ * A chat is drawn anew with estimated heights, and its rows get their real ones within the same
+ * frame. Then it is as high as it was before, and nothing changed for whoever compares. Mostly
+ * the browser moves the view along, or says that it was scrolled once the rows are there. On a
+ * slow machine it did neither, so here it is kept from both.
+ */
+async function aChatDrawnAnewInOneFrameShowsItsEnd(api: TestApi): Promise<void> {
+  const atEnd = async (): Promise<boolean> => {
+    const now = await shownChat();
+    return now.items === api.controller.items().length && now.overflows && now.atEnd;
+  };
+  await inView("(() => { const sheet = new win.CSSStyleSheet(); sheet.replaceSync('.item { content-visibility: visible !important }'); doc.querySelector('.scroller').style.overflowAnchor = 'none'; win.addEventListener('message', (event) => { if (event.data.type === 'reset') { win.again = event.data; } }); win.drawn = sheet; return 1; })()");
+  await api.controller.receive({ type: 'ready' });
+  await until('the chat to be told again', () => inView<boolean>('win.again !== undefined'));
+  await inView('(doc.adoptedStyleSheets = [win.drawn], 1)');
+  await until('the end with every row drawn', atEnd);
+  await pause(300);
+  await inView("(win.addEventListener('scroll', (event) => event.stopImmediatePropagation(), { capture: true, once: true }), 1)");
+  await inView("(doc.adoptedStyleSheets = [], win.dispatchEvent(new win.MessageEvent('message', { data: win.again })), win.requestAnimationFrame(() => (doc.adoptedStyleSheets = [win.drawn])), 1)");
+  await pause(300);
+  assert.equal(await atEnd(), true, 'the end of a chat that was drawn anew');
+  await inView("(doc.adoptedStyleSheets = [], doc.querySelector('.scroller').style.overflowAnchor = '', 1)");
+}
+
+/**
  * The extension starts over, as it does when the window is reloaded: it finds the chat
  * the window remembered. So it does when the program ends without being asked to.
  */
@@ -1395,6 +1419,7 @@ async function theChatIsBackWhenTheExtensionStartsOver(api: TestApi): Promise<vo
   assert.equal(api.controller.chat, chat);
   assert.deepEqual(told(api), before);
   assert.deepEqual(notices(api), []);
+  await aChatDrawnAnewInOneFrameShowsItsEnd(api);
   const shown = await until('the end of the chat in the view', async () => {
     const now = await shownChat();
     // The prompt comes back with the chat and takes some of its room, for a frame of its end.

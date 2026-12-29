@@ -137,6 +137,7 @@ export class TranscriptView {
   private held = false;
   /** Where the view stood when it last moved, by which a move upwards is known. */
   private lastTop = 0;
+  private readonly room: ResizeObserver;
   /** Something arrived below while the end was out of sight. */
   private unseen = false;
   /** The newest prompt or text of an answer. */
@@ -199,13 +200,24 @@ export class TranscriptView {
     // made narrower, the prompt grows by a line. So does what is in it: an item that was
     // out of sight has only an estimated height until it is drawn, and grows then. Without
     // this an approval could stay below the edge, where its buttons do not act.
-    const room = new ResizeObserver(() => {
+    this.room = new ResizeObserver(() => {
       if (this.pinned) {
-        this.toEnd();
+        this.follow();
+        this.held = false;
       }
     });
-    room.observe(scroller);
-    room.observe(this.element);
+    this.watchRoom();
+  }
+
+  /**
+   * An observer tells of a size only if it differs from the last one it told. A chat that is
+   * drawn anew has estimated heights first and may end up as high as it was, all in one frame:
+   * watched from the beginning, its size is told in any case.
+   */
+  private watchRoom(): void {
+    this.room.disconnect();
+    this.room.observe(this.scroller);
+    this.room.observe(this.element);
   }
 
   private distance(): number {
@@ -242,6 +254,7 @@ export class TranscriptView {
 
   /** Shows the end of the conversation, which is where it goes on. */
   toEnd(): void {
+    this.watchRoom();
     this.follow();
     this.held = false;
     this.pin(true);
