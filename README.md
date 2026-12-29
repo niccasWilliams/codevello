@@ -88,35 +88,38 @@ it needs no approval and works in every permission mode.
 | --- | --- |
 | `read-only` | Read and search. File and MCP writes are refused; each shell command asks. |
 | `ask` (default) | Every file change is shown as a diff and needs your approval. |
-| `auto-edit` | An edit tool you approved for the session applies its changes without asking again. |
-| `auto` | Changes and everyday commands in the project run at once; everything risky asks. |
+| `auto` | File changes and commands run at once; a list of risky steps asks. |
 
-In `ask` and `auto-edit`, every shell command asks. You can allow it for the session: that exact
-command (`A`), or, for everyday commands, all that begin like it, such as `npm test` (`P`). There
-is no answer that allows every command. A writing MCP call asks until you approve its tool for the
-session. Start in a mode with `--mode read-only`, `--mode ask`, `--mode auto-edit` or
-`--mode auto`.
+In `ask`, every shell command asks. You can allow it for the session: that exact command (`A`), or,
+for everyday commands, all that begin like it, such as `npm test` (`P`). There is no answer that
+allows every command. A writing MCP call asks until you approve its tool for the session. Start in
+a mode with `--mode read-only`, `--mode ask` or `--mode auto`. The former mode `auto-edit` is gone;
+whatever still names it gets `ask`.
 
 #### Auto mode
 
 `/mode` or `--mode auto` switches it on for one session. It cannot be the default, `Shift+Tab`
-skips it, and a conversation you open again starts in `auto-edit` at most. Changes stay visible as
-diffs. These still ask:
+skips it, and a conversation you open again starts in `ask` at most. Changes stay visible as
+diffs. Everything runs without a question, unknown programs too, except for:
 
-- deleting directories or by pattern, replacing a file from the command line, and anything outside
-  the project
-- `git push`, `reset`, `clean`, `rebase`, `commit --amend` and other ways to discard or rewrite work
-- installing, downloading, publishing, deploying, and tools that talk to other machines
-- `sudo`, permissions, services and processes
-- scripts, other shells, `eval`, variables, substitutions and whatever cannot be read for certain
-- files that editors, shells or git run on their own, such as `.vscode` and `.husky`, the
-  knowledge folder, and writing MCP calls
+- `git commit`, `git push`, merges, and publishing or deploying: `npm publish`, `docker push`,
+  `gh pr create`, `terraform apply`, `kubectl apply` and the like, also a script or target with
+  such a name, as in `npm run deploy`
+- throwing work away: `git reset --hard`, `clean`, `rebase`, `commit --amend`, restoring files,
+  deleting branches, tags or stashes by force
+- deleting, moving or overwriting outside the project and the folders for temporary files, and
+  deleting the project itself or its `.git`
+- `sudo`, services, package managers of the system, disks, permissions outside the project
+- lines that hide what they run: a program name from a variable, `curl … | sh`, encoded text
+- protected files such as `.env`, files that editors, shells or git run on their own, such as
+  `.vscode` and `.husky`, the knowledge folder, and writing MCP calls
 
-It works from a list of known tools, so an unknown one asks as well. This is **no sandbox**:
-`npm test` runs whatever code the project contains, also what the agent has just written. Use it
-with code you trust and can restore, for example from git. `allow_auto_mode = false` under
-`[security]` turns it off, for a whole organisation in the organisation file. It is not available
-in a folder that holds your home directory.
+An approval in this mode is for one time. It is **no sandbox**: these steps are recognised by the
+text of a command. A script of the project that runs `git push`, or a program that deletes files
+elsewhere, is not seen. Use it with code you trust and can restore. `allow_auto_mode = false` under
+`[security]` turns it off, and `require_diff_confirmation = true` has every file change shown and
+confirmed in it too; an organisation can pin both in its file. It is not available in a folder that
+holds your home directory.
 
 An approval names the file or the tool in full and shows the whole change or command; text that
 would steer the terminal or hide in it is spelled out as an escape. The sheet answers only after

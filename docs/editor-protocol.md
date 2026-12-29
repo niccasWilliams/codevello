@@ -412,13 +412,18 @@ without content repeats the request that failed.
 
 ## Modes and approvals
 
-These, too, use the protocol's own messages. The modes are `read-only`, `ask`, `auto-edit` and
-`auto`, in `modes` and as the option `mode`.
+These, too, use the protocol's own messages. The modes are `read-only`, `ask` and `auto`, in
+`modes` and as the option `mode`.
+
+There used to be a mode `auto-edit`. An editor that still sends it gets `ask`: the answer and a
+`current_mode_update` say so, and a `notice` explains it. As the setting `defaultMode` and in saved
+chats it means `ask` as well.
 
 ### The mode `auto`
 
-In it, changes in the project and everyday commands run without asking; what is risky or unknown
-still asks. It holds for one chat and is never the mode a chat starts in, not even one that was in
+In it, file changes and commands run without asking, unknown programs too. Commits, pushes,
+publishing and deploying, throwing work away, reaching outside the project and administrator rights
+still ask, as far as the text of a command shows them. It is no sandbox. It holds for one chat and is never the mode a chat starts in, not even one that was in
 it before and is opened again.
 
 ```json
@@ -427,7 +432,7 @@ it before and is opened again.
   "options": [
     { "value": "ask", "name": "Ask", "description": "…" },
     { "value": "auto", "name": "Auto", "description": "…",
-      "_meta": { "codevello/warning": "File changes in the project and everyday commands now run without asking. …" } }] }
+      "_meta": { "codevello/warning": "File changes and commands now run without asking, also programs nobody checked. …" } }] }
 ```
 
 - `codevello/warning` is there for modes the user should confirm first: show the text and switch
@@ -435,14 +440,14 @@ it before and is opened again.
 - The mode is missing from the list where it is not allowed: by the setting `allowAutoMode`, by the
   organisation, or because the chat works in a folder that holds the home directory. The list can
   change while a chat is open, with `config_option_update`. If the chat was in the mode, it goes
-  back to `auto-edit` and a `current_mode_update` says so.
+  back to `ask` and a `current_mode_update` says so.
 
 ```json
 { "sessionId": "sess_1", "configId": "mode", "value": "auto" }
 ```
 ```json
 { "sessionId": "sess_1", "update": { "sessionUpdate": "notice", "severity": "warning",
-  "title": "Auto mode is on", "description": "File changes in the project and …" } }
+  "title": "Auto mode is on", "description": "File changes and commands now run …" } }
 ```
 ```json
 { "code": -32602, "message": "Invalid params: The auto mode is turned off by the security configuration." }
@@ -471,12 +476,13 @@ it before and is opened again.
 - Two options have the kind `allow_always`, so tell them apart by `optionId` and show their `name`.
 - `allow-session` covers this command, word for word. `allow-alike` covers everyday commands with
   the same beginning, and never one that is risky or chained to others.
-- `allow-alike` is only there for a single everyday command, and `allow-session` not in
-  `read-only`. An `optionId` that was not offered counts as a refusal.
+- `allow-alike` is only there for a single everyday command, and both only in
+  `ask`: an approval in `read-only` or `auto` is for one time. For a writing MCP call
+  `allow-session` is there in `auto` too, and for a file change in no mode. An `optionId` that was not offered counts as a refusal.
 - Commands run at the root of the project. One that moves elsewhere before it does anything else,
   such as `cd web && npm test`, is asked for as "Run a shell command in web", with
   `"cwd": "web"` in `rawInput`: relative to the root, or the full path outside of it.
-- In `auto`, `codevello/reason` names what is risky: "The auto mode asks here: `git push` sends
+- In `auto`, `codevello/reason` names what was found: "The auto mode asks here: `git push` sends
   commits to another machine."
 
 ## File changes
@@ -886,7 +892,7 @@ A `missing` value that is not given does not prevent saving: the server then has
 | `defaultMode` | an `id` of `options`; the mode a new chat starts in, never `auto` | `newChat` |
 | `allowShellCommands` | whether commands may be proposed at all | `now` |
 | `allowAutoMode` | whether a chat may be switched to the [mode `auto`](#the-mode-auto) | `now` |
-| `requireDiffConfirmation` | whether the mode `auto-edit`, too, asks before the first change of each edit tool | `now` |
+| `requireDiffConfirmation` | whether every file change is shown and confirmed in the mode `auto` too; off by default | `now` |
 | `auditMcpCalls` | whether MCP calls are logged | `now` |
 | `discoverModels` | whether the connection in use is asked for its models without being told to | `now` |
 
@@ -919,8 +925,8 @@ One setting at a time. `null` goes back to the default. `"check": true` saves no
   "data": { "reason": "invalid_value", "key": "defaultMode" } }
 ```
 
-An organisation locks `allowAutoMode` by setting it to `false`, or by requiring
-`requireDiffConfirmation`.
+An organisation locks `allowAutoMode` by setting it to `false`, and `requireDiffConfirmation` by
+setting it to `true`. The second leaves the mode `auto` available.
 
 `applies` is when open chats follow: `now`, `nextMessage`, or `newChat`, where the user should be
 told that this chat stays as it is.
