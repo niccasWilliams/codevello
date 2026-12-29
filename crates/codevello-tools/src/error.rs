@@ -47,6 +47,12 @@ pub enum ToolError {
     Unchanged(String),
     #[error("`ask_user` needs a question and two to four options, but got {0} options")]
     Question(usize),
+    #[error(
+        "the question is too long to be read at a glance, so the user has not seen it. Ask again in \
+         one short sentence (at most {question} characters, {option} for each option). If background \
+         is needed, write two or three sentences of it in your reply before the call"
+    )]
+    WordyQuestion { question: usize, option: usize },
     #[error("invalid search pattern: {0}. Escape characters meant literally, such as \\( or \\[")]
     Pattern(#[from] regex::Error),
 }

@@ -239,10 +239,27 @@ impl BuiltinTool {
     }
 }
 
-/// A question is only put to the user when it has text and offers a real choice.
+/// Characters a question and what is said of an option may have. The model is asked for less; this
+/// sends back what nobody would read.
+const MAX_QUESTION_CHARS: usize = 300;
+const MAX_OPTION_CHARS: usize = 160;
+
+/// A question is only put to the user when it has text, offers a real choice and is short enough
+/// to be read at a glance.
 fn ask(question: String, options: Vec<AnswerOption>) -> Result<Staged, ToolError> {
     if question.trim().is_empty() || !ANSWER_OPTIONS.contains(&options.len()) {
         return Err(ToolError::Question(options.len()));
+    }
+    let is_long = |text: &str, most: usize| text.chars().count() > most;
+    let wordy = |option: &AnswerOption| {
+        let description = option.description.as_deref().unwrap_or_default();
+        is_long(&option.label, MAX_OPTION_CHARS) || is_long(description, MAX_OPTION_CHARS)
+    };
+    if is_long(&question, MAX_QUESTION_CHARS) || options.iter().any(wordy) {
+        return Err(ToolError::WordyQuestion {
+            question: MAX_QUESTION_CHARS,
+            option: MAX_OPTION_CHARS,
+        });
     }
     Ok(Staged::Ask { question, options })
 }
@@ -356,8 +373,8 @@ fn ask_user_spec() -> ToolSpec {
         "type": "object",
         "required": ["label"],
         "properties": {
-            "label": string("The answer in a few words."),
-            "description": string("One line on what choosing it means."),
+            "label": string("The answer in one to five words."),
+            "description": string("What choosing it means, in at most 15 words. Leave it out if the label says it."),
         },
     });
     spec(
@@ -367,7 +384,7 @@ fn ask_user_spec() -> ToolSpec {
          find out. The user picks an option or answers in their own words.",
         &["question", "options"],
         json!({
-            "question": string("One precise question that can be answered without further context."),
+            "question": string("One plain sentence of at most 25 words, without background, lists or reasons."),
             "options": {
                 "type": "array",
                 "minItems": ANSWER_OPTIONS.start(),
@@ -463,6 +480,19 @@ mod tests {
                 "{question:?} with {options} options: {staged:?}"
             );
         }
+        let wordy = |question: usize, description: usize| {
+            let option = json!({ "label": "a", "description": "ä".repeat(description) });
+            let arguments =
+                json!({ "question": "ä".repeat(question), "options": [option, option] });
+            let staged = BuiltinTool::parse("ask_user", &arguments)
+                .unwrap()
+                .stage(&policy);
+            matches!(staged, Err(ToolError::WordyQuestion { .. }))
+        };
+        assert!(!wordy(MAX_QUESTION_CHARS, MAX_OPTION_CHARS));
+        assert!(wordy(MAX_QUESTION_CHARS + 1, 1));
+        assert!(wordy(1, MAX_OPTION_CHARS + 1));
+
         let described =
             json!({ "question": "?", "options": [{ "label": "a", "description": "b" }] });
         let Ok(BuiltinTool::AskUser { options, .. }) = BuiltinTool::parse("ask_user", &described)

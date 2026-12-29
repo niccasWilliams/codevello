@@ -10,6 +10,7 @@ Notable changes are listed here. The format follows
 
 - A turn no longer ends after 40 rounds of tool calls. Repetition without progress still leads to a
   question.
+- Questions of the model are short: overlong ones go back to it instead of to the user.
 
 ## [0.2.0] - 2026-12-28
 
