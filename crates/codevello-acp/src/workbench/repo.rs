@@ -9,9 +9,9 @@ use codevello_git::{guide, Strategy};
 use codevello_repo::{
     change_version, consumers, environment, intended_to_share, keep_difference, map, overview,
     pipeline, private_rules, private_templates, rules_from, save_rules, save_template,
-    share_profile, templates_to_share, versions, Also, Certainty, Consumer, Environment, Error,
-    Index, Layer, Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot,
-    Takes, To,
+    share_profile, templates_to_share, terraform, versions, Also, Certainty, Consumer, Environment,
+    Error, Index, Layer, Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope,
+    Snapshot, Takes, To,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -172,7 +172,16 @@ pub(super) async fn handle(
     if ["template", "distance", "module"].contains(&action) {
         return template::handle(server, root, action, request).await;
     }
-    if !["environment", "overview", "pipeline", "map", "versions"].contains(&action) {
+    if ![
+        "environment",
+        "overview",
+        "pipeline",
+        "map",
+        "versions",
+        "terraform",
+    ]
+    .contains(&action)
+    {
         return Err(unknown("repo", action));
     }
     let asked: Asked = params(request)?;
@@ -198,6 +207,7 @@ pub(super) async fn handle(
             "overview" => answer(overview(&INDEX, &snapshot, here)),
             "pipeline" => answer(pipeline(&INDEX, &snapshot, &here)),
             "map" => answer(map(&snapshot, &private, Scope::Repository, None)),
+            "terraform" => answer(terraform(&snapshot)),
             _ => answer(versions(&snapshot)),
         }
     })

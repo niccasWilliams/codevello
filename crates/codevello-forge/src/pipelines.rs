@@ -229,7 +229,7 @@ fn stages(jobs: &[Value]) -> Vec<Stage> {
 }
 
 /// `group/project` from the address of a pipeline: `https://host/group/project/-/pipelines/5`.
-fn project_of(address: &str, server_path: &str) -> String {
+pub(crate) fn project_of(address: &str, server_path: &str) -> String {
     let path = url::Url::parse(address).map(|url| url.path().to_owned());
     let path = path.unwrap_or_default();
     let before = path.split("/-/").next().unwrap_or_default();
@@ -327,7 +327,11 @@ impl Client {
     }
 
     /// The jobs that start other pipelines.
-    async fn bridges(&self, project: u64, pipeline: &str) -> Result<Vec<Value>, ForgeError> {
+    pub(crate) async fn bridges(
+        &self,
+        project: u64,
+        pipeline: &str,
+    ) -> Result<Vec<Value>, ForgeError> {
         let list = async |name: &str| {
             let url = self.at(project, &["pipelines", pipeline, name], &[]);
             Ok::<_, ForgeError>(self.pages(url, MAX_DOWNSTREAM, LIVE).await?.0)

@@ -19,6 +19,7 @@ toml.workspace = true
 url.workspace = true
 codevello-core.workspace = true
 codevello-gitlab.workspace = true
+codevello-terraform.workspace = true
 
 [lints]
 workspace = true

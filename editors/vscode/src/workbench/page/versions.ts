@@ -19,6 +19,8 @@ const KIND: Readonly<Record<VersionUse['kind'], readonly [string, IconName]>> = 
   include: ['Included files', 'file'],
   image: ['Images', 'layers'],
   package: ['Packages', 'box'],
+  module: ['Terraform modules', 'blocks'],
+  provider: ['Terraform providers', 'plug'],
 };
 
 const STATE: Readonly<Record<VersionUse['state'], readonly [IconName, string]>> = {

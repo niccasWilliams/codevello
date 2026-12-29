@@ -6,10 +6,13 @@ use crate::index::Snapshot;
 use crate::model::{sort_findings, tidy, Certainty, Finding, Place, RepositoryKind, Severity};
 use crate::packages::key;
 use crate::pipeline::{blocked_images, whole_name};
+use crate::terraform::{outside, stacks, unit_id, unit_name, writers};
 use crate::uses::{judge, listed, Judged, Raw, State, Target, UseKind};
 use codevello_gitlab::images::registry;
+use codevello_terraform::state::Match;
+use codevello_terraform::tree::{Role, Unit};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const MAX_NODES: usize = 1_500;
@@ -17,6 +20,8 @@ const MAX_EDGES: usize = 6_000;
 const MAX_PLACES: usize = 20;
 const MAX_FINDINGS: usize = 100;
 const MAX_ARTIFACTS: usize = 12;
+/// Stacks of one repository on the map of many.
+const MAX_STACKS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,7 +44,9 @@ pub struct RepoMap {
 #[serde(rename_all = "lowercase")]
 pub enum NodeKind {
     Repository,
+    Stack,
     Component,
+    Module,
     Package,
     Internet,
     Registry,
@@ -61,6 +68,13 @@ pub struct MapNode {
     pub repository_kind: Option<RepositoryKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Stacks and modules only, like the two after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environments: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<usize>,
     pub certainty: Certainty,
     pub findings: Vec<Finding>,
 }
@@ -75,6 +89,9 @@ pub enum EdgeKind {
     Triggers,
     Publishes,
     Reaches,
+    Stack,
+    Module,
+    State,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +116,9 @@ struct Builder<'a> {
     nodes: BTreeMap<String, MapNode>,
     edges: BTreeMap<EdgeKey, MapEdge>,
     findings: Vec<Finding>,
+    cut_short: bool,
+    /// By repository: folders with modules that others in it call.
+    inner: HashMap<String, HashSet<String>>,
 }
 
 fn node(id: String, kind: NodeKind, label: String, certainty: Certainty) -> MapNode {
@@ -110,6 +130,9 @@ fn node(id: String, kind: NodeKind, label: String, certainty: Certainty) -> MapN
         folder: None,
         repository_kind: None,
         version: None,
+        place: None,
+        environments: None,
+        resources: None,
         certainty,
         findings: Vec::new(),
     }
@@ -128,6 +151,8 @@ pub fn map(
         nodes: BTreeMap::new(),
         edges: BTreeMap::new(),
         findings: Vec::new(),
+        cut_short: false,
+        inner: HashMap::new(),
     };
     let rules = |facts: &Facts| effective(private, &facts.root, &facts.shared);
     let is_shown = |facts: &Facts| below.is_none_or(|folder| facts.root.starts_with(folder));
@@ -135,6 +160,7 @@ pub fn map(
         for facts in snapshot.all.iter().filter(|facts| is_shown(facts)) {
             builder.repository(facts);
             builder.uses(facts, &rules(facts), None);
+            builder.stacks(facts);
         }
         builder.mixed_versions();
     } else {
@@ -142,9 +168,11 @@ pub fn map(
         builder.repository(own);
         builder.uses(own, &rules(own), None);
         builder.artifacts(own);
+        builder.whole_terraform(own);
         let id = own.id();
         for facts in snapshot.all.iter().filter(|facts| facts.id() != id) {
             builder.uses(facts, &rules(facts), Some(&id));
+            builder.stacks_around(facts, &id);
         }
     }
     builder.finish(scope)
@@ -265,6 +293,10 @@ impl Builder<'_> {
         let snapshot = self.snapshot;
         let from = facts.id();
         for (_, raw) in listed(snapshot, facts) {
+            // On the map these belong to a stack and not to the repository.
+            if matches!(raw.kind, UseKind::Module | UseKind::Provider) {
+                continue;
+            }
             if let Some(only) = only {
                 let target = snapshot.target(facts, raw).map(Facts::id);
                 if target.as_deref() != Some(only) {
@@ -372,6 +404,8 @@ impl Builder<'_> {
                 };
                 (to, kind)
             }
+            // Drawn with the stacks.
+            Target::Module { .. } | Target::Provider { .. } => return,
             Target::Image { address } => {
                 let mut new = node(
                     format!("image:{address}"),
@@ -413,6 +447,197 @@ impl Builder<'_> {
         edge.pin = pin.map(|pinned| if pinned { "pinned" } else { "moving" });
         if is_blocked {
             edge.blocked = Some(true);
+        }
+    }
+
+    /// A folder with Terraform. How many resources it has includes those of the modules beside it.
+    fn unit(&mut self, facts: &Facts, unit: &Unit) -> String {
+        let id = unit_id(facts, unit);
+        if self.nodes.contains_key(&id) {
+            return id;
+        }
+        let is_stack = unit.role == Role::Stack;
+        let kind = if is_stack {
+            NodeKind::Stack
+        } else {
+            NodeKind::Module
+        };
+        let certainty = if unit.role_is_read {
+            Certainty::Read
+        } else {
+            Certainty::Guessed
+        };
+        let at = &unit.module.at;
+        let reached = facts.terraform.reach(unit);
+        let resources = reached.iter().flat_map(|one| &one.module.resources);
+        let environments = unit.environments.iter();
+        let environments = environments.map(|one| tidy(&one.name, 60)).collect();
+        let shown = MapNode {
+            detail: Some(facts.label()),
+            place: Some(Place::inside(&facts.root, &at.path, at.line)),
+            environments: is_stack.then_some(environments),
+            resources: is_stack.then(|| resources.filter(|one| !one.is_data).count()),
+            ..node(id.clone(), kind, unit_name(facts, unit), certainty)
+        };
+        self.nodes.insert(id.clone(), shown);
+        let repository = self.repository(facts);
+        let edge = if is_stack {
+            EdgeKind::Stack
+        } else {
+            EdgeKind::Publishes
+        };
+        // A module that this repository calls itself hangs on whoever does.
+        let is_inner = !is_stack
+            && self
+                .inner
+                .entry(facts.id())
+                .or_insert_with(|| {
+                    let inner = facts.terraform.inner().into_iter();
+                    inner.map(str::to_owned).collect()
+                })
+                .contains(&unit.module.folder);
+        if is_stack || !is_inner {
+            self.edge(&repository, &id, edge, None, None, certainty);
+        }
+        id
+    }
+
+    /// The stacks of a repository, without the modules it has only for itself.
+    fn stacks(&mut self, facts: &Facts) {
+        let all = stacks(facts).count();
+        self.cut_short |= all > MAX_STACKS;
+        for unit in stacks(facts).take(MAX_STACKS) {
+            let id = self.unit(facts, unit);
+            for one in facts.terraform.reach(unit) {
+                self.outside_of(facts, &id, one, None);
+                self.reads(facts, &id, one, None);
+            }
+        }
+        let reached: HashSet<&str> = stacks(facts)
+            .flat_map(|stack| facts.terraform.reach(stack))
+            .map(|unit| unit.module.folder.as_str())
+            .collect();
+        let modules = facts.terraform.tree.units.iter();
+        let modules = modules.filter(|unit| {
+            unit.role == Role::Module && !reached.contains(unit.module.folder.as_str())
+        });
+        for unit in modules {
+            // One made of modules of others is worth a look; the rest shows where it is called.
+            let calls = &unit.module.calls;
+            if calls
+                .iter()
+                .any(|call| outside(self.snapshot, facts, call).is_some())
+            {
+                let id = self.unit(facts, unit);
+                self.outside_of(facts, &id, unit, None);
+            }
+        }
+    }
+
+    /// All folders of a repository, and how they hang together.
+    fn whole_terraform(&mut self, facts: &Facts) {
+        let units = facts.terraform.tree.units.iter();
+        for unit in units.filter(|unit| unit.role != Role::Example) {
+            let id = self.unit(facts, unit);
+            for call in &unit.module.calls {
+                if let Some(called) = facts.terraform.called(unit, call) {
+                    let to = self.unit(facts, called);
+                    let place = Place::inside(&facts.root, &call.at.path, call.at.line);
+                    let kind = EdgeKind::Module;
+                    self.edge(&id, &to, kind, None, Some(place), Certainty::Read);
+                }
+            }
+            self.outside_of(facts, &id, unit, None);
+            self.reads(facts, &id, unit, None);
+        }
+    }
+
+    /// The stacks of another repository that have to do with the repository `own`.
+    fn stacks_around(&mut self, facts: &Facts, own: &str) {
+        for unit in stacks(facts) {
+            let id = unit_id(facts, unit);
+            for one in facts.terraform.reach(unit) {
+                self.outside_of(facts, &id, one, Some((own, unit)));
+                self.reads(facts, &id, one, Some((own, unit)));
+            }
+        }
+    }
+
+    /// The modules of other repositories that `unit` calls, drawn from the node `from`. With
+    /// `only`, just those of that repository, and the node is of the unit beside it.
+    fn outside_of(&mut self, facts: &Facts, from: &str, unit: &Unit, only: Option<(&str, &Unit)>) {
+        let snapshot = self.snapshot;
+        for call in &unit.module.calls {
+            let Some(outside) = outside(snapshot, facts, call) else {
+                continue;
+            };
+            let repository = outside.repository.as_ref().map(|(id, _)| id.as_str());
+            if let Some((own, caller)) = only {
+                if repository != Some(own) {
+                    continue;
+                }
+                self.unit(facts, caller);
+            }
+            let to = if let Some((facts, Some(unit))) = outside.found {
+                self.unit(facts, unit)
+            } else {
+                let label = tidy(&outside.name, 120);
+                let kind = NodeKind::Module;
+                self.add(node(outside.id.clone(), kind, label, Certainty::Read))
+            };
+            if let Some((id, name)) = &outside.repository {
+                if let Some((facts, _)) = outside.found {
+                    self.repository(facts);
+                } else {
+                    let kind = NodeKind::Repository;
+                    self.add(node(id.clone(), kind, name.clone(), Certainty::Read));
+                }
+                let kind = EdgeKind::Publishes;
+                self.edge(id, &to, kind, None, None, Certainty::Read);
+            }
+            let raw = &outside.usage;
+            let judged = judge(snapshot, facts, raw);
+            let place = Place::inside(&facts.root, &raw.path, raw.line);
+            if judged.state == State::Missing {
+                let written = tidy(raw.written.as_deref().unwrap_or(""), 80);
+                let text = format!(
+                    "`{}` has no `{written}` in your local copy. Fetch there, or correct the version.",
+                    raw.name
+                );
+                let finding = Finding::new("version-not-found", Severity::Warning, text);
+                self.note(from, finding.at(place.clone()));
+            }
+            let pinned = judged.is_pinned(raw.written.as_deref());
+            let label = raw.written.as_deref().map(|text| tidy(text, 80));
+            let kind = EdgeKind::Module;
+            let edge = self.edge(from, &to, kind, label, Some(place), Certainty::Read);
+            edge.pin = pinned.map(|pinned| if pinned { "pinned" } else { "moving" });
+        }
+    }
+
+    /// The stacks whose state `unit` reads, drawn from the node `from`. `only` as above.
+    fn reads(&mut self, facts: &Facts, from: &str, unit: &Unit, only: Option<(&str, &Unit)>) {
+        for read in &unit.module.reads {
+            for (written_in, writer, sure) in writers(self.snapshot, facts, unit, read) {
+                if let Some((own, reader)) = only {
+                    if written_in.id() != own {
+                        continue;
+                    }
+                    self.unit(facts, reader);
+                }
+                let to = self.unit(written_in, writer);
+                if to == from {
+                    continue;
+                }
+                let place = Place::inside(&facts.root, &read.at.path, read.at.line);
+                let label = read.keeps.name().map(|name| tidy(name, 80));
+                let certainty = if sure == Match::Sure {
+                    Certainty::Read
+                } else {
+                    Certainty::Guessed
+                };
+                self.edge(from, &to, EdgeKind::State, label, Some(place), certainty);
+            }
         }
     }
 
@@ -458,7 +683,12 @@ impl Builder<'_> {
     fn mixed_versions(&mut self) {
         let mut versions: HashMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = HashMap::new();
         for edge in self.edges.values() {
-            let counts = [EdgeKind::Component, EdgeKind::Includes, EdgeKind::Package];
+            let counts = [
+                EdgeKind::Component,
+                EdgeKind::Includes,
+                EdgeKind::Package,
+                EdgeKind::Module,
+            ];
             if let (true, Some(label)) = (counts.contains(&edge.kind), &edge.label) {
                 let entry = versions.entry(&edge.to).or_default();
                 entry.0.insert(label);
@@ -475,8 +705,10 @@ impl Builder<'_> {
             .take(20)
             .map(|(id, (versions, users))| {
                 let label = self.nodes.get(id).map_or(id, |node| &node.label);
+                let is_module = id.starts_with("module:");
+                let who = if is_module { "stacks" } else { "repositories" };
                 let text = format!(
-                    "`{label}` is used in {} versions by {} repositories.",
+                    "`{label}` is used in {} versions by {} {who}.",
                     versions.len(),
                     users.len()
                 );
@@ -490,7 +722,7 @@ impl Builder<'_> {
     }
 
     fn finish(self, scope: Scope) -> RepoMap {
-        let mut truncated = self.snapshot.cut_short;
+        let mut truncated = self.snapshot.cut_short || self.cut_short;
         let mut nodes: Vec<_> = self.nodes.into_values().collect();
         // Not by name: what others hang on most would be as likely to go as anything.
         let mut weight: HashMap<&str, usize> = HashMap::new();

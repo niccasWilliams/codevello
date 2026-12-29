@@ -4,7 +4,7 @@ use crate::environment::Environment;
 use crate::index::{Index, Snapshot};
 use crate::model::{sort_findings, Certainty, Finding, RepositoryKind, Severity};
 use crate::pipeline::{blocked_images, pipeline, whole_name, Replacements};
-use crate::uses::{own_uses, users, State, UseKind, VersionUse};
+use crate::uses::{own_uses, users, Pin, State, UseKind, VersionUse};
 use serde::Serialize;
 use serde_json::json;
 
@@ -80,6 +80,7 @@ pub fn overview(index: &Index, snapshot: &Snapshot, environment: Environment) ->
         }
     }
     findings.extend(written.findings);
+    findings.extend(crate::terraform::findings(own));
     findings.extend(uses.iter().filter_map(of_version));
     sort_findings(&mut findings, MAX_FINDINGS);
     Overview {
@@ -103,13 +104,26 @@ pub fn overview(index: &Index, snapshot: &Snapshot, environment: Environment) ->
 
 /// What to say about one version. Images are left out: nothing local says which is the newest,
 /// and `latest` in a job is somebody's decision.
-fn of_version(usage: &VersionUse) -> Option<Finding> {
+pub(crate) fn of_version(usage: &VersionUse) -> Option<Finding> {
     let name = &usage.name;
     let written = usage.written.as_deref().unwrap_or("");
     let newest = usage.newest.as_ref();
     let fix = |label: String, to: &str| json!({ "kind": "repo.changeVersion", "use": usage.id, "to": to, "label": label });
     if usage.kind == UseKind::Image {
         return None;
+    }
+    if usage.kind == UseKind::Provider {
+        // One finding for a stack without a lock file says it for all of its providers, and that
+        // there is a newer one only counts for who looks at the versions.
+        let is_wrong = usage.state == State::Missing;
+        return is_wrong.then(|| {
+            let text = match &usage.locked {
+                Some(held) => format!("The lock file holds `{held}` of `{name}`, and `{written}` does not admit it: `terraform init` stops."),
+                None => format!("The lock file does not have `{name}`: `terraform init` stops where it may not change that file."),
+            };
+            let finding = Finding::new("lock-file-behind", Severity::Warning, text);
+            finding.at(usage.place.clone())
+        });
     }
     let mut finding = match usage.state {
         State::Missing => {
@@ -124,6 +138,7 @@ fn of_version(usage: &VersionUse) -> Option<Finding> {
         State::Moving => {
             let what = match &usage.written {
                 Some(written) => format!("follows `{written}`"),
+                None if usage.pin == Pin::Latest => "has no version".to_owned(),
                 None => "follows the default branch".to_owned(),
             };
             let text =

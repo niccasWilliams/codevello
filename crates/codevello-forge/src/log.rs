@@ -89,6 +89,11 @@ impl From<&Job> for Facts {
     }
 }
 
+/// `text` without anything that looks like a credential.
+pub(crate) fn clean(redactor: &SecretRedactor, text: &str) -> String {
+    secrets::clean(redactor, text)
+}
+
 /// Reduces a log that is at hand.
 pub fn reduce(job: u64, log: &[u8], facts: &Facts, redactor: &SecretRedactor) -> JobLog {
     let mut reader = Reader::new(redactor.clone());
@@ -216,6 +221,27 @@ impl Client {
             }
             None => Ok(reduced(job, &reader, &facts, &self.redactor)),
         }
+    }
+
+    /// The lines of a log as they are, and whether that is all of it. Credentials in them are
+    /// not hidden, so they must not go anywhere.
+    pub(crate) async fn log_lines(
+        &self,
+        project: u64,
+        job: u64,
+        state: RunState,
+    ) -> Result<(Vec<String>, bool), ForgeError> {
+        let reader = self.logs.reader((project, job), &self.redactor);
+        let mut reader = reader.lock().await;
+        if !reader.is_final() {
+            self.read_on(project, job, &mut reader).await?;
+            if state.is_over() && reader.total() > 0 {
+                reader.finish();
+            }
+        }
+        let lines = reader.lines();
+        let lines = lines.iter().map(|line| line.text.clone()).collect();
+        Ok((lines, state.is_over() && reader.is_whole()))
     }
 
     async fn read_on(&self, project: u64, job: u64, reader: &mut Reader) -> Result<(), ForgeError> {

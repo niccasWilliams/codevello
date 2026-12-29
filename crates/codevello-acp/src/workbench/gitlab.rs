@@ -13,7 +13,8 @@ use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::Server;
 use codevello_forge::{
-    features_without_token, Address, BranchRef, Client, Feature, ForgeError, Project, READ, WRITE,
+    features_without_token, Address, BranchRef, Client, Feature, ForgeError, PlansOf, Project,
+    READ, WRITE,
 };
 use codevello_git::guide;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,27 @@ struct LogRequest {
     lines: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanRequest {
+    pipeline: Option<u64>,
+    merge_request: Option<u64>,
+    job: Option<u64>,
+}
+
+impl PlanRequest {
+    fn wanted(&self) -> Result<PlansOf, RpcError> {
+        match (self.pipeline, self.merge_request, self.job) {
+            (Some(id), None, None) => Ok(PlansOf::Pipeline(id)),
+            (None, Some(id), None) => Ok(PlansOf::MergeRequest(id)),
+            (None, None, Some(id)) => Ok(PlansOf::Job(id)),
+            _ => Err(RpcError::invalid_params(
+                "one of `pipeline`, `mergeRequest` and `job` is needed",
+            )),
+        }
+    }
+}
+
 /// The error for the editor. `scope` names what the token lacks, `retryAfter` is in seconds.
 fn refused(error: &ForgeError) -> RpcError {
     let refused = RpcError::refused(error.reason(), error.to_string());
@@ -107,7 +129,7 @@ pub(super) async fn handle(
         "status" => status(server, root).await,
         "signIn" => sign_in(server, root, params(request)?).await,
         "signOut" => sign_out(server, root, params(request)?).await,
-        "pipelines" | "pipeline" | "log" | "refs" | "mergeRequests" => {
+        "pipelines" | "pipeline" | "log" | "refs" | "mergeRequests" | "plan" => {
             read(server, root, action, request).await
         }
         _ => Err(unknown("gitlab", action)),
@@ -138,6 +160,10 @@ async fn read(
             let wanted: LogRequest = params(request)?;
             let log = client.log(id, wanted.job, wanted.from, wanted.lines).await;
             log.map(|log| json!(log))
+        }
+        "plan" => {
+            let wanted = params::<PlanRequest>(request)?.wanted()?;
+            client.plans(id, wanted).await.map(|plans| json!(plans))
         }
         "refs" => client.refs(id).await.map(|refs| json!(refs)),
         _ => {

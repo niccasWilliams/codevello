@@ -3,6 +3,7 @@
 use crate::environment::SHARED_FILE;
 use crate::model::join;
 use codevello_gitlab::repos::Repo;
+use codevello_terraform::tree::FileKind;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,9 @@ use std::time::SystemTime;
 const MAX_DEPTH: usize = 6;
 const MAX_FOLDERS: usize = 1_500;
 const MAX_FILES: usize = 400;
+/// Counted on their own: a repository of nothing but Terraform has many small files, and they
+/// should not push out the others.
+const MAX_TERRAFORM: usize = 1_500;
 /// Folders with code of others or results of a build.
 const SKIPPED: [&str; 8] = [
     "__pycache__",
@@ -33,11 +37,15 @@ pub(crate) enum Kind {
     Dockerfile,
     NpmConfig,
     PipConfig,
+    Terraform(FileKind),
     /// Lock files, charts and the like: that they are there says enough.
     Marker,
 }
 
 fn kind_of(name: &str) -> Option<Kind> {
+    if let Some(kind) = FileKind::of(name) {
+        return Some(Kind::Terraform(kind));
+    }
     let lower = name.to_ascii_lowercase();
     let ends = |end: &str| lower.ends_with(end);
     let is_docker = ["dockerfile", "containerfile"].iter().any(|word| {
@@ -57,7 +65,6 @@ fn kind_of(name: &str) -> Option<Kind> {
         {
             Kind::Requirements
         }
-        _ if ends(".tf") => Kind::Marker,
         _ if is_docker => Kind::Dockerfile,
         _ => return None,
     })
@@ -114,7 +121,7 @@ pub(crate) fn find(root: &Path, repo: Option<&Repo>) -> Found {
         }
     }
     let mut waiting = VecDeque::from([(root.to_owned(), String::new(), 0)]);
-    let mut looked_at = 0;
+    let (mut looked_at, mut terraform) = (0, 0);
     while let Some((folder, prefix, depth)) = waiting.pop_front() {
         looked_at += 1;
         if looked_at > MAX_FOLDERS {
@@ -145,10 +152,17 @@ pub(crate) fn find(root: &Path, repo: Option<&Repo>) -> Found {
                 }
             } else if about.is_file() {
                 let Some(kind) = kind_of(&name) else { continue };
-                if found.files.len() >= MAX_FILES {
+                let is_terraform = matches!(kind, Kind::Terraform(_));
+                let (count, limit) = if is_terraform {
+                    (terraform, MAX_TERRAFORM)
+                } else {
+                    (found.files.len() - terraform, MAX_FILES)
+                };
+                if count >= limit {
                     found.cut_short = true;
                     continue;
                 }
+                terraform += usize::from(is_terraform);
                 if kind != Kind::Marker || depth == 0 {
                     found.stamps.add(entry.path());
                 }

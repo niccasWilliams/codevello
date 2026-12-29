@@ -138,6 +138,24 @@ fn in_words(raw: &Raw, to: &str, is_whole: bool) -> String {
     }
 }
 
+/// The version the way a constraint has it: `~> 3.90` becomes `~> 4.12` and not `~> 4.12.0`, which
+/// would admit far less than before.
+fn as_written(raw: &Raw, to: &str) -> String {
+    let is_constraint = matches!(raw.target, Target::Module { .. } | Target::Provider { .. });
+    if !is_constraint {
+        return to.to_owned();
+    }
+    let to = to.strip_prefix('v').unwrap_or(to);
+    let written = raw.written.as_deref().unwrap_or_default();
+    match written.trim().strip_prefix("~>") {
+        Some(range) if !to.contains(['-', '+']) => {
+            let parts = to.split('.').take(range.trim().split('.').count());
+            parts.collect::<Vec<_>>().join(".")
+        }
+        _ => to.to_owned(),
+    }
+}
+
 /// Prepares another version for one use of the repository of `snapshot`.
 pub fn change_version(
     snapshot: &Snapshot,
@@ -163,6 +181,7 @@ pub fn change_version(
     };
     let is_whole = matches!(wanted.to, To::Image(_));
     check(to, raw.kind)?;
+    let to = &as_written(raw, to);
     let path = join(&own.root, &raw.path);
     let text = editable(&own.root, &path)?;
     let name = &raw.name;
@@ -253,7 +272,10 @@ fn image_warnings(environment: &Environment, image: &str) -> Vec<String> {
 /// The version in what is written: the `1.2.0` of `^1.2.0`.
 fn version_of(raw: &Raw) -> Option<Version> {
     let written = raw.written.as_deref()?;
-    let is_package = matches!(raw.target, Target::Package { .. });
+    let is_package = !matches!(
+        raw.target,
+        Target::Component { .. } | Target::Project { .. } | Target::Image { .. }
+    );
     let bare = if is_package {
         written.trim_start_matches(|c: char| !c.is_ascii_digit())
     } else {
@@ -290,6 +312,16 @@ fn warnings(snapshot: &Snapshot, raw: &Raw, to: &str) -> Vec<String> {
                 warnings.push(format!("Your local copy of `{label}` has no tag for `{to}`. Fetch there to be sure, or check the package index."));
             }
         }
+        (Target::Provider { .. }, _) => {
+            if !judged.available.iter().any(|known| known.starts_with(to)) {
+                warnings.push(format!("No repository on this machine uses `{to}` of this provider, and no registry was asked whether it exists."));
+            }
+        }
+        (Target::Module { .. }, Some(_)) => {
+            if !judged.available.iter().any(|known| known.starts_with(to)) {
+                warnings.push(format!("Your local copy of `{label}` has no tag for `{to}`. Fetch there to be sure, or look at the registry."));
+            }
+        }
         (_, Some(target)) => warnings.extend(reference_warning(target, raw, to, &label)),
         (_, None) => warnings.push(format!(
             "There is no local copy of `{}`, so nobody checked whether `{to}` exists.",
@@ -317,6 +349,9 @@ fn warnings(snapshot: &Snapshot, raw: &Raw, to: &str) -> Vec<String> {
         let at = lock.rsplit_once('/').map_or("", |(folder, _)| folder);
         at.is_empty() || at == folder
     };
+    if let Some(held) = raw.lock.as_ref().and_then(|lock| lock.held.as_ref()) {
+        warnings.push(format!("The lock file still holds `{held}`. Run `terraform init -upgrade` in that folder afterwards, and commit the lock file."));
+    }
     if raw.kind == UseKind::Package {
         if let Some(lock) = own.lock_files.iter().find(beside) {
             warnings.push(format!("`{lock}` still has the earlier version. Update it with your package manager afterwards."));

@@ -27,7 +27,9 @@ export function versionHints(uses: readonly VersionUse[], path: string, same: (o
           ? `${use.written ?? 'This version'} is behind`
           : `${use.written ?? 'This version'} is behind: ${use.newest} is out`
         : use.state === 'missing'
-          ? `${use.written ?? 'This version'} does not exist`
+          ? use.kind === 'provider'
+            ? `${use.written ?? 'This provider'} is not what the lock file has`
+            : `${use.written ?? 'This version'} does not exist`
           : use.state === 'moving'
             ? `Not pinned: ${pinWords(use)}`
             : undefined;

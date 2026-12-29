@@ -15,6 +15,13 @@ Notable changes are listed here. The format follows
   newest version, whether jobs can reach it, and what is missing. One include that needs nothing else
   is added at once. Everything else becomes a task for an agent, as does following the template and
   starting a new repository from it, for one repository or for several with one chat each.
+- **Terraform** in the workbench, read from the files and without running it:
+  - The map shows where Terraform is run, the modules that are used there, and which stack reads the
+    state of which, across the repositories of a folder.
+  - Versions of modules and providers that are outdated, do not exist or move by themselves, changed
+    like any other version.
+  - What a plan in a GitLab pipeline would change, with a warning before something that holds data
+    is deleted or replaced. Values are never shown.
 
 ## [0.3.1] - 2026-12-29
 

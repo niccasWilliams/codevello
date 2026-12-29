@@ -4,7 +4,7 @@ import { layout, type Layout, NODE_HEIGHT, NODE_WIDTH, type Placed, reach, touch
 import { versionHints } from '../../src/shared/versionHints';
 import type { MapEdge, MapNode, RepoMap, VersionUse } from '../../src/shared/workbench';
 import { failureOf, fromWorkbench, isPart, READ_METHODS } from '../../src/shared/workbenchMessages';
-import { distance, gitlabStatus, gitStatus, jobLog, moduleAnswer, outcome, overview, pipelineDetail, pipelineRuns, planAnswers, prepared, protectedRefs, repoMap, strategyPlan, templateAnswer, versions } from '../../src/shared/workbenchRead';
+import { distance, gitlabStatus, gitStatus, jobLog, moduleAnswer, outcome, overview, pipelineDetail, pipelineRuns, planAnswer, planAnswers, prepared, protectedRefs, repoMap, strategyPlan, templateAnswer, terraform, versions } from '../../src/shared/workbenchRead';
 import { branchName, isRefName, namePiece, nextStep, pinWords, planProgress, since, useStateWords } from '../../src/shared/workbenchWords';
 import { StandIn } from '../standin/workbench';
 
@@ -401,4 +401,36 @@ test('what was called off or is busy is told apart from what failed, and a gentl
   for (const odd of [undefined, null, 'git.newTag', { kind: 'git.newTag', name: '2.8.1' }, { kind: 'git.newTag', label: ' ' }, { kind: 'rm -rf', label: 'Go' }, { label: 'Go' }]) {
     assert.equal(shown(odd), undefined, JSON.stringify(odd));
   }
+});
+
+const AT = { path: '/work/shop/infra/main.tf', line: 3 };
+
+test('the Terraform of a repository reads field by field, and a sensitive default never gets through', () => {
+  const variable = { name: 'admin', required: false, place: AT, default: 'hunter2' };
+  const stack = {
+    id: 'stack:a//envs/prod', role: 'stack', roleCertainty: 'read', name: 'prod', folder: 'envs/prod', place: AT,
+    environments: [{ name: 'prod', by: 'folder', certainty: 'read' }], backend: { kind: 'azurerm', state: 'prod.tfstate', place: AT },
+    calls: [{ name: 'network', source: '../../modules/network', from: 'local', place: AT }, { source: 'no name' }],
+    groups: [{ id: 'g', kind: 'resourceGroup', name: 'shop', certainty: 'read', count: 1, types: [{ type: 'azurerm_mssql_database', name: 'SQL database', holdsData: true, resources: [{ address: 'azurerm_mssql_database.main', uses: [], place: AT }] }] }],
+    variables: [variable, { ...variable, sensitive: true }, { ...variable, name: 'region', sensitive: false, default: '"westeurope"' }],
+  };
+  const read = terraform({ modules: [stack, { id: 'x' }, 7], findings: [], unread: [{ what: 'Terragrunt', place: AT }] });
+  assert.equal(read.modules.length, 1);
+  assert.deepEqual(read.modules[0]?.variables.map((one) => one.default), [undefined, undefined, '"westeurope"']);
+  assert.equal(read.modules[0]?.calls.length, 1);
+  assert.equal(read.modules[0]?.groups[0]?.types[0]?.resources[0]?.address, 'azurerm_mssql_database.main');
+  assert.equal(read.unread.length, 1);
+  for (const wrong of [undefined, 7, [], { modules: {} }]) {
+    assert.deepEqual(terraform(wrong), { modules: [], findings: [], unread: [], truncated: false });
+    assert.deepEqual(planAnswer(wrong), { plans: [], notes: [] });
+  }
+});
+
+test('a plan that was not read whole never looks harmless', () => {
+  const change = { address: 'azurerm_mssql_database.main', action: 'obliterate', type: 'azurerm_mssql_database', group: {}, attributes: [{ name: 'collation', forcesReplacement: true }] };
+  const plan = { id: '5#1', job: { id: 5, name: 'plan:prod', state: 'success' }, source: 'json', counts: { delete: 1 }, changes: [change, { no: 'address' }], complete: true };
+  const [read] = planAnswer({ pipeline: 9, plans: [plan] }).plans;
+  assert.equal(read?.changes[0]?.action, 'delete');
+  assert.equal(read?.complete, false, 'one change could not be read');
+  assert.deepEqual(read?.counts, { create: 0, update: 0, replace: 0, delete: 1, forget: 0, none: 0 });
 });

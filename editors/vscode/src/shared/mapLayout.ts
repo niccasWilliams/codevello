@@ -105,6 +105,8 @@ export function groupOf(node: MapNode): { key: string; label: string } {
     registry: 'Registries',
     internet: 'Internet',
     artifact: 'Artifacts',
+    stack: 'Terraform stacks',
+    module: 'Terraform modules',
   };
   return { key: node.kind, label: names[node.kind] };
 }

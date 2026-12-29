@@ -477,3 +477,33 @@ async fn a_look_that_takes_too_long_can_be_called_off() {
     assert_eq!(answer["error"]["code"], -32800, "{answer}");
     assert_eq!(answer["error"]["data"]["reason"], "cancelled");
 }
+
+#[tokio::test]
+async fn what_a_pipeline_would_change_is_told_without_a_value() {
+    let log = "  # azurerm_key_vault.keys must be replaced\n-/+ resource \"azurerm_key_vault\" \"keys\" {\n      ~ name = \"invented-value\" -> \"b\" # forces replacement\n    }\n\nPlan: 1 to add, 0 to change, 1 to destroy.\n";
+    let fake = Fake::start(move |request| match request.what().as_str() {
+        "GET /projects/7/pipelines/1/jobs" => {
+            ok(json!([{ "id": 5, "name": "plan:prod", "stage": "test", "status": "success" }]))
+        }
+        "GET /projects/7/pipelines/1/trigger_jobs" => ok(json!([])),
+        "GET /projects/7/jobs/5/trace" => Answer::Raw(200, vec![], log.as_bytes().to_vec()),
+        _ => base(request, "read_api"),
+    });
+    let mut editor = Editor::on(&format!("{}/platform/app.git", fake.url())).await;
+    editor.sign_in(&fake).await;
+    let answer = editor.ask("gitlab/plan", json!({ "pipeline": 1 })).await;
+    let plan = answer.unwrap()["plans"][0].clone();
+    assert_eq!(plan["environment"]["production"], true);
+    let change = &plan["changes"][0];
+    assert_eq!(change["action"], "replace");
+    assert_eq!(change["typeName"], "Key vault");
+    assert_eq!(change["moreAttributes"], 0);
+    assert!(change["danger"].is_string());
+    let attribute =
+        json!({ "name": "name", "forcesReplacement": true, "sensitive": false, "known": true });
+    assert_eq!(change["attributes"], json!([attribute]));
+    assert!(!editor.said.contains("invented-value"));
+    for wrong in [json!({}), json!({ "pipeline": 1, "job": 5 })] {
+        assert!(editor.ask("gitlab/plan", wrong).await.is_err());
+    }
+}

@@ -4,7 +4,7 @@
 //! followed by the HTTP library; the few that are followed are checked here first.
 
 use crate::address::Address;
-use crate::error::ForgeError;
+use crate::error::{optional, ForgeError};
 use crate::field::{flag, number, text};
 use crate::log::Logs;
 use codevello_core::{ca_bundle, is_exposed, is_loopback, SecretRedactor};
@@ -325,19 +325,59 @@ impl Client {
         Ok(serde_json::from_slice(&body).unwrap_or_default())
     }
 
-    /// The log of a job from byte `from` on. It may lie in another place, such as a bucket: the
-    /// server then answers with an address that needs no token, and gets none.
+    /// The log of a job from byte `from` on.
     pub(crate) async fn trace(
         &self,
         project: u64,
         job: u64,
         from: u64,
     ) -> Result<Option<Response>, ForgeError> {
+        let url = self.at(project, &["jobs", &job.to_string(), "trace"], &[]);
+        self.stored(url, from).await.map_err(|error| match error {
+            ForgeError::NotFound(_) => ForgeError::NotFound(
+                "GitLab has no log for this job: it has not started, the log was erased, or you \
+                 may not see it."
+                    .into(),
+            ),
+            error => error,
+        })
+    }
+
+    /// One file a job kept, or `None` if there is no such file. It is not kept here.
+    pub(crate) async fn artifact(
+        &self,
+        project: u64,
+        job: u64,
+        path: &str,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>, ForgeError> {
         let id = job.to_string();
-        let url = self.at(project, &["jobs", &id, "trace"], &[]);
+        let parts = ["jobs", &id, "artifacts"].into_iter();
+        let parts: Vec<&str> = parts.chain(path.split('/')).collect();
+        let answer = optional(self.stored(self.at(project, &parts, &[]), 0).await)?;
+        let Some(mut response) = answer.flatten() else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| self.offline(&error))?
+        {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() as u64 > limit {
+                return Err(ForgeError::Server(format!("The file {path} is too large.")));
+            }
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Something a job left behind, from byte `from` on. It may lie in another place, such as a
+    /// bucket: the server then answers with an address that needs no token, and gets none.
+    async fn stored(&self, url: Url, from: u64) -> Result<Option<Response>, ForgeError> {
         let range = format!("bytes={from}-");
         let ranged = |request: reqwest::RequestBuilder| {
-            // A part of a compressed log could not be read.
+            // A part of something compressed could not be read.
             let request = request.header("Accept-Encoding", "identity");
             if from > 0 {
                 request.header("Range", &range)
@@ -350,7 +390,7 @@ impl Client {
         if response.status().is_redirection() {
             let target = redirect_target(&response).filter(|url| !is_exposed(url));
             let target = target.ok_or_else(|| {
-                ForgeError::Server("GitLab keeps this log at an address that is not safe.".into())
+                ForgeError::Server("GitLab keeps this at an address that is not safe.".into())
             })?;
             let request = match self.address.within(&target) {
                 Some(url) => self.authorized(Method::GET, url)?,
@@ -359,9 +399,7 @@ impl Client {
             let sent = ranged(request).send().await;
             response = sent.map_err(|error| self.offline(&error))?;
             if response.status().is_redirection() {
-                return Err(ForgeError::Server(
-                    "The log is not where GitLab says.".into(),
-                ));
+                return Err(ForgeError::Server("It is not where GitLab says.".into()));
             }
         }
         if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
@@ -370,14 +408,7 @@ impl Client {
         if response.status().is_success() {
             return Ok(Some(response));
         }
-        Err(match self.failure(response, false).await {
-            ForgeError::NotFound(_) => ForgeError::NotFound(
-                "GitLab has no log for this job: it has not started, the log was erased, or you \
-                 may not see it."
-                    .into(),
-            ),
-            error => error,
-        })
+        Err(self.failure(response, false).await)
     }
 
     async fn body(&self, mut response: Response) -> Result<Vec<u8>, ForgeError> {
