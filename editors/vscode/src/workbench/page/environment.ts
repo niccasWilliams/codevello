@@ -9,7 +9,7 @@ import { environment as readEnvironment } from '../../shared/workbenchRead';
 import { ORIGIN_WORDS } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
 import { field, input, segmented } from '../../webview/parts';
-import { failureOf, read } from './host';
+import { Asks, failureOf } from './host';
 import { block, type Part, partHead, reading, type Shell, tag, unread } from './shell';
 
 const ORIGIN_SIGN: Readonly<Record<Origin, IconName>> = { private: 'user', shared: 'repo', guessed: 'question' };
@@ -49,6 +49,8 @@ export class EnvironmentPart implements Part {
   private seq = 0;
   private readonly slot = h('div', { class: 'change-slot' });
 
+  private readonly asks = new Asks();
+
   constructor(
     private readonly shell: Shell,
     private readonly path: () => string | undefined,
@@ -63,6 +65,16 @@ export class EnvironmentPart implements Part {
 
   hide(): void {
     this.visible = false;
+    this.leave();
+  }
+
+  /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
+  private leave(): void {
+    if (this.asks.size > 0) {
+      this.seq += 1;
+      this.old = true;
+      this.asks.drop();
+    }
   }
 
   stale(): void {
@@ -90,7 +102,7 @@ export class EnvironmentPart implements Part {
       set(this.element, this.head(), reading('the environment'));
     }
     try {
-      const data = readEnvironment(await read('repo/environment'));
+      const data = readEnvironment(await this.asks.read('repo/environment'));
       if (seq !== this.seq) {
         return;
       }

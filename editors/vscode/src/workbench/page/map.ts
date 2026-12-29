@@ -12,7 +12,7 @@ import { repoMap } from '../../shared/workbenchRead';
 import { CERTAINTY_WORDS, plural } from '../../shared/workbenchWords';
 import { button, exact, h, icon, iconButton, set } from '../../webview/dom';
 import { segmented } from '../../webview/parts';
-import { failureOf, keep, kept, read } from './host';
+import { Asks, failureOf, keep, kept } from './host';
 import { certaintyMark, findingRow, KIND_SIGN, KIND_WORD, nothing, type Part, partHead, placeLink, reading, type Shell, unread } from './shell';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -123,6 +123,8 @@ export class MapPart implements Part {
   private fittedOnce = false;
   private readonly watcher = new ResizeObserver(() => this.resized());
 
+  private readonly asks = new Asks();
+
   constructor(private readonly shell: Shell) {
     this.canvas.append(
       svg(
@@ -166,6 +168,16 @@ export class MapPart implements Part {
   hide(): void {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.leave();
+  }
+
+  /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
+  private leave(): void {
+    if (this.asks.size > 0) {
+      this.seq += 1;
+      this.old = true;
+      this.asks.drop();
+    }
   }
 
   stale(): void {
@@ -181,12 +193,14 @@ export class MapPart implements Part {
 
   private async load(): Promise<void> {
     const seq = ++this.seq;
+    // A map of a whole folder can take a while: one that is no longer wanted is called off.
+    this.asks.drop();
     this.old = false;
     if (!this.loaded) {
       set(this.element, this.head(), reading('the map'));
     }
     try {
-      const answer = repoMap(await read('repo/map', { scope: this.scope }));
+      const answer = repoMap(await this.asks.read('repo/map', { scope: this.scope }));
       if (seq !== this.seq) {
         return;
       }

@@ -35,11 +35,15 @@ export function failureOf(error: unknown): Failure {
   return error instanceof Refused ? error.failure : { reason: 'other', message: error instanceof Error ? error.message : String(error) };
 }
 
-function ask(message: (id: number) => FromWorkbench): Promise<unknown> {
+function ask(message: (id: number) => FromWorkbench, open?: Set<number>): Promise<unknown> {
   serial += 1;
   const id = serial;
+  open?.add(id);
   return new Promise((done, failed) => {
-    waiting.set(id, { done, failed: (failure) => failed(new Refused(failure)) });
+    waiting.set(id, {
+      done: (result) => (open?.delete(id), done(result)),
+      failed: (failure) => (open?.delete(id), failed(new Refused(failure))),
+    });
     post(message(id));
   });
 }
@@ -51,6 +55,44 @@ export function read(method: ReadMethod, params: Record<string, unknown> = {}): 
 
 export function preview(request: ActionRequest): Promise<unknown> {
   return ask((id) => ({ type: 'preview', id, request }));
+}
+
+/** Whether nobody waited any more when this ended: then there is nothing to say about it. */
+export function calledOff(error: unknown): boolean {
+  return failureOf(error).reason === 'cancelled';
+}
+
+/**
+ * The questions of one place on the page. When the place is left, what is still open is
+ * called off: the program stops working on it, and whoever asked hears `cancelled` and says
+ * nothing. A change that runs is never asked through this, and never called off.
+ */
+export class Asks {
+  private readonly open = new Set<number>();
+
+  read(method: ReadMethod, params: Record<string, unknown> = {}): Promise<unknown> {
+    return ask((id) => ({ type: 'read', id, method, params }), this.open);
+  }
+
+  /** `folder` is another repository a step of a plan is for; the host takes only one the program named. */
+  preview(request: ActionRequest, folder?: string): Promise<unknown> {
+    return ask((id) => ({ type: 'preview', id, request, ...(folder === undefined ? {} : { in: folder }) }), this.open);
+  }
+
+  /** How many are still open. */
+  get size(): number {
+    return this.open.size;
+  }
+
+  drop(): void {
+    for (const id of [...this.open]) {
+      const asked = waiting.get(id);
+      waiting.delete(id);
+      post({ type: 'cancel', id });
+      asked?.failed({ reason: 'cancelled', message: '' });
+    }
+    this.open.clear();
+  }
 }
 
 export function run(previewId: string, typed?: string): Promise<unknown> {

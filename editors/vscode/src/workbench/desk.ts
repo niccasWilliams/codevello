@@ -11,7 +11,8 @@ import { gitlabStatus, outcome, prepared } from '../shared/workbenchRead';
 
 /** The program, as far as the workbench needs it: one of its own methods, called by name. */
 export interface Program {
-  call(method: string, params: Record<string, unknown>): Promise<unknown>;
+  /** `calledOff` fires when nobody waits for the answer any more. */
+  call(method: string, params: Record<string, unknown>, calledOff?: AbortSignal): Promise<unknown>;
 }
 
 /** What only the editor can do for the page. */
@@ -38,9 +39,13 @@ export interface Ports {
 }
 
 /** What looks for other repositories, and so is told where else the user keeps them. */
-const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'repo/pipeline', 'repo/versions']);
+const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'repo/pipeline', 'repo/versions', 'git/strategy/plan']);
+/** Changes that look for other repositories as well. */
+const WIDE_CHANGES: ReadonlySet<string> = new Set(['repo.changeVersion', 'git.savePlan']);
 /** Changes that write files of the working copy. */
 const WRITES_FILES: ReadonlySet<string> = new Set(['repo.changeVersion']);
+/** What is finished once it was begun: half of a change is worse than either end. */
+const NEVER_CALLED_OFF: ReadonlySet<string> = new Set(['actions/run', 'gitlab/signIn', 'gitlab/signOut']);
 
 /** Previews kept at once, as many as the program keeps. */
 const MAX_WAITING = 16;
@@ -90,7 +95,11 @@ export function logQuestion(about: string, log: string): string {
 }
 
 export class Desk {
-  private readonly waiting = new Map<string, { readonly preview: Preview; readonly kind: string }>();
+  private readonly waiting = new Map<string, { readonly preview: Preview; readonly kind: string; readonly cwd?: string }>();
+  /** Requests of the page that are still with the program, by the page's number for them. */
+  private readonly flights = new Map<number, AbortController>();
+  /** Folders of other repositories the program named in a plan: a step may be for one of them. */
+  private readonly folders = new Set<string>();
   private readonly places = new Set<string>();
   private readonly addresses = new Set<string>();
   private readonly hosts = new Set<string>();
@@ -102,17 +111,46 @@ export class Desk {
   ) {}
 
   /** Calls the program for the project folder. Without a folder there is nothing to ask about. */
-  private call(method: string, params: Record<string, unknown>): Promise<unknown> {
-    const cwd = this.ports.cwd();
+  private call(method: string, params: Record<string, unknown>, more: { readonly calledOff?: AbortSignal; readonly cwd?: string } = {}): Promise<unknown> {
+    const cwd = more.cwd ?? this.ports.cwd();
     if (cwd === undefined) {
       return Promise.reject(Object.assign(new Error('No folder is open.'), { closed: true }));
     }
     const roots = this.ports.roots();
     const kind = params['kind'];
-    const wide = WITH_ROOTS.has(method) || (method === 'actions/preview' && typeof kind === 'string' && WRITES_FILES.has(kind));
-    // `roots` never comes from the page: it says where on this machine to look.
-    const own = Object.fromEntries(Object.entries(params).filter(([name]) => name !== 'roots'));
-    return this.program.call(method, { ...own, ...(wide && roots.length > 0 ? { roots } : {}), cwd });
+    const wide = WITH_ROOTS.has(method) || (method === 'actions/preview' && typeof kind === 'string' && WIDE_CHANGES.has(kind));
+    // `roots` and `cwd` never come from the page: they say where on this machine to look.
+    const own = Object.fromEntries(Object.entries(params).filter(([name]) => name !== 'roots' && name !== 'cwd'));
+    const calledOff = NEVER_CALLED_OFF.has(method) ? undefined : more.calledOff;
+    return this.program.call(method, { ...own, ...(wide && roots.length > 0 ? { roots } : {}), cwd }, calledOff);
+  }
+
+  /** Does `work` for a request of the page that can be called off until it has answered. */
+  private flight(id: number, work: (calledOff: AbortSignal) => Promise<unknown>): Promise<void> {
+    const flight = new AbortController();
+    this.flights.get(id)?.abort();
+    this.flights.set(id, flight);
+    return this.answer(
+      id,
+      work(flight.signal).finally(() => {
+        if (this.flights.get(id) === flight) {
+          this.flights.delete(id);
+        }
+      }),
+    );
+  }
+
+  /** Calls off everything the page still waits for: its tab was closed, or another program answers now. */
+  dropAll(): void {
+    for (const flight of this.flights.values()) {
+      flight.abort();
+    }
+    this.flights.clear();
+  }
+
+  /** For a test: how many requests of the page are still with the program. */
+  get asking(): number {
+    return this.flights.size;
   }
 
   private failure(error: unknown): Failure {
@@ -166,11 +204,22 @@ export class Desk {
       case 'part':
         // The shell around this keeps where the page is; the program has nothing to do with it.
         return;
+      case 'cancel':
+        // Whatever was asked under that number: the program is told, and answers that it stopped.
+        this.flights.get(message.id)?.abort();
+        return;
       case 'read':
-        return this.answer(
-          message.id,
-          this.call(message.method, message.params).then((result) => {
+        return this.flight(message.id, (calledOff) =>
+          this.call(message.method, message.params, { calledOff }).then((result) => {
             this.note(result);
+            if (message.method === 'git/strategy/plan') {
+              // Only a plan names other repositories to act in, and only its steps do.
+              for (const step of list(isRecord(result) ? result['steps'] : [])) {
+                if (isRecord(step) && typeof step['in'] === 'string') {
+                  remember(this.folders, step['in']);
+                }
+              }
+            }
             if (message.method === 'gitlab/status') {
               const status = gitlabStatus(result);
               this.tokenAddress = { page: status.tokenPage, host: status.host };
@@ -182,7 +231,7 @@ export class Desk {
           }),
         );
       case 'preview':
-        return this.answer(message.id, this.preview(message.request));
+        return this.flight(message.id, (calledOff) => this.preview(message.request, message.in, calledOff));
       case 'run':
         return this.answer(message.id, this.run(message.preview, message.typed));
       case 'signIn':
@@ -217,13 +266,18 @@ export class Desk {
   }
 
   /** Asks the program what a change would do, and keeps its answer: that is what may be run. */
-  private async preview(request: Record<string, unknown>): Promise<unknown> {
-    const answer = prepared(await this.call('actions/preview', request));
+  private async preview(request: Record<string, unknown>, folder?: string, calledOff?: AbortSignal): Promise<unknown> {
+    // Another repository only if the program itself named its folder, as a step of a plan does.
+    if (folder !== undefined && !this.folders.has(folder)) {
+      throw new Error('The program did not name this folder, so nothing is looked at there.');
+    }
+    const elsewhere = folder === undefined ? {} : { cwd: folder };
+    const answer = prepared(await this.call('actions/preview', request, { ...(calledOff === undefined ? {} : { calledOff }), ...elsewhere }));
     if (answer === undefined) {
       throw new Error('The program did not say what this change would do, so it is not offered.');
     }
     this.waiting.delete(answer.id);
-    this.waiting.set(answer.id, { preview: answer.preview, kind: typeof request['kind'] === 'string' ? request['kind'] : '' });
+    this.waiting.set(answer.id, { preview: answer.preview, kind: typeof request['kind'] === 'string' ? request['kind'] : '', ...elsewhere });
     if (this.waiting.size > MAX_WAITING) {
       const oldest = this.waiting.keys().next();
       if (oldest.done !== true) {
@@ -258,7 +312,7 @@ export class Desk {
     // Once, whatever comes of it: a second press never does anything twice.
     this.waiting.delete(id);
     try {
-      const done = outcome(await this.call('actions/run', { id, ...(careful ? { confirm: typed } : {}) }));
+      const done = outcome(await this.call('actions/run', { id, ...(careful ? { confirm: typed } : {}) }, kept.cwd === undefined ? {} : { cwd: kept.cwd }));
       this.note(done);
       return done;
     } finally {

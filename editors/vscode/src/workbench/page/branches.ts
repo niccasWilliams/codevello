@@ -8,7 +8,7 @@ import { branches as readBranches, gitStatus, mergeRequests as readRequests, pro
 import { branchName, nameParts, namePiece, ORIGIN_WORDS, plural, since } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { field, input, segmented, status as statusLine, toggle } from '../../webview/parts';
-import { failureOf, read } from './host';
+import { Asks, failureOf } from './host';
 import { block, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
 
 type Form = 'branch' | 'request' | 'tag';
@@ -73,6 +73,8 @@ export class BranchesPart implements Part {
   private readonly slot = h('div', { class: 'change-slot' });
   private readonly body = h('div', { class: 'branch-body' });
 
+  private readonly asks = new Asks();
+
   constructor(private readonly shell: Shell) {}
 
   show(): void {
@@ -84,6 +86,16 @@ export class BranchesPart implements Part {
 
   hide(): void {
     this.visible = false;
+    this.leave();
+  }
+
+  /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
+  private leave(): void {
+    if (this.asks.size > 0) {
+      this.seq += 1;
+      this.old = true;
+      this.asks.drop();
+    }
   }
 
   stale(): void {
@@ -141,13 +153,13 @@ export class BranchesPart implements Part {
       set(this.element, this.head(), reading('the branches'));
     }
     try {
-      const status = gitStatus(await read('git/status'));
+      const status = gitStatus(await this.asks.read('git/status'));
       // What the server adds is welcome and never needed: without it the rest is shown.
       const [strategy, list, refs, requests] = await Promise.all([
-        read('git/strategy').then(strategyAnswer, () => undefined),
-        read('git/branches').then(readBranches, () => []),
-        read('gitlab/refs').then(protectedRefs, () => undefined),
-        read('gitlab/mergeRequests').then(readRequests, () => undefined),
+        this.asks.read('git/strategy').then(strategyAnswer, () => undefined),
+        this.asks.read('git/branches').then(readBranches, () => []),
+        this.asks.read('gitlab/refs').then(protectedRefs, () => undefined),
+        this.asks.read('gitlab/mergeRequests').then(readRequests, () => undefined),
       ]);
       if (seq !== this.seq) {
         return;

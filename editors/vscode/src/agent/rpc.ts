@@ -64,7 +64,11 @@ export class RpcPeer {
     private readonly handlers: Handlers,
   ) {}
 
-  request(method: string, params: unknown): Promise<unknown> {
+  /**
+   * Sends a request. If `calledOff` fires while the answer is awaited, the other side is told
+   * that nobody waits any more; the request still ends with whatever it answers then.
+   */
+  request(method: string, params: unknown, calledOff?: AbortSignal): Promise<unknown> {
     if (this.closed !== undefined) {
       return Promise.reject(new ConnectionClosed(this.closed));
     }
@@ -78,6 +82,17 @@ export class RpcPeer {
       if (!this.write(line)) {
         this.pending.delete(id);
         reject(new ConnectionClosed('The agent is not running.'));
+        return;
+      }
+      const tell = (): void => {
+        if (this.pending.has(id)) {
+          this.notify('$/cancel_request', { requestId: id });
+        }
+      };
+      if (calledOff?.aborted === true) {
+        tell();
+      } else {
+        calledOff?.addEventListener('abort', tell, { once: true });
       }
     });
   }
