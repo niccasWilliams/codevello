@@ -55,7 +55,7 @@ export interface Surfaces {
 
 /** A chat that begins with a task: what the workbench hands over when it asks for one. */
 export interface ChatTask {
-  /** What the chat is called until the program names it after what was said. */
+  /** What the chat is called while it is open. Among the earlier chats it has the name the program gives it. */
   readonly title?: string;
   readonly prompt: string;
   /** Files that go with the first message. */
