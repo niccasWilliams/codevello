@@ -3,6 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { fromView, type ToView } from '../shared/messages';
+import { unlinked } from '../shared/untrusted';
 import type { Strip } from '../shared/workbenchMessages';
 import type { ChatController } from './controller';
 
@@ -65,7 +66,7 @@ export class ChatView implements vscode.WebviewViewProvider {
     this.status.show();
     if (more && this.view?.visible !== true) {
       const about = this.controller.waitingFor;
-      void vscode.window.showInformationMessage(about === '' ? `${said}.` : `${said}: ${about}`, 'Show').then((chosen) => {
+      void vscode.window.showInformationMessage(about === '' ? `${said}.` : unlinked(`${said}: ${about}`), 'Show').then((chosen) => {
         if (chosen !== undefined) {
           void this.focus();
         }

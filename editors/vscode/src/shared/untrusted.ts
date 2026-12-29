@@ -40,6 +40,14 @@ export function spelledOut(char: string): string {
   return `\\u{${code.toString(16).padStart(4, '0')}}`;
 }
 
+/**
+ * `text` for a notification of the editor, which would make `[words](command:…)` in it a
+ * link that runs a command. With the two parts apart it stays text.
+ */
+export function unlinked(text: string): string {
+  return text.replaceAll('](', '] (');
+}
+
 /** Splits `text` into what can be drawn as it is and the hidden characters in it. */
 export function segments(text: string): Segment[] {
   const chars = Array.from(text);

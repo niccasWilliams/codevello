@@ -11,6 +11,7 @@ import { pickChat } from './chat/previous';
 import { ChatView, VIEW_ID } from './chat/view';
 import { SettingsPanel } from './settings/panel';
 import { isSection } from './shared/settingsMessages';
+import { unlinked } from './shared/untrusted';
 import { isPart } from './shared/workbenchMessages';
 import { type Problem, type Request, request } from './shared/problems';
 import { GitlabHelp } from './gitlab/help';
@@ -59,7 +60,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void context.workspaceState.update(LAST_CHATS, Object.fromEntries(chat === undefined ? others : [...others, [folder, chat]]));
       },
       confirm,
-      warn: (message) => void vscode.window.showWarningMessage(message),
+      warn: (message) => void vscode.window.showWarningMessage(unlinked(message)),
       previousChats: () => void vscode.commands.executeCommand('codevello.previousChats'),
       settings: (section) => settings.show(section),
       // The one place the chat reaches into the workbench: its preview of a change.

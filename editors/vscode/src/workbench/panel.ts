@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ChatController } from '../chat/controller';
+import { unlinked } from '../shared/untrusted';
 import { fromWorkbench, type Intent, type ToWorkbench, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
 import { actionRequest } from '../shared/workbenchRead';
 import { Desk, type Program } from './desk';
@@ -282,7 +283,7 @@ export class WorkbenchPanel implements vscode.Disposable {
       // Beside the workbench where there is room, so that both stay in sight.
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { ...at, preview: true, viewColumn: vscode.ViewColumn.Beside });
     } catch (error) {
-      void vscode.window.showWarningMessage(`Codevello: this could not be opened. ${error instanceof Error ? error.message : String(error)}`);
+      void vscode.window.showWarningMessage(unlinked(`Codevello: this could not be opened. ${error instanceof Error ? error.message : String(error)}`));
     }
   }
 
