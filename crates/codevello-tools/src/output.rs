@@ -19,6 +19,10 @@ pub(crate) enum Stream {
     Stderr,
 }
 
+/// How much of each stream somebody has seen, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Seen([usize; 2]);
+
 /// The output of one command. Clones share it: one side fills it, the other reads along.
 #[derive(Clone)]
 pub struct CommandOutput {
@@ -46,26 +50,60 @@ impl CommandOutput {
     /// Everything printed so far without secrets, cut in the middle to `max_chars`. The end of
     /// a stream that is still open may be half a secret and is held back until it is not.
     pub fn text(&self, max_chars: usize) -> String {
-        let [stdout, stderr] = {
+        let streams = {
             let streams = self.streams();
             [&streams[0], &streams[1]].map(|stream| (stream.to_text(), stream.ended))
         };
-        let shown = |(text, ended): (String, bool)| {
-            if ended {
-                self.redactor.redact(&text)
-            } else {
-                self.redactor.redact_unfinished(&text)
-            }
-        };
-        let (mut text, stderr) = (shown(stdout), shown(stderr));
-        if !stderr.is_empty() {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str("[stderr]\n");
-            text.push_str(&stderr);
+        let shown = streams.map(|(text, ended)| self.shown(&text, ended));
+        truncate_middle(&joined(shown), max_chars).into_owned()
+    }
+
+    fn shown(&self, text: &str, ended: bool) -> String {
+        if ended {
+            self.redactor.redact(text)
+        } else {
+            self.redactor.redact_unfinished(text)
         }
-        truncate_middle(&text, max_chars).into_owned()
+    }
+
+    /// Like [`Self::text`], but only what came after `seen`, and how far that goes.
+    pub(crate) fn since(&self, seen: Seen, max_chars: usize) -> (String, Seen) {
+        let (kept, now) = {
+            let streams = self.streams();
+            let kept = [&streams[0], &streams[1]].map(|s| (s.latest(), s.bytes(), s.ended));
+            let now = Seen([kept[0].1, kept[1].1]);
+            (kept, now)
+        };
+        let mut news = [String::new(), String::new()];
+        for (at, (bytes, total, ended)) in kept.into_iter().enumerate() {
+            let start = total - bytes.len();
+            let known = seen.0[at].saturating_sub(start).min(bytes.len());
+            // Both are cleaned from the same beginning on: cut first, a secret that lies across
+            // the cut would show in part. What was held back the last time is new.
+            let before = self.shown(&String::from_utf8_lossy(&bytes[..known]), false);
+            let all = self.shown(&String::from_utf8_lossy(&bytes), ended);
+            let known = if known == 0 { 0 } else { before.len() };
+            let new = all.get(known..).unwrap_or(&all);
+            if start > seen.0[at] && !new.is_empty() {
+                let missed = start - seen.0[at];
+                news[at] = format!("… {missed} bytes omitted …\n");
+            }
+            news[at].push_str(new);
+        }
+        (truncate_middle(&joined(news), max_chars).into_owned(), now)
+    }
+
+    /// The last line with something on it, of the stream that printed last.
+    pub(crate) fn last_line(&self, max_chars: usize) -> Option<String> {
+        let (bytes, ended) = {
+            let streams = self.streams();
+            let stream = streams.iter().max_by_key(|stream| stream.turn)?;
+            (stream.latest(), stream.ended)
+        };
+        let text = self.shown(&String::from_utf8_lossy(&bytes), ended);
+        let mut lines = text.rsplit(['\n', '\r']).map(plain);
+        let line = lines.find(|line| !line.trim().is_empty())?;
+        Some(line.trim().chars().take(max_chars).collect())
     }
 
     /// Reads `source` to its end. Whoever holds the other side of the pipe is never stalled
@@ -74,10 +112,24 @@ impl CommandOutput {
         let mut chunk = vec![0u8; 8 * 1024];
         if let Some(mut source) = source {
             while let Ok(read @ 1..) = source.read(&mut chunk).await {
-                self.streams()[stream as usize].push(&chunk[..read]);
+                self.push(stream, &chunk[..read]);
             }
         }
         self.streams()[stream as usize].ended = true;
+    }
+
+    fn push(&self, stream: Stream, chunk: &[u8]) {
+        let mut streams = self.streams();
+        let turn = streams.iter().map(|stream| stream.turn).max();
+        let stream = &mut streams[stream as usize];
+        stream.push(chunk);
+        stream.turn = turn.unwrap_or(0) + 1;
+    }
+
+    /// Adds what the program itself has to say in place of a command that never ran.
+    pub(crate) fn say(&self, text: &str) {
+        self.streams()[Stream::Stdout as usize].stopped = false;
+        self.push(Stream::Stdout, text.as_bytes());
     }
 
     /// Keeps nothing of what is printed from now on.
@@ -86,6 +138,33 @@ impl CommandOutput {
             stream.stopped = true;
         }
     }
+}
+
+fn joined([mut text, stderr]: [String; 2]) -> String {
+    if !stderr.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("[stderr]\n");
+        text.push_str(&stderr);
+    }
+    text
+}
+
+/// A line without the sequences that colour it or move the cursor.
+fn plain(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(next) = chars.next() {
+        if next == '\u{1b}' {
+            if chars.next() == Some('[') {
+                let _ = chars.find(|c| ('@'..='~').contains(c));
+            }
+        } else if next == '\t' || !next.is_control() {
+            plain.push(next);
+        }
+    }
+    plain
 }
 
 /// The two ends of a stream: a command that prints without limit must not take the memory of
@@ -99,6 +178,8 @@ struct Captured {
     ended: bool,
     /// What follows is of no interest.
     stopped: bool,
+    /// Counts what was printed on both streams, to tell which came last.
+    turn: u64,
 }
 
 impl Captured {
@@ -117,6 +198,24 @@ impl Captured {
         let excess = self.tail.len().saturating_sub(CAPTURED_END_BYTES);
         self.tail.drain(..excess);
         self.dropped += excess;
+    }
+
+    /// The longest part without a gap that reaches to the end.
+    fn latest(&self) -> Vec<u8> {
+        let head: &[u8] = if self.dropped == 0 { &self.head } else { &[] };
+        // Behind a gap it starts with a whole line, not with the second half of a secret.
+        let cut = if self.dropped == 0 {
+            0
+        } else {
+            self.tail
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(0, |at| at + 1)
+        };
+        head.iter()
+            .chain(self.tail.iter().skip(cut))
+            .copied()
+            .collect()
     }
 
     fn to_text(&self) -> String {
@@ -190,7 +289,7 @@ mod tests {
         let output = CommandOutput::new(SecretRedactor::new());
 
         for byte in printed.as_bytes() {
-            output.streams()[Stream::Stdout as usize].push(&[*byte]);
+            output.push(Stream::Stdout, &[*byte]);
             let shown = output.text(MAX_OUTPUT_CHARS);
             let expected = "über token [REDACTED]\ndone";
             assert!(expected.starts_with(&shown), "{shown}");
@@ -199,5 +298,46 @@ mod tests {
 
         output.streams()[Stream::Stdout as usize].ended = true;
         assert_eq!(output.text(MAX_OUTPUT_CHARS), "über token [REDACTED]\ndone");
+    }
+
+    #[test]
+    fn what_is_new_adds_up_to_everything_and_never_shows_a_secret() {
+        let key = ["ghp_", "abcdefghijkl", "mnopqrstuvwx"].concat();
+        let printed = format!("über token {key}\nnext line\ndone");
+        let expected = "über token [REDACTED]\nnext line\ndone";
+        for step in 1..printed.len() {
+            let output = CommandOutput::new(SecretRedactor::new());
+            let (mut seen, mut told) = (Seen::default(), String::new());
+            for chunk in printed.as_bytes().chunks(step) {
+                output.push(Stream::Stdout, chunk);
+                let (news, now) = output.since(seen, MAX_OUTPUT_CHARS);
+                told.push_str(&news);
+                seen = now;
+            }
+            output.streams()[Stream::Stdout as usize].ended = true;
+            told.push_str(&output.since(seen, MAX_OUTPUT_CHARS).0);
+            assert_eq!(told, expected, "in steps of {step}");
+        }
+    }
+
+    #[test]
+    fn what_was_missed_is_counted_and_both_streams_are_followed() {
+        let output = CommandOutput::new(SecretRedactor::new());
+        output.push(Stream::Stdout, b"one\n");
+        output.push(Stream::Stderr, b"careful\n");
+        let (news, seen) = output.since(Seen::default(), 1_000);
+        assert_eq!(news, "one\n[stderr]\ncareful\n");
+        assert_eq!(output.since(seen, 1_000).0, "");
+        assert_eq!(output.last_line(100).as_deref(), Some("careful"));
+
+        for _ in 0..CAPTURED_END_BYTES {
+            output.push(Stream::Stdout, b"filler\n");
+        }
+        output.push(Stream::Stdout, b"\x1b[32m two \x1b[0m\r\n\n");
+        let (news, _) = output.since(seen, 1_000);
+        assert!(news.starts_with("… ") && news.contains(" bytes omitted …"));
+        assert!(!news.contains("one") && news.contains(" two "), "{news}");
+        assert_eq!(output.last_line(100).as_deref(), Some("two"));
+        assert_eq!(output.last_line(2).as_deref(), Some("tw"));
     }
 }

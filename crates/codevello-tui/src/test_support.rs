@@ -71,6 +71,7 @@ pub(crate) fn approval_request() -> (ApprovalRequest, oneshot::Receiver<Approval
         "fn pages(total: usize, size: usize) -> usize {\n    total.div_ceil(size)\n}\n",
     );
     let request = ApprovalRequest {
+        call_id: "call-1".into(),
         tool_name: "edit_file".to_owned(),
         reason: "Writing requires reviewing and approving the diff.".to_owned(),
         kind: ApprovalKind::FileWrite { diff },
@@ -88,6 +89,7 @@ pub(crate) fn question() -> (Question, oneshot::Receiver<Option<String>>) {
         description: Some(description.to_owned()),
     };
     let question = Question {
+        call_id: None,
         question: "Which database should the service use?".to_owned(),
         options: vec![
             option("PostgreSQL", "Runs as its own server"),

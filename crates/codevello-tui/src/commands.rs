@@ -5,6 +5,7 @@ use crate::modal::{Modal, ModelPicker, MODES};
 use crate::state::{NoticeLevel, Scroll};
 use codevello_core::ContextSourceKind;
 use codevello_mcp::{McpServerHealth, McpServerStatus};
+use codevello_tools::{BackgroundCommand, BackgroundState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -15,6 +16,7 @@ pub(crate) enum Command {
     Mode,
     Mcp,
     Context,
+    Jobs,
     Compact,
     Clear,
     Help,
@@ -35,7 +37,7 @@ const fn spec(name: &'static str, command: Command, description: &'static str) -
     }
 }
 
-pub(crate) static COMMANDS: [CommandSpec; 11] = [
+pub(crate) static COMMANDS: [CommandSpec; 12] = [
     spec("/config", Command::Config, "Open settings"),
     spec("/model", Command::Model, "Switch connection or model"),
     spec("/theme", Command::Theme, "Pick a theme with live preview"),
@@ -50,6 +52,11 @@ pub(crate) static COMMANDS: [CommandSpec; 11] = [
         "/context",
         Command::Context,
         "Show loaded project rules and preferences",
+    ),
+    spec(
+        "/jobs",
+        Command::Jobs,
+        "Show commands in the background; `stop c1` ends one",
     ),
     spec(
         "/compact",
@@ -73,8 +80,26 @@ pub(crate) fn matching(prefix: &str) -> Vec<&'static CommandSpec> {
     specs
 }
 
+fn command_line(command: &BackgroundCommand) -> String {
+    let state = match command.state {
+        BackgroundState::Running => "running".to_owned(),
+        BackgroundState::Exited(Some(code)) => format!("exit code {code}"),
+        BackgroundState::Exited(None) => "did not exit normally".to_owned(),
+        BackgroundState::TimedOut => "its time was up".to_owned(),
+        BackgroundState::StoppedByUser | BackgroundState::StoppedByModel => "stopped".to_owned(),
+    };
+    let first = command.command.lines().next().unwrap_or_default();
+    let last = command.last_line.as_deref().unwrap_or_default();
+    let last = if last.is_empty() {
+        String::new()
+    } else {
+        format!("\n    {last}")
+    };
+    format!("{}  {state}  $ {first}{last}", command.id)
+}
+
 impl Command {
-    /// Reads the command name from the first word of `input`; arguments are ignored.
+    /// Reads the command name from the first word of `input`.
     pub fn parse(input: &str) -> Option<Self> {
         let name = input.split_whitespace().next()?;
         COMMANDS
@@ -100,6 +125,7 @@ impl App {
             Command::Mode => self.open_mode_picker(),
             Command::Mcp => self.show_mcp().await,
             Command::Context => self.show_context(),
+            Command::Jobs => self.show_jobs(input).await,
             Command::Help => self.state.modal = Some(Modal::Help(Scroll::from_top())),
             // The agent owns the history for the whole turn; waiting for it would freeze the UI.
             Command::Compact | Command::Clear if self.state.is_busy() => self.notify(
@@ -168,6 +194,34 @@ impl App {
         self.notify(NoticeLevel::Info, "MCP servers", body);
     }
 
+    async fn show_jobs(&mut self, input: &str) {
+        let commands = self.state.background.clone();
+        let mut words = input.split_whitespace().skip(1);
+        if words.next() == Some("stop") {
+            let mut ids: Vec<String> = words.map(str::to_owned).collect();
+            if ids.is_empty() {
+                let all = commands.list().into_iter();
+                ids = all.map(|command| command.id).collect();
+            }
+            for id in &ids {
+                commands.stop(id, BackgroundState::StoppedByUser);
+            }
+            // The processes are killed, so this takes only a moment. Without a name it would be
+            // a wait for whatever ends next.
+            if !ids.is_empty() {
+                commands.ended(&ids).await;
+            }
+        }
+        let list = commands.list();
+        let body = if list.is_empty() {
+            "No command runs in the background.".to_owned()
+        } else {
+            let lines: Vec<String> = list.iter().map(command_line).collect();
+            lines.join("\n")
+        };
+        self.notify(NoticeLevel::Info, "Commands in the background", body);
+    }
+
     fn show_context(&mut self) {
         let sources = self.state.context.sources.iter().map(|source| {
             let origin = match (&source.path, source.kind) {
@@ -223,6 +277,38 @@ mod tests {
             assert!(matching(spec.name).iter().any(|m| m.name == spec.name));
         }
         assert_eq!(matching("/").len(), COMMANDS.len());
+    }
+
+    #[tokio::test]
+    async fn commands_in_the_background_are_listed_and_stopped() {
+        const SLEEP: &str = if cfg!(windows) {
+            "Start-Sleep 60"
+        } else {
+            "sleep 60"
+        };
+        let (mut app, dir) = test_app().await;
+        let last = |app: &App| match app.state.timeline.last() {
+            Some(TimelineItem::Notice { body, .. }) => body.clone(),
+            _ => panic!("expected a notice"),
+        };
+        app.run_command("/jobs").await;
+        assert_eq!(last(&app), "No command runs in the background.");
+
+        let redactor = codevello_core::SecretRedactor::new();
+        let commands = app.state.background.clone();
+        let hour = std::time::Duration::from_secs(3_600);
+        let start = || commands.start(dir.path(), SLEEP, hour, redactor.clone());
+        start().unwrap();
+        start().unwrap();
+        app.run_command("/jobs stop c1").await;
+        assert_eq!(
+            last(&app),
+            format!("c1  stopped  $ {SLEEP}\nc2  running  $ {SLEEP}")
+        );
+        app.run_command("/jobs stop").await;
+        assert!(!last(&app).contains("running"));
+        app.run_command("/clear").await;
+        assert_eq!(commands.list(), []);
     }
 
     #[tokio::test]

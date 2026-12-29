@@ -210,7 +210,8 @@ pub(crate) fn drop_unfinished(record: &mut SessionRecord) {
     }
 }
 
-pub(crate) fn tool_started(record: &mut SessionRecord, name: &str, title: &str) {
+/// Returns where the call stands in the conversation.
+pub(crate) fn tool_started(record: &mut SessionRecord, name: &str, title: &str) -> usize {
     let call = SavedToolCall {
         name: name.to_owned(),
         title: title.to_owned(),
@@ -222,24 +223,25 @@ pub(crate) fn tool_started(record: &mut SessionRecord, name: &str, title: &str) 
         tool: Some(call),
         ..SavedMessage::new(ROLE_TOOL, "")
     });
+    record.messages.len() - 1
 }
 
-/// Records how the running call ended. The agent runs one call at a time.
+/// Records how the call that stands `at` a place ended.
 pub(crate) fn tool_finished(
     record: &mut SessionRecord,
+    at: usize,
     is_error: bool,
     outcome: &str,
     duration_ms: Option<u64>,
     change: Option<SavedChange>,
 ) {
-    let running = record.messages.iter_mut().rev().find_map(|message| {
-        let tool = message.tool.as_mut()?;
-        (tool.status == SavedToolStatus::Running).then_some((&mut message.content, tool))
-    });
-    let Some((content, tool)) = running else {
+    let Some(message) = record.messages.get_mut(at) else {
         return;
     };
-    outcome.clone_into(content);
+    let Some(tool) = message.tool.as_mut() else {
+        return;
+    };
+    outcome.clone_into(&mut message.content);
     tool.status = if is_error {
         SavedToolStatus::Failed
     } else {
@@ -452,8 +454,11 @@ mod tests {
         ] {
             add_text(&mut record, role, delta);
         }
-        tool_started(&mut record, "read_file", "Read a.md");
-        tool_finished(&mut record, false, "3 lines", Some(5), None);
+        let first = tool_started(&mut record, "read_file", "Read a.md");
+        let second = tool_started(&mut record, "read_file", "Read b.md");
+        // Side by side, the later one may be done first.
+        tool_finished(&mut record, second, true, "Not found", Some(1), None);
+        tool_finished(&mut record, first, false, "3 lines", Some(5), None);
         add_text(&mut record, ROLE_ASSISTANT, "Done.");
 
         let updates = replay(
@@ -477,9 +482,16 @@ mod tests {
                 ("agent_thought_chunk", "Let me see."),
                 ("agent_message_chunk", "I will read."),
                 ("tool_call", "Read a.md"),
+                ("tool_call", "Read b.md"),
                 ("agent_message_chunk", "Done."),
             ]
         );
+        let outcomes: Vec<&Value> = updates
+            .iter()
+            .map(|(_, update)| &update["rawOutput"]["summary"])
+            .filter(|summary| !summary.is_null())
+            .collect();
+        assert_eq!(outcomes, ["3 lines", "Not found"]);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use super::AgentEngine;
 use crate::prompt::attached_file;
+use crate::AttachedFileInfo;
 use codevello_core::{image, Image, ImageError, ImageFormat, PolicyEngine};
 use codevello_tools::read_bytes;
 use std::path::{Path, PathBuf};
@@ -81,6 +82,27 @@ pub(super) fn mentioned_image(
     let bytes = read_bytes(&file, MAX_HANDED_OVER_BYTES).ok()?;
     ImageFormat::of(&bytes)?;
     Some(Image::read(&bytes, Some(path)))
+}
+
+/// Leaves out images that cannot be read or are too many, and says why, one sentence each.
+pub fn sift_images(attachments: Vec<AttachedFileInfo>) -> (Vec<AttachedFileInfo>, Vec<String>) {
+    let (mut images, mut kept, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for file in attachments {
+        let problem = match &file.image {
+            None => None,
+            Some(Err(error)) => Some(error.to_string()),
+            Some(Ok(image)) => {
+                let problem = too_many_images(&images, image);
+                images.push(image.clone());
+                problem
+            }
+        };
+        match problem {
+            None => kept.push(file),
+            Some(why) => problems.push(format!("{}: {why}", file.path)),
+        }
+    }
+    (kept, problems)
 }
 
 /// Why no more images fit into a message that has `images` already.

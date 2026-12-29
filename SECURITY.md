@@ -155,6 +155,12 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   a process that moved to a session of its own (`setsid`, a daemon) escapes.
 - A command that ends by itself may leave something running in the background, such as a server.
   That is left alone, also when you stop the turn later or quit, and it is up to you to end it.
+- A command the agent starts in the background needs the same approval and then runs without
+  anybody watching each step. It goes on when the turn ends or is stopped, for at most four hours,
+  and ends with the chat and the program, together with what it started. That also holds if
+  Codevello crashes or is killed: on Windows through its job object, elsewhere through a small
+  helper process. What moved to a session of its own escapes here too. `/jobs` in the
+  terminal lists such commands and stops them.
 - The organisation configuration guards against mistakes and against what a repository asks
   for, not against the user: whoever controls the environment can point Codevello at another
   directory with `CODEVELLO_ORG_CONFIG_DIR`.

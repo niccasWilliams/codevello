@@ -2,9 +2,11 @@
 
 use crate::attach;
 use crate::changes;
+use crate::commands;
 use crate::connections::{self, Named, Renaming, Submitted, Tested};
 use crate::files;
 use crate::mcp::Logins;
+use crate::messages::{self, Message, Next, Stop};
 use crate::options::{
     choose, effort_named, mode_named, mode_state, model_choices, EFFORT, MODE, MODEL,
 };
@@ -27,6 +29,7 @@ use codevello_core::{
     RETIRED_MODE, RETIRED_MODE_NOTICE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
+use codevello_tools::BackgroundCommands;
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -177,6 +180,14 @@ struct FileSearch {
     limit: Option<usize>,
 }
 
+/// A message that waits, by the id the editor gave it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OneMessage {
+    session_id: String,
+    id: String,
+}
+
 impl Server {
     async fn receive(self: &Arc<Self>, line: &[u8]) {
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -250,10 +261,19 @@ impl Server {
                     if let Some(stop) = locked(&self.looking).get(request) {
                         return stop.notify_one();
                     }
-                    let _ = self
-                        .sessions()
-                        .iter()
-                        .any(|session| session.cancel_request(request));
+                    for session in self.sessions() {
+                        if session.desk.cancel_request(request) {
+                            return;
+                        }
+                        let meant = |message: &Message| message.request == *request;
+                        if let Some(message) = session.desk.withdraw(meant) {
+                            let out = self.out.clone();
+                            return self.in_background(async move {
+                                let answer = messages::answered("cancelled", "withdrawn");
+                                out.respond(&message.request, Ok(answer)).await;
+                            });
+                        }
+                    }
                 }
             }
             // An unknown notification is ignored, as the protocol asks.
@@ -314,6 +334,10 @@ impl Server {
                     if let Ok(session) = server.session(&session) {
                         server.tell_of_retired_mode(&session).await;
                         server.look_for_models(&session);
+                        if server.features().commands {
+                            let session = Arc::downgrade(&session);
+                            server.aside(commands::report(server.channel(), session));
+                        }
                     }
                 }
                 Err(error) => out.respond(&id, Err(error)).await,
@@ -378,6 +402,7 @@ impl Server {
                 "_meta": {
                     format!("{META_PREFIX}extensions"): {
                         "changes": 1,
+                        "commands": 1,
                         "connections": 1,
                         "connectionEditing": 1,
                         "context": 1,
@@ -385,6 +410,7 @@ impl Server {
                         "images": 1,
                         "mcp": 1,
                         "mcpImport": 1,
+                        "messages": 1,
                         "modelDiscovery": 1,
                         "modelRefresh": 1,
                         "retry": 1,
@@ -422,13 +448,13 @@ impl Server {
         let SavedSession { session_id, setup } = params(request)?;
         let refused = |error| RpcError::saved_session(&session_id, &error);
         let root = workspace_root(&setup.cwd)?;
-        self.step_aside(&session_id, &root)?;
+        let commands = self.step_aside(&session_id, &root)?;
         let (id, at) = (session_id.clone(), root.clone());
         let saved = self.patiently(move |host| Saved::open(&host.sessions(), &id, &at));
         let saved = saved.await.map_err(refused)?;
         let mut record = saved.record.clone();
         let (channel, servers) = (self.channel(), &setup.mcp_servers);
-        let reopened = Session::reopen(&self.host, channel.clone(), root, servers, saved);
+        let reopened = Session::reopen(&self.host, channel.clone(), root, servers, saved, commands);
         let (session, connected) = reopened.await?;
         workbench::attach(self, &session).await;
 
@@ -477,15 +503,16 @@ impl Server {
     }
 
     /// Makes way for a session of this connection that is opened again, as a view does that
-    /// was closed and comes back. One that is working is left alone.
-    fn step_aside(&self, id: &str, root: &Path) -> Result<(), RpcError> {
+    /// was closed and comes back. One that is working is left alone. What it has running in the
+    /// background goes on in the new one.
+    fn step_aside(&self, id: &str, root: &Path) -> Result<Option<BackgroundCommands>, RpcError> {
         let known = self.host.sessions().contains(id);
         if !known.map_err(|error| RpcError::saved_session(id, &error))? {
             return Err(RpcError::unknown_session(id));
         }
         let mut sessions = locked(&self.sessions);
         let Some(open) = sessions.get(id) else {
-            return Ok(());
+            return Ok(None);
         };
         if open.root != root {
             let project = open.root.display().to_string();
@@ -496,8 +523,7 @@ impl Server {
             let why = "this session is still answering a prompt";
             return Err(RpcError::invalid_request(why));
         }
-        sessions.remove(id);
-        Ok(())
+        Ok(sessions.remove(id).map(|session| session.commands.clone()))
     }
 
     /// Does `work` on the saved sessions, again for a while where another process holds the
@@ -557,7 +583,7 @@ impl Server {
         let SessionRef { session_id: id } = params(request)?;
         let open = locked(&self.sessions).remove(&id);
         let deleted = if let Some(session) = open {
-            session.cancel();
+            session.close();
             self.patiently(move |_| session.transcript.delete()).await
         } else {
             let id = id.clone();
@@ -576,12 +602,12 @@ impl Server {
         }
     }
 
-    /// Stops the session's turn and forgets the session. One that is not there was closed
-    /// already, which is what the editor wanted.
+    /// Stops the session's turn and its commands and forgets the session. One that is not there
+    /// was closed already, which is what the editor wanted.
     fn close(&self, request: Value) -> Result<Value, RpcError> {
         let at: SessionRef = params(request)?;
         if let Some(session) = locked(&self.sessions).remove(&at.session_id) {
-            session.cancel();
+            session.close();
         }
         Ok(json!({}))
     }
@@ -589,40 +615,90 @@ impl Server {
     async fn prompt(self: &Arc<Self>, id: Id, request: Value) {
         let started = params::<Prompt>(request).and_then(|prompt| {
             let session = self.session(&prompt.session_id)?;
-            let busy = || RpcError::invalid_request("this session is still answering a prompt");
-            let stop = session.begin_turn(id.clone()).ok_or_else(busy)?;
-            let without_images = prompt.without_images();
-            let failed = session.take_failed();
-            let work = if prompt.is_retry() {
-                failed.ok_or_else(|| {
-                    session.end_turn();
-                    RpcError::invalid_request("there is no failed request to try again")
-                })?
-            } else if prompt.command() == Some(COMPACT) {
-                Work::Compact
-            } else {
-                Work::Prompt(prompt.blocks)
+            let name = prompt.queue_name()?;
+            let is_retry = prompt.is_retry();
+            if is_retry && name.is_some() {
+                let why = "a failed request cannot wait for its turn";
+                return Err(RpcError::invalid_params(why));
+            }
+            let message = Message {
+                request: id.clone(),
+                name,
+                without_images: prompt.without_images(),
+                work: if prompt.command() == Some(COMPACT) {
+                    Work::Compact
+                } else {
+                    Work::Prompt(prompt.blocks.into())
+                },
             };
-            Ok((session, (work, without_images), stop))
+            let messages::Submitted::Begins(mut message, stop) = session.desk.submit(message)?
+            else {
+                return Ok(None);
+            };
+            let failed = session.take_failed();
+            if is_retry {
+                message.work = failed.ok_or_else(|| {
+                    // Nothing can wait yet: messages are read one after another.
+                    session.desk.next(true);
+                    RpcError::invalid_request("there is no failed request to try again")
+                })?;
+            }
+            Ok(Some((session, (message, stop))))
         });
-        let (session, work, stop) = match started {
-            Ok(started) => started,
-            Err(error) => return self.out.respond(&id, Err(error)).await,
-        };
-        self.look_for_models(&session);
-        let server = self.clone();
-        self.later(id, async move {
-            let channel = server.channel();
+        match started {
+            Ok(Some((session, turn))) => {
+                let server = self.clone();
+                self.in_background(async move { server.answer(&session, turn).await });
+            }
+            // It is answered once a turn has read it.
+            Ok(None) => {}
+            Err(error) => self.out.respond(&id, Err(error)).await,
+        }
+    }
+
+    /// Runs the turn that has begun, and then one for each message that still waits.
+    async fn answer(self: &Arc<Self>, session: &Arc<Session>, first: (Message, Stop)) {
+        let mut turn = Some(first);
+        while let Some((message, stop)) = turn {
+            self.look_for_models(session);
+            let channel = self.channel();
             let offered = session.options().await;
-            let outcome = server.turn(&channel, &session, work, &stop).await;
+            let work = (message.work, message.without_images);
+            let outcome = self.turn(&channel, session, work, &stop).await;
             // The endpoint may have taught what its model can do.
             if session.options().await != offered {
-                server.options_changed(&session).await;
+                self.options_changed(session).await;
             }
-            turn::close(&channel, &session).await;
-            session.end_turn();
-            outcome
-        });
+            turn::close(&channel, session).await;
+            let next = session.desk.next(outcome.is_ok());
+            self.out.respond(&message.request, outcome).await;
+            turn = self.go_on(session, next).await;
+        }
+    }
+
+    /// Tells the editor what becomes of the messages that waited for a turn.
+    async fn go_on(&self, session: &Session, next: Next) -> Option<(Message, Stop)> {
+        for message in next.returned {
+            let answer = messages::answered("cancelled", "returned");
+            self.out.respond(&message.request, Ok(answer)).await;
+        }
+        let begins = next.begins?;
+        if let Some(name) = &begins.0.name {
+            messages::changed(&self.channel(), session, name, "started").await;
+        }
+        Some(begins)
+    }
+
+    async fn withdraw(&self, request: Value) -> Result<Value, RpcError> {
+        let wanted: OneMessage = params(request)?;
+        let session = self.session(&wanted.session_id)?;
+        let meant = |message: &Message| message.name.as_ref() == Some(&wanted.id);
+        let withdrawn = session.desk.withdraw(meant);
+        if let Some(message) = &withdrawn {
+            let answer = messages::answered("cancelled", "withdrawn");
+            self.out.respond(&message.request, Ok(answer)).await;
+        }
+        Ok(json!({ "withdrawn": withdrawn.is_some() }))
     }
 
     /// One turn up to its stop reason. A cancelled turn is dropped where it stands, which
@@ -823,6 +899,7 @@ impl Server {
         let name = method.strip_prefix(EXTENSION_PREFIX).unwrap_or_default();
         match name.split_once('/') {
             Some(("mcp", action)) => return self.mcp(action, request).await,
+            Some(("commands", action)) => return self.commands(action, request).await,
             Some(("settings", action)) => return self.settings(action, request).await,
             Some((area @ ("repo" | "git" | "gitlab" | "actions"), action)) => {
                 return workbench::handle(self, area, action, request).await;
@@ -859,6 +936,7 @@ impl Server {
                 let wanted: changes::OneChange = params(request)?;
                 changes::get(&*self.session(&wanted.session_id)?, wanted).await
             }
+            "messages/withdraw" => self.withdraw(request).await,
             "changes/undo" => self.undo_changes(id, request).await,
             "files/search" => self.search_files(request).await,
             _ => Err(RpcError::method_not_found(method)),
@@ -966,10 +1044,10 @@ impl Server {
     }
 
     /// Holds the turn meanwhile, so that no prompt starts on files that are being put back.
-    async fn undo_changes(&self, id: Id, request: Value) -> Result<Value, RpcError> {
+    async fn undo_changes(self: &Arc<Self>, id: Id, request: Value) -> Result<Value, RpcError> {
         let wanted: changes::Undo = params(request)?;
         let session = self.session(&wanted.session_id)?;
-        if session.begin_turn(id).is_none() {
+        if session.desk.begin(id).is_none() {
             let why = "Wait until the answer is finished, or stop it.";
             return Err(RpcError::refused("busy", why));
         }
@@ -977,7 +1055,12 @@ impl Server {
         if !wanted.check && outcome.is_ok() {
             turn::close(&self.channel(), &session).await;
         }
-        session.end_turn();
+        // What the user has sent meanwhile is about the files as they are now.
+        let next = session.desk.next(true);
+        if let Some(turn) = self.go_on(&session, next).await {
+            let server = self.clone();
+            self.in_background(async move { server.answer(&session, turn).await });
+        }
         outcome
     }
 
@@ -1001,7 +1084,7 @@ impl Server {
     async fn shut_down(&self) {
         self.out.close();
         self.logins.cancel_all();
-        self.sessions().iter().for_each(|session| session.cancel());
+        self.sessions().iter().for_each(|session| session.close());
         locked(&self.sessions).clear();
         let mut asides = std::mem::take(&mut *locked(&self.asides));
         asides.shutdown().await;

@@ -60,10 +60,39 @@ pub async fn run_shell_command(
     timeout: Duration,
     output: &CommandOutput,
 ) -> ShellResult {
-    let mut tree = match ProcessTree::spawn(shell(cwd, command)) {
-        Ok(tree) => tree,
-        Err(error) => return ShellResult::failed(&error),
-    };
+    match ProcessTree::spawn(shell(cwd, command)) {
+        Ok(tree) => run(tree, timeout, output, AtTheEnd::Release).await,
+        Err(error) => ShellResult::failed(&error),
+    }
+}
+
+/// [`run_shell_command`] for a command nobody waits for. Nothing it starts outlives it, nor
+/// this program, not even one that is killed.
+pub(crate) async fn run_guarded(
+    cwd: &Path,
+    command: &str,
+    lifetime: Duration,
+    output: &CommandOutput,
+) -> ShellResult {
+    match ProcessTree::spawn_guarded(shell(cwd, command)) {
+        Ok(tree) => run(tree, lifetime, output, AtTheEnd::Kill).await,
+        Err(error) => ShellResult::failed(&error),
+    }
+}
+
+/// What becomes of the processes a command leaves behind when it ends by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AtTheEnd {
+    Release,
+    Kill,
+}
+
+async fn run(
+    mut tree: ProcessTree,
+    timeout: Duration,
+    output: &CommandOutput,
+    at_the_end: AtTheEnd,
+) -> ShellResult {
     // Tasks of their own, which outlive this future for as long as somebody holds the pipe.
     let (stdout, stderr) = tree.take_output();
     let stdout = tokio::spawn(output.clone().read(Stream::Stdout, stdout));
@@ -78,8 +107,14 @@ pub async fn run_shell_command(
             left_running: false,
         };
     };
+    let mut tree = Some(tree);
+    if at_the_end == AtTheEnd::Kill {
+        tree = None;
+    }
     let complete = settled(output, async { tokio::join!(stdout, stderr) }).await;
-    tree.release();
+    if let Some(tree) = tree {
+        tree.release();
+    }
     output.stop();
     match status {
         Ok(status) => ShellResult {

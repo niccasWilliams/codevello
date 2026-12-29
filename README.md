@@ -72,16 +72,21 @@ screenshots and other images (PNG, JPEG, WebP, GIF) included.
 
 | Key | Action |
 | --- | --- |
-| `/` | Command menu: `/model`, `/mode`, `/config`, `/theme`, `/mcp`, `/compact`, `/clear`, `/help` |
+| `/` | Command menu: `/model`, `/mode`, `/config`, `/theme`, `/mcp`, `/jobs`, `/compact`, `/clear`, `/help` |
 | `@` | Attach a file from the project or the knowledge folder (`@docs/…`) |
 | `Shift+Tab` | Cycle the permission mode |
-| `Esc` | Stop the running turn |
+| `Enter` during a turn | Write in between: the model reads it before its next step |
+| `Esc` | Take back the last message the model has not read, or stop the running turn |
 | `Ctrl+T` | Show or hide the model's reasoning |
 
 When a request can be read in more than one way, the agent asks instead of guessing: a question
 with two to four answers appears above the prompt. Pick one with its number or with the arrow
 keys and Enter, type an answer of your own, or decline with `Esc`. A question changes nothing, so
 it needs no approval and works in every permission mode.
+
+The agent does not stand still while something takes long. It reads several files at once, and it
+can start a server, a build or the tests in the background and go on. The status bar counts what
+runs, `/jobs` shows it, and `/jobs stop c1` ends one. It ends with the chat at the latest.
 
 ### Permission modes
 

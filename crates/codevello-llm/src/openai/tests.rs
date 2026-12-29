@@ -154,6 +154,8 @@ async fn sends_the_conversation_and_tools_in_wire_format() {
             ..ChatMessage::assistant("")
         },
         ChatMessage::tool_result("call_1", "read", "contents"),
+        // Written while the call was running.
+        ChatMessage::user("Only the start"),
         ChatMessage::assistant("Done."),
     ];
     req.tools = vec![ToolDefinition {
@@ -177,6 +179,7 @@ async fn sends_the_conversation_and_tools_in_wire_format() {
                 "tool_calls": [{ "id": "call_1", "type": "function", "function": function }],
             },
             { "role": "tool", "tool_call_id": "call_1", "content": "contents" },
+            { "role": "user", "content": "Only the start" },
             { "role": "assistant", "content": "Done." },
         ])
     );

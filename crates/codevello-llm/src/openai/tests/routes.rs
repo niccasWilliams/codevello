@@ -319,7 +319,9 @@ async fn returns_encrypted_reasoning_in_front_of_the_tool_results() {
     let server = MockServer::start([reply, hello(), hello(), hello()]).await;
     let provider = on_responses(&server);
     let first = chat(&provider, with_tools(MODEL)).await.0.unwrap();
-    let req = follow_up(first);
+    let mut req = follow_up(first);
+    // Written while the calls were running.
+    req.messages.push(ChatMessage::user("Only the start"));
 
     chat(&provider, req.clone()).await.0.unwrap();
     // After another system prompt, and after a restart, which keeps no reasoning.
@@ -337,7 +339,8 @@ async fn returns_encrypted_reasoning_in_front_of_the_tool_results() {
         |id: &str| json!({ "type": "function_call_output", "call_id": id, "output": "contents" });
     let mut expected = vec![json!({ "role": "user", "content": "hi" })];
     expected.extend(items);
-    expected.extend([output("call_a"), output("call_b")]);
+    let written = json!({ "role": "user", "content": "Only the start" });
+    expected.extend([output("call_a"), output("call_b"), written.clone()]);
     assert_eq!(sent[1].body["input"], json!(expected));
 
     let call = |id: &str, path: &str| {
@@ -351,6 +354,7 @@ async fn returns_encrypted_reasoning_in_front_of_the_tool_results() {
         call("call_b", "b"),
         output("call_a"),
         output("call_b"),
+        written,
     ]);
     assert_eq!(sent[2].body["input"], plain);
     assert_eq!(sent[2].body["instructions"], "New rules.");

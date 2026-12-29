@@ -3,9 +3,10 @@
 use crate::context::Usage;
 use crate::discovery::with_listed;
 use crate::hub::McpHub;
+use crate::messages::Desk;
 use crate::options::{choose_again, config_options, offered_efforts, Modes};
 use crate::protocol::{ContentBlock, NewSession};
-use crate::rpc::{Id, Outbox, RpcError};
+use crate::rpc::{Outbox, RpcError};
 use crate::server::{locked, Host};
 use crate::transcript::{self, Transcript};
 use crate::turn::Channel;
@@ -18,12 +19,13 @@ use codevello_core::{
     SessionClaim, SessionError, SessionRecord, SessionStore,
 };
 use codevello_llm::{ContextWindow, LlmError, ModelFacts};
+use codevello_tools::BackgroundCommands;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::RwLock;
 
 /// How long the editor may take to say what a file holds. It has the text at hand.
 const EDITOR_PATIENCE: Duration = Duration::from_secs(5);
@@ -35,12 +37,15 @@ pub(crate) struct Session {
     pub policy: Arc<RwLock<PolicyEngine>>,
     pub transcript: Arc<Transcript>,
     pub mcp: McpHub,
+    /// The turn that runs and the messages that wait for it.
+    pub desk: Arc<Desk>,
+    /// What runs in the background. It ends with the session.
+    pub commands: BackgroundCommands,
     /// What the next request carries, as far as it was counted last.
     pub usage: Mutex<Usage>,
     /// The files the system prompt was made from.
     context_files: Mutex<Vec<FileState>>,
     settings: Mutex<Settings>,
-    turn: Mutex<Option<RunningTurn>>,
     /// How to repeat the last turn, if its request failed.
     failed: Mutex<Option<Work>>,
 }
@@ -78,14 +83,9 @@ fn same_endpoint(one: &ModelProfile, other: &ModelProfile) -> bool {
 /// What a turn is to do.
 pub(crate) enum Work {
     Compact,
-    Prompt(Vec<ContentBlock>),
+    Prompt(Arc<[ContentBlock]>),
     /// Go on with the request that failed, from where the conversation stands.
     Resume,
-}
-
-struct RunningTurn {
-    request: Id,
-    stop: Arc<Notify>,
 }
 
 /// The files of the editor behind a session.
@@ -172,6 +172,7 @@ impl Session {
         root: PathBuf,
         mcp_servers: &[Value],
         saved: Saved,
+        commands: Option<BackgroundCommands>,
     ) -> Result<(Self, bool), RpcError> {
         let mut config = load_config(host, &root)?;
         let Saved {
@@ -188,7 +189,7 @@ impl Session {
                 profile.model.clone_from(&record.model);
             }
         }
-        let session = Self::assemble(
+        let mut session = Self::assemble(
             host,
             channel,
             root,
@@ -198,7 +199,14 @@ impl Session {
             Some(claim),
         )
         .await;
-        session.engine.lock().await.restore(history);
+        let mut engine = session.engine.lock().await;
+        if let Some(commands) = commands {
+            engine.set_background(commands);
+        }
+        engine.restore(history);
+        let commands = engine.background();
+        drop(engine);
+        session.commands = commands;
         Ok((session, connected))
     }
 
@@ -257,9 +265,13 @@ impl Session {
                 session: record.id.clone(),
             }));
         }
+        let desk = Desk::new(root.clone());
+        engine.set_inbox(desk.clone());
         Self {
             id: record.id.clone(),
             root,
+            desk,
+            commands: engine.background(),
             engine: Arc::new(tokio::sync::Mutex::new(engine)),
             policy,
             transcript: Transcript::new(host.sessions(), record, claim),
@@ -271,17 +283,12 @@ impl Session {
                 opened: None,
                 catalog: ModelCatalog::load(&host.paths),
             }),
-            turn: Mutex::new(None),
             failed: Mutex::new(None),
         }
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
         locked(&self.settings)
-    }
-
-    fn turn(&self) -> MutexGuard<'_, Option<RunningTurn>> {
-        locked(&self.turn)
     }
 
     pub(crate) fn config(&self) -> AppConfig {
@@ -404,21 +411,6 @@ impl Session {
         Ok(connection)
     }
 
-    /// Records the turn answering `request` and returns what stops it; `None` while
-    /// another one is running.
-    pub(crate) fn begin_turn(&self, request: Id) -> Option<Arc<Notify>> {
-        let mut turn = self.turn();
-        if turn.is_some() {
-            return None;
-        }
-        let stop = Arc::new(Notify::new());
-        *turn = Some(RunningTurn {
-            request,
-            stop: stop.clone(),
-        });
-        Some(stop)
-    }
-
     /// Remembers how a turn that failed can be repeated.
     pub(crate) fn failed_at(&self, work: Work) {
         *locked(&self.failed) = Some(work);
@@ -430,26 +422,18 @@ impl Session {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.turn().is_some()
+        self.desk.is_busy()
     }
 
-    pub(crate) fn end_turn(&self) {
-        *self.turn() = None;
-    }
-
-    /// Stops the running turn, if there is one. A turn that has not got as far as
-    /// listening yet finds the request waiting for it.
+    /// Stops the running turn, if there is one. What waits behind it is not sent.
     pub(crate) fn cancel(&self) {
-        if let Some(turn) = self.turn().as_ref() {
-            turn.stop.notify_one();
-        }
+        self.desk.cancel();
     }
 
-    /// [`Self::cancel`] for the turn that answers `request`; whether that was this one.
-    pub(crate) fn cancel_request(&self, request: &Id) -> bool {
-        let turn = self.turn();
-        let ours = turn.as_ref().filter(|turn| turn.request == *request);
-        ours.map(|turn| turn.stop.notify_one()).is_some()
+    /// Ends the session: its turn and everything it left running.
+    pub(crate) fn close(&self) {
+        self.cancel();
+        self.commands.close();
     }
 }
 

@@ -50,6 +50,8 @@ pub(crate) struct ClientFeatures {
     pub mcp: bool,
     /// `fs/read_text_file`: files as they are open in the editor, saved or not.
     pub open_files: bool,
+    /// `_codevello/commands/changed`, for an editor that shows what runs in the background.
+    pub commands: bool,
 }
 
 impl ClientFeatures {
@@ -60,13 +62,16 @@ impl ClientFeatures {
             let capability = initialize.pointer(&format!("/clientCapabilities{path}"));
             capability.is_some_and(Value::is_object)
         };
+        let extension = |name: &str| {
+            let path = format!("/clientCapabilities/_meta/codevello~1extensions/{name}");
+            initialize.pointer(&path).is_some_and(Value::is_number)
+        };
         Self {
             notices: has("/session/notices"),
             compaction: has("/session/compaction"),
             forms: has("/elicitation/form"),
-            mcp: initialize
-                .pointer("/clientCapabilities/_meta/codevello~1extensions/mcp")
-                .is_some_and(Value::is_number),
+            mcp: extension("mcp"),
+            commands: extension("commands"),
             open_files: initialize
                 .pointer("/clientCapabilities/fs/readTextFile")
                 .is_some_and(|reads| *reads == true),
@@ -126,6 +131,20 @@ impl Prompt {
     pub(crate) fn without_images(&self) -> bool {
         let meta = self.meta.as_ref();
         meta.is_some_and(|meta| meta[format!("{META_PREFIX}withoutImages")] == true)
+    }
+
+    /// The name the editor gives a message that may wait while a turn runs, and then be read by
+    /// that turn. Without one a second prompt is refused, as the protocol has it.
+    pub(crate) fn queue_name(&self) -> Result<Option<String>, RpcError> {
+        let meta = self.meta.as_ref();
+        let name = meta.and_then(|meta| meta.get(format!("{META_PREFIX}queue")));
+        match name {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(name)) if !name.is_empty() => Ok(Some(name.clone())),
+            Some(_) => Err(RpcError::invalid_params(
+                "`codevello/queue` is the id of the message, as a text",
+            )),
+        }
     }
 
     /// The command the prompt consists of, without its slash. What the editor attached on its
@@ -240,7 +259,7 @@ pub(crate) fn tool_kind(tool_name: &str) -> &'static str {
         "read_file" | "repository" | "gitlab" => "read",
         "list_files" | "grep_search" | "mcp_search_tools" => "search",
         "edit_file" | "write_file" => "edit",
-        "run_shell" => "execute",
+        "run_shell" | "background" => "execute",
         _ => "other",
     }
 }
@@ -482,6 +501,7 @@ mod tests {
             "session": { "notices": {}, "compaction": {} },
             "elicitation": { "form": {}, "url": null },
             "fs": { "readTextFile": true, "writeTextFile": false },
+            "_meta": { "codevello/extensions": { "commands": 1 } },
         }});
         let none = json!({ "clientCapabilities": {
             "session": { "notices": null, "compaction": true },
@@ -496,6 +516,7 @@ mod tests {
                 forms: true,
                 mcp: false,
                 open_files: true,
+                commands: true,
             }
         );
         assert_eq!(ClientFeatures::of(&none), ClientFeatures::default());

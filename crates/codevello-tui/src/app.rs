@@ -3,19 +3,18 @@
 
 use crate::composer::Composer;
 use crate::modal::Modal;
-use crate::state::{new_session, AppState, NoticeLevel, Scroll, TimelineItem, TICK};
+use crate::queue::Queue;
+use crate::state::{new_session, AppState, NoticeLevel, Scroll, TICK};
 use crate::text::has_unprintable;
 use crate::view;
-use codevello_agent::{
-    too_many_images, AgentEngine, AgentEvent, AttachedFileInfo, Connection, Prompt,
-};
+use codevello_agent::{sift_images, AgentEngine, AgentEvent, AttachedFileInfo, Connection, Prompt};
 use codevello_auth::SecretStore;
 use codevello_core::clock::local_today;
 use codevello_core::policy::DOCS_ALIAS;
 use codevello_core::{
-    knowledge, AppConfig, AuthType, BrandIdentity, ConfigPaths, ContextBundle, Image,
-    KnowledgeIndex, ModelProfile, PermissionMode, PolicyEngine, SecretRedactor, SecurityFloor,
-    SessionStore, ThemeRegistry, RETIRED_MODE_NOTICE,
+    knowledge, AppConfig, AuthType, BrandIdentity, ConfigPaths, ContextBundle, KnowledgeIndex,
+    ModelProfile, PermissionMode, PolicyEngine, SecretRedactor, SecurityFloor, SessionStore,
+    ThemeRegistry, RETIRED_MODE_NOTICE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use codevello_mcp::McpManager;
@@ -32,7 +31,6 @@ use ignore::WalkBuilder;
 use ratatui::backend::CrosstermBackend;
 use ratatui::{DefaultTerminal, Terminal};
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::future::pending;
 use std::io;
 use std::panic::PanicHookInfo;
@@ -212,7 +210,7 @@ pub async fn run_tui(bootstrap: TuiBootstrap) -> io::Result<()> {
 
 impl App {
     pub(crate) async fn new(boot: TuiBootstrap) -> Self {
-        let engine = AgentEngine::new(
+        let mut engine = AgentEngine::new(
             boot.config.effective_brand(&boot.brand),
             boot.workspace_name,
             boot.context.clone(),
@@ -220,6 +218,8 @@ impl App {
             boot.mcp.clone(),
             boot.redactor.clone(),
         );
+        let queue = Queue::default();
+        engine.set_inbox(Arc::new(queue.clone()));
         let docs = boot.config.preferences.docs_dir.as_deref();
         let docs = knowledge::locate(docs, &boot.workspace_root);
         let (workspace_files, mode) = {
@@ -249,7 +249,8 @@ impl App {
             token_usage: TokenUsage::default(),
             context_window: None,
             composer: Composer::default(),
-            queue: VecDeque::new(),
+            queue,
+            background: engine.background(),
             approval: None,
             question: None,
             modal: None,
@@ -313,11 +314,7 @@ impl App {
             engine.resolve_mentions(&prompt).await
         };
         let attachments = self.attachable(attachments);
-        self.state.record("user", prompt.clone());
-        self.state.timeline.push(TimelineItem::User {
-            text: prompt,
-            attachments: attachments.clone(),
-        });
+        self.state.show_message(prompt, attachments.clone());
         self.state.scroll.follow();
         self.start(Work::Prompt(Prompt::new(enriched, &attachments)));
     }
@@ -327,34 +324,25 @@ impl App {
         let has_images = attachments.iter().any(|file| file.image.is_some());
         let facts = has_images.then(|| self.connection().ok().map(|c| c.facts()));
         let sees = facts.flatten().and_then(|facts| facts.images);
-        let mut images: Vec<Image> = Vec::new();
-        let mut kept = Vec::new();
-        for file in attachments {
-            let problem = match &file.image {
-                None => None,
-                Some(Err(error)) => Some(error.to_string()),
-                Some(Ok(_)) if sees == Some(false) => {
-                    let (_, profile) = self.state.config.active_model_profile();
-                    let model = &profile.model;
-                    Some(format!(
-                        "the model {model} does not see images; choose another one, or set \
-                         `images = \"yes\"` in the connection if it does"
-                    ))
-                }
-                Some(Ok(image)) => {
-                    let problem = too_many_images(&images, image);
-                    images.push(image.clone());
-                    problem
-                }
-            };
-            match problem {
-                None => kept.push(file),
-                Some(why) => {
-                    let body = format!("{}: {why}", file.path);
-                    self.state
-                        .notify(NoticeLevel::Warning, "Not attached", body);
-                }
+        let mut unseen = Vec::new();
+        let attachments = attachments.into_iter().filter(|file| {
+            let is_unseen = sees == Some(false) && matches!(file.image, Some(Ok(_)));
+            if is_unseen {
+                unseen.push(file.path.clone());
             }
+            !is_unseen
+        });
+        let (kept, problems) = sift_images(attachments.collect());
+        for path in unseen {
+            let (_, profile) = self.state.config.active_model_profile();
+            let model = &profile.model;
+            self.state.not_attached(format!(
+                "{path}: the model {model} does not see images; choose another one, or set \
+                 `images = \"yes\"` in the connection if it does"
+            ));
+        }
+        for problem in problems {
+            self.state.not_attached(problem);
         }
         kept
     }
@@ -439,7 +427,7 @@ impl App {
         }
         if ended {
             self.turn = None;
-            if let Some(next) = self.state.queue.pop_front() {
+            if let Some(next) = self.state.queue.next() {
                 self.start_turn(next).await;
             }
         }
@@ -464,6 +452,8 @@ impl App {
     /// Stops the running turn. What was queued behind it returns to the composer unsent.
     pub(crate) fn stop_turn(&mut self) {
         self.turn = None;
+        // Read by the turn before it could say so.
+        self.state.show_taken();
         self.state.finish_turn();
         self.state.unqueue();
         self.state.notify(
@@ -619,8 +609,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Part;
+    use crate::state::{Part, TimelineItem};
     use crate::test_support::test_app;
+    use codevello_core::Image;
 
     fn policy(root: &Path) -> PolicyEngine {
         PolicyEngine::new(root.to_path_buf(), PermissionMode::default(), true, true)
@@ -754,7 +745,7 @@ mod tests {
     async fn a_turn_whose_task_panics_ends_with_an_error_instead_of_silence() {
         let (mut app, _dir) = test_app().await;
         app.state.busy_since = Some(0);
-        app.state.queue.push_back("queued".to_owned());
+        app.state.queue.push("queued".to_owned());
         let (sender, events) = mpsc::channel::<AgentEvent>(1);
         // The receiver is still held, so this fails, and unwinding drops the sender.
         let task = tokio::spawn(async move {
@@ -777,7 +768,7 @@ mod tests {
     async fn a_finished_turn_sends_the_next_queued_message() {
         let (mut app, _dir) = test_app().await;
         app.start_turn("first".to_owned()).await;
-        app.state.queue.push_back("second".to_owned());
+        app.state.queue.push("second".to_owned());
         app.turn_finished().await;
 
         assert!(!app.state.is_busy());
@@ -797,15 +788,14 @@ mod tests {
     async fn stopping_or_failing_returns_queued_messages_to_the_composer() {
         let (mut app, _dir) = test_app().await;
         app.start_turn("first".to_owned()).await;
-        app.state
-            .queue
-            .extend(["second".to_owned(), "third".to_owned()]);
+        app.state.queue.push("second");
+        app.state.queue.push("third");
         app.state.composer.set("draft");
         app.stop_turn();
         assert_eq!(app.state.composer.text, "second\nthird\ndraft");
 
         app.state.composer.clear();
-        app.state.queue.push_back("queued".to_owned());
+        app.state.queue.push("queued".to_owned());
         app.state.apply(AgentEvent::Error("HTTP 500".to_owned()));
         assert!(app.state.queue.is_empty());
         assert_eq!(app.state.composer.text, "queued");

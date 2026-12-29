@@ -259,7 +259,7 @@ impl App {
             Action::Cancel if !busy => {}
             // Esc works through the queue first, so stopping never sends what was queued.
             Action::Cancel => {
-                if state.queue.pop_back().is_none() {
+                if !state.queue.withdraw() {
                     self.stop_turn();
                 }
             }
@@ -308,7 +308,7 @@ impl App {
     }
 
     /// Sends the draft: a command runs at once, a message starts a turn or waits for the
-    /// running one to end.
+    /// running one to read it.
     async fn submit(&mut self) {
         let text = self.state.composer.text.trim();
         if text.starts_with('/') {
@@ -317,7 +317,7 @@ impl App {
         } else if !text.is_empty() {
             let prompt = self.state.composer.submit();
             if self.state.is_busy() {
-                self.state.queue.push_back(prompt);
+                self.state.queue.push(prompt);
             } else {
                 self.start_turn(prompt).await;
             }
@@ -330,7 +330,7 @@ mod tests {
     use super::*;
     use crate::state::{Part, TimelineItem};
     use crate::test_support::{approval_request, key, render, test_app};
-    use codevello_agent::{AgentEvent, ApprovalKind, ApprovalRequest};
+    use codevello_agent::{AgentEvent, ApprovalKind, ApprovalRequest, Inbox as _};
     use codevello_core::PermissionMode;
 
     fn ctrl(c: char) -> KeyEvent {
@@ -481,16 +481,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_message_the_turn_has_read_shows_where_it_was_read_and_is_not_sent_again() {
+        let (mut app, _dir) = test_app().await;
+        send(&mut app, "first").await;
+        app.state.apply(AgentEvent::TextDelta("Looking.".into()));
+        // Held, so that the turn of the demo model does not read the message itself.
+        let engine = app.engine.clone().lock_owned().await;
+        send(&mut app, "only the timeout").await;
+        let taken = app.state.queue.take(&engine).await;
+        assert_eq!(taken[0].text, "only the timeout");
+        assert!(app.state.queue.is_empty());
+
+        app.state.apply(AgentEvent::MessagesTaken);
+        app.state.apply(AgentEvent::TextDelta("Thirty.".into()));
+        let shown: Vec<&str> = app
+            .state
+            .timeline
+            .iter()
+            .map(|item| match item {
+                TimelineItem::User { text, .. } => text.as_str(),
+                TimelineItem::Assistant(_) => "answer",
+                TimelineItem::Notice { .. } => "notice",
+            })
+            .collect();
+        assert_eq!(shown, ["first", "answer", "only the timeout", "answer"]);
+    }
+
+    #[tokio::test]
     async fn messages_sent_during_a_turn_queue_and_escape_removes_the_newest_first() {
         let (mut app, _dir) = test_app().await;
         send(&mut app, "first").await;
         send(&mut app, "second").await;
         send(&mut app, "third").await;
-        assert_eq!(app.state.queue, ["second", "third"]);
+        assert_eq!(app.state.queue.texts(), ["second", "third"]);
         assert_eq!(app.state.timeline.len(), 1);
 
         app.on_key(key(KeyCode::Esc)).await;
-        assert_eq!(app.state.queue, ["second"]);
+        assert_eq!(app.state.queue.texts(), ["second"]);
         assert!(app.state.is_busy());
         app.on_key(key(KeyCode::Esc)).await;
         assert!(
