@@ -491,7 +491,7 @@ export class Inside {
       const facts = [where, version, own === undefined ? '' : plural(own.counts.resources, 'resource')].filter((part) => part !== '').join(' \u00b7 ');
       const words = `Module ${one.name}, ${facts}`;
       const moving = one.from !== 'local' && one.version === undefined;
-      const inner = [icon('blocks'), h('span', { class: 'take-name' }, exact(one.name)), h('span', { class: `take-facts${moving ? ' moving' : ''}` }, exact(facts))];
+      const inner = [icon('blocks'), h('span', { class: 'take-name' }, exact(one.name)), h('span', { class: `take-facts${moving ? ' moving' : ''}` }, moving && icon('problem'), exact(facts))];
       if (own !== undefined && own.id !== module.id) {
         return button(`${words}. Look inside`, { class: 'take tile', 'data-words': `${one.name} ${one.source}`.toLowerCase() }, (event) => this.into(own, (event.currentTarget as HTMLElement).getBoundingClientRect()), ...inner);
       }

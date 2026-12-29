@@ -547,7 +547,16 @@
   overflow-wrap: anywhere;
 }
 
+/* As everywhere: the sign has the colour, the words stay as readable as the others. */
 .take-facts.moving {
+  color: var(--fg);
+}
+
+.take-facts.moving > .icon {
+  width: 11px;
+  height: 11px;
+  margin-right: var(--s2);
+  vertical-align: -1px;
   color: var(--warn);
 }
 
