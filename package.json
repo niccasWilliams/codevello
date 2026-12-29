@@ -1,6 +1,6 @@
 {
   "name": "codevello",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Terminal coding agent for your own OpenAI-compatible model endpoint. Every change is a diff you approve.",
   "keywords": ["ai", "agent", "cli", "coding-agent", "terminal", "tui", "mcp"],
   "license": "(MIT OR Apache-2.0)",
@@ -18,11 +18,11 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@niccaswilliams/codevello-darwin-arm64": "0.3.0",
-    "@niccaswilliams/codevello-darwin-x64": "0.3.0",
-    "@niccaswilliams/codevello-linux-arm64": "0.3.0",
-    "@niccaswilliams/codevello-linux-x64": "0.3.0",
-    "@niccaswilliams/codevello-win32-x64": "0.3.0"
+    "@niccaswilliams/codevello-darwin-arm64": "0.3.1",
+    "@niccaswilliams/codevello-darwin-x64": "0.3.1",
+    "@niccaswilliams/codevello-linux-arm64": "0.3.1",
+    "@niccaswilliams/codevello-linux-x64": "0.3.1",
+    "@niccaswilliams/codevello-win32-x64": "0.3.1"
   },
   "scripts": {
     "check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && node scripts/check-version.mjs",
