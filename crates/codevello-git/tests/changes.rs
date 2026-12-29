@@ -239,6 +239,9 @@ async fn an_update_with_conflicts_can_be_given_up_without_losing_what_was_settle
         assert_eq!(done.next.unwrap().action["kind"], "git.abort");
         me.write("base.txt", "settled with care\n");
         me.write("extra.txt", "extra\n");
+        me.write(".git/info/exclude", "*.key\n");
+        me.write("my.key", "added all the same\n");
+        me.git(&["add", "--force", "my.key"]);
 
         let done = world.run("abort", json!({})).await.unwrap();
         assert_eq!((me.head(), me.branch()), (before, "x".to_owned()));
@@ -248,6 +251,8 @@ async fn an_update_with_conflicts_can_be_given_up_without_losing_what_was_settle
             me.git(&["show", &format!("{kept}:base.txt")]),
             "settled with care"
         );
+        let added = me.git(&["show", &format!("{kept}:my.key")]);
+        assert_eq!(added, "added all the same");
         assert!(me.has("extra.txt"));
         assert!(world
             .blocked("abort", json!({}))
