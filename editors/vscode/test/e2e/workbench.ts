@@ -517,7 +517,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(await text('.change .form-actions .change-again'), 'Start a Second Chat', 'starting it once more is a second choice, and is named as that');
   await shot('workbench-task-has-chat-dark', SIZE);
   await click('.change .form-actions .primary');
-  await until('the chat of the task in front', () => api.controller.chat === api.controller.byKey(handedTo));
+  await until('the chat of the task in front', () => api.controller.current === api.controller.byKey(handedTo));
   assert.equal(starts(), handedRuns, 'leading to the chat starts nothing');
   assert.equal(api.controller.list().filter((chat) => /Bring|line/i.test(chat.title)).length, 1, 'and no second chat is opened');
   // Once its chat is closed, the task can be handed over again: the page asks when it is come back to.
@@ -577,12 +577,16 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await inEveryLook('workbench-install-handed');
   await click('.change .change-close');
   await click('.install-close');
-  await until('the map again after installing', async () => (await count('.install-close')) === 0 && (await count('.map-svg .node')) >= 30);
+  // Two waits, so that one that fails names itself. The picture draws only the boxes its frame
+  // touches, and it is back where the component was picked: how many boxes that is depends on
+  // the size of the window. What is asked for is what one sees, at any size.
+  await until('the form for using it to be put away', async () => (await count('.install')) === 0);
+  await until('the picture again, with the component still picked in it', async () => (await count('.map-svg .node.sel')) === 1 && /lint/.test(await text('.map-caption .caption-name')));
 
   // ----- the window goes to a chat of another folder: nothing of the repository before stays in sight -----
 
   await typeInto('.map-search', 'checkout');
-  await until('the search to be taken up', async () => (await count('.map-svg .node')) >= 1);
+  await until('the search to be taken up', async () => (await read<string>("doc.querySelector('.map-search').value")).includes('checkout') && /found/i.test(await text('.map-found')));
   const goTo = (path: string, usable = true): Promise<boolean> =>
     read<boolean>(`(() => { win.postMessage(${JSON.stringify({ type: 'state', state: { usable, folder: basename(path), path, ...(usable ? {} : { why: 'Starting' }) } })}, '*'); return true; })()`);
   // The program may be started again in between, with nothing usable to show for a moment.
