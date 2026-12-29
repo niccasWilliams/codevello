@@ -130,6 +130,15 @@ pub(crate) fn changes_no_files(
             let name = name.trim_end_matches(|c: char| c.is_ascii_digit());
             name.len() > 1 && name.starts_with('-') && !HARMLESS.contains(&name) && *name != *"--"
         };
+        // `npm run tsc` is the name of a script.
+        let compiles = words.contains(&"tsc") && !words.contains(&"run");
+        if compiles && !words.contains(&"--noEmit") {
+            return Err("`tsc` writes files unless it is told `--noEmit`".to_owned());
+        }
+        let corrects = |word: &&str| matches!(*word, "-x" | "-a" | "-A");
+        if words.contains(&"rubocop") && words.iter().any(corrects) {
+            return Err("`rubocop` rewrites files here".to_owned());
+        }
         if let Some(option) = words.iter().find(unknown).filter(|_| !only_reads) {
             return Err(format!("nobody has checked what `{option}` writes"));
         }
