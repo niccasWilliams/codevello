@@ -11,9 +11,9 @@ import type { MapEdge, MapNode, PipelinePlan, PlanAnswer, RepoMap } from '../../
 import type { Failure, Intent, PlanOf } from '../../shared/workbenchMessages';
 import { gitStatus, mergeRequests, pipelineRuns, planAnswer, repoMap } from '../../shared/workbenchRead';
 import { CERTAINTY_WORDS, plural, RUN_WORDS, since } from '../../shared/workbenchWords';
-import { button, exact, h, icon, iconButton, set } from '../../webview/dom';
+import { button, exact, h, icon, iconButton, set, worded } from '../../webview/dom';
 import { openMenu } from '../../webview/menu';
-import { segmented, status, toggle } from '../../webview/parts';
+import { fold, segmented, status, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { Inside } from './inside';
 import { Install, installable } from './install';
@@ -181,6 +181,8 @@ export class MapPart implements Part {
   /** What a pipeline planned, over the stacks. */
   private over: Overlay | undefined;
   private overSeq = 0;
+  /** Whether the lines of the plans are unfolded: kept while the same plan lies over the map. */
+  private overOpen = false;
   private readonly banner = h('div', { class: 'map-over', role: 'status' });
   private readonly slot = h('div', { class: 'change-slot' });
 
@@ -539,6 +541,7 @@ export class MapPart implements Part {
   private takeOff(): void {
     this.overSeq += 1;
     this.over = undefined;
+    this.overOpen = false;
     this.overlaid();
   }
 
@@ -585,22 +588,47 @@ export class MapPart implements Part {
     const dangers = answer.plans.reduce((sum, plan) => sum + plan.dangers, 0);
     const commit = commitWords(answer.commit, over.head);
     const partial = answer.plans.some((plan) => !plan.complete || plan.source !== 'json');
-    const lines = [...over.byStack.entries()].map(([stack, { plan, laid }]) =>
-      h(
-        'li',
-        { class: planTone(plan) },
-        button(`${this.byId.get(stack)?.label ?? plan.job.name}: look inside`, { class: 'link map-jump' }, () => this.enter(stack), icon('cloud'), h('span', {}, exact(this.byId.get(stack)?.label ?? plan.job.name))),
-        h('span', {}, planSentence(plan)),
-        h('span', { class: 'muted' }, laid.certainty === 'guessed' ? `${plan.job.name}, matched by its name: a guess. ${laidWords(laid, plan)}` : `${plan.job.name}. ${laidWords(laid, plan)}`),
-      ),
-    );
+    // A plan can belong to a stack that this map does not draw, as one of another repository
+    // while only this repository is shown. It is named, and nothing offers to go there.
+    let unseen = over.loose.length;
+    const lines = [...over.byStack.entries()].map(([stack, { plan, laid }]) => {
+      const node = this.byId.get(stack);
+      const found = exact(laid.certainty === 'guessed' ? `${plan.job.name}, matched by its name: a guess. ${laidWords(laid, plan)}` : `${plan.job.name}. ${laidWords(laid, plan)}`);
+      if (node === undefined) {
+        unseen += 1;
+        return h('li', { class: planTone(plan) }, h('strong', {}, exact(plan.job.name)), h('span', {}, planSentence(plan)), h('span', { class: 'muted' }, this.scope === 'repository' ? 'Its stack is not on this map. The whole folder may show it.' : 'Its stack is not on this map.'));
+      }
+      return h('li', { class: planTone(plan) }, button(`${node.label}: look inside`, { class: 'link map-jump' }, () => this.enter(stack), icon('cloud'), h('span', {}, exact(node.label))), h('span', {}, planSentence(plan)), h('span', { class: 'muted' }, found));
+    });
     const loose = over.loose.map((plan) => h('li', { class: planTone(plan) }, h('strong', {}, exact(plan.job.name)), h('span', {}, planSentence(plan)), h('span', { class: 'muted' }, plan.project === undefined ? 'Fits no stack in the files here.' : `Of ${plan.project}, whose files are not on this machine.`)));
+    const all = answer.plans.length;
+    // The picture stays in sight: the strip is one line and a second that unfolds. What the
+    // map cannot show, a plan without a stack on it, is said on the line that is always there.
+    const plans = fold(
+      `${plural(all, 'plan')}${unseen === 0 ? '' : `, ${unseen === all ? (all === 1 ? 'not on the map' : 'none of them on the map') : `${unseen} of them not on the map`}`}`,
+      commit?.other === true && h('p', { class: 'state warn' }, icon('problem'), h('span', {}, ...worded(`${commit.text} Where its changes are shown is read from the files here.`))),
+      h('ul', { class: 'over-plans' }, ...lines, ...loose),
+      answer.notes.length > 0 && h('ul', { class: 'over-notes muted' }, ...answer.notes.map((note) => h('li', {}, ...worded(note)))),
+    );
+    plans.classList.add('over-fold');
+    plans.open = this.overOpen;
+    plans.addEventListener('toggle', () => {
+      this.overOpen = plans.open;
+    });
     set(
       this.banner,
-      h('div', { class: 'over-head' }, icon('layers'), h('strong', {}, `The plan of ${over.label} lies over the map`), dangers > 0 && h('span', { class: 'state err' }, icon('problem'), h('span', {}, `${plural(dangers, 'change')} would lose data`)), partial && h('span', { class: 'state warn' }, icon('problem'), h('span', {}, 'Not all of it could be read')), h('span', { class: 'spacer' }), open, off),
-      commit?.other === true && h('p', { class: 'state warn' }, icon('problem'), h('span', {}, `${commit.text.replaceAll('`', '')} Where its changes are shown is read from the files here.`)),
-      h('ul', { class: 'over-plans' }, ...lines, ...loose),
-      answer.notes.length > 0 && h('p', { class: 'muted' }, answer.notes[0] ?? ''),
+      h(
+        'div',
+        { class: 'over-head' },
+        icon('layers'),
+        h('strong', {}, `The plan of ${over.label} lies over the map`),
+        dangers > 0 && h('span', { class: 'state err' }, icon('problem'), h('span', {}, `${plural(dangers, 'change')} would lose data`)),
+        partial && h('span', { class: 'state warn' }, icon('problem'), h('span', {}, 'Not all of it could be read')),
+        commit?.other === true && h('span', { class: 'state warn', title: commit.text.replaceAll('`', '') }, icon('problem'), h('span', {}, 'Of commit ', h('code', {}, exact((answer.commit ?? '').slice(0, 8))), ', not the one checked out here')),
+      ),
+      // The second line: the plans to unfold at its start, the two ways at its end. They keep
+      // that place however long the line above is.
+      h('div', { class: 'over-below' }, plans, h('span', { class: 'over-ways' }, open, off)),
     );
   }
 

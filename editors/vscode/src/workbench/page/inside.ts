@@ -491,7 +491,7 @@ export class Inside {
       const facts = [where, version, own === undefined ? '' : plural(own.counts.resources, 'resource')].filter((part) => part !== '').join(' \u00b7 ');
       const words = `Module ${one.name}, ${facts}`;
       const moving = one.from !== 'local' && one.version === undefined;
-      const inner = [icon('blocks'), h('span', { class: 'take-name' }, exact(one.name)), h('span', { class: `take-facts${moving ? ' moving' : ''}` }, exact(facts))];
+      const inner = [icon('blocks'), h('span', { class: 'take-name' }, exact(one.name)), h('span', { class: `take-facts${moving ? ' moving' : ''}` }, moving && icon('problem'), exact(facts))];
       if (own !== undefined && own.id !== module.id) {
         return button(`${words}. Look inside`, { class: 'take tile', 'data-words': `${one.name} ${one.source}`.toLowerCase() }, (event) => this.into(own, (event.currentTarget as HTMLElement).getBoundingClientRect()), ...inner);
       }
@@ -828,7 +828,8 @@ export class Inside {
     return [
       h('header', { class: 'readout-head' }, icon(group.kind === 'service' ? serviceSign(group.name) : 'folder'), h('h3', {}, exact(group.name))),
       h('p', { class: 'readout-facts' }, h('span', {}, words.word), h('span', {}, plural(group.count, 'resource')), certaintyMark(group.certainty)),
-      h('p', { class: 'muted' }, words.means),
+      // The picture says what such a group is above its resources; the list does not.
+      this.mode === 'list' && h('p', { class: 'muted' }, words.means),
       holding.length > 0 && h('p', { class: 'state warn' }, icon('database'), h('span', {}, `Holds data: ${holding.map((type) => `${type.resources.length} ${type.name}`).join(', ')}.`)),
       ...(changes.length === 0 ? [] : [h('h4', {}, `What the plan would do here: ${tallyWords(tally(changes))}`), ...changes.slice(0, 30).map((change) => changeRow(change, change.danger !== undefined)), changes.length > 30 && h('p', { class: 'muted' }, `and ${changes.length - 30} more`)]),
       h('p', { class: 'readout-foot' }, button(`Back to ${module.name}`, { class: 'link' }, () => this.up())),

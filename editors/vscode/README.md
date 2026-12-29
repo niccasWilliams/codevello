@@ -139,6 +139,8 @@ in the background go on, and an approval waits until you come to it. Up to 12 ch
 open in a window and 4 can answer at once; beyond that the program says so, and a message
 that found no room is back in your prompt.
 
+![Three chats in one window: one that is done stands in a tab, one asks a question in the side bar, one works](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/chats.png)
+
 - **Open Chats** appears above the chat once there is more than one. Each row has the title
   and, in a line, what the chat does right now: the step it is at, what it waits for, how many
   commands run in the background. A press shows the chat. `Ctrl+Alt+J` (`Cmd+Alt+J`) offers
@@ -241,6 +243,11 @@ the same.
   one as meant to be so, bring the others in line, or start a new repository from the template.
 - **Environment**: whether your jobs reach the internet and from where images come. Kept for a
   whole folder of repositories, for you alone or shared with the team.
+
+A plan lies over the map like this: the stack it would change carries the numbers, and the line
+above the picture says first whether data would be lost.
+
+![The plan of a merge request over the map: the stack it changes carries what would be created, changed, replaced and deleted](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/plan.png)
 
 **Nothing changes before you have seen it.** Every action first says what would happen, who
 notices and how to take it back, and looks again before it acts. Work of others is never

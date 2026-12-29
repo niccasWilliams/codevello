@@ -178,6 +178,11 @@ included, are opened from a list. Connections, instructions and MCP servers are 
 described below, shared with the terminal.
 [editors/vscode/README.md](editors/vscode/README.md) has the details.
 
+Several chats run beside each other in one window: in the side bar, in a tab or in a window of
+their own. A list above the chat says what each one does and which one waits for you.
+
+![Three chats in one window: one that is done stands in a tab, one asks a question in the side bar, one works](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/chats.png)
+
 The extension speaks to the program through `codevello acp`, the
 [Agent Client Protocol](https://agentclientprotocol.com) over standard input and output. Any
 editor with a client for that protocol can start the program the same way. What the protocol
@@ -204,6 +209,12 @@ machine; runs, logs and protection need a sign-in to your GitLab server.
 [docs/workbench.md](docs/workbench.md) has the rules it follows.
 
 ![The map of a repository: what its pipelines take from where, and what the build network cannot reach](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/workbench.png)
+
+The map also shows what Terraform builds, and what a merge request or a pipeline run planned can
+be laid over it: which stack would change, by how much, and whether data would be lost. Plans are
+read, values in them are never shown, and Codevello never applies.
+
+![The plan of a merge request over the map: the stack it changes carries what would be created, changed, replaced and deleted](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/plan.png)
 
 ### GitLab pipelines
 

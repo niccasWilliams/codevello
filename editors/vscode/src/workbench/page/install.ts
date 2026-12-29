@@ -187,7 +187,9 @@ export class Install {
       set(this.element, this.crumbs(), reading(`what it takes to use ${node.label}`));
       return;
     }
-    set(this.element, this.crumbs(), this.head(answer, node), h('div', { class: 'install-body' }, this.about(answer), this.form(answer)), this.slot);
+    // The look at what would happen takes the place of the form, beside what is told about the
+    // thing: one decision in sight at a time, as with the forms of a branch.
+    set(this.element, this.crumbs(), this.head(answer, node), h('div', { class: 'install-body' }, this.about(answer), this.form(answer), this.slot));
     this.drawWays();
   }
 
@@ -213,6 +215,10 @@ export class Install {
   private about(answer: ModuleAnswer): HTMLElement {
     const [sign, tone, words] = REACH[answer.reach.state];
     const users = answer.users;
+    // An input that needs a value is a field of the form beside this, marked as one that must
+    // be given, and the line above the button names what is still open. Said here as well it
+    // would read as an obstacle, and stay after the value was typed.
+    const inWay = answer.missing.filter((one) => one.id !== 'input');
     return h(
       'div',
       { class: 'install-about' },
@@ -222,12 +228,12 @@ export class Install {
         h('p', { class: `state ${tone} install-reach` }, icon(sign), h('strong', {}, words)),
         answer.reach.reasons.length > 0 && h('ul', { class: 'reach-why' }, ...answer.reach.reasons.map((reason) => h('li', { class: reason.state }, icon(REACH[reason.state][0]), h('span', {}, ...worded(reason.text))))),
       ),
-      answer.missing.length > 0 &&
+      inWay.length > 0 &&
         h(
           'section',
           { class: 'install-missing', 'aria-label': 'What stands in the way' },
-          h('h4', {}, `${plural(answer.missing.length, 'thing stands', 'things stand')} in the way`),
-          h('ul', {}, ...answer.missing.map((one) => h('li', {}, icon('problem'), h('span', {}, ...worded(one.text)), one.place !== undefined && placeLink(this.shell, one.place)))),
+          h('h4', {}, `${plural(inWay.length, 'thing stands', 'things stand')} in the way`),
+          h('ul', {}, ...inWay.map((one) => h('li', {}, icon('problem'), h('span', {}, ...worded(one.text)), one.place !== undefined && placeLink(this.shell, one.place)))),
         ),
       h(
         'section',
@@ -428,6 +434,9 @@ export class Install {
     const whyNot = none ? 'Choose at least one repository.' : needsFile ? 'Choose the file to include.' : missing.length > 0 ? `Still to give: ${missing.join(', ')}.` : '';
     const go = button('Look at What Would Happen', { class: 'primary', disabled: whyNot !== '', 'aria-describedby': 'install-how' }, () => this.shell.change(request, this.slot));
     const blocked = answer.reach.state === 'no';
+    // Why one entry is not enough. An input that had to be given is a field above, filled in by
+    // now: named here once more it would read as still open.
+    const why = answer.direct || answer.missing.some((one) => one.id === 'input' && one.text === answer.whyNot) ? '' : (answer.whyNot ?? '');
     set(
       this.ways,
       h(
@@ -443,7 +452,7 @@ export class Install {
                 icon('chat'),
                 ` An agent does it, in ${this.targets.size === 1 ? 'a chat' : `${this.targets.size} chats, one for each repository`}. You read every word it is told first. `,
                 answer.kind === 'terraform' ? 'It writes the call and never applies: only the plan of the pipeline shows what it would build. ' : '',
-                answer.direct ? '' : (answer.whyNot ?? ''),
+                ...worded(why),
               ),
       ),
       blocked && whyNot === '' && h('p', { class: 'state err' }, icon('noEntry'), h('span', {}, 'Jobs here do not reach it, so a pipeline that uses it will fail until that changes.')),

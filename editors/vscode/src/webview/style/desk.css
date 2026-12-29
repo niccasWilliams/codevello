@@ -303,10 +303,12 @@
   outline-offset: -2px;
 }
 
+/* The colour of a warning is made for signs. As small words on a light theme it is too
+   faint to read, so it is drawn towards the colour of the text. */
 .wb-badge {
   font-size: var(--micro);
   font-weight: 600;
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) 62%, var(--fg));
 }
 
 .wb-panel {
@@ -1657,6 +1659,11 @@ button.busy {
 
 .map-readout .findings-list {
   break-inside: auto;
+}
+
+/* A heading goes with what it names, also where the columns turn. */
+.map-readout > h4 {
+  break-after: avoid;
 }
 
 .map-readout .finding {

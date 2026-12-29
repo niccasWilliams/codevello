@@ -204,13 +204,60 @@
   color: var(--muted);
 }
 
-.over-plans {
+/* The plans unfold over the whole width; the two ways stand at the end of their first line. */
+.over-below {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+}
+
+.over-below > .over-fold {
+  grid-area: 1 / 1 / 2 / -1;
+  min-width: 0;
+}
+
+.over-below > .over-ways {
+  grid-area: 1 / 2;
+  align-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s5);
+}
+
+.over-fold > summary {
+  min-height: var(--row);
+}
+
+/* One line that is always there, and the plans one by one when asked for: the picture
+   below is what one came for, and it keeps its place. */
+.over-fold > summary {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.over-fold > summary:hover {
+  color: var(--fg);
+}
+
+.over-fold > .fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding-top: var(--s3);
+}
+
+.over-plans,
+.over-notes {
   display: flex;
   flex-direction: column;
   gap: var(--s1);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.over-notes li {
+  overflow-wrap: anywhere;
 }
 
 .over-plans li {
@@ -516,7 +563,16 @@
   overflow-wrap: anywhere;
 }
 
+/* As everywhere: the sign has the colour, the words stay as readable as the others. */
 .take-facts.moving {
+  color: var(--fg);
+}
+
+.take-facts.moving > .icon {
+  width: 11px;
+  height: 11px;
+  margin-right: var(--s2);
+  vertical-align: -1px;
   color: var(--warn);
 }
 
@@ -752,11 +808,18 @@ button.district-head:hover {
 
 .only-plan-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   flex-wrap: wrap;
   gap: var(--s1) var(--s3);
   padding: 1px var(--s4);
   font-size: var(--small);
+}
+
+/* An address is as long as its modules are deep: it breaks inside its row and keeps its sign beside it. */
+.only-plan-row code {
+  flex: 1 1 0;
+  min-width: 60%;
+  overflow-wrap: anywhere;
 }
 
 .only-plan > p {
@@ -1216,17 +1279,38 @@ details.plan-group[open] > summary > .icon,
   transform: rotate(90deg);
 }
 
+/* Never wider than the room beside the two signs before it: a long address breaks in
+   itself and does not leave them alone on a line of their own. */
 .plan-what {
   display: inline-flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0 var(--s3);
   min-width: 0;
+  max-width: calc(100% - 44px);
 }
 
 .plan-address {
   overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+/* Beside the picture a change has the width of a column: its lines stand below each other,
+   all at the same edge, instead of wrapping to wherever there is room. */
+.map-readout .plan-change > summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+}
+
+.map-readout .plan-change > summary > .plan-what {
+  max-width: none;
+}
+
+.map-readout .plan-change > summary > .plan-why,
+.map-readout .plan-change > summary > .plan-attrs-count {
+  grid-column: 3;
+  margin-left: 0;
 }
 
 .plan-type,
@@ -1400,11 +1484,26 @@ details.plan-group[open] > summary > .icon,
   overflow-wrap: anywhere;
 }
 
+/* What became of a task, below its box: there while the task is folded. */
 .task-handed {
   display: flex;
   align-items: flex-start;
   gap: var(--s3);
+  max-width: 78ch;
+  margin: var(--s2) 0 0 var(--s2);
   font-size: var(--small);
+}
+
+.task-handed.waiting .icon {
+  color: var(--warn);
+}
+
+.task-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s5);
+  margin: var(--s2) 0 var(--s3) var(--s2);
 }
 
 .task-handed .icon {
@@ -1474,6 +1573,29 @@ details.plan-group[open] > summary > .icon,
   grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
   gap: var(--s6) 40px;
   align-items: start;
+}
+
+/* The form gives way to the look at what it asked for, which takes its column: what is told
+   about the thing stays beside it, and only one thing waits to be decided. */
+.install-form:has(+ .change-slot > .change) {
+  display: none;
+}
+
+.install-body > .change-slot {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.install-body > .change-slot > .change {
+  max-width: none;
+}
+
+/* A task is longer than a window. What is told about the thing goes along beside it. */
+.install-body:has(> .change-slot > .change) > .install-about {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 150px);
+  overflow: auto;
 }
 
 .install-about,
@@ -1706,10 +1828,19 @@ details.plan-group[open] > summary > .icon,
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .install-body > .change-slot {
+    grid-column: 1;
+  }
+
   .install-about {
     padding-right: 0;
     margin-right: 0;
     border-right: 0;
+  }
+
+  .install-body:has(> .change-slot > .change) > .install-about {
+    position: static;
+    max-height: none;
   }
 }
 
@@ -1802,5 +1933,5 @@ details.plan-group[open] > summary > .icon,
 }
 
 .task-chat {
-  margin: var(--s2) 0 var(--s3) var(--s2);
+  margin: 0;
 }
