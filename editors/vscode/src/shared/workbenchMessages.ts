@@ -19,6 +19,7 @@ export const READ_METHODS = [
   'repo/versions',
   'git/status',
   'git/strategy',
+  'git/strategy/plan',
   'git/branches',
   'gitlab/status',
   'gitlab/pipelines',
@@ -38,8 +39,13 @@ export type TokenScope = 'read_api' | 'api';
 export type FromWorkbench =
   | { readonly type: 'ready' }
   | { readonly type: 'read'; readonly id: number; readonly method: ReadMethod; readonly params: Record<string, unknown> }
-  /** Asks what a change would do. The answer is all the page ever learns of it. */
-  | { readonly type: 'preview'; readonly id: number; readonly request: ActionRequest }
+  /**
+   * Asks what a change would do. The answer is all the page ever learns of it. `in` is another
+   * repository the change is for, and counts only if the program named that folder in a plan.
+   */
+  | { readonly type: 'preview'; readonly id: number; readonly request: ActionRequest; readonly in?: string }
+  /** Calls off a `read` or a `preview` nobody waits for any more. A change that runs is not called off. */
+  | { readonly type: 'cancel'; readonly id: number }
   /** Makes the change that was shown. `typed` is the name the user typed, where one is asked for. */
   | { readonly type: 'run'; readonly id: number; readonly preview: string; readonly typed?: string }
   | { readonly type: 'signIn'; readonly id: number; readonly host: string; readonly token: string }
@@ -96,6 +102,10 @@ export const FAILURE_REASONS = [
   'refused',
   /** A change of several steps stopped halfway. `done`, `left` and `resume` say where. */
   'incomplete',
+  /** The request was called off. Nobody waits for it, so nothing is said. */
+  'cancelled',
+  /** Somebody else is at the same thing right now, in another window. */
+  'busy',
   'other',
 ] as const;
 export type FailureReason = (typeof FAILURE_REASONS)[number];
@@ -197,8 +207,11 @@ export function fromWorkbench(value: unknown): FromWorkbench | undefined {
     }
     case 'preview': {
       const request = actionRequest(value['request']);
-      return hasId && request !== undefined && sized(request) ? { type: 'preview', id, request } : undefined;
+      const folder = value['in'];
+      return hasId && request !== undefined && sized(request) ? { type: 'preview', id, request, ...(short(folder) && folder !== '' ? { in: folder } : {}) } : undefined;
     }
+    case 'cancel':
+      return hasId ? { type: 'cancel', id } : undefined;
     case 'run': {
       const { preview, typed } = value;
       return hasId && short(preview) && preview !== '' ? { type: 'run', id, preview, ...(short(typed) ? { typed } : {}) } : undefined;
@@ -235,6 +248,8 @@ export function fromWorkbench(value: unknown): FromWorkbench | undefined {
 
 /** The JSON-RPC code of a method the other side does not have. */
 const METHOD_NOT_FOUND = -32601;
+/** The code of a request that was called off. */
+const REQUEST_CANCELLED = -32800;
 
 /**
  * Reads why the program refused, from the reason it gave and never from its words. A method
@@ -250,6 +265,9 @@ export function failureOf(error: { readonly code?: unknown; readonly message: st
   }
   if (error.code === METHOD_NOT_FOUND) {
     return { reason: 'unsupported', message: 'This version of the codevello program does not have this part yet.' };
+  }
+  if (error.code === REQUEST_CANCELLED) {
+    return { reason: 'cancelled', message };
   }
   const reason = FAILURE_REASONS.find((known) => known === given && known !== 'unsupported' && known !== 'stopped') ?? 'other';
   const wait = data['retryAfter'];

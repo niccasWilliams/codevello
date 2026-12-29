@@ -234,6 +234,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('codevello.newBranch', () => workbench.show('branches', { kind: 'newBranch' })),
     vscode.commands.registerCommand('codevello.openMergeRequest', () => workbench.show('branches', { kind: 'mergeRequest' })),
     vscode.commands.registerCommand('codevello.newTag', () => workbench.show('branches', { kind: 'newTag' })),
+    // Not in the palette: for a card in the chat that carries an action the program proposed.
+    vscode.commands.registerCommand('codevello.previewAction', (action?: unknown) => workbench.propose(action)),
     vscode.commands.registerCommand('codevello.gitlabSignIn', () => workbench.show(undefined, { kind: 'signIn' })),
     vscode.commands.registerCommand('codevello.changeVersion', (use?: unknown) => workbench.show('versions', typeof use === 'string' && use !== '' ? { kind: 'changeVersion', use } : undefined)),
     vscode.commands.registerCommand('codevello.showOverview', () => overview.set(true)),

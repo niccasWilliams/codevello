@@ -1978,12 +1978,12 @@ export class ChatController {
    * Calls one of the program's own methods and returns its answer. Where the method is
    * about a chat, it is about the one on screen.
    */
-  async call(method: string, params: Record<string, unknown>, withSession = true): Promise<unknown> {
+  async call(method: string, params: Record<string, unknown>, withSession = true, calledOff?: AbortSignal): Promise<unknown> {
     if (this.peer === undefined) {
       throw new ConnectionClosed('The codevello program is not running.');
     }
     const scope = withSession && this.sessionId !== undefined ? { sessionId: this.sessionId } : {};
-    return this.peer.request(`${EXTENSION_PREFIX}${method}`, { ...params, ...scope });
+    return this.peer.request(`${EXTENSION_PREFIX}${method}`, { ...params, ...scope }, calledOff);
   }
 
   // ----- commands of the view that only the editor can carry out -----

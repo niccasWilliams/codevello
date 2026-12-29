@@ -5,10 +5,11 @@
 import type { ActionRequest, Branch, GitStatus, MergeRequest, ProtectedRefs, StrategyAnswer } from '../../shared/workbench';
 import type { Intent } from '../../shared/workbenchMessages';
 import { branches as readBranches, gitStatus, mergeRequests as readRequests, protectedRefs, strategyAnswer } from '../../shared/workbenchRead';
-import { branchName, nameParts, namePiece, ORIGIN_WORDS, plural, since } from '../../shared/workbenchWords';
+import { branchName, nameParts, namePiece, ORIGIN_WORDS, planProgress, plural, since } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { field, input, segmented, status as statusLine, toggle } from '../../webview/parts';
-import { failureOf, read } from './host';
+import { Asks, calledOff, failureOf } from './host';
+import { Planner } from './plan';
 import { block, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
 
 type Form = 'branch' | 'request' | 'tag';
@@ -73,21 +74,66 @@ export class BranchesPart implements Part {
   private readonly slot = h('div', { class: 'change-slot' });
   private readonly body = h('div', { class: 'branch-body' });
 
-  constructor(private readonly shell: Shell) {}
+  private readonly asks = new Asks();
+  /** The plan for another way of working: a page of its own within this part. */
+  private readonly planner: Planner;
+  private planOpen = false;
+
+  constructor(private readonly shell: Shell) {
+    this.planner = new Planner(
+      shell,
+      () => {
+        if (!this.planOpen && this.status !== undefined) {
+          this.draw(false);
+        }
+      },
+      () => this.showPlan(false),
+    );
+  }
 
   show(): void {
     this.visible = true;
     if (this.status === undefined || this.old) {
       void this.load();
+    } else {
+      this.planner.refresh();
     }
   }
 
   hide(): void {
     this.visible = false;
+    this.leave();
+    this.planner.leave();
+  }
+
+  private showPlan(open: boolean): void {
+    this.planOpen = open;
+    if (open) {
+      this.planner.draw();
+      this.planner.refresh();
+    }
+    this.draw(true);
+    if (open) {
+      this.planner.element.querySelector<HTMLElement>('.plan-back')?.focus();
+      // The plan is a page of its own: it starts at its top, wherever the button was.
+      this.element.closest('.wb-panel')?.scrollTo(0, 0);
+    } else {
+      this.body.querySelector<HTMLElement>('[data-plan="open"]')?.focus();
+    }
+  }
+
+  /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
+  private leave(): void {
+    if (this.asks.size > 0) {
+      this.seq += 1;
+      this.old = true;
+      this.asks.drop();
+    }
   }
 
   stale(): void {
     this.old = true;
+    this.planner.stale();
     if (this.visible) {
       void this.load();
     }
@@ -105,6 +151,10 @@ export class BranchesPart implements Part {
     this.wanted = undefined;
     if (intent === undefined) {
       return;
+    }
+    // What is asked for from outside is shown on the page of the branches, not behind the plan.
+    if (this.planOpen) {
+      this.showPlan(false);
     }
     if (intent.kind === 'newBranch') {
       this.asked = { ...(intent.from === undefined ? {} : { from: intent.from }), ...(intent.takeChanges === undefined ? {} : { takeChanges: intent.takeChanges }) };
@@ -137,17 +187,19 @@ export class BranchesPart implements Part {
   private async load(): Promise<void> {
     const seq = ++this.seq;
     this.old = false;
-    if (this.status === undefined) {
+    // The plan is read beside the rest and holds nothing up: it says by itself when it is there.
+    this.planner.refresh();
+    if (this.status === undefined && !this.planOpen) {
       set(this.element, this.head(), reading('the branches'));
     }
     try {
-      const status = gitStatus(await read('git/status'));
+      const status = gitStatus(await this.asks.read('git/status'));
       // What the server adds is welcome and never needed: without it the rest is shown.
       const [strategy, list, refs, requests] = await Promise.all([
-        read('git/strategy').then(strategyAnswer, () => undefined),
-        read('git/branches').then(readBranches, () => []),
-        read('gitlab/refs').then(protectedRefs, () => undefined),
-        read('gitlab/mergeRequests').then(readRequests, () => undefined),
+        this.asks.read('git/strategy').then(strategyAnswer, () => undefined),
+        this.asks.read('git/branches').then(readBranches, () => []),
+        this.asks.read('gitlab/refs').then(protectedRefs, () => undefined),
+        this.asks.read('gitlab/mergeRequests').then(readRequests, () => undefined),
       ]);
       if (seq !== this.seq) {
         return;
@@ -157,8 +209,12 @@ export class BranchesPart implements Part {
       this.draw(this.form === undefined);
       this.follow();
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.status = undefined;
+        this.planOpen = false;
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'branches'));
       }
     }
@@ -482,6 +538,25 @@ export class BranchesPart implements Part {
     const tags = refs?.tags ?? [];
     const guessed = strategy?.origin === 'guessed';
     const signedIn = this.shell.gitlab()?.signedIn === true;
+    if (this.planOpen) {
+      // The plan draws itself. It is put in place once and then left alone, so that the keys
+      // and what is being read stay where they are when something else on the page changes.
+      if (this.planner.element.parentElement !== this.element || this.element.childElementCount !== 1) {
+        set(this.element, this.planner.element);
+      }
+      return;
+    }
+    // Another way of working is offered in passing, and only by a program that can plan one.
+    const plan = this.planner.known;
+    const kept = plan?.savedAt === undefined ? '' : since(plan.savedAt, Date.now());
+    const planning =
+      this.planner.offered &&
+      h(
+        'div',
+        { class: 'plan-entry' },
+        plan?.savedAt !== undefined && h('p', { class: 'muted' }, `You kept a plan for another way${kept === '' ? '' : ` ${kept}`}. ${planProgress(plan)}`),
+        button(plan?.savedAt === undefined ? 'Plan Another Way\u2026' : 'Go On With the Plan', { class: 'quiet with-icon', 'data-plan': 'open', title: 'Looks at other ways of working, step by step. Looking changes nothing.' }, () => this.showPlan(true), icon('stages'), plan?.savedAt === undefined ? 'Plan Another Way\u2026' : 'Go On With the Plan'),
+      );
     set(this.body, 
       block('Where you are', status.stages.length > 0 || status.branch !== undefined ? this.path(status) : false, this.next(status), this.working(status)),
       block(`Branches (${this.branches.length})`, this.branches.length === 0 ? nothing('branch', 'No branches could be read.') : h('ul', { class: 'rows' }, ...this.branches.map((branch) => this.branchRow(branch, status, status.stages.some((stage) => stage.branch === branch.name)))), refs?.unknown !== undefined && h('p', { class: 'muted' }, ...worded(refs.unknown))),
@@ -542,7 +617,9 @@ export class BranchesPart implements Part {
             guessed && button('That Is Right, Keep It', { class: 'secondary' }, () => this.change({ kind: 'git.saveStrategy', strategy: strategy.strategy, origin: 'private' })),
             strategy.origin === 'private' && button('Forget My Choice', { class: 'quiet' }, () => this.change({ kind: 'git.saveStrategy', strategy: null, origin: 'private' })),
           ),
+          planning,
         ),
+      strategy === undefined && planning !== false && block('How this repository works', planning),
     );
     set(this.element, this.head(), this.forms, this.slot, this.body);
   }

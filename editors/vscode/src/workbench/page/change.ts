@@ -7,7 +7,7 @@ import type { Failure } from '../../shared/workbenchMessages';
 import { outcome as readOutcome, prepared as readPrepared } from '../../shared/workbenchRead';
 import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { status } from '../../webview/parts';
-import { failureOf, preview as askPreview, run as askRun } from './host';
+import { Asks, calledOff, failureOf, run as askRun } from './host';
 
 /** How many steps a preview shows without being asked. */
 const FEW_STEPS = 3;
@@ -19,7 +19,7 @@ export interface ChangeHost {
   /** Hands a question to the chat, for the user to send. */
   askChat(about: string, text: string): void;
   /** Shows another change in the same place, as the step that follows one that was made. */
-  follow(request: ActionRequest, slot: HTMLElement): void;
+  follow(request: ActionRequest, slot: HTMLElement, folder?: string): void;
   /** Something was changed, wholly or in part: what is shown elsewhere may be old now. */
   moved(): void;
 }
@@ -38,6 +38,7 @@ const REFUSAL: Readonly<Partial<Record<Failure['reason'], string>>> = {
   file: 'A file could not be written',
   refused: 'Nothing was changed',
   incomplete: 'Stopped halfway',
+  busy: 'Somebody else is at this right now',
 };
 
 const CARE: Readonly<Record<Prepared['preview']['care'], readonly [IconName, string]>> = {
@@ -61,6 +62,8 @@ export class Change {
   private readonly titleId = `change-${++serial}`;
   private closed = false;
   private running = false;
+  /** The look at what it would do: called off when the change is put away before it is there. */
+  private readonly asks = new Asks();
 
   constructor(
     private readonly request: ActionRequest,
@@ -70,6 +73,8 @@ export class Change {
     /** Where the focus goes back to when the change is put away. */
     private readonly from: HTMLElement | null,
     note?: string,
+    /** Another repository the change is for, as a step of a plan names it. */
+    private readonly folder?: string,
   ) {
     this.element.setAttribute('aria-labelledby', this.titleId);
     this.element.addEventListener('keydown', (event) => {
@@ -87,6 +92,7 @@ export class Change {
       return;
     }
     this.closed = true;
+    this.asks.drop();
     const held = this.element.contains(document.activeElement);
     this.element.remove();
     if (open === this) {
@@ -121,9 +127,10 @@ export class Change {
     this.draw(this.head('Looking at what this would do\u2026', h('span', { class: 'spin' })), note !== undefined && status('info', note));
     let answer: Prepared | undefined;
     try {
-      answer = readPrepared(await askPreview(this.request));
+      answer = readPrepared(await this.asks.preview(this.request, this.folder));
     } catch (error) {
-      return this.refused(failureOf(error), () => void this.look());
+      // Put away before the answer came: nobody waits, so nothing is said.
+      return calledOff(error) ? undefined : this.refused(failureOf(error), () => void this.look());
     }
     if (this.closed) {
       return;
@@ -144,7 +151,8 @@ export class Change {
       ...preview.steps.map((step) => h('li', {}, h('span', {}, ...worded(step.text)), step.detail !== null && h('pre', { class: 'change-detail', hidden: true }, exact(step.detail)))),
     );
     // More than a few steps are one line until asked for: the title already says what happens.
-    const folded = preview.steps.length > FEW_STEPS;
+    // What cannot be taken back is never decided from a headline: its steps are always open.
+    const folded = preview.steps.length > FEW_STEPS && preview.care !== 'danger';
     steps.hidden = folded;
     const all = folded ? button(`Show the ${String(preview.steps.length)} steps`, { class: 'link small change-all', 'aria-expanded': 'false' }, () => undefined) : undefined;
     const more = details ? button('Show the commands', { class: 'link small change-more', 'aria-expanded': 'false', hidden: folded }, () => undefined) : undefined;
@@ -182,8 +190,14 @@ export class Change {
     });
     this.element.dataset['state'] = blocked === null ? 'ready' : 'blocked';
     this.element.dataset['care'] = preview.care;
+    // A gentler way to the same end stands beside the button as its equal, and before it where
+    // the button replaces something: whoever reads from the left meets the safer one first.
+    const other = preview.alternative;
+    const gentler = other === undefined ? undefined : button(other.label, { class: 'secondary change-other', title: 'Shows what this would do instead. Nothing happens before you confirm it.' }, () => this.host.follow(other, this.slot, this.folder));
+    const elsewhere = this.folder?.split(/[\\/]/).filter((piece) => piece !== '').pop();
     this.draw(
       this.head(preview.title),
+      elsewhere !== undefined && h('p', { class: 'change-where' }, icon('repo'), h('span', {}, 'In another repository: ', h('code', { title: this.folder ?? '' }, exact(elsewhere)))),
       h('p', { class: `change-care ${preview.care}` }, icon(sign), h('span', {}, care)),
       note !== undefined && status('info', note),
       all,
@@ -197,9 +211,11 @@ export class Change {
       h(
         'div',
         { class: 'form-actions' },
+        preview.care === 'danger' && gentler,
         blocked === null
           ? go
           : button('Look Again', { class: 'secondary' }, () => void this.look()),
+        preview.care !== 'danger' && gentler,
         blocked !== null && button('Ask Codevello', { class: 'quiet' }, () => this.host.askChat(`I wanted to: ${preview.title}. It is not possible right now.`, blocked)),
         button(blocked === null ? 'Cancel' : 'Close', { class: 'quiet' }, () => this.close()),
       ),
@@ -229,11 +245,12 @@ export class Change {
       { class: 'muted change-age' },
       'As of the last fetch. ',
       button('Fetch first', { class: 'link' }, () => {
+        const { folder } = this;
         const after = (): void => {
-          open = new Change(request, slot, host, done, from, 'Fetched. This is how it is now.');
+          open = new Change(request, slot, host, done, from, 'Fetched. This is how it is now.', folder);
         };
         this.close();
-        open = new Change({ kind: 'git.fetch' }, slot, host, after, from);
+        open = new Change({ kind: 'git.fetch' }, slot, host, after, from, undefined, folder);
       }),
     );
   }
@@ -277,7 +294,7 @@ export class Change {
     this.element.dataset['state'] = 'failed';
     const signedOut = failure.reason === 'signed_out' || failure.reason === 'forbidden';
     const older = failure.reason === 'unsupported';
-    const calm = older || signedOut || failure.reason === 'rate_limited' || failure.reason === 'no_remote';
+    const calm = older || signedOut || failure.reason === 'rate_limited' || failure.reason === 'no_remote' || failure.reason === 'busy';
     const wait = failure.retryAfter;
     this.draw(
       this.head(REFUSAL[failure.reason] ?? 'This did not work'),
@@ -301,7 +318,7 @@ export class Change {
   private halfway(failure: Failure): void {
     this.element.dataset['state'] = 'halfway';
     const [done, left, resume] = [failure.done ?? [], failure.left ?? [], failure.resume];
-    const go = resume === undefined ? undefined : button('Look at the Rest\u2026', { class: 'primary' }, () => this.host.follow(resume, this.slot));
+    const go = resume === undefined ? undefined : button('Look at the Rest\u2026', { class: 'primary' }, () => this.host.follow(resume, this.slot, this.folder));
     this.draw(
       this.head(REFUSAL.incomplete ?? '', icon('problem')),
       h('p', { class: 'halfway-why' }, ...worded(failure.message.split('\n')[0] ?? '')),
@@ -335,7 +352,7 @@ export class Change {
           });
         }, icon('copy')),
         url !== undefined && button('Open in GitLab', { class: 'link with-icon' }, () => this.host.openUrl(url), 'Open in GitLab', icon('external')),
-        next !== undefined && button(next.label, { class: 'secondary small', title: next.why }, () => this.host.follow(next.action, this.slot)),
+        next !== undefined && button(next.label, { class: 'secondary small', title: next.why }, () => this.host.follow(next.action, this.slot, this.folder)),
         button('Close', { class: 'icon-btn change-close' }, () => this.close(), icon('cross')),
       ),
     );
@@ -345,10 +362,10 @@ export class Change {
 }
 
 /** Shows a change in `slot`. Only one is in sight at a time, so nothing is confirmed by mistake. */
-export function showChange(request: ActionRequest, slot: HTMLElement, host: ChangeHost, done: (outcome: Outcome) => void): Change {
+export function showChange(request: ActionRequest, slot: HTMLElement, host: ChangeHost, done: (outcome: Outcome) => void, folder?: string): Change {
   const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open?.close();
-  open = new Change(request, slot, host, done, from);
+  open = new Change(request, slot, host, done, from, undefined, folder);
   open.element.scrollIntoView({ block: 'nearest' });
   return open;
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Outcome, Prepared } from '../../src/shared/workbench';
 import { fromWorkbench, type Failure, type ToWorkbench } from '../../src/shared/workbenchMessages';
+import { strategyPlan } from '../../src/shared/workbenchRead';
 import { Desk, logQuestion, type Ports, tokenPage } from '../../src/workbench/desk';
 import { readStrip } from '../../src/workbench/strip';
 import { HOST, StandIn, type StandInOptions } from '../standin/workbench';
@@ -38,7 +39,7 @@ function desk(options: StandInOptions = {}, more: Partial<Ports> = {}) {
     return answer?.type === 'answer' ? answer : {};
   };
   const preview = async (request: Record<string, unknown>): Promise<Prepared> => (await ask({ type: 'preview', request })).result as Prepared;
-  return { program, desk: made, did, ask, preview };
+  return { program, desk: made, did, ask, preview, posted };
 }
 
 test('where else repositories lie is said by the user\u2019s own settings and never by the page', async () => {
@@ -204,4 +205,103 @@ test('the strip says in a few facts where the branch stands, and what there is t
   const partly = await readStrip(new StandIn({ missing: ['gitlab'] }), CWD, 'x');
   assert.equal(partly.strip.empty, undefined);
   assert.equal(partly.strip.pipeline, undefined);
+});
+
+test('what nobody waits for any more is called off, and a change that runs never is', async () => {
+  const { program, desk: made, posted, preview } = desk({ delay: 20 });
+  const answers = (id: number) => posted.filter((entry) => entry.type === 'answer' && entry.id === id);
+  const send = (message: Record<string, unknown>): Promise<void> => {
+    const checked = fromWorkbench(message);
+    assert.ok(checked !== undefined, JSON.stringify(message));
+    return Promise.resolve(made.receive(checked));
+  };
+  // A read that is left: the program is told, and the page hears that it was called off.
+  const read = send({ type: 'read', id: 901, method: 'repo/map', params: { scope: 'folder' } });
+  assert.equal(made.asking, 1);
+  await send({ type: 'cancel', id: 901 });
+  await read;
+  assert.deepEqual(program.calledOff, ['repo/map']);
+  const [answer] = answers(901);
+  assert.equal(answer?.type === 'answer' ? answer.failure?.reason : '', 'cancelled');
+  assert.equal(made.asking, 0);
+
+  // A look at a change that is closed before the answer came.
+  const look = send({ type: 'preview', id: 902, request: { kind: 'git.push' } });
+  await send({ type: 'cancel', id: 902 });
+  await look;
+  assert.deepEqual(program.calledOff, ['repo/map', 'actions/preview']);
+  assert.equal(made.kept, 0, 'nothing that was called off can be run');
+
+  // Everything at once, as when the program is restarted or the tab is closed.
+  const both = [send({ type: 'read', id: 903, method: 'git/status', params: {} }), send({ type: 'read', id: 904, method: 'repo/versions', params: {} })];
+  assert.equal(made.asking, 2);
+  made.dropAll();
+  await Promise.all(both);
+  assert.equal(made.asking, 0);
+  assert.deepEqual(program.calledOff.slice(2).sort(), ['git/status', 'repo/versions']);
+
+  // A change that runs is finished, whatever the page says meanwhile: half a change helps nobody.
+  const shown = await preview({ kind: 'git.updateBranch' });
+  const run = send({ type: 'run', id: 905, preview: shown.id });
+  await send({ type: 'cancel', id: 905 });
+  made.dropAll();
+  await run;
+  const [done] = answers(905);
+  assert.ok(done?.type === 'answer' && done.failure === undefined && done.result !== undefined, 'the change was made and said so');
+  assert.equal(program.calledOff.includes('actions/run'), false);
+  // A page that cancels what it never asked changes nothing.
+  await send({ type: 'cancel', id: 4711 });
+  assert.equal(fromWorkbench({ type: 'cancel', id: 'x' }), undefined);
+});
+
+test('a step of a plan for another repository goes there, and nowhere the program did not name', async () => {
+  const { program, ask } = desk({}, { roots: () => ['/work'] });
+  const other = '/work/shop/deploy-config';
+  const change = { kind: 'repo.changeVersion', use: 'user:deploy-config', to: '2.8.0' };
+  // Before the program named the folder, the page cannot send anything there.
+  const early = await ask({ type: 'preview', request: change, in: other });
+  assert.match(early.failure?.message ?? '', /did not name this folder/);
+  assert.equal(program.calls.length, 0);
+
+  const plan = strategyPlan((await ask({ type: 'read', method: 'git/strategy/plan', params: { choice: 'versions', roots: ['/'], cwd: '/etc' } })).result);
+  assert.deepEqual([program.calls[0]?.params['roots'], program.calls[0]?.params['cwd'], program.calls[0]?.params['choice']], [['/work'], CWD, 'versions'], 'the plan looks where the user said');
+  const step = plan?.steps.find((candidate) => candidate.in !== undefined);
+  assert.equal(step?.in, other);
+
+  const shown = await ask({ type: 'preview', request: change, in: other });
+  const id = (shown.result as Prepared).id;
+  assert.equal(program.calls.at(-1)?.params['cwd'], other);
+  for (const elsewhere of ['/etc', '/work/shop', `${other}/..`]) {
+    assert.ok((await ask({ type: 'preview', request: change, in: elsewhere })).failure !== undefined, elsewhere);
+  }
+  assert.equal(program.calls.filter((call) => call.method === 'actions/preview').length, 1, 'nothing else reached the program');
+  // It is made where it was shown, not where the page stands.
+  const done = await ask({ type: 'run', preview: id });
+  assert.match((done.result as Outcome).text, /deploy-config takes 2\.8\.0/);
+  assert.equal(program.calls.at(-1)?.params['cwd'], other);
+
+  // Keeping a plan is a change like any other: shown first, and it looks where the user said.
+  const keep = await ask({ type: 'preview', request: { kind: 'git.savePlan', answers: { role: 'shared' }, choice: 'versions', done: [], roots: ['/'] } });
+  assert.equal((keep.result as Prepared).preview.care, 'safe');
+  assert.deepEqual(program.calls.at(-1)?.params['roots'], ['/work']);
+  await ask({ type: 'run', preview: (keep.result as Prepared).id });
+  const kept = strategyPlan((await ask({ type: 'read', method: 'git/strategy/plan', params: {} })).result);
+  assert.ok(kept?.savedAt !== undefined);
+  assert.equal(kept.choice, 'versions');
+  const forget = await ask({ type: 'preview', request: { kind: 'git.savePlan', forget: true } });
+  await ask({ type: 'run', preview: (forget.result as Prepared).id });
+  assert.equal(strategyPlan((await ask({ type: 'read', method: 'git/strategy/plan', params: {} })).result)?.savedAt, undefined);
+});
+
+test('a version that somebody else is replacing is not replaced twice, and the gentler way is offered beside it', async () => {
+  const { ask, preview } = desk({ busy: true });
+  const replace = await preview({ kind: 'gitlab.replaceVersion', tag: '2.8.0', commit: 'a41c9e7' });
+  assert.deepEqual(replace.preview.alternative, { kind: 'git.newTag', name: '2.8.1', label: 'Publish 2.8.1 Instead' });
+  const refused = await ask({ type: 'run', preview: replace.id, typed: '2.8.0' });
+  assert.equal(refused.failure?.reason, 'busy');
+  assert.match(refused.failure?.message ?? '', /Nothing was changed/);
+  // The other way is an action like any other: it is looked at before anything happens.
+  const { label, ...other } = replace.preview.alternative ?? { kind: 'git.newTag', label: '' };
+  assert.equal(label, 'Publish 2.8.1 Instead');
+  assert.equal((await preview(other)).preview.care, 'shared');
 });

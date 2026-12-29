@@ -1366,6 +1366,42 @@ button.busy {
   opacity: 0.14;
 }
 
+/* Many connections are a carpet. Those of folded groups, and all of them on a crowded map,
+   step back to thin plain lines, until something is picked or pointed at: then its own are
+   drawn as they are. What is blocked never steps back. */
+.edge.bundle:not(.blocked, .lit, .used, .near),
+.dense .edge:not(.blocked, .lit, .used, .near) {
+  opacity: 0.3;
+}
+
+.edge.bundle:not(.blocked, .lit, .used, .near) .edge-line,
+.dense .edge:not(.blocked, .lit, .used, .near) .edge-line {
+  stroke-width: 1;
+  stroke-dasharray: none;
+}
+
+.has-focus .edge.bundle:not(.blocked, .lit, .used, .near),
+.has-focus.dense .edge:not(.blocked, .lit, .used, .near) {
+  opacity: 0.12;
+}
+
+.has-focus .edge.blocked:not(.lit, .used) {
+  opacity: 0.6;
+}
+
+.has-focus .edge.near {
+  opacity: 1;
+}
+
+.edge.near .edge-line {
+  stroke: var(--fg);
+  stroke-width: 1.75;
+}
+
+.edge.near.blocked .edge-line {
+  stroke: var(--err);
+}
+
 .edge.lit .edge-line {
   stroke: var(--accent);
   stroke-width: 2;
@@ -2296,6 +2332,404 @@ button.busy {
   overflow-wrap: anywhere;
 }
 
+/* ----- a plan for another way of working ----- */
+
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s7);
+  min-width: 0;
+}
+
+/* An answer that takes a moment dims what depends on it; a quick one changes nothing in sight. */
+.plan.loading .plan-path,
+.plan.loading .plan-options {
+  opacity: 0.55;
+  transition: opacity var(--fast) var(--ease) 0.3s;
+}
+
+.plan-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s5);
+  margin-top: var(--s2);
+}
+
+.plan-entry p {
+  font-size: var(--small);
+}
+
+.plan-kept {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding-left: var(--s5);
+  border-left: 2px solid var(--line-strong);
+  font-size: var(--small);
+}
+
+.plan-kept p {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.plan-kept .icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+}
+
+.plan-since,
+.plan-now,
+.plan-unseen,
+.plan-path {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-since {
+  padding-left: calc(13px + var(--s3));
+  color: var(--muted);
+}
+
+.plan-now {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.plan-fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.plan-fact-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s5);
+}
+
+.plan-fact-line .certainty {
+  align-self: center;
+}
+
+.plan-questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+}
+
+.plan-question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.plan-question-text {
+  font-weight: 600;
+}
+
+.plan-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s5);
+}
+
+.plan-assumed {
+  font-size: var(--small);
+  font-style: italic;
+}
+
+.plan-means {
+  max-width: 76ch;
+  font-size: var(--small);
+}
+
+.plan-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--s4);
+}
+
+.plan-option {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  padding: var(--s5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.plan-option:hover {
+  border-color: var(--line-strong);
+}
+
+.plan-option[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+
+/* The ring stays beside the name however long that is; what is said about the way goes below. */
+.plan-option-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s1) var(--s3);
+}
+
+.plan-option-head .tag {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.plan-radio {
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+}
+
+.plan-option[aria-checked='true'] .plan-radio {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--accent) 0 3px, transparent 3.5px);
+}
+
+.plan-option-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.plan-option-why,
+.plan-costs {
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.plan-costs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: auto;
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.plan-cost {
+  display: flex;
+  flex-direction: column;
+}
+
+.plan-cost-who {
+  color: var(--fg);
+}
+
+.plan-progress {
+  font-size: var(--small);
+}
+
+.plan-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: var(--s4);
+  padding-bottom: var(--s3);
+}
+
+/* The rail that makes the steps a path. */
+.plan-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 9.5px;
+  top: 24px;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.plan-dot {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+.plan-dot .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.plan-step.done .plan-dot {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.plan-step.others .plan-dot {
+  border-style: dashed;
+}
+
+.plan-step.next .plan-dot {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint-strong);
+}
+
+.plan-step-fold > summary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2) var(--s4);
+  padding: 3px 0;
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+
+.plan-step-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.plan-step-fold > summary > .icon {
+  flex: none;
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform var(--fast) var(--ease);
+}
+
+.plan-step-fold[open] > summary > .icon {
+  transform: rotate(90deg);
+}
+
+.plan-step-text {
+  min-width: 0;
+}
+
+.plan-step.next .plan-step-text {
+  font-weight: 600;
+}
+
+.plan-step.done .plan-step-text {
+  color: var(--muted);
+}
+
+.plan-step-state {
+  flex: none;
+  font-size: var(--small);
+}
+
+.plan-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s2) 0 var(--s4);
+  min-width: 0;
+}
+
+.plan-step-detail {
+  max-width: 84ch;
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.plan-step-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  font-size: var(--small);
+}
+
+.plan-step-facts > div {
+  display: grid;
+  grid-template-columns: 13ch minmax(0, 1fr);
+  gap: var(--s4);
+}
+
+.plan-step-facts dt {
+  color: var(--muted);
+}
+
+.plan-step-facts dd {
+  margin: 0;
+  max-width: 78ch;
+  overflow-wrap: anywhere;
+}
+
+.plan-unseen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.plan-unseen li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  max-width: 84ch;
+}
+
+.plan-unseen .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+}
+
+.plan-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4) var(--s6);
+  padding-top: var(--s5);
+  border-top: 1px solid var(--line);
+}
+
+.plan-foot p {
+  flex: 1 1 36ch;
+  max-width: 76ch;
+  font-size: var(--small);
+}
+
+/* ----- a change for another repository, and the gentler way beside the button ----- */
+
+.change-where {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  font-size: var(--small);
+}
+
+.change-where .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
 /* ----- narrow tabs: beside another editor, or on a small screen ----- */
 
 @media (max-width: 860px) {
@@ -2317,6 +2751,15 @@ button.busy {
 }
 
 @media (max-width: 620px) {
+  .plan-step-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .plan-step-fold > summary {
+    flex-wrap: wrap;
+  }
+
   .wb-head,
   .wb-tabs,
   .wb-notes {
@@ -2387,6 +2830,11 @@ button.busy {
 .vscode-high-contrast .row.current .row-name {
   color: inherit;
   text-decoration: underline;
+}
+
+.vscode-high-contrast .plan-option[aria-checked='true'] {
+  border-width: 2px;
+  padding: calc(var(--s5) - 1px);
 }
 
 .vscode-high-contrast .change,

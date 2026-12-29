@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { layout, reach, touching } from '../../src/shared/mapLayout';
+import { layout, type Layout, NODE_HEIGHT, NODE_WIDTH, type Placed, reach, touching } from '../../src/shared/mapLayout';
 import { versionHints } from '../../src/shared/versionHints';
 import type { MapEdge, MapNode, RepoMap, VersionUse } from '../../src/shared/workbench';
 import { failureOf, fromWorkbench, isPart, READ_METHODS } from '../../src/shared/workbenchMessages';
-import { gitlabStatus, gitStatus, jobLog, overview, pipelineDetail, pipelineRuns, prepared, protectedRefs, repoMap, versions } from '../../src/shared/workbenchRead';
-import { branchName, isRefName, namePiece, pinWords, since, useStateWords } from '../../src/shared/workbenchWords';
+import { gitlabStatus, gitStatus, jobLog, overview, pipelineDetail, pipelineRuns, planAnswers, prepared, protectedRefs, repoMap, strategyPlan, versions } from '../../src/shared/workbenchRead';
+import { branchName, isRefName, namePiece, nextStep, pinWords, planProgress, since, useStateWords } from '../../src/shared/workbenchWords';
 import { StandIn } from '../standin/workbench';
 
 const CWD = '/work/shop/checkout-service';
@@ -170,6 +170,77 @@ test('the map is laid out the same way every time, with the internet beyond the 
   }
 });
 
+/** The connections that run behind a box which is not one of their ends, each named once. */
+function behindBoxes(laid: Layout): string[] {
+  const columns = new Map<number, Placed[]>();
+  for (const node of laid.nodes) {
+    columns.set(node.x, [...(columns.get(node.x) ?? []), node]);
+  }
+  const hits = new Set<string>();
+  for (const edge of laid.edges) {
+    for (let index = 0; index + 7 < edge.path.length; index += 6) {
+      const [x1 = 0, y1 = 0, c1x = 0, c1y = 0, c2x = 0, c2y = 0, x2 = 0, y2 = 0] = edge.path.slice(index, index + 8);
+      for (let step = 0; step <= 24; step += 1) {
+        const [t, u] = [step / 24, 1 - step / 24];
+        const x = u * u * u * x1 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x2;
+        const y = u * u * u * y1 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y2;
+        for (const [left, nodes] of columns) {
+          if (x <= left + 1 || x >= left + NODE_WIDTH - 1) {
+            continue;
+          }
+          const under = nodes.find((node) => node.id !== edge.from && node.id !== edge.to && y > node.y + 1 && y < node.y + NODE_HEIGHT - 1);
+          if (under !== undefined) {
+            hits.add(`${edge.from} to ${edge.to} behind ${under.id}`);
+          }
+        }
+      }
+    }
+  }
+  return [...hits];
+}
+
+test('no connection runs behind a box that is not one of its ends', async () => {
+  const window = { width: 940, height: 410 };
+  for (const scope of ['repository', 'folder']) {
+    const map = repoMap(await new StandIn().call('repo/map', { cwd: CWD, scope }));
+    assert.deepEqual(behindBoxes(layout(map)), [], scope);
+    assert.deepEqual(behindBoxes(layout(map, { window })), [], `${scope} in a window`);
+  }
+  // What skips a layer is what used to run behind the boxes of that layer.
+  const one = layout(repoMap(await new StandIn().call('repo/map', { cwd: CWD, scope: 'repository' })));
+  assert.ok(one.edges.some((edge) => edge.path.length > 8), 'something passes a layer through a gap');
+  const huge = repoMap(await new StandIn({ huge: 300 }).call('repo/map', { cwd: CWD, scope: 'folder' }));
+  const folded = layout(huge, { window });
+  assert.deepEqual(behindBoxes(folded), []);
+  assert.deepEqual(behindBoxes(layout(huge, { folded: new Map(folded.groups.map((group) => [group.key, false])) })), []);
+  // A chain that is squeezed into a few layers bows within them, and a circle goes back: neither hides.
+  for (const closed of [false, true]) {
+    assert.deepEqual(behindBoxes(layout(chain(240, closed), { folded: new Map([0, 1, 2, 3, 4, 5, 6].map((index) => [`repository:group${index}`, false])) })), [], closed ? 'a circle' : 'a chain');
+  }
+  // Every connection is whole: it starts at the one box and ends at the other.
+  for (const edge of folded.edges) {
+    const [from, to] = [folded.nodes.find((node) => node.id === edge.from), folded.nodes.find((node) => node.id === edge.to)];
+    assert.ok(from !== undefined && to !== undefined);
+    assert.equal((edge.path.length - 2) % 6, 0);
+    assert.equal(edge.path[1], from.y + NODE_HEIGHT / 2);
+    assert.equal(edge.path[edge.path.length - 1], to.y + NODE_HEIGHT / 2);
+  }
+});
+
+test('the layers of a map suit the window it is looked at through', async () => {
+  const huge = repoMap(await new StandIn({ huge: 300 }).call('repo/map', { cwd: CWD, scope: 'folder' }));
+  const [flat, suited] = [layout(huge), layout(huge, { window: { width: 940, height: 410 } })];
+  const fits = (laid: Layout): number => Math.min((940 - 64) / laid.width, (410 - 88) / laid.height);
+  assert.ok(fits(suited) > fits(flat), `the whole map is larger in its window: ${fits(suited).toFixed(2)} against ${fits(flat).toFixed(2)}`);
+  assert.ok(suited.width < flat.width && suited.height > flat.height, 'it stands narrower and taller');
+  assert.equal(suited.nodes.length, flat.nodes.length);
+  // A small map that fits as it is keeps its layers, whatever the window.
+  const small = repoMap(await new StandIn().call('repo/map', { cwd: CWD, scope: 'repository' }));
+  assert.deepEqual(layout(small, { window: { width: 940, height: 410 } }).nodes.map((node) => node.layer), layout(small).nodes.map((node) => node.layer));
+  // The same window gives the same picture.
+  assert.deepEqual(layout(huge, { window: { width: 940, height: 410 } }), suited);
+});
+
 test('a huge folder folds into groups, stays quick, and a long chain or a circle does not break it', async () => {
   const huge = repoMap(await new StandIn({ huge: 300 }).call('repo/map', { cwd: CWD, scope: 'folder' }));
   assert.ok(huge.nodes.length > 300);
@@ -214,4 +285,76 @@ test('a line of a pipeline file gets one hint, and none where nothing is to do',
   assert.deepEqual(versionHints(uses, '/somewhere/else.yml'), []);
   const inVariable: VersionUse = { ...(uses[1] as VersionUse), written: '$DEPLOY_VERSION', pin: 'none', state: 'unknown' };
   assert.deepEqual(versionHints([inVariable], file), [], 'a version from a variable is nothing to change here');
+});
+
+test('a plan is read field by field: three questions at most, nothing to do as one way among the others, and a path', async () => {
+  const program = new StandIn({ signedIn: false });
+  const plan = strategyPlan(await program.call('git/strategy/plan', { cwd: CWD }));
+  assert.ok(plan !== undefined);
+  assert.ok(plan.questions.length <= 3 && plan.questions.every((question) => question.options.some((option) => option.value === question.suggested)));
+  const nothing = plan.options.find((option) => option.id === 'asIs');
+  assert.equal(nothing?.strategy, null);
+  assert.ok((nothing?.why ?? '') !== '' && (nothing?.costs.length ?? 0) > 0, 'changing nothing has its reasons and its cost like every other way');
+  assert.ok(plan.options.some((option) => option.id === plan.choice));
+  assert.ok(plan.now.some((fact) => (fact.evidence ?? []).length > 0), 'what holds today comes with how it is known');
+  assert.ok(plan.steps.every((step) => step.affects !== '' && step.undo !== ''), 'every step says who notices and the way back');
+  assert.ok(plan.unseen.length > 0);
+  assert.equal(planProgress(plan), '2 of 6 steps are done.');
+  assert.equal(nextStep(plan)?.id, 'save', 'the next step is the first that waits for nothing');
+  // Said to be done by hand, where the program cannot see it.
+  const marked = strategyPlan(await program.call('git/strategy/plan', { cwd: CWD, done: ['protect:tags', 'no-such-step'] }));
+  assert.deepEqual(marked?.done, ['protect:tags']);
+  assert.equal(marked?.steps.find((step) => step.id === 'protect:tags')?.state, 'done');
+  // Changing nothing is a whole plan: no step, and words that say so without a number to work off.
+  const asIs = strategyPlan(await program.call('git/strategy/plan', { cwd: CWD, choice: 'asIs' }));
+  assert.deepEqual(asIs?.steps, []);
+  assert.equal(asIs === undefined ? '' : planProgress(asIs), 'Nothing to do on this way.');
+  assert.equal(asIs === undefined ? '' : nextStep(asIs), undefined);
+  // Answers are sent back only as the plan knows them.
+  assert.deepEqual(planAnswers(plan, { role: 'application', tryOut: 'seven', review: 'own', other: 'x' }), { role: 'application', review: 'own' });
+
+  // What is not a plan is none, and what is odd in one is left out or read carefully.
+  for (const odd of [undefined, null, 7, 'plan', [], {}, { options: [], choice: 'asIs' }, { options: [{ id: 'asIs', name: 'Change nothing' }], choice: 'trunk' }, { options: [{ id: 'made-up', name: 'x' }], choice: 'made-up' }]) {
+    assert.equal(strategyPlan(odd), undefined, JSON.stringify(odd));
+  }
+  const question = (id: string) => ({ id, text: 'A question?', why: '', options: [{ value: 'a', label: 'A', means: '' }], suggested: 'a' });
+  const read = strategyPlan({
+    options: [{ id: 'asIs', name: 'Change nothing', strategy: { kind: 'trunk' }, costs: 'none' }, { id: 'trunk', name: 'Main only', strategy: { kind: 'trunk', stages: ['main'] } }],
+    choice: 'trunk',
+    questions: [question('role'), question('tryOut'), question('review'), question('oldVersions'), { ...question('role'), suggested: 'never offered' }, question('made-up')],
+    now: [{ id: 'a', text: 'A fact.', certainty: 'certain', evidence: 'none' }, { text: 'no id' }],
+    steps: [
+      { id: 's1', text: 'By hand', state: 'finished', url: 'javascript:alert(1)', action: { kind: 'git.push' }, in: '', ask: 'yes', after: 'never' },
+      { id: 's2', text: 'With a look', state: 'todo', url: 'https://gitlab.example.com/shop/-/settings/repository', action: { kind: 'git.saveStrategy', label: 'Save', strategy: null }, in: '/work/shop/other', ask: true, after: ['s1', 7] },
+      { id: 's3', text: 'Unknown action', action: { kind: 'git.deleteEverything', label: 'Go' } },
+      { text: 'no id' },
+    ],
+    done: ['s2', 'elsewhere'],
+    unseen: 'nothing',
+    since: [1, 'dev moved.'],
+  });
+  assert.ok(read !== undefined);
+  assert.equal(read.options[0]?.strategy, null, 'changing nothing never carries a strategy');
+  assert.deepEqual(read.questions.map((entry) => entry.id), ['role', 'tryOut', 'review']);
+  assert.deepEqual(read.now, [{ id: 'a', text: 'A fact.', certainty: 'guessed' }]);
+  assert.deepEqual(read.steps.map((step) => [step.id, step.state, step.url, step.action?.kind, step.in, step.ask, step.after]), [
+    ['s1', 'todo', undefined, undefined, undefined, false, undefined],
+    ['s2', 'todo', 'https://gitlab.example.com/shop/-/settings/repository', 'git.saveStrategy', '/work/shop/other', true, ['s1']],
+    ['s3', 'todo', undefined, undefined, undefined, false, undefined],
+  ]);
+  assert.deepEqual([read.done, read.unseen, read.since], [['s2'], [], ['dev moved.']]);
+});
+
+test('what was called off or is busy is told apart from what failed, and a gentler way is read whole or not at all', () => {
+  assert.equal(failureOf({ code: -32800, message: 'cancelled' }).reason, 'cancelled');
+  assert.equal(failureOf({ code: -32000, message: 'Busy.', data: { reason: 'busy' } }).reason, 'busy');
+  assert.deepEqual(fromWorkbench({ type: 'cancel', id: 3, extra: true }), { type: 'cancel', id: 3 });
+  assert.deepEqual(fromWorkbench({ type: 'preview', id: 4, request: { kind: 'git.push' }, in: '/work/shop/other' }), { type: 'preview', id: 4, request: { kind: 'git.push' }, in: '/work/shop/other' });
+  assert.deepEqual(fromWorkbench({ type: 'preview', id: 4, request: { kind: 'git.push' }, in: 7 }), { type: 'preview', id: 4, request: { kind: 'git.push' } });
+  assert.ok(READ_METHODS.includes('git/strategy/plan'));
+  const shown = (alternative: unknown) => prepared({ id: 'p', preview: { title: 'Replace', care: 'danger', steps: [], warnings: [], blocked: null, undo: null, button: 'Replace', confirm: '2.8.0', alternative } })?.preview.alternative;
+  assert.deepEqual(shown({ kind: 'git.newTag', name: '2.8.1', label: 'Publish 2.8.1 Instead' }), { kind: 'git.newTag', name: '2.8.1', label: 'Publish 2.8.1 Instead' });
+  for (const odd of [undefined, null, 'git.newTag', { kind: 'git.newTag', name: '2.8.1' }, { kind: 'git.newTag', label: ' ' }, { kind: 'rm -rf', label: 'Go' }, { label: 'Go' }]) {
+    assert.equal(shown(odd), undefined, JSON.stringify(odd));
+  }
 });

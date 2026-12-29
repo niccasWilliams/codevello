@@ -89,18 +89,20 @@ class Workbench implements Shell {
 
   // ----- what the parts ask of the shell -----
 
-  change(request: ActionRequest, slot: HTMLElement, done?: (outcome: Outcome) => void): void {
+  change(given: ActionRequest, slot: HTMLElement, done?: (outcome: Outcome) => void, folder?: string): void {
+    // What a button says belongs to the button: the program is asked for the action alone.
+    const request: ActionRequest = { ...Object.fromEntries(Object.entries(given).filter(([name]) => name !== 'label')), kind: given.kind };
     // A new branch needs a few words first; a hint of the program comes without them.
     if (request.kind === 'git.newBranch' && (typeof request['text'] !== 'string' || request['text'].trim() === '')) {
       const from = request['from'];
       const take = request['takeChanges'];
       return this.go('branches', { kind: 'newBranch', ...(typeof from === 'string' ? { from } : {}), ...(typeof take === 'boolean' ? { takeChanges: take } : {}) });
     }
-    showChange(request, slot, this, done ?? (() => undefined));
+    showChange(request, slot, this, done ?? (() => undefined), folder);
   }
 
-  follow(request: ActionRequest, slot: HTMLElement): void {
-    this.change(request, slot);
+  follow(request: ActionRequest, slot: HTMLElement, folder?: string): void {
+    this.change(request, slot, undefined, folder);
   }
 
   moved(): void {

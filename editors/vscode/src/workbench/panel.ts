@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ChatController } from '../chat/controller';
 import { fromWorkbench, type Intent, type ToWorkbench, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
+import { actionRequest } from '../shared/workbenchRead';
 import { Desk, type Program } from './desk';
 
 export interface WorkbenchHost {
@@ -47,7 +48,7 @@ export class WorkbenchPanel implements vscode.Disposable {
     private readonly controller: ChatController,
     private readonly host: WorkbenchHost,
   ) {
-    this.program = { call: (method, params) => controller.call(method, params, false) };
+    this.program = { call: (method, params, calledOff) => controller.call(method, params, false, calledOff) };
     this.desk = this.newDesk();
     this.watch = [
       controller.onDidChange(() => this.tellState()),
@@ -83,12 +84,33 @@ export class WorkbenchPanel implements vscode.Disposable {
    * codevello program. Nothing in the extension calls this.
    */
   useProgram(program: Program): void {
+    this.desk.dropAll();
     this.program = program;
     this.standIn = true;
     this.desk = this.newDesk();
     this.told = '';
     this.tellState();
     this.post({ type: 'stale' });
+  }
+
+  /**
+   * Shows what an action would do, the way every change is shown: the workbench opens at the
+   * part the action belongs to, with the usual preview of the program. Nothing is run by this;
+   * that takes the button of the preview. For whoever has an action the program proposed, such
+   * as a card in the chat. Answers `false` for anything that is no action of the workbench.
+   */
+  propose(action: unknown): boolean {
+    const request = actionRequest(action);
+    if (request === undefined) {
+      return false;
+    }
+    // What is said on the button of a card is no part of what is asked.
+    const { label, ...asked } = request;
+    const kind = request.kind;
+    const part: WorkbenchPart =
+      kind === 'repo.changeVersion' || kind === 'gitlab.replaceVersion' ? 'versions' : kind === 'repo.saveEnvironment' || kind === 'repo.shareProfile' ? 'environment' : kind === 'gitlab.retryJob' || kind === 'gitlab.runManualJob' || kind === 'gitlab.cancelPipeline' ? 'pipeline' : 'branches';
+    this.show(part, { kind: 'change', request: { ...asked, kind }, label: typeof label === 'string' ? label : '' });
+    return true;
   }
 
   /** What answers the workbench: the program, or what stands in for it in a test. */
@@ -102,7 +124,7 @@ export class WorkbenchPanel implements vscode.Disposable {
 
   private newDesk(): Desk {
     return new Desk(
-      { call: (method, params) => this.program.call(method, params) },
+      { call: (method, params, calledOff) => this.program.call(method, params, calledOff) },
       {
         post: (message) => this.post(message),
         cwd: () => this.cwd(),
@@ -173,6 +195,8 @@ export class WorkbenchPanel implements vscode.Disposable {
     // Out of sight, the page asks for nothing: a run is not followed in a tab nobody looks at.
     panel.onDidChangeViewState(() => this.post({ type: 'visible', visible: panel.visible }));
     panel.onDidDispose(() => {
+      // Nobody reads the answers any more: the program need not work on them.
+      this.desk.dropAll();
       this.panel = undefined;
       this.ready = false;
       this.told = '';
