@@ -505,14 +505,23 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('what it takes to use it', async () => (await count('.install .tick-row')) >= 2);
   await typeInto('.install input[type="text"]', 'src');
   await read(`[...doc.querySelectorAll('.install .tick-row')].filter((row) => /basket-service/.test(row.textContent)).forEach((row) => row.click())`);
+  // The input is a field of the form and has its value: it is not named as something in the way.
+  assert.equal(await count('.install-missing'), 0);
+  assert.doesNotMatch(await text('.install-how'), /`|needs/);
   await shot('workbench-install-dark', SIZE);
   await press('Look at What Would Happen', '.install');
   await until('a task for each repository', async () => (await count('.change .task')) === 2);
+  // One decision in sight: what would happen stands where the form stood.
+  assert.equal(await read<string>(`win.getComputedStyle(doc.querySelector('.install-form')).display`), 'none');
+  assert.equal(await count('.install-body > .change-slot > .change'), 1);
   await click('.change button.primary');
   await until('the tasks to be handed on', async () => (await count('.change-done')) === 1, 60_000);
   // The other repository is not open in this window: no chat may work on it from here.
   assert.equal(await count('.task.waiting'), 1);
-  assert.match(await text('.task.waiting .task-handed'), /not open in this window/);
+  // Said beside the task and not inside it: its text is folded once it was handed on.
+  assert.equal(await count('.task[open]'), 0);
+  assert.match(await text('li > .task-handed.waiting'), /not open in this window/);
+  assert.equal(await read<number>(`[...doc.querySelectorAll('li > .task-ways button')].filter((el) => /Open the Folder|Copy the Task/.test(el.textContent) && el.getClientRects().length > 0).length`), 2, 'what to do with it is in sight');
   assert.equal(api.controller.list().every((chat) => chat.folder === vscode.workspace.workspaceFolders?.[0]?.uri.toString()), true, 'still no chat in another folder');
   assert.match(await text('.change-done-text'), /A chat is working on 1 task\. 1 task got no chat\./, 'what became of the tasks is said as it is');
   await shot('workbench-install-handed-dark', SIZE);

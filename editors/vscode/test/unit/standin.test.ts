@@ -419,7 +419,7 @@ test('an include is added at once only if that is all it takes', async () => {
   assert.deepEqual([now?.direct, now?.installed?.version], [false, '1.2.0']);
 
   const blocked = await preview(program, { kind: 'repo.addInclude', module: INSTALLABLE.needsInput });
-  assert.match(blocked.preview.blocked ?? '', /needs the input `paths`/);
+  assert.match(blocked.preview.blocked ?? '', /The input `paths` needs a value/);
   assert.deepEqual([blocked.preview.alternative?.kind, blocked.preview.alternative?.['module']], ['repo.install', INSTALLABLE.needsInput]);
   assert.equal(await reason(program.call('actions/run', { cwd: CWD, id: blocked.id })), 'blocked');
   assert.equal(await reason(program.call('actions/preview', { cwd: CWD, kind: 'repo.addInclude', module: INSTALLABLE.outOfReach })), 'invalid_value');

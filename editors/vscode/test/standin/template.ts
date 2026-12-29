@@ -423,7 +423,8 @@ export function moduleOf(here: Here, asked: Readonly<Record<string, unknown>>): 
         reach: within,
         missing: [{ id: 'input', text: 'The input `paths` needs a value.' }],
         direct: false,
-        whyNot: 'It needs the input `paths`.',
+        // As the program says it: what is missing first is why one entry is not enough.
+        whyNot: 'The input `paths` needs a value.',
       };
     case INSTALLABLE.direct: {
       const added = here.state.added.has(id);

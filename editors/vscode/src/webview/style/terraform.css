@@ -1522,6 +1522,29 @@ details.plan-group[open] > summary > .icon,
   align-items: start;
 }
 
+/* The form gives way to the look at what it asked for, which takes its column: what is told
+   about the thing stays beside it, and only one thing waits to be decided. */
+.install-form:has(+ .change-slot > .change) {
+  display: none;
+}
+
+.install-body > .change-slot {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.install-body > .change-slot > .change {
+  max-width: none;
+}
+
+/* A task is longer than a window. What is told about the thing goes along beside it. */
+.install-body:has(> .change-slot > .change) > .install-about {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 150px);
+  overflow: auto;
+}
+
 .install-about,
 .install-form {
   display: flex;
@@ -1752,10 +1775,19 @@ details.plan-group[open] > summary > .icon,
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .install-body > .change-slot {
+    grid-column: 1;
+  }
+
   .install-about {
     padding-right: 0;
     margin-right: 0;
     border-right: 0;
+  }
+
+  .install-body:has(> .change-slot > .change) > .install-about {
+    position: static;
+    max-height: none;
   }
 }
 
