@@ -524,6 +524,41 @@ mod tests {
         assert_eq!(store.list(None)[0].title.as_deref(), Some("hello"));
     }
 
+    /// As version 0.2.1 wrote it, in the mode that is gone since.
+    #[test]
+    fn a_file_with_the_retired_mode_is_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir(dir.path().join("sessions")).unwrap();
+        let id = "5d1f0c1e-6a53-4b0e-8a39-6d5a1a5f9c02";
+        let old = serde_json::json!({
+            "id": id, "workspace": "/ws", "profile": "demo", "model": "demo-model",
+            "created_at": "2026-12-27T09:08:07Z", "updated_at": "2026-12-27T09:10:00Z",
+            "mode": "auto_edit",
+            "messages": [
+                { "role": "user", "content": "fix it", "timestamp": "2026-12-27T09:08:07Z",
+                  "attachments": ["file:///c%3A/ws/a.rs"] },
+                { "role": "tool", "content": "Edited", "timestamp": "2026-12-27T09:08:09Z",
+                  "tool": { "name": "edit_file", "title": "Edit a.rs", "status": "completed",
+                            "duration_ms": 3,
+                            "change": { "path": "a.rs", "additions": 1, "deletions": 0, "id": "x" } } },
+            ],
+            "history": { "messages": [{ "role": "user", "content": "fix it" }],
+                         "used_tokens": 7, "counted_messages": 1 },
+        });
+        fs::write(
+            dir.path().join(format!("sessions/{id}.json")),
+            old.to_string(),
+        )
+        .unwrap();
+
+        let loaded = store.load(id, Path::new(WORKSPACE)).unwrap();
+        assert_eq!(loaded.mode, Some(PermissionMode::AskOnWrite));
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.history.unwrap(), old["history"]);
+        assert_eq!(store.list(None).len(), 1);
+    }
+
     #[test]
     fn ids_that_are_not_plain_file_names_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
