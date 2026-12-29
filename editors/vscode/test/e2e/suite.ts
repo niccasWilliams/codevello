@@ -158,7 +158,6 @@ async function aSessionStartsWithTheConfiguredModel(api: TestApi): Promise<void>
   assert.deepEqual(frame.mode?.groups.flatMap((group) => group.options.map((option) => option.value)), [
     'read-only',
     'ask',
-    'auto-edit',
     'auto',
   ]);
   assert.equal(frame.mode.current, 'ask');
@@ -1932,7 +1931,7 @@ async function aSettingIsSavedAtOnceAndSaysSo(api: TestApi): Promise<void> {
   const before = await read();
   assert.equal(before.source, 'default');
   await page('clickSettings', '#tab-behavior');
-  await saidInSettings('the settings', 'Confirm the first change');
+  await saidInSettings('the settings', 'Confirm every change');
   await shot('settings-behavior');
   await page('clickSettings', `#setting-${KEY}`);
   await until('it to be saved', async () => (await read()).source === 'user');
@@ -1940,7 +1939,7 @@ async function aSettingIsSavedAtOnceAndSaysSo(api: TestApi): Promise<void> {
   await saidInSettings('that it is saved', 'Saved.');
   await until('the switch to show it', async () => (await inSettings<string | null>(`doc.querySelector('#setting-${KEY}')?.getAttribute('aria-checked') ?? null`)) === String(before.value !== true));
 
-  await pressNamed('Reset Confirm the first change to the default');
+  await pressNamed('Reset Confirm every change to the default');
   await until('it to be the default again', async () => (await read()).source === 'default');
   assert.equal((await read()).value, before.value);
 }

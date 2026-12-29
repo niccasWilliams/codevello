@@ -1124,8 +1124,12 @@ async fn the_mode_can_be_set_the_older_way_and_the_editor_is_told() {
     let set = json!({ "sessionId": session, "modeId": "auto-edit" });
     let changed = editor.call("session/set_mode", set).await;
 
+    // An editor that still knows this mode gets the stricter one that asks, and is told.
     let options = &changed.updates("config_option_update")[0]["configOptions"];
-    assert_eq!(options[0]["currentValue"], "auto-edit");
+    assert_eq!(options[0]["currentValue"], "ask");
+    let mode = changed.updates("current_mode_update");
+    assert_eq!(mode[0]["currentModeId"], "ask");
+    assert_eq!(changed.updates("notice")[0]["title"], "Mode changed to ask");
     let unknown = json!({ "sessionId": session, "modeId": "yolo" });
     let refused = editor.call("session/set_mode", unknown).await;
     assert_eq!(refused.error_code(), -32602);
@@ -2037,7 +2041,7 @@ async fn resuming_continues_without_telling_the_conversation_again() {
 
 /// An approval is part of the process that got it, not of the conversation.
 #[tokio::test]
-async fn an_approval_for_the_session_ends_with_the_program_and_auto_edit_with_it() {
+async fn an_approval_for_the_session_ends_with_the_program() {
     fn allow_session() -> Value {
         json!({ "outcome": { "outcome": "selected", "optionId": "allow-session" } })
     }
@@ -2046,8 +2050,6 @@ async fn an_approval_for_the_session_ends_with_the_program_and_auto_edit_with_it
     let mut editor = Editor::greeted([run(), done(), run(), done()]).await;
     editor.answer = Some(allow_session);
     let session = editor.session().await;
-    let set = json!({ "sessionId": session, "modeId": "auto-edit" });
-    editor.call("session/set_mode", set).await;
     assert_eq!(editor.turn(&session, "run it").await.asked.len(), 1);
     assert_eq!(editor.turn(&session, "again").await.asked.len(), 0);
     let dir = editor.dir.clone();
@@ -2073,7 +2075,7 @@ async fn the_auto_mode_edits_at_once_warns_and_does_not_come_back_with_the_conve
 
     let option = &chosen.result()["configOptions"][0];
     assert_eq!(option["currentValue"], "auto");
-    let warning = option["options"][3]["_meta"]["codevello/warning"].as_str();
+    let warning = option["options"][2]["_meta"]["codevello/warning"].as_str();
     assert!(warning.unwrap().contains("no sandbox"));
     assert_eq!(chosen.updates("notice")[0]["title"], "Auto mode is on");
 
@@ -2087,7 +2089,7 @@ async fn the_auto_mode_edits_at_once_warns_and_does_not_come_back_with_the_conve
     assert!(reason.unwrap().contains("another machine"));
     let options = asked["options"].as_array().unwrap().iter();
     let ids: Vec<&Value> = options.map(|option| &option["optionId"]).collect();
-    assert_eq!(ids, ["allow-once", "allow-session", "deny"]);
+    assert_eq!(ids, ["allow-once", "deny"]);
     assert_eq!(editor.guide(), "timeout = 60\n");
 
     let dir = editor.dir.clone();

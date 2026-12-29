@@ -106,8 +106,8 @@ impl Field {
             Self::BrandName => ("App title", "Custom title in the header. Leave empty for the default."),
             Self::BrandBadge => ("Badge", "Short tag next to the title, e.g. INTERNAL."),
             Self::DefaultMode => ("Default mode", "Mode of this and new sessions. Shift+Tab switches it for the session only."),
-            Self::ConfirmDiffs => ("Confirm diffs", "In auto-edit mode, still show the first diff of each edit tool. Off never asks there."),
-            Self::AllowShell => ("Shell commands", "Let the agent propose shell commands. Each one asks unless allowed for the session or everyday work in auto mode."),
+            Self::ConfirmDiffs => ("Confirm diffs", "Show and confirm every file change in auto mode too. Off lets auto mode apply them at once."),
+            Self::AllowShell => ("Shell commands", "Let the agent propose shell commands. In ask mode each one asks unless allowed for the session."),
             Self::AuditMcp => ("MCP audit log", "Log MCP tool calls (tool, time, status) without tokens or payloads. Applies on restart."),
             Self::Language => ("Language", "Preferred language for replies, e.g. en or de."),
             Self::ResponseStyle => ("Response style", "Tells the agent how to structure and phrase its replies."),
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!(app.policy.read().await.mode(), mode.next());
 
         press(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]).await;
-        assert!(!app.state.config.security.require_diff_confirmation);
+        assert!(app.state.config.security.require_diff_confirmation);
     }
 
     #[tokio::test]
@@ -1008,7 +1008,7 @@ mod tests {
         assert!(matches!(&open(&app).status, Some(Err(e)) if e.contains("organisation")));
         press(&mut app, &[KeyCode::Up, KeyCode::Enter]).await;
         assert!(
-            !app.state.config.security.require_diff_confirmation,
+            app.state.config.security.require_diff_confirmation,
             "unpinned ones still toggle"
         );
     }

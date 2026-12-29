@@ -15,7 +15,7 @@ use codevello_core::policy::DOCS_ALIAS;
 use codevello_core::{
     knowledge, AppConfig, AuthType, BrandIdentity, ConfigPaths, ContextBundle, Image,
     KnowledgeIndex, ModelProfile, PermissionMode, PolicyEngine, SecretRedactor, SecurityFloor,
-    SessionStore, ThemeRegistry,
+    SessionStore, ThemeRegistry, RETIRED_MODE_NOTICE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use codevello_mcp::McpManager;
@@ -260,6 +260,10 @@ impl App {
         };
         if mode == PermissionMode::Auto {
             state.warn_of_auto_mode();
+        }
+        if state.config.names_retired_mode {
+            let title = "Mode changed to ask";
+            state.notify(NoticeLevel::Warning, title, RETIRED_MODE_NOTICE);
         }
         Self {
             state,

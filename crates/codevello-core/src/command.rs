@@ -1,16 +1,22 @@
-//! Tells everyday commands from those a person should see first, by the text of the command.
+//! Judges commands by their text, for two questions.
 //!
-//! This is no sandbox. A test run executes whatever the project contains, and nothing here
-//! looks inside it. What it does is keep the auto mode from running a command that reaches
-//! beyond the project, cannot be undone or cannot be read for certain. It works from a list
-//! of known tools and known uses of them: whatever is not on it, or cannot be taken apart
-//! with certainty, counts as risky.
+//! [`assess`] knows everyday commands, such as `npm test`: only those can be approved by their
+//! beginning, for all that begin alike. It works from a list of known tools and known uses of
+//! them, and whatever is not on it, or cannot be taken apart with certainty, is no everyday one.
+//!
+//! [`stop`] finds what the auto mode asks about. It works the other way round, from a list of
+//! what is stopped, and lets everything else run.
+//!
+//! Neither is a sandbox. A test run executes whatever the project contains, and nothing here
+//! looks inside it.
 
 mod rules;
+mod stops;
 mod words;
 
 use crate::policy::PolicyEngine;
 use std::path::{Path, PathBuf};
+pub(crate) use stops::find as stop;
 use words::{readable, split};
 
 /// Longer command lines are programs of their own.
@@ -56,6 +62,42 @@ pub(crate) fn assess(
     }
     let mut place = rules::Place::new(syntax, policy);
     parts.iter().map(|part| place.check(part)).collect()
+}
+
+/// Tools and options that rewrite files of the project as their everyday use.
+const FORMATS: &[&str] = &[
+    "--fix",
+    "--in-place",
+    "--write",
+    "-i",
+    "-w",
+    "autopep8",
+    "black",
+    "clang-format",
+    "fmt",
+    "format",
+    "gofmt",
+    "isort",
+    "rustfmt",
+];
+
+/// Says why a command may change files in a way nobody is shown, unless it is an everyday one
+/// that does not. What a test or a build does inside cannot be told.
+pub(crate) fn changes_no_files(
+    command: &str,
+    syntax: Syntax,
+    policy: &PolicyEngine,
+) -> Result<(), String> {
+    let actions = assess(command, syntax, policy)?;
+    let formats = |word: &str| FORMATS.contains(&word.split('=').next().unwrap_or(word));
+    let mut words = command.split(|c: char| c.is_whitespace() || matches!(c, ';' | ':' | '/'));
+    if let Some(word) = words.find(|word| formats(word)) {
+        return Err(format!("`{word}` rewrites files"));
+    }
+    if actions.iter().any(|action| writes(action)) {
+        return Err("it creates, moves or deletes files".to_owned());
+    }
+    Ok(())
 }
 
 /// The directory a line changes to before it does anything else, if there is such a one. Where

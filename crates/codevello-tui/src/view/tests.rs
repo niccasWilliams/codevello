@@ -186,7 +186,6 @@ async fn the_first_run_explains_the_basics_until_the_first_message() {
         "▎ Permission mode     Shift+Tab switches",
         "▎   read-only         Edits are refused; every shell command asks.",
         "▎   ask               Every change is shown first and needs approval.",
-        "▎   auto-edit         Edits approved once apply for the session.",
     ];
     assert_shows(&screen(&app), &guide);
     assert_shows(&small_screen(&app), &guide);
@@ -311,7 +310,13 @@ async fn the_approval_sheet_sits_above_the_composer_and_leaves_the_conversation_
         );
     }
 
-    app.state.mode = PermissionMode::AutoEdit;
+    let (mut request, _decision) = approval_request();
+    request.kind = ApprovalKind::McpWrite {
+        server: "tracker".into(),
+        tool: "add_note".into(),
+        args_preview: "{}".into(),
+    };
+    app.state.apply(AgentEvent::ApprovalRequested(request));
     assert_shows(&screen(&app), &["A allow this tool for the session"]);
 }
 
@@ -680,8 +685,8 @@ async fn settings_show_each_tab() {
     assert_shows(
         &screen(&app),
         &[
-            "▸ Default mode          ○ read-only   ● ask   ○ auto-edit",
-            "Confirm diffs         ● on",
+            "▸ Default mode          ○ read-only   ● ask",
+            "Confirm diffs         ○ off",
             "Shell commands        ○ off  · set by your organisation",
             "MCP audit log",
         ],
@@ -776,8 +781,7 @@ async fn mode_picker_explains_what_each_mode_does() {
             "Permission mode",
             "  ○ 1  read-only  Edits are refused; every shell command asks.",
             "▸ ● 2  ask        Every change is shown first and needs approval.",
-            "  ○ 3  auto-edit  Edits approved once apply for the session.",
-            "  ○ 4  auto       Edits and everyday commands run at once.",
+            "  ○ 3  auto       Edits and commands run at once; risky steps ask.",
             "↑↓ select  ·  Enter apply  ·  Esc close",
         ],
     );
@@ -856,11 +860,8 @@ async fn the_status_bar_says_what_the_mode_means() {
     let (mut app, _dir) = app().await;
     app.state.mode = PermissionMode::ReadOnly;
     assert_shows(&small_screen(&app), &["● read-only · changes blocked  ·  "]);
-    app.state.mode = PermissionMode::AutoEdit;
-    assert_shows(
-        &small_screen(&app),
-        &["● auto-edit · approved edits apply  ·  "],
-    );
+    app.state.mode = PermissionMode::Auto;
+    assert_shows(&small_screen(&app), &["● auto · asks for risky steps  ·  "]);
 }
 
 #[tokio::test]

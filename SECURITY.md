@@ -41,11 +41,15 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   model. A file is restored, or deleted if the agent created it, only inside the project, only in
   a mode that allows writing, and only while it holds exactly what the agent wrote. What commands
   and MCP tools did is not taken back.
-- **Auto mode.** In this mode changes in the project and everyday commands run without asking. A
+- **Auto mode.** In this mode file changes and commands run without asking, unknown programs too. A
   user has to choose it for each session: no configuration file can make it the default, a
-  repository cannot switch it on, and a conversation opened again does not return to it. Commands
-  are checked against a list of known uses of known tools. What is not on it, leads outside the
-  project, discards work, sends something away or cannot be taken apart for certain asks.
+  repository cannot switch it on, and a conversation opened again does not return to it. It works
+  from a list of what is stopped: commits, pushes, publishing and deploying, throwing work away,
+  deleting or overwriting outside the project, deleting the project or its history, and
+  administrator rights. The list is looked for behind other shells, wrappers, variables and
+  substitutions too, and a line that cannot be read for certain asks if one of these could be in
+  it. An approval is for that command once. This guards against mistakes, not against code that
+  means harm, see [Known limits](#known-limits).
 - **Credentials.** API keys, OAuth tokens and what an MCP server needs to know are stored in the
   operating system's credential store; the configuration only names them. Known secrets and common credential formats are removed
   from logs, saved sessions, error messages and tool output.
@@ -99,8 +103,10 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
   versions they take and the file and line these stand in, not what else is in their files, and
   its file tools still end at the project.
 - **Configuration layers.** An organisation file can pin five switches to their safe value:
-  shell commands off, auto mode off, diff confirmation on (which also turns the auto mode off),
-  MCP audit log on and reading GitLab off. A project file can choose a theme
+  shell commands off, auto mode off, diff confirmation on, MCP audit log on and reading GitLab
+  off. With diff confirmation on, every file change is shown and confirmed in the auto mode too,
+  and a command runs unasked there only if it is an everyday one not known to change files. A
+  project file can choose a theme
   and switch between connections you already configured, except to one labelled `external`. It
   cannot define a connection, change a security setting or name a knowledge folder outside the
   repository.
@@ -134,11 +140,14 @@ a tool, can change what it is allowed to do. All limits are enforced by the clie
 
 - An approved shell command runs with your user's permissions. Codevello does not sandbox it;
   read a command before you approve it.
-- The auto mode judges a command by its text and is no sandbox. `npm test`, `cargo build` or
-  `make` run whatever code the project contains, and in this mode the agent can have written that
-  code a moment ago without you seeing it first. Such code can do all that you can: read files
-  outside the project, delete them or send them away. Use the mode only for projects you trust and
-  can restore, and inside a container or virtual machine where that is not enough.
+- The auto mode judges a command by its text and is no sandbox. It does not look into scripts,
+  package scripts, build targets or programs: `./build.sh`, `npm test` or `make` can run `git push`,
+  delete files anywhere or send them away, and in this mode the agent can have written that code a
+  moment ago without you seeing it first. It does not know every program that publishes, cannot see
+  what a request to a web address or a statement to a database changes, and text can be disguised in
+  more ways than it knows. A program that is allowed to run can also read a protected file. Use the
+  mode only for projects you trust and can restore, and inside a container or virtual machine where
+  that is not enough.
 - The terminal has no list of trusted projects: whoever switches the auto mode on vouches for the
   directory. Only the editor extension refuses to start in a workspace that is not trusted.
 - A command that runs into the timeout or is interrupted is stopped together with the processes

@@ -1,6 +1,6 @@
 //! The interactive session: wires the configuration into the terminal UI.
 
-use crate::cli::SessionArgs;
+use crate::cli::{Mode, SessionArgs};
 use crate::context::Context;
 use anyhow::{bail, Result};
 use codevello_core::{
@@ -13,6 +13,11 @@ use tokio::sync::RwLock;
 pub async fn run(args: SessionArgs, ctx: Context) -> Result<()> {
     let mut config = ctx.load_config()?;
     let mode = args.mode.map_or(config.security.default_mode, Into::into);
+    // Told at the start of the session, unless another mode was chosen for it.
+    config.names_retired_mode = match args.mode {
+        Some(mode) => mode == Mode::Retired,
+        None => config.names_retired_mode,
+    };
     apply_overrides(&mut config, args)?;
 
     let mut policy = PolicyEngine::new(

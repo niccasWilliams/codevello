@@ -2,6 +2,7 @@
 
 use crate::brand::{self, BrandIdentity};
 use crate::policy::PermissionMode;
+
 use crate::user_file::{self, FileLock};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,8 @@ pub(crate) const INSTRUCTIONS_FILE: &str = "instructions.md";
 pub const DEMO_PROFILE: &str = "demo";
 /// The connection a first real endpoint is configured under.
 pub const DEFAULT_PROFILE: &str = "internal";
+/// A default mode that no longer exists, as files spell it.
+const RETIRED_MODE: &str = "auto_edit";
 const DEMO_MODEL: &str = "codevello-demo-v1";
 
 /// Why the configuration could not be loaded or saved. Each message names the file.
@@ -488,6 +491,7 @@ pub struct SecurityConfig {
     pub allow_shell_commands: bool,
     /// Whether a session may switch to [`PermissionMode::Auto`]. It never starts in it.
     pub allow_auto_mode: bool,
+    /// Whether file changes are shown and confirmed in [`PermissionMode::Auto`] too.
     pub require_diff_confirmation: bool,
     pub audit_mcp_calls: bool,
     /// Lets editors ask the connection in use for its models without being told to.
@@ -503,7 +507,7 @@ impl Default for SecurityConfig {
             default_mode: PermissionMode::default(),
             allow_shell_commands: true,
             allow_auto_mode: true,
-            require_diff_confirmation: true,
+            require_diff_confirmation: false,
             audit_mcp_calls: true,
             discover_models: true,
             allow_gitlab_reads: true,
@@ -522,9 +526,7 @@ impl SecurityConfig {
         self.allow_shell_commands &= !pinned("allow_shell_commands", false);
         self.require_diff_confirmation |= pinned("require_diff_confirmation", true);
         self.audit_mcp_calls |= pinned("audit_mcp_calls", true);
-        // Who wants every change confirmed does not want a mode that confirms none.
-        self.allow_auto_mode &=
-            !pinned("allow_auto_mode", false) && !pinned("require_diff_confirmation", true);
+        self.allow_auto_mode &= !pinned("allow_auto_mode", false);
         self.discover_models &= !pinned("discover_models", false);
         self.allow_gitlab_reads &= !pinned("allow_gitlab_reads", false);
     }
@@ -565,6 +567,10 @@ pub struct AppConfig {
     /// changed meanwhile. `None` for a configuration that was not read from files.
     #[serde(skip)]
     pub loaded: Option<toml::Table>,
+    /// A file names a mode that no longer exists as the default, see
+    /// [`crate::RETIRED_MODE_NOTICE`].
+    #[serde(skip)]
+    pub names_retired_mode: bool,
 }
 
 impl Default for AppConfig {
@@ -580,6 +586,7 @@ impl Default for AppConfig {
             security: SecurityConfig::default(),
             project_overrides: Vec::new(),
             loaded: None,
+            names_retired_mode: false,
         }
     }
 }
@@ -664,6 +671,13 @@ impl AppConfig {
         let ConfigLayers { org, user } = ConfigLayers::read(paths)?;
         let mut merged = org.clone();
         merge(&mut merged, without_orphans(user, &org));
+        let mode = merged
+            .get("security")
+            .and_then(|security| security.get("default_mode"));
+        let retired = mode
+            .and_then(toml::Value::as_str)
+            .filter(|mode| *mode == RETIRED_MODE)
+            .map(str::to_owned);
         let mut cfg: Self = merged.try_into()?;
 
         cfg.security.enforce_floor(&org);
@@ -675,7 +689,15 @@ impl AppConfig {
             let configured = cfg.profiles.keys().find(|name| *name != DEMO_PROFILE);
             cfg.active_profile = configured.map_or(DEMO_PROFILE, String::as_str).to_owned();
         }
-        cfg.loaded = Some(toml::Table::try_from(&cfg)?);
+        let mut loaded = toml::Table::try_from(&cfg)?;
+        if let Some(mode) = retired {
+            // As it was read, so that the next time the settings are saved the file is put right.
+            if let Some(security) = loaded.get_mut("security") {
+                security["default_mode"] = mode.into();
+            }
+            cfg.names_retired_mode = true;
+        }
+        cfg.loaded = Some(loaded);
         cfg.apply_project_overrides(workspace_root);
         Ok(cfg)
     }
@@ -750,6 +772,7 @@ impl AppConfig {
         }
         let before = self.loaded.as_ref().unwrap_or(&inherited);
         user_file::apply(&paths.user_config_file, before, &user, &inherited)?;
+        self.names_retired_mode = false;
         self.loaded = Some(user);
         Ok(())
     }
@@ -1006,7 +1029,7 @@ mod tests {
         assert_eq!(cfg.active_model_profile().0, "demo");
         assert_eq!(cfg.security.default_mode, PermissionMode::AskOnWrite);
         assert_eq!(cfg.preferences.language, "auto");
-        assert!(cfg.security.require_diff_confirmation && cfg.security.audit_mcp_calls);
+        assert!(!cfg.security.require_diff_confirmation && cfg.security.audit_mcp_calls);
     }
 
     #[test]
@@ -1152,16 +1175,37 @@ mod tests {
     }
 
     #[test]
-    fn an_organisation_that_confirms_every_change_has_no_auto_mode() {
+    fn confirming_every_change_is_no_default_and_leaves_the_auto_mode_on() {
+        assert!(!SecurityConfig::default().require_diff_confirmation);
         let layers = Layers::new()
             .write(
                 "org/config.toml",
                 "[security]\nrequire_diff_confirmation = true",
             )
-            .write("user/config.toml", "[security]\nallow_auto_mode = true");
-        assert!(!layers.load().unwrap().security.allow_auto_mode);
+            .write(
+                "user/config.toml",
+                "[security]\nrequire_diff_confirmation = false",
+            );
+        let security = layers.load().unwrap().security;
+        assert!(security.require_diff_confirmation && security.allow_auto_mode);
         let floor = AppConfig::security_floor(&layers.paths).unwrap();
-        assert!(floor.auto_mode_off);
+        assert!(floor.diff_confirmation_on && !floor.auto_mode_off);
+    }
+
+    #[test]
+    fn a_file_with_the_retired_mode_asks_says_so_and_is_put_right_when_saved() {
+        let layers = Layers::new().write(
+            "user/config.toml",
+            "[security]\ndefault_mode = \"auto_edit\"\n",
+        );
+        let mut cfg = layers.load().unwrap();
+        assert_eq!(cfg.security.default_mode, PermissionMode::AskOnWrite);
+        assert!(cfg.names_retired_mode);
+
+        cfg.save_user_config(&layers.paths).unwrap();
+        let cfg = layers.load().unwrap();
+        assert_eq!(cfg.security.default_mode, PermissionMode::AskOnWrite);
+        assert!(!cfg.names_retired_mode);
     }
 
     #[test]
@@ -1171,7 +1215,8 @@ mod tests {
                 .write(file, "[security]\ndefault_mode = \"auto\"")
                 .load()
                 .unwrap();
-            assert_eq!(cfg.security.default_mode, PermissionMode::AutoEdit);
+            assert_eq!(cfg.security.default_mode, PermissionMode::AskOnWrite);
+            assert!(!cfg.names_retired_mode);
         }
     }
 

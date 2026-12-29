@@ -16,6 +16,21 @@ Notable changes are listed here. The format follows
   Long logs are reduced to what matters, other long texts to their first lines, and the model is
   told so. Protected files stay refused.
 
+### Changed
+
+- The permission mode `auto` runs file changes and commands without asking, unknown programs too. It
+  now works from a list of what it stops for: commits, pushes, publishing and deploying, throwing
+  work away, deleting or overwriting outside the project, administrator rights, and lines that hide
+  what they run. An approval in it is for one time. It is still chosen for one session at a time and
+  still no sandbox, see [SECURITY.md](SECURITY.md).
+- `require_diff_confirmation` is off by default. Switched on, by the user or the organisation, it has
+  every file change shown and confirmed in `auto` too. It no longer turns that mode off.
+
+### Removed
+
+- The permission mode `auto-edit`. Configurations, saved conversations, scripts and editors that
+  still name it get `ask`, with a notice.
+
 ### Fixed
 
 - A turn no longer ends after 40 rounds of tool calls. Repetition without progress still leads to a

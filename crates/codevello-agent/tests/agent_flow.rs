@@ -329,7 +329,7 @@ async fn reading_needs_no_approval_and_returns_numbered_lines() {
 #[tokio::test]
 async fn paths_outside_the_workspace_are_blocked_without_asking() {
     let (_dir, seen) = run_turn(
-        PermissionMode::AutoEdit,
+        PermissionMode::AskOnWrite,
         "write_file",
         json!({ "path": "../escape.txt", "content": "x" }),
         ApprovalDecision::AllowOnce,
@@ -352,7 +352,7 @@ async fn malformed_and_unknown_calls_are_reported_back_instead_of_run() {
         ("rm_rf", json!({})),
     ] {
         let (dir, seen) = run_turn(
-            PermissionMode::AutoEdit,
+            PermissionMode::AskOnWrite,
             tool,
             arguments,
             ApprovalDecision::AllowOnce,
@@ -369,7 +369,7 @@ async fn malformed_and_unknown_calls_are_reported_back_instead_of_run() {
 async fn a_call_with_unusable_arguments_is_answered_instead_of_run() {
     let mut broken = call("list_files", json!({}));
     broken.tool_calls[0].argument_error = Some("the arguments are not valid JSON".into());
-    let mut session = Session::new(PermissionMode::AutoEdit, [Reply::Say(broken)]);
+    let mut session = Session::new(PermissionMode::AskOnWrite, [Reply::Say(broken)]);
 
     let seen = session.turn("go").await;
 
@@ -421,7 +421,7 @@ async fn a_failure_that_repeats_is_pointed_out_and_then_put_to_the_user() {
     let edit = json!({ "path": "guide.md", "old_text": "missing", "new_text": "x" });
     let replies = || repeated(9, "edit_file", &edit);
 
-    let mut session = Session::new(PermissionMode::AutoEdit, replies());
+    let mut session = Session::new(PermissionMode::AskOnWrite, replies());
     session.answer = Some("Stop here");
     let seen = session.turn("go").await;
     assert_eq!(session.requests().len(), 3, "not another round");
@@ -437,7 +437,7 @@ async fn a_failure_that_repeats_is_pointed_out_and_then_put_to_the_user() {
     assert_eq!(hinted.count(), 2);
 
     // The user's own words reach the model with the last result.
-    let mut session = Session::new(PermissionMode::AutoEdit, repeated(3, "edit_file", &edit));
+    let mut session = Session::new(PermissionMode::AskOnWrite, repeated(3, "edit_file", &edit));
     session.answer = Some("the value is called timeout");
     let seen = session.turn("go").await;
     assert_eq!(seen.questions.len(), 1);
@@ -537,6 +537,7 @@ async fn the_auto_mode_edits_and_runs_at_once_and_still_asks_for_what_is_risky()
     let mut session = Session::new(PermissionMode::AskOnWrite, replies.map(Reply::Say));
     {
         let mut policy = session.policy.write().await;
+        policy.set_require_diff_confirmation(false);
         policy.set_allow_auto_mode(true);
         policy.set_mode(PermissionMode::Auto).unwrap();
     }
@@ -703,7 +704,7 @@ async fn a_question_reaches_the_user_in_every_mode_and_the_answer_reaches_the_mo
             "The user answered: neither",
         ),
         (
-            PermissionMode::AutoEdit,
+            PermissionMode::AskOnWrite,
             None,
             "The user declined to answer.",
         ),
@@ -750,7 +751,7 @@ async fn tool_calls_of_a_response_cut_off_at_the_output_limit_are_answered_inste
     };
     let write = json!({ "path": "guide.md", "content": "half a fi" });
     let cut_calls = Reply::Say(truncated(call("write_file", write)));
-    let mut session = Session::new(PermissionMode::AutoEdit, [cut_calls]);
+    let mut session = Session::new(PermissionMode::AskOnWrite, [cut_calls]);
     session.decision = ApprovalDecision::AllowOnce;
     let seen = session.turn("go").await;
 

@@ -55,15 +55,14 @@ A change can also be answered where you read it: the diff of a change that waits
 While something waits for you, the Codevello icon carries a number and the status bar says
 so. If the chat is not in sight at that moment, a notification leads to it.
 
-Four modes decide how often you are asked:
+Three modes decide how often you are asked:
 
 - **Read-only**: reading and searching. File changes are refused; every shell command asks.
 - **Ask** (default): every file change is shown as a diff and waits for you. A shell command
   asks until you allow it for the session.
-- **Auto-edit**: file changes too can be allowed for the session, and are then applied
-  without asking again.
-- **Auto**: changes and everyday commands in the project run without asking. Anything that
-  reaches further, deletes much or publishes still asks. It is never one press away: the
+- **Auto**: file changes and commands run without asking. Commits, publishing, throwing work
+  away, reaching outside the project and administrator rights still ask, as far as the text of
+  a command shows them; this is no sandbox. It is never one press away: the
   warning of the program is shown first and has to be confirmed. While it is on, a line above
   the prompt says so and switches it off. It holds for the chat it was switched on in.
 

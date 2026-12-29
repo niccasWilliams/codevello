@@ -11,18 +11,14 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 /// Every mode a session can be switched to.
-pub(crate) const MODES: [PermissionMode; 4] = [
+pub(crate) const MODES: [PermissionMode; 3] = [
     PermissionMode::ReadOnly,
     PermissionMode::AskOnWrite,
-    PermissionMode::AutoEdit,
     PermissionMode::Auto,
 ];
 /// Those a session can start in, which are also the ones Shift+Tab steps through.
-pub(crate) const DEFAULT_MODES: [PermissionMode; 3] = [
-    PermissionMode::ReadOnly,
-    PermissionMode::AskOnWrite,
-    PermissionMode::AutoEdit,
-];
+pub(crate) const DEFAULT_MODES: [PermissionMode; 2] =
+    [PermissionMode::ReadOnly, PermissionMode::AskOnWrite];
 
 /// What a mode means: in the few words of the status bar, and as a sentence.
 pub(crate) fn describe(mode: PermissionMode) -> (&'static str, &'static str) {
@@ -35,13 +31,9 @@ pub(crate) fn describe(mode: PermissionMode) -> (&'static str, &'static str) {
             "asks before changes",
             "Every change is shown first and needs approval.",
         ),
-        PermissionMode::AutoEdit => (
-            "approved edits apply",
-            "Edits approved once apply for the session.",
-        ),
         PermissionMode::Auto => (
             "asks for risky steps",
-            "Edits and everyday commands run at once.",
+            "Edits and commands run at once; risky steps ask.",
         ),
     }
 }
@@ -476,7 +468,7 @@ impl App {
     async fn mode_key(&mut self, mut selected: usize, code: KeyCode) -> Option<Modal> {
         let chosen = match code {
             KeyCode::Enter => MODES.get(selected),
-            KeyCode::Char(c @ '1'..='4') => digit_index(c).and_then(|i| MODES.get(i)),
+            KeyCode::Char(c @ '1'..='3') => digit_index(c).and_then(|i| MODES.get(i)),
             KeyCode::Esc => None,
             _ => {
                 navigate(&mut selected, MODES.len(), code);
@@ -511,6 +503,25 @@ mod tests {
     async fn app_with_approval() -> (App, tempfile::TempDir, Receiver<ApprovalDecision>) {
         let (mut app, dir) = test_app().await;
         let (request, decision) = approval_request();
+        app.state.apply(AgentEvent::ApprovalRequested(request));
+        settle(&mut app);
+        (app, dir, decision)
+    }
+
+    fn mcp_request() -> (ApprovalRequest, Receiver<ApprovalDecision>) {
+        let (mut request, decision) = approval_request();
+        request.kind = ApprovalKind::McpWrite {
+            server: "tracker".into(),
+            tool: "add_note".into(),
+            args_preview: "{}".into(),
+        };
+        (request, decision)
+    }
+
+    /// The same for a call that can be allowed for the session.
+    async fn app_with_mcp_approval() -> (App, tempfile::TempDir, Receiver<ApprovalDecision>) {
+        let (mut app, dir) = test_app().await;
+        let (request, decision) = mcp_request();
         app.state.apply(AgentEvent::ApprovalRequested(request));
         settle(&mut app);
         (app, dir, decision)
@@ -569,7 +580,7 @@ mod tests {
         assert!(app.state.approval.is_some(), "ask mode asks for every edit");
         assert_eq!(decision.try_recv(), Err(TryRecvError::Empty));
 
-        app.set_mode(PermissionMode::AutoEdit).await;
+        let (mut app, _dir, mut decision) = app_with_mcp_approval().await;
         app.on_key(key(KeyCode::Char('a'))).await;
         app.on_key(key(KeyCode::Char('a'))).await;
         assert_eq!(decision.try_recv(), Ok(ApprovalDecision::AllowForSession));
@@ -577,8 +588,7 @@ mod tests {
 
     #[tokio::test]
     async fn allowing_for_the_session_takes_two_presses_in_a_row() {
-        let (mut app, _dir, mut decision) = app_with_approval().await;
-        app.set_mode(PermissionMode::AutoEdit).await;
+        let (mut app, _dir, mut decision) = app_with_mcp_approval().await;
         let footer = |app: &App| {
             let screen = render(&app.state, 100, 30);
             let hints = screen.lines().find(|row| row.contains("N / Esc deny"));
@@ -600,8 +610,7 @@ mod tests {
     async fn keys_typed_while_an_approval_arrives_do_not_answer_it() {
         use KeyCode::{Char, Enter};
         let (mut app, _dir) = test_app().await;
-        app.set_mode(PermissionMode::AutoEdit).await;
-        let (request, mut decision) = approval_request();
+        let (request, mut decision) = mcp_request();
         app.state.apply(AgentEvent::ApprovalRequested(request));
 
         // Before the sheet was drawn nothing answers it, however long it has been open.
@@ -908,13 +917,13 @@ mod tests {
     async fn mode_picker_applies_digit_shortcuts_to_state_and_policy() {
         let (mut app, _dir) = test_app().await;
         app.run_command("/mode").await;
-        app.on_key(key(KeyCode::Char('3'))).await;
+        app.on_key(key(KeyCode::Char('1'))).await;
         assert!(app.state.modal.is_none());
-        assert_eq!(app.state.mode, PermissionMode::AutoEdit);
-        assert_eq!(app.policy.read().await.mode(), PermissionMode::AutoEdit);
+        assert_eq!(app.state.mode, PermissionMode::ReadOnly);
+        assert_eq!(app.policy.read().await.mode(), PermissionMode::ReadOnly);
 
         app.run_command("/mode").await;
-        app.on_key(key(KeyCode::Up)).await;
+        app.on_key(key(KeyCode::Down)).await;
         app.on_key(key(KeyCode::Enter)).await;
         assert_eq!(app.state.mode, PermissionMode::AskOnWrite);
     }
@@ -922,7 +931,7 @@ mod tests {
     async fn the_auto_mode_is_chosen_by_name_and_says_what_it_is_not() {
         let (mut app, _dir) = test_app().await;
         app.run_command("/mode").await;
-        app.on_key(key(KeyCode::Char('4'))).await;
+        app.on_key(key(KeyCode::Char('3'))).await;
         assert_eq!(app.state.mode, PermissionMode::AskOnWrite);
         assert!(render(&app.state, 100, 30).contains("turned off by the security configuration"));
 

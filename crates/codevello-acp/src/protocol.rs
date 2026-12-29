@@ -592,23 +592,23 @@ mod tests {
             ids(&command, PermissionMode::AskOnWrite),
             [ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALIKE, DENY]
         );
-        let options = approval_options(&command, PermissionMode::AutoEdit);
+        let options = approval_options(&command, PermissionMode::AskOnWrite);
         assert_eq!(
             options[1]["name"],
             "Allow this exact command for the session"
         );
         assert_eq!(options[2]["name"], "Allow `npm test …` for the session");
         assert_eq!(options[2]["kind"], "allow_always");
-        for mode in [PermissionMode::AskOnWrite, PermissionMode::Auto] {
-            assert_eq!(ids(&push, mode), [ALLOW_ONCE, ALLOW_SESSION, DENY]);
+        assert_eq!(
+            ids(&push, PermissionMode::AskOnWrite),
+            [ALLOW_ONCE, ALLOW_SESSION, DENY]
+        );
+        for kind in [&push, &command] {
+            assert_eq!(ids(kind, PermissionMode::Auto), [ALLOW_ONCE, DENY]);
         }
         assert_eq!(ids(&write, PermissionMode::Auto), [ALLOW_ONCE, DENY]);
         assert_eq!(ids(&command, PermissionMode::ReadOnly), [ALLOW_ONCE, DENY]);
         assert_eq!(ids(&write, PermissionMode::AskOnWrite), [ALLOW_ONCE, DENY]);
-        assert_eq!(
-            ids(&write, PermissionMode::AutoEdit),
-            [ALLOW_ONCE, ALLOW_SESSION, DENY]
-        );
     }
 
     #[test]

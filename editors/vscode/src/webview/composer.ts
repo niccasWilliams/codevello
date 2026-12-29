@@ -17,7 +17,7 @@ const MAX_ROWS_PX = 220;
 const MENTION = /(^|\s)@([^\s@]*)$/;
 const PLACEHOLDER = 'Ask for a change, or @ a file';
 
-const MODE_SIGN: Readonly<Record<string, IconName>> = { 'read-only': 'eye', ask: 'shield', 'auto-edit': 'pencil', auto: 'bolt' };
+const MODE_SIGN: Readonly<Record<string, IconName>> = { 'read-only': 'eye', ask: 'shield', auto: 'bolt' };
 
 type Kind = 'mode' | 'model' | 'thought';
 
@@ -271,7 +271,7 @@ export class Composer {
           'div',
           { class: 'strip alert', role: 'status', 'data-strip': 'mode' },
           icon(MODE_SIGN[mode.value] ?? 'bolt'),
-          h('span', { class: 'strip-text', title: mode.warning }, h('strong', {}, `${mode.name} mode is on`), h('span', { class: 'strip-more' }, 'Everyday steps run without asking')),
+          h('span', { class: 'strip-text', title: mode.warning }, h('strong', {}, `${mode.name} mode is on`), h('span', { class: 'strip-more' }, 'Changes and commands run without asking')),
           calm !== undefined && button('Turn off', { class: 'quiet small' }, () => send({ type: 'setMode', value: calm })),
         ),
       );

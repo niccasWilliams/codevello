@@ -32,6 +32,7 @@ pub use image::{Image, ImageError, ImageFormat};
 pub use knowledge::KnowledgeIndex;
 pub use policy::{
     PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk, AUTO_MODE_WARNING,
+    RETIRED_MODE, RETIRED_MODE_NOTICE,
 };
 pub use redact::SecretRedactor;
 pub use session::{

@@ -109,7 +109,7 @@ const TEXT_ONLY: &[&str] = &[
 ];
 
 /// Test runners, linters and formatters that work on the project they are started in.
-const DEV_TOOLS: &[&str] = &[
+pub(super) const DEV_TOOLS: &[&str] = &[
     "actionlint",
     "ava",
     "biome",
@@ -1084,7 +1084,7 @@ impl<'a> Place<'a> {
 }
 
 /// Whether `text` is the option `long`, any abbreviation of it, or holds the letter `short`.
-fn is_option(text: &str, long: &str, short: Option<char>) -> bool {
+pub(super) fn is_option(text: &str, long: &str, short: Option<char>) -> bool {
     if text.starts_with("--") {
         let name = text.split('=').next().unwrap_or(text);
         return name.len() > 2 && long.starts_with(name);

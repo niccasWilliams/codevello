@@ -525,17 +525,16 @@ mod tests {
 
     #[test]
     fn a_saved_mode_tightens_the_configured_one_and_never_loosens_it() {
-        use PermissionMode::{AskOnWrite, Auto, AutoEdit, ReadOnly};
+        use PermissionMode::{AskOnWrite, Auto, ReadOnly};
         // (saved, configured, used)
         let cases = [
             (None, AskOnWrite, AskOnWrite),
             (Some(ReadOnly), AskOnWrite, ReadOnly),
-            (Some(AutoEdit), AskOnWrite, AskOnWrite),
-            (Some(AutoEdit), AutoEdit, AutoEdit),
-            (Some(AutoEdit), ReadOnly, ReadOnly),
+            (Some(AskOnWrite), AskOnWrite, AskOnWrite),
+            (Some(AskOnWrite), ReadOnly, ReadOnly),
             // The auto mode never comes back on its own, whatever the file says.
             (Some(Auto), AskOnWrite, AskOnWrite),
-            (Some(Auto), AutoEdit, AutoEdit),
+            (Some(Auto), ReadOnly, ReadOnly),
         ];
         for (saved, configured, used) in cases {
             let record = SessionRecord {

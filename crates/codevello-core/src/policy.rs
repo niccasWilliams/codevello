@@ -41,12 +41,14 @@ pub enum PermissionMode {
     /// Nothing is changed: file and MCP writes are refused, shell commands ask every time.
     ReadOnly,
     /// Every change is shown first and needs approval.
+    ///
+    /// Up to version 0.2 there was a mode between this one and the next. Files that still name
+    /// it get this one, the stricter of its neighbours.
     #[default]
+    #[serde(alias = "auto_edit")]
     AskOnWrite,
-    /// File edits approved once apply for the session; shell and MCP writes still ask.
-    AutoEdit,
-    /// Changes and everyday commands inside the project run at once; whatever reaches further,
-    /// cannot be undone or cannot be read for certain asks. Chosen for one session at a time,
+    /// Changes and commands run at once; what publishes, throws work away, reaches outside the
+    /// project or needs the rights of an administrator asks. Chosen for one session at a time,
     /// never by a configuration file.
     Auto,
 }
@@ -56,7 +58,6 @@ impl PermissionMode {
         match self {
             Self::ReadOnly => "read-only",
             Self::AskOnWrite => "ask",
-            Self::AutoEdit => "auto-edit",
             Self::Auto => "auto",
         }
     }
@@ -65,7 +66,7 @@ impl PermissionMode {
     /// everything but the auto mode, in whose place the closest one that asks comes.
     #[must_use]
     pub fn from_file(self) -> Self {
-        self.stricter(Self::AutoEdit)
+        self.stricter(Self::AskOnWrite)
     }
 
     /// The one of the two that lets the agent do less without asking.
@@ -74,8 +75,7 @@ impl PermissionMode {
         let freedom = |mode| match mode {
             Self::ReadOnly => 0,
             Self::AskOnWrite => 1,
-            Self::AutoEdit => 2,
-            Self::Auto => 3,
+            Self::Auto => 2,
         };
         if freedom(self) <= freedom(other) {
             self
@@ -90,8 +90,7 @@ impl PermissionMode {
     pub fn next(self) -> Self {
         match self {
             Self::ReadOnly => Self::AskOnWrite,
-            Self::AskOnWrite => Self::AutoEdit,
-            Self::AutoEdit | Self::Auto => Self::ReadOnly,
+            Self::AskOnWrite | Self::Auto => Self::ReadOnly,
         }
     }
 }
@@ -118,11 +117,19 @@ pub struct ToolAction {
 }
 
 /// What everyone who switches [`PermissionMode::Auto`] on has to know.
-pub const AUTO_MODE_WARNING: &str = "File changes in the project and everyday commands now run \
-    without asking. Risky commands are recognised by their text, which is no sandbox: a command \
-    like `npm test` runs whatever code the project contains, also what the agent has just \
-    written. Use it only with code you trust and can restore, for example from git. It ends with \
-    this session.";
+pub const AUTO_MODE_WARNING: &str = "File changes and commands now run without asking, also \
+    programs nobody checked. It stops for commits, pushes, publishing and deploying, for throwing \
+    work away, for deleting or overwriting outside the project, and for administrator rights. It \
+    recognises these by the text of a command and is no sandbox: what a script or program does \
+    inside, such as a script of the project that runs `git push`, is not seen. Use it only with \
+    code you trust and can restore. It ends with this session.";
+
+/// The name of a mode that no longer exists, as it was written on a command line and in editors.
+pub const RETIRED_MODE: &str = "auto-edit";
+/// What someone is told whose settings still name [`RETIRED_MODE`].
+pub const RETIRED_MODE_NOTICE: &str =
+    "The mode auto-edit no longer exists. This session uses ask instead; choose auto to let \
+     changes and commands run without asking.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyDecision {
@@ -157,6 +164,8 @@ pub struct PolicyEngine {
     require_diff_confirmation: bool,
     allow_auto_mode: bool,
     allow_server_reads: bool,
+    /// Folders for temporary files, whose content the auto mode lets commands delete.
+    temporary_dirs: Vec<PathBuf>,
     session_approved_tools: HashSet<String>,
     /// Command lines approved word for word.
     approved_commands: HashSet<String>,
@@ -181,6 +190,7 @@ impl PolicyEngine {
             require_diff_confirmation,
             allow_auto_mode: false,
             allow_server_reads: true,
+            temporary_dirs: temporary_dirs(),
             session_approved_tools: HashSet::new(),
             approved_commands: HashSet::new(),
             approved_beginnings: Vec::new(),
@@ -194,6 +204,15 @@ impl PolicyEngine {
     /// Makes the knowledge folder, which may lie outside the workspace, reachable as `@docs/…`.
     pub fn set_docs_dir(&mut self, dir: Option<PathBuf>) {
         self.docs_root = dir.and_then(|dir| dunce::canonicalize(dir).ok());
+    }
+
+    pub(crate) fn temporary_dirs(&self) -> &[PathBuf] {
+        &self.temporary_dirs
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_temporary_dirs(&mut self, dirs: Vec<PathBuf>) {
+        self.temporary_dirs = dirs;
     }
 
     pub fn mode(&self) -> PermissionMode {
@@ -241,6 +260,8 @@ impl PolicyEngine {
         self.allow_server_reads = allow;
     }
 
+    /// Has every file change shown and confirmed in the auto mode too. Commands then run
+    /// unasked only if they are everyday ones that leave the files of the project alone.
     pub fn set_require_diff_confirmation(&mut self, require: bool) {
         self.require_diff_confirmation = require;
     }
@@ -260,14 +281,21 @@ impl PolicyEngine {
         self.session_approved_tools.retain(|name| !is_revoked(name));
     }
 
-    /// Stops asking about this command line, word for word, for the rest of the session.
+    /// Stops asking about this command line, word for word, for the rest of the session. In the
+    /// auto mode an approval is for one time only, so there it changes nothing.
     pub fn allow_command(&mut self, command: &str) {
+        if self.mode == PermissionMode::Auto {
+            return;
+        }
         self.approved_commands.insert(command.trim().to_owned());
     }
 
     /// Stops asking about everyday commands that begin like `command`, see
     /// [`Self::command_beginning`]. Without such a beginning, only the command itself counts.
     pub fn allow_commands_like(&mut self, command: &str) {
+        if self.mode == PermissionMode::Auto {
+            return;
+        }
         let actions = command::assess(command, Syntax::NATIVE, self);
         match actions.as_ref().ok().and_then(command::beginning) {
             Some(beginning) => self.approved_beginnings.push(beginning.to_vec()),
@@ -342,6 +370,9 @@ impl PolicyEngine {
     fn writes_unasked(&self, target: Option<&PathBuf>) -> PolicyDecision {
         let resolved = target.and_then(|target| self.resolve_path(target).ok());
         match resolved {
+            _ if self.require_diff_confirmation => {
+                PolicyDecision::ask("The security configuration has every file change confirmed.")
+            }
             Some(path) if !path.starts_with(&self.workspace_root) => {
                 PolicyDecision::ask("The auto mode asks before it changes the knowledge folder.")
             }
@@ -359,19 +390,34 @@ impl PolicyEngine {
         let (Some(command), false) = (command, self.mode == PermissionMode::ReadOnly) else {
             return ask();
         };
+        if self.mode == PermissionMode::Auto {
+            return self.runs_unasked(command);
+        }
         if self.approved_commands.contains(command.trim()) {
             return PolicyDecision::Allow;
         }
         match command::assess(command, Syntax::NATIVE, self) {
-            Ok(_) if self.mode == PermissionMode::Auto => PolicyDecision::Allow,
             Ok(actions) if command::covered(&actions, &self.approved_beginnings) => {
                 PolicyDecision::Allow
             }
-            Err(why) if self.mode == PermissionMode::Auto => {
-                PolicyDecision::ask(format!("The auto mode asks here: {why}."))
-            }
             _ => ask(),
         }
+    }
+
+    /// Whether the auto mode runs a command without asking.
+    fn runs_unasked(&self, command: &str) -> PolicyDecision {
+        if let Some(why) = command::stop(command, Syntax::NATIVE, self) {
+            return PolicyDecision::ask(format!("The auto mode asks here: {why}."));
+        }
+        if self.require_diff_confirmation {
+            if let Err(why) = command::changes_no_files(command, Syntax::NATIVE, self) {
+                return PolicyDecision::ask(format!(
+                    "The security configuration has every file change confirmed, and this command \
+                     may make one: {why}."
+                ));
+            }
+        }
+        PolicyDecision::Allow
     }
 
     pub fn evaluate(&self, action: &ToolAction) -> PolicyDecision {
@@ -398,11 +444,6 @@ impl PolicyEngine {
             (ToolRisk::Write, PermissionMode::ReadOnly) => PolicyDecision::deny(
                 "The session is read-only; switch the permission mode to allow changes.",
             ),
-            (ToolRisk::Write, PermissionMode::AutoEdit)
-                if approved || !self.require_diff_confirmation =>
-            {
-                PolicyDecision::Allow
-            }
             (ToolRisk::Write, PermissionMode::Auto) => {
                 self.writes_unasked(action.target_path.as_ref())
             }
@@ -424,6 +465,21 @@ impl PolicyEngine {
             (ToolRisk::Shell, _) => self.evaluate_command(action.command.as_deref()),
         }
     }
+}
+
+/// The folders for temporary files on this machine, with the links in their names followed.
+fn temporary_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![std::env::temp_dir()];
+    if cfg!(unix) {
+        dirs.extend(["/tmp", "/var/tmp"].map(PathBuf::from));
+    }
+    let home = BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    let dirs = dirs
+        .into_iter()
+        .filter_map(|dir| dunce::canonicalize(dir).ok());
+    // `TMPDIR=/` would make everything temporary.
+    dirs.filter(|dir| !holds_everything(dir, home.as_deref()))
+        .collect()
 }
 
 /// Whether `root` holds the home directory, so that "inside the project" would mean nothing.
@@ -512,7 +568,7 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
-    use PermissionMode::{AskOnWrite, Auto, AutoEdit, ReadOnly};
+    use PermissionMode::{AskOnWrite, Auto, ReadOnly};
 
     fn engine(mode: PermissionMode) -> (TempDir, PolicyEngine) {
         let dir = tempfile::tempdir().unwrap();
@@ -540,6 +596,7 @@ mod tests {
     /// An engine in the auto mode, as a user who switched it on has it.
     fn auto() -> (TempDir, PolicyEngine) {
         let (dir, mut engine) = engine(AskOnWrite);
+        engine.set_require_diff_confirmation(false);
         engine.set_allow_auto_mode(true);
         engine.set_mode(Auto).unwrap();
         (dir, engine)
@@ -562,14 +619,12 @@ mod tests {
             (ToolRisk::McpRead, ReadOnly, false, true, false, "allow"),
             (ToolRisk::Write, ReadOnly, true, false, true, "deny"),
             (ToolRisk::Write, AskOnWrite, true, false, true, "ask"),
-            (ToolRisk::Write, AutoEdit, true, true, false, "ask"),
-            (ToolRisk::Write, AutoEdit, true, true, true, "allow"),
-            (ToolRisk::Write, AutoEdit, true, false, false, "allow"),
+            (ToolRisk::Write, AskOnWrite, true, false, false, "ask"),
             (ToolRisk::McpWrite, ReadOnly, true, false, true, "deny"),
             (ToolRisk::McpWrite, AskOnWrite, true, false, false, "ask"),
-            (ToolRisk::McpWrite, AutoEdit, true, false, true, "allow"),
-            (ToolRisk::Shell, AutoEdit, false, false, true, "deny"),
-            (ToolRisk::Shell, AutoEdit, true, false, false, "ask"),
+            (ToolRisk::McpWrite, AskOnWrite, true, false, true, "allow"),
+            (ToolRisk::Shell, AskOnWrite, false, false, true, "deny"),
+            (ToolRisk::Shell, AskOnWrite, true, false, false, "ask"),
             (ToolRisk::Shell, ReadOnly, true, true, false, "ask"),
             (ToolRisk::Shell, ReadOnly, true, true, true, "ask"),
             // An approval by tool is no approval of every command.
@@ -625,7 +680,7 @@ mod tests {
     #[test]
     fn symlinks_cannot_lead_out_of_the_workspace() {
         use std::os::unix::fs::symlink;
-        let (dir, engine) = engine(AutoEdit);
+        let (dir, engine) = engine(AskOnWrite);
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("secret.txt"), "secret").unwrap();
         fs::create_dir(dir.path().join("real")).unwrap();
@@ -650,7 +705,7 @@ mod tests {
 
     #[test]
     fn credential_files_are_protected_in_any_spelling() {
-        let (dir, engine) = engine(AutoEdit);
+        let (dir, engine) = engine(AskOnWrite);
         fs::create_dir(dir.path().join(".git")).unwrap();
 
         // (path, protected)
@@ -765,30 +820,37 @@ mod tests {
     }
 
     #[test]
-    fn mode_cycles_through_all_variants() {
+    fn stepping_through_the_modes_leaves_the_auto_mode_out() {
         let (_dir, mut engine) = engine(ReadOnly);
-        let seen = [
-            engine.cycle_mode(),
-            engine.cycle_mode(),
-            engine.cycle_mode(),
-        ];
-        assert_eq!(seen, [AskOnWrite, AutoEdit, ReadOnly]);
+        let seen = [engine.cycle_mode(), engine.cycle_mode()];
+        assert_eq!(seen, [AskOnWrite, ReadOnly]);
     }
+
+    #[test]
+    fn a_file_that_names_the_retired_mode_gets_the_one_that_asks() {
+        #[derive(Deserialize)]
+        struct Saved {
+            mode: PermissionMode,
+        }
+        let saved: Saved = toml::from_str("mode = \"auto_edit\"").unwrap();
+        assert_eq!(saved.mode, AskOnWrite);
+    }
+
     #[test]
     fn auto_has_to_be_allowed_and_chosen() {
         let (_dir, mut engine) = engine(Auto);
-        assert_eq!(engine.mode(), AutoEdit, "not by a configured default");
+        assert_eq!(engine.mode(), AskOnWrite, "not by a configured default");
         assert!(engine.set_mode(Auto).is_err(), "off until it is allowed");
-        assert_eq!(engine.mode(), AutoEdit);
+        assert_eq!(engine.mode(), AskOnWrite);
 
         engine.set_allow_auto_mode(true);
-        assert_eq!(engine.mode(), AutoEdit, "allowed is not switched on");
+        assert_eq!(engine.mode(), AskOnWrite, "allowed is not switched on");
         engine.set_mode(Auto).unwrap();
         assert_eq!(engine.cycle_mode(), ReadOnly);
 
         engine.set_mode(Auto).unwrap();
         engine.set_allow_auto_mode(false);
-        assert_eq!(engine.mode(), AutoEdit, "locked while it was on");
+        assert_eq!(engine.mode(), AskOnWrite, "locked while it was on");
     }
 
     #[test]
@@ -840,9 +902,11 @@ mod tests {
     }
 
     #[test]
-    fn auto_runs_everyday_commands_and_says_why_it_asks() {
+    fn auto_runs_commands_and_says_why_it_asks() {
         let (_dir, mut engine) = auto();
-        assert_eq!(engine.evaluate(&run("cargo test")), PolicyDecision::Allow);
+        for command in ["cargo test", "npm install", "python x.py", "some-tool x"] {
+            assert_eq!(engine.evaluate(&run(command)), PolicyDecision::Allow);
+        }
         let PolicyDecision::RequireApproval { reason } = engine.evaluate(&run("git push")) else {
             panic!("`git push` has to ask");
         };
@@ -853,6 +917,49 @@ mod tests {
 
         engine.set_allow_shell_commands(false);
         assert_eq!(kind(&engine.evaluate(&run("cargo test"))), "deny");
+    }
+
+    #[test]
+    fn auto_asks_every_time_whatever_was_approved() {
+        let (_dir, mut engine) = auto();
+        engine.set_mode(AskOnWrite).unwrap();
+        engine.allow_command("git push");
+        engine.set_mode(Auto).unwrap();
+        assert_eq!(kind(&engine.evaluate(&run("git push"))), "ask");
+
+        engine.allow_command("git push --tags");
+        engine.allow_commands_like("npm test");
+        assert_eq!(kind(&engine.evaluate(&run("git push --tags"))), "ask");
+        engine.set_mode(AskOnWrite).unwrap();
+        for command in ["git push --tags", "npm test"] {
+            let decision = engine.evaluate(&run(command));
+            assert_eq!(kind(&decision), "ask", "{command}: not kept for later");
+        }
+    }
+
+    #[test]
+    fn auto_shows_every_file_change_where_that_is_required() {
+        let (_dir, mut engine) = auto();
+        engine.set_require_diff_confirmation(true);
+        engine.allow_for_session("tool");
+        let decision = engine.evaluate(&action(ToolRisk::Write, Some("src/lib.rs")));
+        assert_eq!(kind(&decision), "ask");
+        // (command, decision): what may change files unseen asks as well.
+        for (command, expected) in [
+            ("cargo test", "allow"),
+            ("git status", "allow"),
+            ("ls src", "allow"),
+            ("sed -i s/a/b/ src/lib.rs", "ask"),
+            ("echo x > new.rs", "ask"),
+            ("rm notes.txt", "ask"),
+            ("python x.py", "ask"),
+            ("cargo fmt --all", "ask"),
+            ("npx eslint --fix src", "ask"),
+            ("npm run format", "ask"),
+            ("git push", "ask"),
+        ] {
+            assert_eq!(kind(&engine.evaluate(&run(command))), expected, "{command}");
+        }
     }
 
     #[test]

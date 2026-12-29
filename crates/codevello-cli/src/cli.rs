@@ -1,7 +1,7 @@
 //! Command-line grammar.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use codevello_core::{brand, PermissionMode};
+use codevello_core::{brand, PermissionMode, RETIRED_MODE};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -61,17 +61,19 @@ pub enum Mode {
     /// The interface calls this mode "ask".
     #[value(alias = "ask")]
     AskOnWrite,
-    AutoEdit,
-    /// Changes and everyday commands in the project run without asking; this is no sandbox
+    /// Changes and commands run without asking, except for commits, publishing, throwing work
+    /// away and reaching outside the project; this is no sandbox
     Auto,
+    /// A mode that no longer exists; scripts that still name it get the one that asks.
+    #[value(name = RETIRED_MODE, hide = true)]
+    Retired,
 }
 
 impl From<Mode> for PermissionMode {
     fn from(mode: Mode) -> Self {
         match mode {
             Mode::ReadOnly => Self::ReadOnly,
-            Mode::AskOnWrite => Self::AskOnWrite,
-            Mode::AutoEdit => Self::AutoEdit,
+            Mode::AskOnWrite | Mode::Retired => Self::AskOnWrite,
             Mode::Auto => Self::Auto,
         }
     }
@@ -184,12 +186,12 @@ mod tests {
         let bare = parse("codevello").unwrap();
         assert!(bare.command.is_none() && bare.dir.is_none() && bare.session.mode.is_none());
 
-        let cli = parse("codevello -d /repo -p team -m gpt-5 -t paper --mode auto-edit").unwrap();
+        let cli = parse("codevello -d /repo -p team -m gpt-5 -t paper --mode auto").unwrap();
         assert_eq!(cli.dir, Some(PathBuf::from("/repo")));
         assert_eq!(cli.session.profile.as_deref(), Some("team"));
         assert_eq!(cli.session.model.as_deref(), Some("gpt-5"));
         assert_eq!(cli.session.theme.as_deref(), Some("paper"));
-        assert_eq!(cli.session.mode, Some(Mode::AutoEdit));
+        assert_eq!(cli.session.mode, Some(Mode::Auto));
     }
 
     #[test]
@@ -207,7 +209,7 @@ mod tests {
             ("read-only", PermissionMode::ReadOnly),
             ("ask-on-write", PermissionMode::AskOnWrite),
             ("ask", PermissionMode::AskOnWrite),
-            ("auto-edit", PermissionMode::AutoEdit),
+            ("auto-edit", PermissionMode::AskOnWrite),
             ("auto", PermissionMode::Auto),
         ];
         for (flag, expected) in cases {
