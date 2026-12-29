@@ -2753,10 +2753,6 @@ async function readme(api: TestApi): Promise<void> {
   await vscode.commands.executeCommand('codevello.openWorkbench');
   await until('the workbench page', () => api.workbench.isLoaded);
   const drawn = (selector: string): Promise<number> => page<number>('readWorkbench', `doc.querySelectorAll(${JSON.stringify(selector)}).length`);
-  // The page reads the map of the real program first, and the stand-in takes its place once
-  // that is through, as in the scenario of the workbench. A swap in the middle of the first
-  // read is another matter than what is pictured here.
-  await until('the first map to be read', async () => (await drawn('.wb-panel .state.busy')) === 0 && (await drawn('.wb-panel .map-tools, .wb-panel .status-line')) >= 1, 60_000);
   api.workbench.useProgram(new StandIn({ now: Date.now() }));
   await until('the invented map', async () => (await page<string>('readWorkbench', "doc.querySelector('.wb-title h1')?.textContent ?? ''")) === 'shop/checkout-service' && (await drawn('.map-svg .node')) >= 10, 60_000);
   // The map as it is opened, before anything is laid over it. The pointer rests where nothing answers to it.

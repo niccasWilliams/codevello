@@ -203,6 +203,24 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await press('Cancel', '.wb-notes .change');
   await click('.wb-findings summary');
 
+  // ----- the program that answers changes while it is still asked -----
+
+  // Another program takes the place of one that still owes its answers. What the page shows
+  // afterwards is said by the new one, the head included: what the one before still owed is
+  // neither waited for nor taken for news.
+  const owed = ['repo/overview', 'gitlab/status', 'repo/map'];
+  const owedBefore = owed.map(calls);
+  standin.set({ delay: 4000 });
+  api.workbench.stale();
+  await until('the page to ask the program that is about to be replaced', () => owed.every((method, at) => calls(method) > (owedBefore[at] ?? 0)));
+  api.workbench.useProgram(new StandIn({ now: Date.now(), signedIn: false }));
+  standin.set({ delay: 0 });
+  // Soon, and not when the window happens to come to the front again half a minute later.
+  await until('the head as the new program says it', async () => (await text('.wb-gitlab')) === 'Sign in to GitLab', 10_000);
+  await until('the map of the new program', async () => (await count('.map-svg .node')) >= 10 && (await count('.wb-panel .state.busy')) === 0);
+  api.workbench.useProgram(standin);
+  await until('the head of the program that is put back', async () => (await text('.wb-gitlab')) === 'robin.example');
+
   // A press takes its time. A refresh that arrives while the pointer is down must not cost
   // the click: the press ends on the element it began on. In every part.
   const heldAcross = async (what: string, find: string | (() => Promise<string>), method: string): Promise<void> => {

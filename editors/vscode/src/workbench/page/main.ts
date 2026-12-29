@@ -11,7 +11,7 @@ import { status } from '../../webview/parts';
 import { BranchesPart } from './branches';
 import { closeChange, showChange } from './change';
 import { EnvironmentPart } from './environment';
-import { failureOf, keep, kept, post, read, settle } from './host';
+import { Asks, failureOf, keep, kept, post, read, settle } from './host';
 import { MapPart } from './map';
 import { PipelinePart } from './pipeline';
 import { Drawn, findingRow, type Part, type Shell } from './shell';
@@ -67,7 +67,10 @@ class Workbench implements Shell {
   private current: WorkbenchPart = isPart(kept()['part']) ? (kept()['part'] as WorkbenchPart) : 'map';
   private visible = true;
   private waiting: { part?: WorkbenchPart; intent?: Intent } | undefined;
-  private refreshing: string | undefined;
+  /** What the head asks. Asked again, the read before is called off: its answer would be the older one. */
+  private readonly headAsks = new Asks();
+  private headSeq = 0;
+  private headRead: Promise<void> = Promise.resolve();
   /** The Terraform of repositories, by folder; `''` is this one. Forgotten when something changes. */
   private readonly terraforms = new Map<string, Promise<Terraform>>();
   private parts: Readonly<Record<WorkbenchPart, Part>>;
@@ -407,22 +410,28 @@ class Workbench implements Shell {
     }
   }
 
-  /** Reads what the head shows. Both are quick and neither is needed for the parts to work. */
-  private async refresh(): Promise<void> {
-    const at = this.at ?? '';
-    if (this.refreshing === at) {
-      return;
-    }
-    this.refreshing = at;
+  /**
+   * Reads what the head shows. Both are quick and neither is needed for the parts to work.
+   * The newest read is the one that counts: asked again while one is under way, as after the
+   * program was started anew or somebody signed in, the one before is called off and whoever
+   * waited for it waits for the newer one.
+   */
+  private refresh(): Promise<void> {
+    const seq = ++this.headSeq;
+    this.headAsks.drop();
+    this.headRead = this.readHead(seq);
+    return this.headRead;
+  }
+
+  private async readHead(seq: number): Promise<void> {
     // A read that only took too long keeps what was known; one that says there is nothing to
     // know here, or that the program cannot say, takes the old facts off the page.
     const gone = (error: unknown): null | undefined => (GONE.has(failureOf(error).reason) ? null : undefined);
-    const [about, server] = await Promise.all([read('repo/overview').then(readOverview, gone), read('gitlab/status').then(gitlabStatus, gone)]);
-    if (this.refreshing !== at) {
-      // The page went to another repository meanwhile, and what was read is about the one before.
-      return;
+    const [about, server] = await Promise.all([this.headAsks.read('repo/overview').then(readOverview, gone), this.headAsks.read('gitlab/status').then(gitlabStatus, gone)]);
+    if (seq !== this.headSeq) {
+      // Asked again meanwhile, for this repository or for another: that answer is the one to show.
+      return this.headRead;
     }
-    this.refreshing = undefined;
     this.about = about === null ? undefined : (about ?? this.about);
     this.server = server === null ? undefined : (server ?? this.server);
     this.drawHead();
