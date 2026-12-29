@@ -106,18 +106,22 @@ diffs. Everything runs without a question, unknown programs too, except for:
 - `git commit`, `git push`, merges, and publishing or deploying: `npm publish`, `docker push`,
   `gh pr create`, `terraform apply`, `kubectl apply` and the like, also a script or target with
   such a name, as in `npm run deploy`
-- throwing work away: `git reset --hard`, `clean`, `rebase`, `commit --amend`, restoring files,
-  deleting branches, tags or stashes by force
+- throwing work away with git: `git reset --hard`, `clean`, `rebase`, `commit --amend`, restoring
+  files, deleting branches, tags or stashes by force
+- deleting data in a database: `DROP`, `TRUNCATE`, `DELETE` without `WHERE`, `prisma migrate reset`
+- changing something on another machine, in a cluster or in a cloud; reading there runs
 - deleting, moving or overwriting outside the project and the folders for temporary files, and
   deleting the project itself or its `.git`
 - `sudo`, services, package managers of the system, disks, permissions outside the project
 - lines that hide what they run: a program name from a variable, `curl … | sh`, encoded text
-- protected files such as `.env`, files that editors, shells or git run on their own, such as
-  `.vscode` and `.husky`, the knowledge folder, and writing MCP calls
+- protected files such as `.env`, files that editors, shells, agents or git run on their own, such
+  as `.vscode` and `.husky`, the knowledge folder, `codevello` itself, and writing MCP calls
 
-An approval in this mode is for one time. It is **no sandbox**: these steps are recognised by the
-text of a command. A script of the project that runs `git push`, or a program that deletes files
-elsewhere, is not seen. Use it with code you trust and can restore. `allow_auto_mode = false` under
+Deleting and overwriting files inside the project runs unasked, also work you have not committed. An
+approval in this mode is for one time. It is **no sandbox**: these steps are recognised by the text
+of a command. A script that runs `git push`, or a program that deletes files elsewhere, is not seen,
+and the agent may have written that script a moment before. Use the mode with code you trust and
+can restore. `allow_auto_mode = false` under
 `[security]` turns it off, and `require_diff_confirmation = true` has every file change shown and
 confirmed in it too; an organisation can pin both in its file. It is not available in a folder that
 holds your home directory.
