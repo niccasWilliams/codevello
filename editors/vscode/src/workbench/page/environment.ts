@@ -9,7 +9,7 @@ import { environment as readEnvironment } from '../../shared/workbenchRead';
 import { ORIGIN_WORDS } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
 import { field, input, segmented } from '../../webview/parts';
-import { Asks, failureOf } from './host';
+import { Asks, calledOff, failureOf } from './host';
 import { block, type Part, partHead, reading, type Shell, tag, unread } from './shell';
 
 const ORIGIN_SIGN: Readonly<Record<Origin, IconName>> = { private: 'user', shared: 'repo', guessed: 'question' };
@@ -110,7 +110,10 @@ export class EnvironmentPart implements Part {
       this.draft = undefined;
       this.draw();
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.data = undefined;
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'the environment'));
       }

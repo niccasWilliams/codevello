@@ -12,7 +12,7 @@ import { repoMap } from '../../shared/workbenchRead';
 import { CERTAINTY_WORDS, plural } from '../../shared/workbenchWords';
 import { button, exact, h, icon, iconButton, set } from '../../webview/dom';
 import { segmented } from '../../webview/parts';
-import { Asks, failureOf, keep, kept } from './host';
+import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { certaintyMark, findingRow, KIND_SIGN, KIND_WORD, nothing, type Part, partHead, placeLink, reading, type Shell, unread } from './shell';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -206,7 +206,10 @@ export class MapPart implements Part {
       }
       this.take(answer);
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.failed(failureOf(error));
       }
     }

@@ -11,7 +11,7 @@ import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
 import { openMenu } from '../../webview/menu';
 import { field, input, segmented, status } from '../../webview/parts';
 import { nextVersion } from './branches';
-import { Asks, failureOf, keep, kept } from './host';
+import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { block, nothing, type Part, partHead, placeLink, reading, type Shell, tag, unread } from './shell';
 
 const KIND: Readonly<Record<VersionUse['kind'], readonly [string, IconName]>> = {
@@ -124,7 +124,10 @@ export class VersionsPart implements Part {
       this.draw();
       this.follow();
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.data = undefined;
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'versions'));
       }

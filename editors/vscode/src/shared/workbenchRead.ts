@@ -446,7 +446,7 @@ export function planAnswers(plan: StrategyPlan, given: Readonly<Record<string, s
       kept[question.id] = answer;
     }
   }
-  return kept as PlanAnswers;
+  return kept;
 }
 
 export function branches(value: unknown): Branch[] {

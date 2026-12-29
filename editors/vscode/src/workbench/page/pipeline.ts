@@ -101,7 +101,10 @@ export class PipelinePart implements Part {
     try {
       written = writtenPipeline(await this.asks.read('repo/pipeline'));
     } catch (error) {
-      if (seq === this.seq) {
+      if (calledOff(error)) {
+        // Called off, by leaving or by the editor: nothing is said, and it is asked again when shown.
+        this.old = true;
+      } else if (seq === this.seq) {
         this.shown = undefined;
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'pipelines'));
       }
@@ -113,7 +116,11 @@ export class PipelinePart implements Part {
     try {
       runs = pipelineRuns(await this.asks.read('gitlab/pipelines', { limit: 20 }));
     } catch (error) {
-      runsFailure = failureOf(error);
+      if (calledOff(error)) {
+        this.old = true;
+      } else {
+        runsFailure = failureOf(error);
+      }
     }
     if (seq !== this.seq) {
       return;
