@@ -58,8 +58,14 @@ export interface StandInOptions {
   readonly branch?: string;
   /** The next replacement of a version stops after its first step, as when the server goes away. */
   readonly halfway?: boolean;
+  /** How far the running pipeline has come already: from 2 on it has failed. */
+  readonly looks?: number;
+  /** The time it is, in milliseconds. Without it, the morning all dates in here are written for. */
+  readonly now?: number;
 }
 
+/** The moment the invented repository is looked at, if nothing else is said. */
+export const MORNING = '2031-03-04T09:20:00Z';
 export const HOST = 'gitlab.example.com';
 export const PROJECT = 'shop/checkout-service';
 export const BRANCH = 'feature/SHOP-412-retry-payments';
@@ -189,6 +195,7 @@ export class StandIn {
     this.changeOnce = options.changeOnce === true;
     this.halfway = options.halfway === true;
     this.branch = options.branch ?? BRANCH;
+    this.looks = options.looks ?? 0;
     if (options.empty === true) {
       this.branch = 'main';
       this.behind = 0;
@@ -209,6 +216,9 @@ export class StandIn {
     if (options.halfway !== undefined) {
       this.halfway = options.halfway;
     }
+    if (options.looks !== undefined) {
+      this.looks = options.looks;
+    }
     if (options.branch !== undefined) {
       this.branch = options.branch;
     }
@@ -227,7 +237,11 @@ export class StandIn {
       throw new Refusal(-32601, `Method not found: _codevello/${method}`);
     }
     // What goes over the wire is text: an answer never shares anything with what is kept here.
-    return JSON.parse(JSON.stringify(this.answer(area, action, params, cwd))) as unknown;
+    const text = JSON.stringify(this.answer(area, action, params, cwd));
+    // The invented repository lives on one morning. For a picture, that morning is today.
+    const now = this.options.now;
+    const moved = now === undefined ? text : text.replace(/"(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ)"/g, (_, time: string) => JSON.stringify(new Date(Date.parse(time) + now - Date.parse(MORNING)).toISOString()));
+    return JSON.parse(moved) as unknown;
   }
 
   private answer(area: string, action: string, params: Record<string, unknown>, cwd: string): unknown {

@@ -9,7 +9,7 @@ import { StandIn, type StandInOptions } from '../standin/workbench';
 
 const asked = new URLSearchParams(location.search);
 const options = JSON.parse(asked.get('standin') ?? '{}') as StandInOptions;
-const standin = new StandIn(options);
+const standin = new StandIn({ now: Date.now(), ...options });
 const cwd = '/work/shop/checkout-service';
 const did: string[] = [];
 let kept: unknown;
