@@ -140,6 +140,86 @@ function long(turns: number): Item[] {
   return items;
 }
 
+const DEPLOY = 'kubectl --context staging -n checkout rollout restart deployment/checkout-service && kubectl --context staging -n checkout rollout status deployment/checkout-service --timeout=180s';
+
+type Approval = NonNullable<Tool['approval']>;
+const ONCE = { id: 'allow-once', label: 'Allow once', role: 'once' } as const;
+const DENY = { id: 'deny', label: 'Deny', role: 'deny' } as const;
+const asks = (toolKind: string, title: string, approval: Omit<Approval, 'requestId' | 'title'>, more: Partial<Tool> = {}): Tool =>
+  step(toolKind, title, { status: 'waiting', ...more, approval: { requestId: `r${nextId}`, title: approval.kind === 'command' ? 'Run a shell command' : title, ...approval } });
+
+function approvals(): Item[] {
+  return [
+    user('Run the tests and restart the service on staging.'),
+    says('I will run the tests first.'),
+    asks('execute', '$ npm test -- payment', {
+      kind: 'command',
+      body: 'npm test -- payment',
+      reason: 'The ask mode asks before every command.',
+      choices: [ONCE, { id: 'allow-session', label: 'Allow this exact command for the session', role: 'session' }, { id: 'allow-alike', label: 'Allow `npm test \u2026` for the session', role: 'session' }, DENY],
+    }),
+    asks(
+      'edit',
+      'Edit src/payment/charge.ts',
+      { kind: 'edit', body: '', reason: 'The ask mode asks before every change of a file.', choices: [ONCE, { id: 'allow-session', label: 'Allow this tool for the session', role: 'session' }, DENY] },
+      { diff: { label: 'src/payment/charge.ts', additions: 14, deletions: 3, canOpen: true } },
+    ),
+    asks('other', 'Call create_issue on MCP server tracker', {
+      kind: 'mcp',
+      body: '{\n  "title": "Retry a failed payment twice",\n  "labels": ["payments"],\n  "body": "The charge is tried three times in all."\n}',
+      reason: 'This tool changes something outside the project.',
+      choices: [ONCE, { id: 'allow-session', label: 'Allow this tool for the session', role: 'session' }, DENY],
+    }),
+  ];
+}
+
+function risky(): Item[] {
+  return [
+    user('Restart the service on staging.'),
+    reads('deploy/staging.yaml'),
+    says('The service runs as `checkout-service` in the namespace `checkout`.'),
+    asks('execute', `$ ${DEPLOY}`, {
+      kind: 'command',
+      body: DEPLOY,
+      where: 'deploy',
+      auto: true,
+      reason: 'The auto mode asks here: the command changes something outside the project, on a cluster.',
+      choices: [ONCE, DENY],
+    }),
+  ];
+}
+
+const question = (text: string, options: Extract<Item, { kind: 'question' }>['options'], more: Partial<Extract<Item, { kind: 'question' }>> = {}): Item => ({
+  id: id(),
+  kind: 'question',
+  requestId: `q${nextId}`,
+  question: text,
+  options,
+  freeText: true,
+  ...more,
+});
+
+function questions(): Item[] {
+  return [
+    user('Add the retry.'),
+    reads('src/payment/charge.ts'),
+    question('Which branch should the retry build on?', [{ label: 'main' }, { label: 'release/2.4' }], { answer: 'main' }),
+    question('How should a payment that fails three times end?', [
+      { label: 'Cancel the order', description: 'As today. The customer gets the usual mail.', recommended: true },
+      {
+        label: 'Park it for support',
+        description:
+          'The order stays open and a ticket is written for the support team, who can then try another way of paying together with the customer. This needs a new state for the order, a change of the database and a view for the team, so it is the larger piece of work.',
+      },
+      { label: 'Ask the customer', description: 'A mail with a link to pay again within two days.' },
+    ]),
+  ];
+}
+
+function plainQuestion(): Item[] {
+  return [user('Clean up the branches.'), question('Delete the 4 merged branches on the remote too?', [{ label: 'Yes' }, { label: 'Only here' }, { label: 'No' }], { freeText: false })];
+}
+
 const scene = (items: Item[], frame: Partial<Frame> = {}, then: Scene['then'] = []): Scene => ({ frame: { ...FRAME, ...frame }, items, then });
 
 /** An empty chat, which is also what an address without a scene shows. */
@@ -151,6 +231,10 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   working: scene(working(), { running: true, runningSince: NOW - 48_000 }),
   'long-names': scene(longNames(), { running: true, runningSince: NOW - 80_000, context: { file: LONG_PATH } }),
   long: scene(long(150)),
+  approvals: scene(approvals(), { running: true, runningSince: NOW - 20_000 }),
+  risky: scene(risky(), { running: true, runningSince: NOW - 9000, ...(FRAME.mode === undefined ? {} : { mode: { ...FRAME.mode, current: 'auto' } }) }),
+  question: scene(questions(), { running: true, runningSince: NOW - 30_000 }),
+  'question-plain': scene(plainQuestion(), { running: true, runningSince: NOW - 5000 }),
 };
 
 /** What the host would say to something the page asked, as far as a scene can know. */

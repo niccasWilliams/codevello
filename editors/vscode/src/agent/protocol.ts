@@ -241,6 +241,8 @@ export function toolContent(value: unknown): ToolContent {
 export interface QuestionOption {
   readonly label: string;
   readonly description?: string;
+  /** The answer the model would give itself. The program asks it to name that one first. */
+  readonly recommended?: boolean;
 }
 
 /** A question of the model, taken from a form request. */
@@ -289,15 +291,18 @@ export function questionForm(params: unknown): QuestionForm | undefined {
       if (label === undefined) {
         return undefined;
       }
-      return { label, ...(description === undefined ? {} : { description }) };
+      return { label, ...(description === undefined || description.trim() === '' ? {} : { description }) };
     })
     .filter(defined);
   if (choiceField === undefined && textField === undefined) {
     return undefined;
   }
+  // Only the program's own question has an order that means something: a form of anybody
+  // else lists its answers as it likes.
+  const ordered = described.length === options.length && described.length > 1;
   return {
     question: text(request['message']) ?? '',
-    options: described.length === options.length ? described : options,
+    options: described.length === options.length ? described.map((option, index) => (ordered && index === 0 ? { ...option, recommended: true } : option)) : options,
     choiceField,
     textField,
   };

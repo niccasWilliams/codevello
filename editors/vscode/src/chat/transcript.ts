@@ -491,8 +491,12 @@ export class Transcript {
     }
   }
 
-  /** The program asks for an approval; it is shown on the tool call it belongs to. */
-  approvalRequested(requestId: string, params: unknown): Change[] {
+  /**
+   * The program asks for an approval; it is shown on the tool call it belongs to. `mode` is
+   * the permission mode of the chat. In `auto` a command is allowed for one time only: an
+   * answer that would hold for the session is not offered, whatever the program lists.
+   */
+  approvalRequested(requestId: string, params: unknown, mode?: string): Change[] {
     const request = record(params);
     const call = record(request['toolCall']);
     const callId = text(call['toolCallId']) ?? `approval-${requestId}`;
@@ -510,18 +514,25 @@ export class Transcript {
       this.diffs.set(tool.id, content.diff);
     }
     const unsaved = text(record(meta(call, 'unsaved'))['path']);
+    const kind = unsaved === undefined ? approvalKind(call, content.diff !== undefined) : 'edit';
+    const where = text(record(call['rawInput'])['cwd']);
+    const auto = mode === 'auto';
     const approval: Approval = {
       requestId,
-      kind: unsaved === undefined ? approvalKind(call, content.diff !== undefined) : 'edit',
+      kind,
       title: text(call['title']) ?? 'Approve this action?',
       // Of a file that is not saved, the reason says the same.
       body: content.diff === undefined && unsaved === undefined ? content.texts.join('\n') : '',
       reason: text(meta(call, 'reason')) ?? '',
-      choices: permissionOptions(request['options']).map((option) => ({
-        id: option.id,
-        label: unsaved !== undefined && option.kind === 'allow_once' ? 'Save and Continue' : option.name,
-        role: role(option.kind),
-      })),
+      choices: permissionOptions(request['options'])
+        .map((option) => ({
+          id: option.id,
+          label: unsaved !== undefined && option.kind === 'allow_once' ? 'Save and Continue' : option.name,
+          role: role(option.kind),
+        }))
+        .filter((choice) => !(auto && kind === 'command' && choice.role === 'session')),
+      ...(where === undefined || where === '' ? {} : { where }),
+      ...(auto ? { auto } : {}),
       ...(unsaved === undefined ? {} : { unsaved }),
     };
     const patch: ItemPatch = {

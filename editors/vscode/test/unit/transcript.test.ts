@@ -507,3 +507,43 @@ test('a step says since when it runs: from its start, and from the answer where 
   assert.equal(tool(log.snapshot(), 1).startedAt, 9000);
   assert.equal(tool(log.snapshot()).startedAt, 1000);
 });
+
+const COMMAND = {
+  sessionId: 's',
+  toolCall: {
+    toolCallId: 'call-2',
+    title: 'Run a shell command in tools',
+    status: 'pending',
+    content: [{ type: 'content', content: { type: 'text', text: 'npm test' } }],
+    rawInput: { command: 'npm test', cwd: 'tools' },
+    _meta: { 'codevello/reason': 'The auto mode asks here: the command reaches the network.' },
+  },
+  options: [
+    { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'allow-session', name: 'Allow this exact command for the session', kind: 'allow_always' },
+    { optionId: 'allow-alike', name: 'Allow `npm test …` for the session', kind: 'allow_always' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ],
+};
+
+test('in the mode that runs through, a command is allowed for one time only', () => {
+  const asked = (mode?: string): NonNullable<ReturnType<typeof tool>['approval']> => {
+    const log = new Transcript((path) => path);
+    log.approvalRequested('a1', COMMAND, mode);
+    const approval = tool(log.snapshot()).approval;
+    assert.ok(approval);
+    return approval;
+  };
+  const auto = asked('auto');
+  assert.deepEqual(auto.choices.map((choice) => choice.id), ['allow-once', 'deny']);
+  assert.equal(auto.auto, true);
+  assert.equal(auto.where, 'tools');
+  assert.equal(auto.body, 'npm test');
+  // Every other mode offers what the program offers, and a tool keeps its answers in auto too.
+  assert.deepEqual(asked('ask').choices.map((choice) => choice.id), ['allow-once', 'allow-session', 'allow-alike', 'deny']);
+  assert.equal(asked('ask').auto, undefined);
+  assert.equal(asked().choices.length, 4);
+  const log = new Transcript((path) => path);
+  log.approvalRequested('a2', { ...APPROVAL, options: [...APPROVAL.options, { optionId: 'allow-session', name: 'Allow this tool for the session', kind: 'allow_always' }] }, 'auto');
+  assert.equal(tool(log.snapshot()).approval?.choices.length, 3);
+});

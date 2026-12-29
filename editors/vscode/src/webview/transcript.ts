@@ -106,6 +106,8 @@ export class TranscriptView {
   private readonly memberOf = new Map<string, string>();
   private readonly expanded = new Set<string>();
   private readonly guards = new Map<string, Guard>();
+  /** The approvals whose command does not fit its line, by their request. */
+  private readonly clipped = new Set<string>();
   private readonly stale = new Set<string>();
   /** The text of answers and thoughts on screen, each of which grows in place. */
   private readonly prose = new Map<string, Prose>();
@@ -770,55 +772,104 @@ export class TranscriptView {
   }
 
   /**
-   * A step that waits for a yes or no. It says what would happen, to what, and why it is
-   * asked, and its buttons act only once it was in sight and a moment has passed.
+   * What a step that waits would do, in one line: the command itself, the file with the
+   * size of its change, or what the program calls it. Text that does not fit is cut with a
+   * mark and one press away, never left out in silence.
+   */
+  private approvalWhat(item: Tool, approval: Approval): HTMLElement[] {
+    const sign = icon(APPROVAL_SIGN[approval.kind]);
+    const name = `approval:${approval.requestId}`;
+    const all = this.expanded.has(name);
+    const more = (label: string, shown: string): HTMLElement =>
+      button(all ? shown : label, { class: 'link approval-more', 'aria-expanded': String(all), 'data-focus': 'more' }, () => {
+        if (!this.expanded.delete(name)) {
+          this.expanded.add(name);
+        }
+        this.redrawApproval(approval.requestId);
+        this.folded();
+      });
+    if (item.diff !== undefined) {
+      const line = h('div', { class: 'approval-what' }, sign, h('span', { class: 'approval-verb' }, 'Change'), h('span', { class: 'path', title: item.diff.label }, ...pathParts(item.diff.label)), stats(item.diff));
+      return [line, ...(item.diff.canOpen ? [button('Review the change', { class: 'link approval-more', 'data-focus': 'review' }, () => send({ type: 'openDiff', id: item.id }))] : [])];
+    }
+    if (approval.kind !== 'command' || approval.body === '') {
+      // Arguments of a tool are details: what is called says the line, the rest opens.
+      const title = h('span', { class: 'approval-title' });
+      title.appendChild(exact(approval.title));
+      const line = h('div', { class: 'approval-what' }, sign, title);
+      if (approval.body === '') {
+        return [line];
+      }
+      const body = h('pre', { class: 'approval-body', tabindex: '0' });
+      body.appendChild(exact(approval.body));
+      return [line, more('Show what is sent', 'Hide what is sent'), ...(all ? [body] : [])];
+    }
+    const command = h('code', { class: all ? 'approval-command all' : 'approval-command', tabindex: all ? '0' : undefined });
+    command.appendChild(exact(approval.body));
+    const where = approval.where !== undefined && h('span', { class: 'approval-where' }, 'in ', exact(approval.where));
+    const line = h('div', { class: 'approval-what', title: approval.title }, sign, h('span', { class: 'approval-verb' }, 'Run'), h('span', { class: 'approval-run' }, command, where));
+    const lines = approval.body.split('\n').length;
+    const toggle = more(lines > 1 ? `Show all ${lines} lines` : 'Show all of it', 'Show less');
+    // Whether it fits is only known once it is laid out; a command of several lines never does.
+    toggle.hidden = !all && lines <= 3 && !this.clipped.has(approval.requestId);
+    if (toggle.hidden) {
+      requestAnimationFrame(() => {
+        if (command.scrollHeight > command.clientHeight + 1) {
+          // Remembered, so the card does not lose the button for a frame when it is drawn again.
+          this.clipped.add(approval.requestId);
+          toggle.hidden = false;
+        }
+      });
+    }
+    return [line, toggle];
+  }
+
+  /** What an answer that holds for the chat covers, in a few words. The program's own words are one pointer away. */
+  private lasting(approval: Approval, choice: Approval['choices'][number]): (Node | string)[] {
+    const named = /`([^`]+)`/.exec(choice.label)?.[1];
+    if (choice.id === 'allow-alike' && named !== undefined) {
+      const code = h('code', {});
+      code.appendChild(exact(named));
+      return [code];
+    }
+    if (choice.id === 'allow-session') {
+      return [approval.kind === 'command' ? 'This exact command' : approval.kind === 'mcp' ? 'This tool' : 'Always'];
+    }
+    return worded(choice.label);
+  }
+
+  /**
+   * A step that waits for a yes or no. One line says what would happen, the reason why it
+   * is asked stays in sight, and its buttons act only once it was in sight and a moment
+   * has passed.
    */
   private approval(item: Tool, approval: Approval): HTMLElement {
     let guard = this.guards.get(approval.requestId);
     if (guard === undefined) {
       guard = { readyAt: Date.now() + GUARD_MS, seenEnd: false, armed: new Map() };
       this.guards.set(approval.requestId, guard);
-      this.announce(`Approval needed: ${approval.title}`);
+      this.announce(`Approval needed: ${approval.title}${approval.kind === 'command' && approval.body !== '' ? `: ${approval.body}` : ''}`);
       setTimeout(() => this.redrawApproval(approval.requestId), GUARD_MS + 20);
     }
     const state = guard;
     const ready = Date.now() >= state.readyAt && state.seenEnd;
-    const title = h('span', { class: 'approval-title' });
-    title.appendChild(exact(approval.title));
     const card = h(
       'div',
       { class: 'item approval', role: 'group', 'aria-label': `Approval: ${approval.title}`, 'data-kind': approval.kind, 'data-status': 'waiting' },
-      h('div', { class: 'approval-head' }, icon(APPROVAL_SIGN[approval.kind]), title),
+      ...this.approvalWhat(item, approval),
     );
-    if (item.diff !== undefined) {
-      card.appendChild(
-        h(
-          'div',
-          { class: 'approval-file' },
-          h('span', { class: 'path', title: item.diff.label }, ...pathParts(item.diff.label)),
-          stats(item.diff),
-          item.diff.canOpen &&
-            button('Review diff', { class: 'quiet small', 'data-focus': 'review' }, () => send({ type: 'openDiff', id: item.id })),
-        ),
-      );
-    }
-    if (approval.body !== '') {
-      // Shown in full and exactly: what is approved must be what is read.
-      const body = h('pre', { class: 'approval-body', tabindex: '0' });
-      body.appendChild(exact(approval.body));
-      card.appendChild(body);
-    }
     if (approval.reason !== '') {
+      // In the mode that runs through, a question is a stop for a risk, and reads as one.
       const reason = h('span', {});
       reason.append(...worded(approval.reason));
-      card.appendChild(h('div', { class: 'approval-reason' }, h('span', { class: 'eyebrow' }, 'Why it asks'), reason));
+      card.appendChild(h('div', { class: approval.auto === true ? 'approval-reason risk' : 'approval-reason' }, icon(approval.auto === true ? 'problem' : 'info'), reason));
     }
     const choose = (id: string): void => send({ type: 'approve', requestId: approval.requestId, choice: id });
     const now = h('div', { class: 'choices' });
-    const later = h('div', { class: 'choices later' });
+    const later = h('div', { class: 'choices later', role: 'group', 'aria-label': 'Allow for this chat' }, h('span', { class: 'later-label' }, 'For this chat'));
     for (const choice of approval.choices) {
       if (choice.role !== 'session') {
-        const key = h('kbd', {}, choice.role === 'once' ? 'Ctrl+Enter' : 'Esc');
+        const key = h('kbd', { title: choice.role === 'once' ? 'Ctrl+Enter' : 'Escape' }, choice.role === 'once' ? 'Ctrl+\u21b5' : 'Esc');
         const entry = h(
           'button',
           { type: 'button', class: choice.role === 'once' ? 'primary' : 'secondary', disabled: !ready, 'data-focus': choice.id, 'data-choice': choice.id },
@@ -833,12 +884,11 @@ export class TranscriptView {
       // a press on one never arms the other.
       const armed = Date.now() < (state.armed.get(choice.id) ?? 0);
       const label = h('span', { class: 'choice-label' });
-      label.append(...worded(choice.label));
+      label.append(...(armed ? ['Press again to confirm'] : this.lasting(approval, choice)));
       const entry = h(
         'button',
-        { type: 'button', class: armed ? 'quiet armed' : 'quiet', disabled: !ready, 'data-focus': choice.id, 'data-choice': choice.id, 'aria-live': 'polite' },
+        { type: 'button', class: armed ? 'quiet small armed' : 'quiet small', disabled: !ready, 'data-focus': choice.id, 'data-choice': choice.id, 'aria-live': 'polite', 'aria-label': armed ? `Press again to confirm: ${choice.label}` : choice.label, title: choice.label },
         label,
-        armed && h('span', { class: 'again' }, 'Press again to confirm'),
       );
       entry.addEventListener('click', () => {
         if (!armed) {
@@ -851,7 +901,7 @@ export class TranscriptView {
       later.appendChild(entry);
     }
     card.appendChild(now);
-    if (later.childElementCount > 0) {
+    if (later.childElementCount > 1) {
       card.appendChild(later);
     }
     const end = h('div', { class: 'approval-end', 'data-request': approval.requestId });
@@ -885,6 +935,11 @@ export class TranscriptView {
     return true;
   }
 
+  /**
+   * A question of the agent: the question itself, its answers as short buttons with what
+   * each means in small beneath, and room for an answer of one's own. A long explanation
+   * is cut after two lines for the eye and read out whole.
+   */
   private question(item: Question): HTMLElement {
     const text = h('div', { class: 'question-text' });
     text.appendChild(exact(item.question));
@@ -900,34 +955,66 @@ export class TranscriptView {
     const readyAt = Date.now() + GUARD_MS;
     const node = h('div', { class: 'item question', role: 'group', 'aria-label': `Question: ${item.question}`, tabindex: '-1', 'data-status': 'waiting' });
     const answer = (option: string): void => send({ type: 'answer', requestId: item.requestId, option });
+    const decline = (): void => send({ type: 'decline', requestId: item.requestId });
     // Escape says no here as it does on an approval; anywhere else it stops the answer.
     node.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        return send({ type: 'decline', requestId: item.requestId });
+        return decline();
+      }
+      const typing = event.target instanceof HTMLInputElement;
+      if (typing || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        // The arrows walk the answers, from the card itself to the first of them.
+        const buttons = [...node.querySelectorAll<HTMLElement>('button.option')];
+        const at = buttons.indexOf(document.activeElement as HTMLElement);
+        const next = buttons[at < 0 ? 0 : (at + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length];
+        if (next !== undefined) {
+          event.preventDefault();
+          next.focus();
+        }
+        return;
       }
       const digit = /^[1-9]$/.test(event.key) ? Number(event.key) : 0;
       const option = item.options[digit - 1];
-      const typing = event.target instanceof HTMLInputElement;
-      if (option !== undefined && !typing && !event.ctrlKey && !event.metaKey && !event.altKey && Date.now() >= readyAt) {
+      if (option !== undefined && Date.now() >= readyAt) {
         event.preventDefault();
         answer(option.label);
       }
     });
-    const options = h('div', { class: 'options' });
+    const described = item.options.some((option) => option.description !== undefined && option.description !== '');
+    const options = h('div', { class: described ? 'options' : 'options plain', role: 'group', 'aria-label': 'Answers' });
     item.options.forEach((option, index) => {
       const label = h('span', { class: 'option-label' });
       label.appendChild(exact(option.label));
-      const entry = h('button', { type: 'button', class: 'option', 'data-focus': `option-${index}` }, index < 9 && h('kbd', {}, String(index + 1)), label);
+      const about = `${item.id}-about-${index}`;
+      const entry = h(
+        'button',
+        { type: 'button', class: option.recommended === true ? 'option primary' : 'option quiet', 'data-focus': `option-${index}`, 'aria-describedby': option.description === undefined ? undefined : about },
+        index < 9 && h('kbd', {}, String(index + 1)),
+        label,
+      );
       entry.addEventListener('click', () => answer(option.label));
+      const row = h('div', { class: 'option-row' }, h('div', { class: 'option-line' }, entry, option.recommended === true && h('span', { class: 'option-tag' }, 'Recommended')));
       if (option.description !== undefined && option.description !== '') {
-        const description = h('span', { class: 'option-description' });
+        const description = h('div', { class: 'option-description clamped', id: about, title: option.description });
         description.appendChild(exact(option.description));
-        entry.appendChild(description);
+        // The page reads all of it out either way; the button is for whoever looks. It
+        // changes the line in place: what is typed below must not be lost for it.
+        const more = button('More', { class: 'link option-more', 'aria-hidden': 'true', tabindex: '-1' }, () => {
+          more.textContent = description.classList.toggle('clamped') ? 'More' : 'Less';
+        });
+        more.hidden = true;
+        requestAnimationFrame(() => (more.hidden = description.scrollHeight <= description.clientHeight + 1));
+        row.append(description, more);
       }
-      options.appendChild(entry);
+      options.appendChild(row);
     });
-    const own = h('div', { class: 'own-answer' });
+    const skip = button('Skip', { class: 'ghost small', 'data-focus': 'skip' }, decline, h('span', {}, 'Skip'), h('kbd', {}, 'Esc'));
+    skip.removeAttribute('title');
+    const foot = h('div', { class: 'question-foot' });
     if (item.freeText) {
       const input = h('input', {
         type: 'text',
@@ -946,16 +1033,10 @@ export class TranscriptView {
           submit();
         }
       });
-      add(own, [input, iconButton('Send answer', 'send', submit, { class: 'send' })]);
+      add(foot, [h('div', { class: 'own-answer' }, input, iconButton('Send answer', 'send', submit, { class: 'send' }))]);
     }
-    const skip = button('Skip', { class: 'ghost small', 'data-focus': 'skip' }, () => send({ type: 'decline', requestId: item.requestId }), h('span', {}, 'Skip'), h('kbd', {}, 'Esc'));
-    skip.removeAttribute('title');
-    node.append(
-      h('div', { class: 'question-head' }, icon('question'), h('span', { class: 'eyebrow' }, 'Question'), skip),
-      text,
-      ...(item.options.length > 0 ? [options] : []),
-      ...(item.freeText ? [own] : []),
-    );
+    foot.appendChild(skip);
+    node.append(h('div', { class: 'question-head' }, icon('question'), text), ...(item.options.length > 0 ? [options] : []), foot);
     return node;
   }
 

@@ -32,6 +32,13 @@ export interface Approval {
   readonly title: string;
   /** The command or the arguments, in full. Empty for a file change. */
   readonly body: string;
+  /** The folder a command runs in, where that is not the root of the project. */
+  readonly where?: string;
+  /**
+   * Asked in the mode that runs through, which stops only for what it holds risky: the
+   * reason then names that risk.
+   */
+  readonly auto?: boolean;
   /** Why the policy asks. */
   readonly reason: string;
   readonly choices: readonly ApprovalChoice[];

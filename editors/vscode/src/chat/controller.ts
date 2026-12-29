@@ -883,7 +883,7 @@ export class ChatController {
     }
     if (method === 'session/request_permission' && forThisSession) {
       const requestId = `a${this.nextAsk++}`;
-      const changes = this.transcript.approvalRequested(requestId, params);
+      const changes = this.transcript.approvalRequested(requestId, params, this.select('mode')?.current);
       const shown = this.transcript
         .snapshot()
         .find((item) => item.kind === 'tool' && item.approval?.requestId === requestId);

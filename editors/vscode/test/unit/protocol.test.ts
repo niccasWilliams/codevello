@@ -175,10 +175,21 @@ test('a question form yields its options with their descriptions', () => {
   });
   assert.deepEqual(form, {
     question: 'Which database?',
-    options: [{ label: 'Postgres', description: 'What production runs.' }, { label: 'SQLite' }],
+    // The program asks the model to name the answer it would give first.
+    options: [{ label: 'Postgres', description: 'What production runs.', recommended: true }, { label: 'SQLite' }],
     choiceField: 'choice',
     textField: 'answer',
   });
+  // A form of another agent has no such order, and neither has a single answer.
+  const plain = { type: 'string', oneOf: [{ const: 'Yes' }, { const: 'No' }] };
+  assert.deepEqual(questionForm({ mode: 'form', message: 'Go on?', requestedSchema: { properties: { choice: plain } } })?.options, [{ label: 'Yes' }, { label: 'No' }]);
+  const single = questionForm({
+    mode: 'form',
+    message: 'Go on?',
+    requestedSchema: { properties: { choice: { type: 'string', oneOf: [{ const: 'Yes' }] } } },
+    _meta: { 'codevello/question': { options: [{ label: 'Yes', description: ' ' }] } },
+  });
+  assert.deepEqual(single?.options, [{ label: 'Yes' }]);
   assert.equal(questionForm({ mode: 'url', url: 'https://example.com' }), undefined);
   assert.equal(questionForm({ mode: 'form', requestedSchema: { properties: { n: { type: 'number' } } } }), undefined);
 });
