@@ -1,7 +1,7 @@
 /* The repository in a few facts above the chat. Three short lines at most, made for a side
    bar of 260 px: a name gives way with an ellipsis before anything wraps. */
 
-.strip {
+.glance {
   flex: none;
   display: flex;
   flex-direction: column;
@@ -12,7 +12,7 @@
   min-width: 0;
 }
 
-.strip-row {
+.glance-row {
   display: flex;
   align-items: center;
   gap: var(--s3);
@@ -20,11 +20,11 @@
   min-height: 22px;
 }
 
-.strip-row .spacer {
+.glance-row .spacer {
   flex: 1;
 }
 
-.strip-empty {
+.glance-empty {
   flex: 1;
   display: inline-flex;
   align-items: center;
@@ -32,7 +32,7 @@
   min-width: 0;
 }
 
-.strip-branch {
+.glance-branch {
   flex: 1;
   display: flex;
   align-items: center;
@@ -43,34 +43,44 @@
   text-align: left;
 }
 
-.strip-branch:hover .strip-name {
+.glance-branch:hover .glance-name {
   text-decoration: underline;
 }
 
-.strip-branch .icon {
+.glance-branch .icon {
   width: 14px;
   height: 14px;
   color: var(--muted);
 }
 
-.strip-name {
+.glance-name {
+  display: flex;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   font-family: var(--mono);
   font-size: var(--mono-size);
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.strip-distance {
+.glance-head {
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.glance-tail {
+  flex: none;
+}
+
+.glance-distance {
   flex: none;
   white-space: nowrap;
 }
 
 /* The way to the main branch: a dot for each stage, joined by a line. Filled with a tick
    is arrived, half is partly, empty is not yet, struck through does not exist. */
-.strip-path {
+.glance-path {
   display: flex;
   align-items: center;
   margin: 0;
@@ -79,7 +89,7 @@
   min-width: 0;
 }
 
-.strip-path li {
+.glance-path li {
   display: flex;
   align-items: center;
   gap: var(--s2);
@@ -87,11 +97,11 @@
   color: var(--muted);
 }
 
-.strip-path li + li {
+.glance-path li + li {
   flex: 1;
 }
 
-.strip-path li + li::before {
+.glance-path li + li::before {
   content: '';
   flex: 1;
   min-width: 10px;
@@ -100,7 +110,7 @@
   background: var(--line-strong);
 }
 
-.strip-dot {
+.glance-dot {
   flex: none;
   display: grid;
   place-items: center;
@@ -110,47 +120,47 @@
   border: 1.5px solid var(--muted);
 }
 
-.strip-dot .icon {
+.glance-dot .icon {
   width: 8px;
   height: 8px;
 }
 
-.strip-path .arrived {
+.glance-path .arrived {
   color: var(--fg);
 }
 
-.strip-path .arrived .strip-dot {
+.glance-path .arrived .glance-dot {
   color: var(--vscode-editor-background, var(--vscode-sideBar-background));
   background: var(--ok);
   border-color: var(--ok);
 }
 
-.strip-path .partly .strip-dot {
+.glance-path .partly .glance-dot {
   border-color: var(--fg);
   background: linear-gradient(90deg, var(--fg) 50%, transparent 50%);
 }
 
-.strip-path .noBranch .strip-dot {
+.glance-path .noBranch .glance-dot {
   border-style: dashed;
 }
 
-.strip-path .noBranch .strip-stage {
+.glance-path .noBranch .glance-stage {
   text-decoration: line-through;
 }
 
-.strip-stage {
+.glance-stage {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.strip-facts {
+.glance-facts {
   flex-wrap: wrap;
   row-gap: var(--s2);
 }
 
-.strip-chip {
+.glance-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--s2);
@@ -161,31 +171,31 @@
   white-space: nowrap;
 }
 
-button.strip-chip:hover {
+button.glance-chip:hover {
   background: var(--tint);
   border-color: var(--line-strong);
 }
 
-span.strip-chip {
+span.glance-chip {
   border-color: transparent;
   padding: 0;
 }
 
-.strip-chip .icon,
-.strip-chip .spin {
+.glance-chip .icon,
+.glance-chip .spin {
   width: 12px;
   height: 12px;
 }
 
-.strip-chip.success .icon {
+.glance-chip.success .icon {
   color: var(--ok);
 }
 
-.strip-chip.failed .icon {
+.glance-chip.failed .icon {
   color: var(--err);
 }
 
-.strip-chip.running .spin {
+.glance-chip.running .spin {
   color: var(--accent);
 }
 
@@ -196,15 +206,15 @@ span.strip-chip {
   border: 1.5px solid var(--muted);
 }
 
-.strip-next {
+.glance-next {
   gap: var(--s4);
 }
 
-.strip-next button {
+.glance-next button {
   flex: none;
 }
 
-.strip-why {
+.glance-why {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
