@@ -40,6 +40,10 @@ fn parts(source: &str) -> (&str, &str, &str) {
 impl Source {
     pub fn parse(source: &str) -> Self {
         let source = source.trim();
+        // Terraform takes these on Windows and means the same.
+        if source.starts_with(".\\") || source.starts_with("..\\") {
+            return Self::Local(source.replace('\\', "/"));
+        }
         if source.starts_with("./") || source.starts_with("../") || [".", ".."].contains(&source) {
             return Self::Local(source.to_owned());
         }

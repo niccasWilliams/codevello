@@ -62,6 +62,16 @@ fn pattern(template: &str) -> String {
     pattern + rest
 }
 
+/// An address without the name and password before its host, which say nothing about the place.
+fn without_user(text: &str) -> String {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return text.to_owned();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    format!("{scheme}://{host}{path}")
+}
+
 /// Whether `text` fits a pattern in which `*` stands for anything.
 pub(crate) fn fits(pattern: &str, text: &str) -> bool {
     let mut parts = pattern.split('*');
@@ -107,8 +117,8 @@ impl Keeps {
             return;
         }
         let setting = match &value.value {
-            Value::Text(text) => Setting::Known(text.clone()),
-            Value::Template(text) => Setting::Pattern(pattern(text)),
+            Value::Text(text) => Setting::Known(without_user(text)),
+            Value::Template(text) => Setting::Pattern(pattern(&without_user(text))),
             _ => Setting::Pattern("*".to_owned()),
         };
         self.settings.retain(|(known, _)| known != name);
