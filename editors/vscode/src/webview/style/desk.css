@@ -1366,6 +1366,42 @@ button.busy {
   opacity: 0.14;
 }
 
+/* Many connections are a carpet. Those of folded groups, and all of them on a crowded map,
+   step back to thin plain lines, until something is picked or pointed at: then its own are
+   drawn as they are. What is blocked never steps back. */
+.edge.bundle:not(.blocked, .lit, .used, .near),
+.dense .edge:not(.blocked, .lit, .used, .near) {
+  opacity: 0.3;
+}
+
+.edge.bundle:not(.blocked, .lit, .used, .near) .edge-line,
+.dense .edge:not(.blocked, .lit, .used, .near) .edge-line {
+  stroke-width: 1;
+  stroke-dasharray: none;
+}
+
+.has-focus .edge.bundle:not(.blocked, .lit, .used, .near),
+.has-focus.dense .edge:not(.blocked, .lit, .used, .near) {
+  opacity: 0.12;
+}
+
+.has-focus .edge.blocked:not(.lit, .used) {
+  opacity: 0.6;
+}
+
+.has-focus .edge.near {
+  opacity: 1;
+}
+
+.edge.near .edge-line {
+  stroke: var(--fg);
+  stroke-width: 1.75;
+}
+
+.edge.near.blocked .edge-line {
+  stroke: var(--err);
+}
+
 .edge.lit .edge-line {
   stroke: var(--accent);
   stroke-width: 2;
