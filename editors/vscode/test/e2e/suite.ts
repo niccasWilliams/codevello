@@ -11,6 +11,7 @@ import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
 import { gitlab } from './gitlab';
+import { workbench } from './workbench';
 import { handOver } from './handOver';
 import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, SAMPLE, STATUS, STREAM_OPENING } from './model';
 
@@ -54,7 +55,7 @@ let asks = 0;
  * Asks the launcher to do something to the editor's window that only a hand or an eye can:
  * press the pointer or a key in the chat view, or read what the view shows.
  */
-async function page<T = null>(kind: 'picture' | 'click' | 'clickSettings' | 'press' | 'write' | 'read' | 'readSettings' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
+async function page<T = null>(kind: 'picture' | 'click' | 'clickSettings' | 'clickWorkbench' | 'press' | 'write' | 'read' | 'readSettings' | 'readWorkbench' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
   const done = join(ASKED, `${name}.done`);
   // In the next editor of a scenario the count starts again, and an answer of before is not this one.
   rmSync(done, { force: true });
@@ -2213,7 +2214,7 @@ const VIEW_STATE = `(async () => {
 })()`;
 
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }) };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);
