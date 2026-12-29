@@ -434,6 +434,11 @@ export class Change {
 }
 
 /** Shows a change in `slot`. Only one is in sight at a time, so nothing is confirmed by mistake. */
+/** Puts away the change that is open, if there is one. One that runs is not stopped by it. */
+export function closeChange(): void {
+  open?.close();
+}
+
 export function showChange(request: ActionRequest, slot: HTMLElement, host: ChangeHost, done: (outcome: Outcome) => void, folder?: string): Change {
   const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open?.close();
