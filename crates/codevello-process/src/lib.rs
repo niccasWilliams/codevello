@@ -1,4 +1,4 @@
-//! A command together with every process it starts.
+//! A command together with every process it starts: those the agent runs, and local MCP servers.
 //!
 //! Dropping a [`ProcessTree`] kills all of it, which happens when the command runs into its
 //! timeout and when the user interrupts it. One that was [released](ProcessTree::release)
@@ -6,9 +6,9 @@
 //! this program dies without getting to it.
 
 #[cfg(unix)]
-pub(crate) use unix::ProcessTree;
+pub use unix::ProcessTree;
 #[cfg(windows)]
-pub(crate) use windows::ProcessTree;
+pub use windows::ProcessTree;
 
 /// A process group of its own. A process that moved to another session escapes it.
 #[cfg(unix)]
@@ -16,12 +16,12 @@ mod unix {
     use rustix::process::{kill_process_group, Pid, Signal};
     use std::io::Result;
     use std::process::{ExitStatus, Stdio};
-    use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+    use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
     /// Reads from a pipe nobody ever writes to. That it closes means this program is gone.
     const GUARD: &str = "read -r _ || kill -KILL \"-$1\"";
 
-    pub(crate) struct ProcessTree {
+    pub struct ProcessTree {
         child: Child,
         group: Option<Pid>,
         /// Killed with the tree, and so before it could take anything for a crash.
@@ -60,6 +60,10 @@ mod unix {
         #[cfg(test)]
         pub fn guard(&mut self) -> &mut Child {
             self.guard.as_mut().expect("it was spawned with a guard")
+        }
+
+        pub fn take_input(&mut self) -> Option<ChildStdin> {
+            self.child.stdin.take()
         }
 
         pub fn take_output(&mut self) -> (Option<ChildStdout>, Option<ChildStderr>) {
@@ -117,9 +121,9 @@ mod windows {
     use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
     use std::io::Result;
     use std::process::ExitStatus;
-    use tokio::process::{ChildStderr, ChildStdout, Command};
+    use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
-    pub(crate) struct ProcessTree {
+    pub struct ProcessTree {
         child: Box<dyn ChildWrapper>,
         released: bool,
     }
@@ -143,6 +147,10 @@ mod windows {
                 child,
                 released: false,
             })
+        }
+
+        pub fn take_input(&mut self) -> Option<ChildStdin> {
+            self.child.stdin().take()
         }
 
         pub fn take_output(&mut self) -> (Option<ChildStdout>, Option<ChildStderr>) {

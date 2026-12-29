@@ -6,6 +6,7 @@ use crate::protocol::{response_to, JsonRpcError, JsonRpcRequest};
 use crate::transport::{Headers, McpError, McpTransport, RESPONSE_TIMEOUT};
 use async_trait::async_trait;
 use codevello_core::SecretRedactor;
+use codevello_process::ProcessTree;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
 use std::time::Duration;
 use std::{env, fs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 const READ_CHUNK_BYTES: usize = 4 * 1024;
@@ -123,24 +124,24 @@ struct Launch {
 
 impl Launch {
     fn start(&self) -> Result<StdioPipes, McpError> {
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .args(&self.args)
             .current_dir(&self.dir)
             .env_clear()
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| McpError::Start {
-                program: self.name.clone(),
-                error,
-            })?;
-        if let Some(stderr) = child.stderr.take() {
+            .stderr(Stdio::piped());
+        let mut tree = ProcessTree::spawn_guarded(command).map_err(|error| McpError::Start {
+            program: self.name.clone(),
+            error,
+        })?;
+        let (stdout, stderr) = tree.take_output();
+        if let Some(stderr) = stderr {
             self.errors.follow(stderr);
         }
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(stdin), Some(stdout)) = (tree.take_input(), stdout) else {
             return Err(McpError::Transport("cannot open the server's stdio".into()));
         };
         Ok(StdioPipes {
@@ -149,7 +150,7 @@ impl Launch {
             received: LineBuffer::default(),
             in_step: true,
             closed: false,
-            _child: child,
+            _tree: tree,
         })
     }
 }
@@ -163,8 +164,9 @@ struct StdioPipes {
     in_step: bool,
     /// Set when the server was found to be gone.
     closed: bool,
-    /// Held so that dropping the client terminates the server process.
-    _child: Child,
+    /// Held so that dropping the client ends the server, which is often the child of a launcher
+    /// such as `npx`.
+    _tree: ProcessTree,
 }
 
 impl StdioPipes {
