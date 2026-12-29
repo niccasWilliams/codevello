@@ -492,6 +492,7 @@ impl AgentEngine {
                 report_estimate(connection, size, answer, events).await;
             }
             let tool_calls = response.tool_calls.clone();
+            let reminder = attempts.heard(&response.content);
             self.history.push(ChatMessage {
                 thinking: response.thinking,
                 tool_calls: response.tool_calls,
@@ -514,19 +515,27 @@ impl AgentEngine {
                     .push(ChatMessage::tool_result(call.id, call.name, result));
                 self.report_history(events).await;
             }
+            if let Some(reminder) = reminder {
+                self.add_to_last(reminder);
+            }
             if let Some(question) = attempts.round_ended() {
                 let answer = ask_user(question, loops::ways_on(), events).await;
                 let told = loops::go_on(answer.as_deref())?;
-                // Nothing but results may follow the calls, so it goes along with the last one.
-                if let Some(last) = self.history.last_mut() {
-                    last.content = format!("{}\n\n{told}", last.content);
-                }
+                self.add_to_last(&told);
             }
         }
         Some(format!(
             "Stopped after {MAX_TOOL_ROUNDS} tool rounds without a final answer. \
              Send a message to continue."
         ))
+    }
+
+    /// Tells the model something after its calls. Nothing but results may follow them, so it goes
+    /// along with the last one.
+    fn add_to_last(&mut self, text: &str) {
+        if let Some(last) = self.history.last_mut() {
+            last.content = format!("{}\n\n{text}", last.content);
+        }
     }
 
     /// The answer to a call as it joins the history: not the same long text a second time, and

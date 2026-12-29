@@ -1,6 +1,7 @@
 //! Keeps the history from carrying the same or outdated text along: every request pays for all
 //! of it again.
 
+use crate::loops::SPEAK_UP;
 use codevello_llm::{ChatMessage, MessageRole, ToolCall};
 use codevello_tools::BuiltinTool;
 
@@ -72,9 +73,14 @@ fn shortened(text: &str) -> Option<String> {
 /// Whether the history still holds this very answer to the same call.
 pub(crate) fn already_answered(history: &[ChatMessage], call: &ToolCall, answer: &str) -> bool {
     let tool = BuiltinTool::parse(&call.name, &call.arguments).ok();
+    // The reminder of the user may stand behind an answer and is no part of it.
+    let is_same = |content: &str| {
+        let rest = content.strip_prefix(answer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.trim_start() == SPEAK_UP)
+    };
     let mut same = history
         .iter()
-        .filter(|message| message.role == MessageRole::Tool && message.content == answer);
+        .filter(|message| message.role == MessageRole::Tool && is_same(&message.content));
     same.any(|message| {
         let mut calls = history.iter().flat_map(|message| &message.tool_calls);
         let asked = calls.find(|earlier| Some(&earlier.id) == message.tool_call_id.as_ref());
@@ -181,5 +187,15 @@ mod tests {
         assert!(already_answered(&history, &call("x", "a.rs"), &answer));
         assert!(!already_answered(&history, &call("x", "b.rs"), &answer));
         assert!(!already_answered(&history, &call("x", "a.rs"), "changed"));
+        for (behind, known) in [(SPEAK_UP, true), ("[section]", false)] {
+            let mut history = history.clone();
+            for message in &mut history {
+                if message.role == MessageRole::Tool {
+                    message.content = format!("{}\n\n{behind}", message.content);
+                }
+            }
+            let found = already_answered(&history, &call("x", "a.rs"), &answer);
+            assert_eq!(found, known, "{behind}");
+        }
     }
 }

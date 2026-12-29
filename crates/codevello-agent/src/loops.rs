@@ -11,6 +11,11 @@ use std::hash::{Hash, Hasher};
 const REPEATS_TO_ASK: usize = 3;
 /// Rounds in a row in which nothing worked, even if each one tried something else.
 const FAILED_ROUNDS_TO_ASK: usize = 6;
+/// Rounds without a word to the user before the model is reminded of them.
+const SILENT_ROUNDS: usize = 5;
+pub(crate) const SPEAK_UP: &str =
+    "[The user has read nothing from you for a while. Along with your next step, \
+    tell them in one short sentence what you found and what you are doing.]";
 const STOP: &str = "Stop here";
 const GO_ON: &str = "Try another way";
 
@@ -32,6 +37,7 @@ pub(crate) enum Effect {
 pub(crate) struct Attempts {
     seen: HashMap<u64, usize>,
     failed_rounds: usize,
+    silent_rounds: usize,
     round_worked: bool,
     /// The call that was made once too often, if there is one.
     stuck_on: Option<String>,
@@ -53,6 +59,19 @@ impl Attempts {
             self.stuck_on = Some(call.name.clone());
         }
         (*count > 1).then_some(HINT)
+    }
+
+    /// Notes what the model wrote to the user. Returns a reminder once it has long been nothing.
+    pub fn heard(&mut self, words: &str) -> Option<&'static str> {
+        self.silent_rounds += 1;
+        if !words.trim().is_empty() {
+            self.silent_rounds = 0;
+        }
+        let is_due = self.silent_rounds >= SILENT_ROUNDS;
+        if is_due {
+            self.silent_rounds = 0;
+        }
+        is_due.then_some(SPEAK_UP)
     }
 
     /// Ends a round. Returns the question for the user when the turn goes round in circles.

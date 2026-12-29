@@ -449,7 +449,15 @@ async fn long_work_that_gets_somewhere_is_not_cut_off() {
 
     session.turn("go").await;
 
-    assert_eq!(session.requests().len(), STEPS + 1);
+    let requests = session.requests();
+    assert_eq!(requests.len(), STEPS + 1);
+    let reminded = |request: &ChatRequest| {
+        let last = request.messages.last().unwrap();
+        last.content.contains("read nothing from you")
+    };
+    let first: Vec<bool> = requests[..11].iter().map(reminded).collect();
+    let expected: Vec<bool> = (0..11).map(|round| round == 5 || round == 10).collect();
+    assert_eq!(first, expected, "a silent model is reminded of the user");
     assert_eq!(session.history().last().unwrap().1, "done");
 }
 
