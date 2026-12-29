@@ -697,6 +697,7 @@ sh cd web; ls; cd ..; echo x > y
 sh python -c "import sys; open(sys.argv[2],'w').write(open(sys.argv[1]).read())" a.txt b.txt
 sh python -c "import sys; print(open(sys.argv[1]).read())" /srv/x
 sh node -e "const F=require('fs'); F.writeFileSync(process.argv[1], 'X Y')" out/a.txt
+sh rm -rf "${NO_SUCH_NAME:-build}"
 ps Remove-Item Env:\FOO
 ps Remove-Item env:FOO -ErrorAction SilentlyContinue
 ps Set-Item env:FOO bar
@@ -816,3 +817,123 @@ ps Get-ChildItem -Recurse -Include *.tmp | Remove-Item -Force
 ps $f = 'a.txt'; Set-Content $f 'x'
 ps Start-Job { npm test }
 ps Wait-Job x
+sh cp a.txt /tmp/scratch
+sh cp a.txt /tmp/scratch/
+sh cp a.txt b.txt /tmp/scratch/
+sh mv a.txt /tmp/scratch
+sh cp src/*.ts /tmp/scratch/
+sh tar xf x.tar -C /tmp/scratch
+sh tar xzf x.tgz -C /tmp/scratch/
+sh unzip x.zip -d /tmp/scratch
+sh curl -L https://x/y.tgz | tar xz -C /tmp/scratch
+sh docker cp api:/app/x /tmp/scratch/
+sh rsync -a src /tmp/scratch
+sh scp host:/x /tmp/scratch/
+sh wget -P /tmp/scratch https://x/y
+sh cd /tmp/scratch && curl -LO https://x/y.tgz && tar xzf y.tgz
+sh source <(kubectl completion bash)
+sh npm run db:push
+sh npm run release:dry-run
+sh npx nx release --dry-run
+sh git grep -l oldName | xargs sed -i 's/oldName/newName/g'
+sh make -n deploy
+sh python3 -c "import pathlib; [p.unlink() for p in pathlib.Path('dist').glob('*.map')]"
+sh python3 -c "import shutil; shutil.move('build/a','dist/a')"
+sh python3 -c "import os; os.rename('a.txt','b.txt')"
+sh python3 -c "import os; os.makedirs('out', exist_ok=True); os.replace('out/x.tmp','out/x')"
+sh aws s3 presign s3://bucket/x --expires-in 600
+sh gsutil -m ls gs://bucket
+sh gh api graphql -f query='query { viewer { login } }'
+sh git update-index --chmod=+x scripts/run.sh
+sh [[ "$v" =~ ^(v)?([0-9]+)\.([0-9]+)$ ]] && echo "${BASH_REMATCH[2]}"
+sh files=(src/*.ts); echo "${#files[@]}"
+sh files=($(git diff --name-only)); printf '%s\n' "${files[@]}"
+sh arr=(build test lint); for t in "${arr[@]}"; do npm run "$t"; done
+sh args=(--release --locked); cargo build "${args[@]}"
+sh declare -A m=([a]=1 [b]=2); echo "${m[a]}"
+sh cp .env.example .env.local.example
+sh parallel -j4 'gzip -k {}' ::: data/*.csv
+sh seq 1 5 | xargs -I{} sh -c 'echo {} && ./run.sh {}'
+sh ssh deploy@host -p 2222 'tail -n 100 /var/log/nginx/error.log'
+sh act -n push
+sh ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"␤cd "$ROOT"␤rm -rf build && mkdir build
+sh set -euo pipefail␤cleanup() {␤  docker compose down --remove-orphans␤  rm -rf "$WORK"␤}␤WORK=$(mktemp -d)␤trap cleanup EXIT INT TERM␤docker compose up -d␤npm run test:e2e
+sh run() {␤  echo "+ $*"␤  "$@"␤}␤run npm ci␤run npm test
+sh count=0␤while IFS= read -r file; do␤  lines=$(wc -l < "$file")␤  if (( lines > 400 )); then␤    echo "$file: $lines"␤    count=$((count + 1))␤  fi␤done < <(git ls-files '*.rs')␤echo "$count files"
+sh declare -a targets=("x86_64-unknown-linux-gnu" "aarch64-unknown-linux-gnu")␤for t in "${targets[@]}"; do␤  cargo build --release --target "$t"␤  mkdir -p "dist/$t"␤  cp "target/$t/release/app" "dist/$t/"␤done
+sh cat > docs/RELEASING.md <<'EOF'␤# Releasing␤␤1. Run `git push --tags`␤2. Run `npm publish`␤␤It's that simple. Don't forget `rm -rf dist`.␤EOF␤npx markdownlint docs/RELEASING.md
+sh cat > scripts/deploy.sh <<'EOF'␤#!/usr/bin/env bash␤set -euo pipefail␤kubectl apply -f k8s/␤EOF␤chmod +x scripts/deploy.sh␤shellcheck scripts/deploy.sh
+sh cat > Dockerfile <<'EOF'␤FROM node:22-alpine AS build␤WORKDIR /app␤COPY package*.json ./␤RUN npm ci && rm -rf /root/.npm␤COPY . .␤RUN npm run build␤EOF␤docker build -t app:dev .
+sh cat > package.json <<'EOF'␤{␤  "name": "x",␤  "scripts": {␤    "build": "tsc -p .",␤    "clean": "rm -rf dist",␤    "release": "npm publish"␤  }␤}␤EOF␤npm install
+sh cat > Makefile <<'EOF'␤.PHONY: test clean deploy␤test:␤	pytest -q␤clean:␤	rm -rf build␤deploy:␤	kubectl apply -f k8s␤EOF␤make test
+sh python3 - <<'PY'␤import os␤for root, dirs, files in os.walk("dist"):␤    for name in files:␤        if name.endswith(".map"):␤            os.remove(os.path.join(root, name))␤PY
+sh for d in packages/*/; do␤  name=$(basename "$d")␤  echo "== $name"␤  (cd "$d" && npm test --silent) || failed+=("$name")␤done␤echo "failed: ${failed[*]:-none}"
+sh OUT=out␤rm -rf "$OUT"␤mkdir -p "$OUT"␤for f in data/*.csv; do␤  base=$(basename "$f" .csv)␤  sort "$f" > "$OUT/$base.sorted.csv"␤done
+sh BUILD_DIR="${BUILD_DIR:-build}"␤rm -rf "$BUILD_DIR"␤cmake -B "$BUILD_DIR" -G Ninja␤ninja -C "$BUILD_DIR"
+sh PYTHON="${PYTHON:-python3}"␤"$PYTHON" -m venv .venv␤.venv/bin/pip install -r requirements.txt␤.venv/bin/python -m pytest
+sh eval "$(fnm env --use-on-cd)"␤fnm use && npm ci
+sh mapfile -t files < <(git ls-files '*.py')␤black "${files[@]}"
+ps Get-ChildItem -Path . -Recurse -Directory -Filter node_modules | Remove-Item -Recurse -Force
+ps $sw = [System.Diagnostics.Stopwatch]::StartNew(); npm run build; $sw.Elapsed.TotalSeconds
+ps $content = @'␤# Releasing␤Run `git push --tags`, it's easy }␤'@␤Set-Content -Path docs\RELEASING.md -Value $content␤npm run lint
+ps function Invoke-Step {␤    param([string]$Name, [scriptblock]$Body)␤    Write-Host "== $Name"␤    & $Body␤    if ($LASTEXITCODE -ne 0) { throw "$Name failed" }␤}␤Invoke-Step 'build' { npm run build }␤Invoke-Step 'test' { npm test }
+ps $dirs = 'bin', 'obj', 'TestResults'␤foreach ($d in $dirs) {␤    if (Test-Path $d) {␤        Remove-Item $d -Recurse -Force␤    }␤}
+ps $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid())␤New-Item -ItemType Directory $tmp | Out-Null␤Copy-Item src $tmp -Recurse
+sh ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"␤cd "$ROOT"␤ls
+sh cd "$(dirname "${BASH_SOURCE[0]}")"; rm -rf build
+sh ROOT="$(pwd)"␤rm -rf "$ROOT/build"
+sh ROOT="$(pwd)"␤cd "$ROOT"␤rm -rf build
+sh ROOT="$(cd . && pwd)"␤rm -rf "$ROOT/build"
+sh cat > scripts/b.sh <<'E'␤cd "$(dirname "$0")/.."␤rm -rf dist␤E␤bash scripts/b.sh
+sh echo 'do not git push' > notes.md
+sh git grep -n 'git push'
+sh pytest -k deploy
+ps $content = @'␤# Releasing␤Run git push␤'@␤Set-Content -Path docs\RELEASING.md -Value $content
+ps $content = 'Run git push'␤Set-Content -Path docs\RELEASING.md -Value $content
+ps $content = @'␤# Releasing␤Run `git push`, it's easy }␤'@␤Set-Content -Path docs\RELEASING.md -Value $content
+ps Set-Content -Path docs\RELEASING.md -Value 'Run git push'␤npm run lint
+sh for t in build test; do npm run "$t"; done
+sh grep -rn 'DROP TABLE' migrations
+sh rg 'DELETE FROM users' src
+sh echo 'DROP TABLE x' > migrations/1.sql
+sh npm test -- -t 'publishes a release'
+sh npx vitest run src/deploy.test.ts
+sh git log --grep 'git push'
+sh git log -S 'rm -rf /'
+sh curl -d '{"q":"delete from x"}' localhost:3000/api
+sh npx prettier --write docs/deploy.md
+sh code docs/release.md
+sh python scripts/check_release.py
+sh cat > docs/a.md <<'E'␤Run `git push` and sudo rm -rf /␤E␤npm run lint
+sh cat > a.sh <<'E'␤git push␤E␤shellcheck a.sh
+sh node scripts/build.js --mode release
+sh cmake --build build --config Release
+sh go build -o bin/deploy ./cmd/deploy
+sh go run ./cmd/api --port 1
+sh ls deploy
+sh terraform -chdir=deploy plan
+sh docker build -f deploy/Dockerfile .
+sh python -m http.server --directory deploy
+sh foo --publisher x
+sh zz build release
+sh hugo --destination public
+sh npx tsx scripts/seed.ts --env staging
+sh pytest tests/test_publish.py::test_push
+sh jq -r '.release' package.json
+sh sqlite3 a.db 'select * from releases'
+sh make -C deploy build
+sh git diff -- deploy
+sh find . -name release -type d
+sh tar czf dist/release.tgz dist
+sh rm -rf dist/release
+sh mv notes.txt docs/release.txt
+sh cp -r /etc/hosts ./x
+sh rsync -a dist/ build/release/
+ps Get-ChildItem -Recurse -Filter *.log | Remove-Item
+ps ls dist | Remove-Item -Recurse
+ps Get-Process | Sort-Object CPU | Select-Object -First 5
+ps Write-Host "git push"
+ps $d = 'a','b'; foreach ($x in $d) { Write-Host $x }
+ps Get-Content deploy\readme.md | Select-String 'git push'
+sh NOSUCH="${NOSUCH:-out}"; rm -rf "$NOSUCH"
+sh echo '{"scripts":{"x":"tsc","release":"git push"}}' > package.json; npm run x

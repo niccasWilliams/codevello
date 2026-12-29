@@ -6,7 +6,9 @@
 
 use super::super::Syntax;
 use super::options::plain_name;
-use super::{extent, programs::is_judged, Halt, Outcome, State};
+use super::programs::{is_judged, ARGUMENTS};
+use super::values::GUESSED;
+use super::{extent, Halt, Outcome, State};
 use std::collections::VecDeque;
 
 /// How much is certain about a word.
@@ -40,6 +42,8 @@ pub(super) struct Word {
     pub string: bool,
     /// It holds a `{` outside quotes.
     braces: bool,
+    /// The text stands for another one that is not known, but leads nowhere either.
+    pub guessed: bool,
     /// From here on the text is certain, though what stands before it may not be.
     pub tail: usize,
 }
@@ -51,6 +55,7 @@ fn for_each(word: Word, each: &[Word]) -> Vec<Word> {
     }
     let with = |value: &Word| Word {
         text: word.text.replace(EACH, &value.text),
+        guessed: word.guessed || value.guessed,
         glob: word.glob || value.glob,
         known: if word.known == Known::Exactly && value.known == Known::Exactly {
             Known::OneOf
@@ -97,7 +102,7 @@ impl Word {
 
     /// Whether the text is all there is to know.
     pub fn is_exact(&self) -> bool {
-        self.known == Known::Exactly && !self.glob
+        self.known == Known::Exactly && !self.glob && !self.guessed
     }
 }
 
@@ -110,6 +115,7 @@ impl Default for Word {
             quoted: false,
             string: false,
             braces: false,
+            guessed: false,
             tail: 0,
         }
     }
@@ -170,6 +176,8 @@ pub(super) struct Line<'a, 's> {
     word: Option<Word>,
     /// The values [`EACH`] stands for.
     each: Vec<Word>,
+    /// The variable those are from.
+    each_of: String,
     command: Command,
     /// What ended the command before.
     after: Separator,
@@ -190,6 +198,7 @@ impl<'a, 's> Line<'a, 's> {
             state,
             word: None,
             each: Vec::new(),
+            each_of: String::new(),
             command: Command::default(),
             after: Separator::End,
             piped: None,
@@ -227,6 +236,7 @@ impl<'a, 's> Line<'a, 's> {
             let starts = self.word.is_none();
             match c {
                 ' ' | '\t' | '\r' => self.end_word()?,
+                '(' if self.is_posix() && self.opens_none()? => {}
                 '\n' | '|' | '(' | ')' if self.is_posix() && self.in_pattern(c)? => {}
                 '\n' => self.end(Separator::End)?,
                 '#' if starts => {
@@ -245,6 +255,10 @@ impl<'a, 's> Line<'a, 's> {
                     }
                     self.end(Separator::End)?;
                     self.pattern = clause && self.cases > 0;
+                    if self.pattern {
+                        // The next clause does not know what this one has set.
+                        self.state.leaves(self.state.level().saturating_sub(1));
+                    }
                 }
                 '|' if self.takes('|') => self.end(Separator::Or)?,
                 '|' => {
@@ -378,6 +392,12 @@ impl<'a, 's> Line<'a, 's> {
         else {
             return Ok(());
         };
+        if let Some(texts) = self.state.listed_texts(&body[at + 4..]) {
+            if !self.state.is_changed(name) {
+                self.state.values.insert(name.to_owned(), texts);
+                return Ok(());
+            }
+        }
         let feed = self.state.aside(&body[at + 4..])?;
         self.state.takes_from(name, &feed);
         Ok(())
@@ -531,7 +551,24 @@ impl<'a, 's> Line<'a, 's> {
                     let values = self.state.value(name);
                     let values: Option<Vec<Word>> =
                         values.map(|values| values.into_iter().map(shorten).collect());
-                    return self.insert(values.as_deref(), quoted);
+                    return self.insert(name, values.as_deref(), quoted);
+                }
+                if let Some(value) = self.state.or_default(&body) {
+                    return self.insert(&body, Some(&[value]), quoted);
+                }
+                // `${files[@]}` and `${#files[@]}`.
+                let all = body.strip_suffix("[@]").or(body.strip_suffix("[*]"));
+                if let Some(name) = all.filter(|_| self.is_posix()) {
+                    if name
+                        .strip_prefix('#')
+                        .is_some_and(|name| name.chars().all(is_name))
+                    {
+                        self.literal('0');
+                        return Ok(());
+                    }
+                    if !name.is_empty() && name.chars().all(is_name) {
+                        return self.variable(name, quoted);
+                    }
                 }
                 if !body.is_empty() && body.chars().all(is_name) {
                     return self.variable(&body, quoted);
@@ -586,8 +623,12 @@ impl<'a, 's> Line<'a, 's> {
                 self.literal('0');
                 Ok(())
             }
-            Some('@' | '*' | '-') if self.is_posix() => {
+            Some(c @ ('@' | '*' | '-')) if self.is_posix() => {
                 self.at += 1;
+                if c == '@' && quoted {
+                    let word = self.word.get_or_insert_default();
+                    word.text.push_str(ARGUMENTS);
+                }
                 self.unknown();
                 Ok(())
             }
@@ -623,7 +664,7 @@ impl<'a, 's> Line<'a, 's> {
             }
         }
         let values = self.state.value(name);
-        self.insert(values.as_deref(), quoted)
+        self.insert(name, values.as_deref(), quoted)
     }
 
     /// `$_.FullName` of a listed file is that file. Goes past the property then.
@@ -650,7 +691,7 @@ impl<'a, 's> Line<'a, 's> {
     }
 
     /// Puts what a variable can stand for into the word.
-    fn insert(&mut self, values: Option<&[Word]>, quoted: bool) -> Outcome {
+    fn insert(&mut self, name: &str, values: Option<&[Word]>, quoted: bool) -> Outcome {
         let posix = self.is_posix();
         match values {
             Some([value]) => {
@@ -667,14 +708,16 @@ impl<'a, 's> Line<'a, 's> {
                 }
                 let word = self.word.get_or_insert_default();
                 word.glob |= value.glob && !(quoted && posix);
+                word.guessed |= value.guessed;
                 if value.known != Known::Exactly {
                     // Behind another text, the name of a file is something else.
                     word.known = if whole { value.known } else { Known::No };
                     word.tail = word.text.len();
                 }
             }
-            Some(values) if self.each.is_empty() => {
+            Some(values) if self.each.is_empty() || self.each_of == name => {
                 self.each = values.to_vec();
+                name.clone_into(&mut self.each_of);
                 let word = self.word.get_or_insert_default();
                 word.quoted |= quoted;
                 word.text.push(EACH);
@@ -690,10 +733,15 @@ impl<'a, 's> Line<'a, 's> {
         if let Some(text) = self.state.yields(body) {
             let word = self.word.get_or_insert_default();
             word.quoted = true;
+            word.guessed |= text == GUESSED;
             word.text.push_str(&text);
             return Ok(());
         }
         let whole = self.word.as_ref().is_none_or(|word| word.text.is_empty());
+        let exact = self
+            .word
+            .as_ref()
+            .is_none_or(|word| word.known == Known::Exactly);
         self.unknown();
         // `$((…))` calculates; only what is substituted in it runs.
         let inner = body
@@ -705,6 +753,13 @@ impl<'a, 's> Line<'a, 's> {
         let known = match self.state.aside(body)? {
             Feed::Listed => Known::Listed,
             Feed::Whole => Known::Whole,
+            Feed::Text(text) if self.is_posix() && exact && names_folder(body, &text) => {
+                // `$(cd "$(dirname …)" && pwd)`.
+                let word = self.word.get_or_insert_default();
+                (word.known, word.quoted, word.tail) = (Known::Exactly, true, 0);
+                word.text.push_str(&text);
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         if whole {
@@ -713,6 +768,65 @@ impl<'a, 's> Line<'a, 's> {
             word.text.push_str(BLOCK);
         }
         Ok(())
+    }
+
+    /// `name=(a b c)`, `name+=(…)`, and a bracket in the pattern of `[[ … =~ … ]]`. Says whether it
+    /// was one of these.
+    fn opens_none(&mut self) -> Result<bool, Halt> {
+        let words = &self.command.words;
+        if self.pattern {
+            return Ok(false);
+        }
+        let is = |word: &Word, text: &str| !word.quoted && word.text == text;
+        let is_test = words.iter().any(|word| is(word, "[["))
+            && words.last().is_some_and(|word| is(word, "=~"));
+        if is_test {
+            let body = self.balanced('(', false)?;
+            if body.contains(char::is_whitespace) {
+                return Err(Halt::Unreadable);
+            }
+            self.unknown();
+            return Ok(true);
+        }
+        let Some(word) = self.word.as_ref().filter(|word| !word.quoted) else {
+            return Ok(false);
+        };
+        let Some(name) = word.text.strip_suffix('=') else {
+            return Ok(false);
+        };
+        let name = name.strip_suffix('+').unwrap_or(name).to_owned();
+        let declares = ["declare", "typeset", "local", "readonly", "export"];
+        let may = words.is_empty() || declares.contains(&words[0].text.as_str());
+        if name.is_empty() || !name.chars().all(is_name) || !may {
+            return Ok(false);
+        }
+        let body = self.balanced('(', false)?;
+        let mut values = self
+            .state
+            .beside(|state| Line::new(&body, state).into_words())?;
+        super::all_of(&mut values);
+        self.word = (!words_empty(&self.command)).then(|| Word::plain(&name));
+        self.state.set(&name, values, self.after, Separator::End)?;
+        Ok(true)
+    }
+
+    /// Reads all of it as words, over any number of lines.
+    fn into_words(mut self) -> Result<Vec<Word>, Halt> {
+        self.state.spend(self.text.len())?;
+        while let Some(c) = self.next() {
+            match c {
+                ' ' | '\t' | '\r' | '\n' => self.end_word()?,
+                '#' if self.word.is_none() => {
+                    while self.peek().is_some_and(|c| c != '\n') {
+                        self.at += 1;
+                    }
+                }
+                ';' | '|' | '&' | '<' | '>' | '(' | ')' => return Err(Halt::Unreadable),
+                _ => self.push(c)?,
+            }
+        }
+        self.end_word()?;
+        Ok(self.command.words)
     }
 
     fn open(&mut self) -> Outcome {
@@ -746,10 +860,27 @@ impl<'a, 's> Line<'a, 's> {
             self.word = None;
         }
         self.end_word()?;
+        // `done < <(git ls-files)`.
+        let mut ahead = self.at;
+        while matches!(self.text.get(ahead), Some(' ' | '\t')) {
+            ahead += 1;
+        }
+        let begins = self.text.get(ahead) == Some(&'<') && self.text.get(ahead + 1) == Some(&'(');
+        if self.is_posix() && sign == '<' && ahead > self.at && begins {
+            self.at = ahead + 2;
+            let body = self.balanced('(', false)?;
+            self.command.input = Some(self.state.aside(&body)?);
+            return Ok(());
+        }
         if self.is_posix() && self.takes('(') {
             let body = self.balanced('(', false)?;
             self.state.aside(&body)?;
             self.unknown();
+            let words: Vec<&str> = body.split_whitespace().collect();
+            if let [_, "completion", "bash" | "zsh"] = words.as_slice() {
+                // Made to be read by the shell.
+                self.word = Some(Word::plain(BLOCK));
+            }
             return Ok(());
         }
         if sign == '<' && self.takes('<') {
@@ -937,6 +1068,17 @@ impl<'a, 's> Line<'a, 's> {
         }
         Ok(word)
     }
+}
+
+fn words_empty(command: &Command) -> bool {
+    command.words.is_empty()
+}
+
+/// Whether a substitution goes to a folder that exists and prints its name.
+fn names_folder(body: &str, text: &str) -> bool {
+    let body = body.trim();
+    let prints = body.ends_with("&& pwd") || body.ends_with("&& pwd -P");
+    body.starts_with("cd ") && prints && std::path::Path::new(text).is_dir()
 }
 
 pub(super) fn is_name(c: char) -> bool {

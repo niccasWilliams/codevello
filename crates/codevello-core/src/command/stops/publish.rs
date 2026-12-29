@@ -2,7 +2,7 @@
 
 use super::databases;
 use super::line::{Known, Word};
-use super::options::{base_name, commands, is_flag, read, rehearses, texts, Shape};
+use super::options::{base_name, commands, is_flag, operands, read, rehearses, texts, Shape};
 use super::{stop, Outcome, State};
 
 /// A tool for something elsewhere, with what it may do unasked: look at things, and build and
@@ -107,8 +107,74 @@ const TOOLS: &[Tool] = &[
     Tool { names: &["ko"], looks: &["deps", "help", "login", "version"] },
     Tool { names: &["ansible", "ansible-playbook", "capistrano", "bumpp", "electron-publish", "fastlane", "gh-pages",
         "jreleaser", "np", "release-it", "semantic-release", "twine", "goreleaser", "changeset", "lerna", "aws",
-        "gcloud", "az", "gsutil"], looks: &[] },
+        "gcloud", "az", "gsutil", "aws2", "awslocal"], looks: &[] },
 ];
+
+/// Tools for clouds, registries and machines whose commands nobody listed one by one. They ask for
+/// any word of [`REMOTE_VERBS`] among their first ones.
+#[rustfmt::skip]
+const REMOTE: &[&str] = &[
+    "appcenter", "argo", "arduino-cloud-cli", "atlas", "auto", "azcopy", "b2", "bq", "certbot", "cilium", "civo",
+    "clever", "cloudflared", "confluent", "cosign", "databricks", "exo", "fauna", "glci", "gt", "ibmcloud", "influx",
+    "istioctl", "jf", "jfrog", "jira", "kafka-configs", "kafka-topics", "kind", "knope", "kops", "lab", "linode-cli",
+    "lxc", "mc", "minikube", "mongocli", "multipass", "nats", "ncftpput", "neon", "neonctl", "northflank", "oci",
+    "okteto", "openstack", "ovhcloud", "p4", "planetscale", "pm2", "prefect", "pscale", "rabbitmqadmin", "regctl", "rosa",
+    "s4cmd", "s5cmd", "scw", "sentry-cli", "ssh-copy-id", "stripe", "swa", "talosctl", "tea", "temporal", "tilt",
+    "tkn", "turso", "twilio", "upctl", "vagrant", "vboxmanage", "velero", "virsh", "vultr-cli", "zappa",
+];
+/// Words of theirs that change something elsewhere, or that delete a machine here.
+#[rustfmt::skip]
+const REMOTE_VERBS: &[&str] = &[
+    "--create", "--delete", "add", "apply", "certonly", "commit", "copy", "cp", "create", "cutover", "delete",
+    "deploy", "destroy", "drop", "finalize", "import", "install", "kill", "load", "merge", "mirror", "mk", "modify", "move",
+    "mv", "new", "ns", "patch", "promote", "publish", "purge", "push", "put", "rb", "release", "remove", "renew",
+    "replace", "reset", "restart", "restore", "revert", "revoke", "rm", "rollback", "rotate", "run-now", "scale", "schema",
+    "set", "shipit", "sign", "start", "stop", "submit", "sync", "terminate", "transfer", "undefine", "undeploy",
+    "uninstall", "unregistervm", "up", "update", "upgrade", "upload",
+];
+/// The same tools and words where the work stays on this machine.
+#[rustfmt::skip]
+const REMOTE_LOCAL: &[(&str, &[&str])] = &[
+    ("atlas", &["new", "schema"]), ("influx", &[]), ("jira", &[]), ("kind", &["create", "delete", "load"]),
+    ("minikube", &["start", "stop", "image", "addons"]), ("multipass", &["start", "stop", "restart", "transfer"]),
+    ("pm2", &["import", "install", "new", "reset", "restart", "set", "start", "stop", "update"]), ("prefect", &["start"]), ("stripe", &["listen", "trigger"]), ("tilt", &[]), ("vagrant", &["up", "reload"]),
+    ("virsh", &["start"]),
+];
+
+/// Judges a tool of [`REMOTE`]. `None` for any other program.
+fn remote(name: &str, arguments: &[Word], away: bool) -> Option<Outcome> {
+    let name = name.strip_suffix(".sh").unwrap_or(name);
+    if !REMOTE.contains(&name) {
+        return None;
+    }
+    let given = texts(arguments);
+    if matches!(name, "ssh-copy-id" | "ncftpput") {
+        return Some(stop(format!("`{name}` changes another machine")));
+    }
+    let local = REMOTE_LOCAL.iter().find(|(tool, _)| *tool == name && !away);
+    let local = local.map_or(&[][..], |(_, words)| words);
+    let mut lead = operands(arguments)
+        .into_iter()
+        .map(|word| word.text.as_str())
+        .take(4);
+    let telling = |word: &str| {
+        // `twilio phone-numbers:update`.
+        word.split(':').any(|part| REMOTE_VERBS.contains(&part)) && !local.contains(&word)
+    };
+    let verb = lead.find(|word| telling(word));
+    let option = given.iter().copied().find(|text| {
+        matches!(
+            *text,
+            "--delete" | "--create" | "--auto-approve" | "--unregister"
+        )
+    });
+    let hit = verb.or(option).filter(|_| !rehearses(arguments));
+    Some(hit.map_or(Ok(()), |verb| {
+        stop(format!(
+            "`{name} {verb}` can change something on another machine"
+        ))
+    }))
+}
 
 /// Options in front of the command of such a tool that take a value.
 #[rustfmt::skip]
@@ -122,13 +188,19 @@ const FRONT: Shape = Shape {
         "--account", "--format", "--verbosity", "--stage", "--group", "--resource-group", "--address",
     ],
 };
-const FRONT_ALONE: &[&str] = &["--no-cli-pager", "--non-interactive", "--all", "--no-pager"];
+const FRONT_ALONE: &[&str] = &[
+    "-m",
+    "--no-cli-pager",
+    "--non-interactive",
+    "--all",
+    "--no-pager",
+];
 
 /// Words of the large cloud tools that only look, also as the first part of a word.
 #[rustfmt::skip]
 const CLOUD_LOOKS: &[&str] = &[
     "describe", "download", "estimate", "exists", "filter", "get", "head", "help", "info", "list", "lookup", "ls", "logs",
-    "query", "read", "scan", "search", "select", "show", "simulate", "tail", "validate", "version", "wait", "what-if",
+    "presign", "query", "read", "scan", "search", "select", "show", "simulate", "tail", "validate", "version", "wait", "what-if",
 ];
 /// Commands of theirs with which somebody only says who they are and what they work on.
 #[rustfmt::skip]
@@ -227,11 +299,18 @@ pub(super) fn telling(name: &str) -> Outcome {
     if databases::name_loses(&words) {
         return stop(format!("`{base}` sounds like emptying a database"));
     }
-    if words.concat() == "uploadarchives" {
-        return stop("`uploadArchives` publishes");
+    if matches!(
+        words.concat().as_str(),
+        "uploadarchives" | "upload" | "rollback"
+    ) {
+        return stop(format!("`{base}` sounds like publishing or deploying"));
     }
     // `publishToMavenLocal` stays on this machine, and `release:notes` is a text.
-    let local = words.ends_with(&["maven", "local"]);
+    // `release:dry-run` shows what it would do, and `db:push` brings a database up to date.
+    let local = words.ends_with(&["maven", "local"])
+        || words.ends_with(&["dry"])
+        || words.windows(2).any(|two| two == ["dry", "run"])
+        || words == ["db", "push"];
     let writes = words
         .iter()
         .any(|word| matches!(*word, "notes" | "changelog" | "candidate"));
@@ -264,6 +343,13 @@ pub(super) fn telling(name: &str) -> Outcome {
 
 /// `assembleRelease` builds a variant, while `release` and `docs:release` do more.
 fn is_camel(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    if ["close", "staging", "sonatype"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        return false;
+    }
     let mut parts = name.split(|c: char| !c.is_alphanumeric());
     !parts.any(|part| part.eq_ignore_ascii_case("release"))
 }
@@ -271,10 +357,19 @@ fn is_camel(name: &str) -> bool {
 /// Whether `name` is judged here at all.
 pub(super) fn is_known(name: &str) -> bool {
     TOOLS.iter().any(|tool| tool.names.contains(&name))
+        || REMOTE.contains(&name.strip_suffix(".sh").unwrap_or(name))
 }
 
 /// Judges a tool of this kind. `None` for any other program.
-pub(super) fn judge(name: &str, arguments: &[Word]) -> Option<Outcome> {
+pub(super) fn judge(name: &str, arguments: &[Word], away: bool) -> Option<Outcome> {
+    if let Some(judged) = remote(name, arguments, away) {
+        return Some(judged);
+    }
+    // The same tool, for a cloud that somebody runs here.
+    let name = match name {
+        "aws2" | "awslocal" => "aws",
+        _ => name,
+    };
     let tool = TOOLS.iter().find(|tool| tool.names.contains(&name))?;
     let changes = |what: &str| {
         let what = format!("{name} {what}");
@@ -322,7 +417,10 @@ pub(super) fn judge(name: &str, arguments: &[Word]) -> Option<Outcome> {
         "ansible-playbook" => given
             .iter()
             .any(|text| matches!(*text, "--syntax-check" | "--list-tasks" | "--list-hosts")),
-        "lerna" => !given.iter().any(|w| matches!(*w, "publish" | "version")),
+        "lerna" => {
+            let runs = matches!(first, "exec" | "run");
+            runs || !given.iter().any(|w| matches!(*w, "publish" | "version"))
+        }
         "goreleaser" => {
             matches!(
                 first,
@@ -417,6 +515,18 @@ fn tool_looks(tool: &Tool, name: &str, words: &[Word]) -> bool {
 }
 
 fn reads_api(texts: &[&str]) -> bool {
+    // A question to GraphQL is sent like a change, but says which it is.
+    let question = texts.first() == Some(&"graphql")
+        && texts.iter().any(|text| {
+            let asked = text.strip_prefix("query=").unwrap_or_default().trim_start();
+            asked.starts_with("query") || asked.starts_with('{')
+        })
+        && !texts
+            .iter()
+            .any(|text| text.contains("mutation") || text.contains("=@") || *text == "--input");
+    if question {
+        return true;
+    }
     let sends = [
         "-X",
         "--method",

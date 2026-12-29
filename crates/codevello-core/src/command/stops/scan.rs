@@ -49,6 +49,8 @@ const DELETE_PAIRS: &[(&str, &str)] = &[
     ("shutil", "move"),
     ("fs", "rename"),
     ("deno", "remove"),
+    ("index", "commit"),
+    ("origin", "push"),
 ];
 const GIT: &[&str] = &[
     "am",
@@ -136,6 +138,21 @@ const REACH: usize = 6;
 
 /// Why the text has to be shown, if one of the commands could be in it.
 pub(super) fn scan(text: &str) -> Option<String> {
+    search(text, true)
+}
+
+/// The same for a text that may delete files where it runs.
+pub(super) fn scan_commands(text: &str) -> Option<String> {
+    search(text, false)
+}
+
+/// Whether the text names something that deletes or moves files.
+pub(super) fn deletes(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        .any(|word| DELETES.contains(&word.to_lowercase().as_str()))
+}
+
+fn search(text: &str, deletes: bool) -> Option<String> {
     let text = joined(text);
     let words: Vec<String> = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
@@ -151,7 +168,7 @@ pub(super) fn scan(text: &str) -> Option<String> {
             let hit = near.iter().find(|word| list.contains(&word.as_str()));
             hit.map(|verb| format!("{word} {verb}"))
         };
-        if RIGHTS.contains(&word) || DELETES.contains(&word) {
+        if RIGHTS.contains(&word) || (deletes && DELETES.contains(&word)) {
             return found(word);
         }
         if let Some(verb) = word.strip_prefix("git-").filter(|verb| GIT.contains(verb)) {
@@ -179,7 +196,9 @@ pub(super) fn scan(text: &str) -> Option<String> {
     });
     names
         .find(|name| {
-            let example = [".env.example", ".env.sample", ".env.template"].contains(name);
+            let example = [".example", ".sample", ".template"]
+                .iter()
+                .any(|end| name.ends_with(end));
             CREDENTIALS.contains(name) || (name.starts_with(".env.") && !example)
         })
         .map(|name| format!("`{name}` may hold credentials"))
@@ -246,6 +265,21 @@ const DECODES: &[&str] = &[
     "b64decode", "base64", "atob", "fromhex", "unhexlify", "fromcharcode", "chr(", "rot13", "decompress", "\\x",
     "\\u", "[::-1]", ".reverse", ".join(", ".replace(",
 ];
+/// Calls that move their first argument to their second one.
+#[rustfmt::skip]
+const MOVE_CALLS: &[&str] = &["os.rename(", "os.replace(", "shutil.move(", "renamesync(", "fs.rename("];
+/// Calls that say which files a program goes through.
+#[rustfmt::skip]
+const SOURCES: &[&str] = &["os.walk(", "os.listdir(", "os.scandir(", "glob.glob(", "glob.iglob(", "path(", "readdirsync("];
+/// Calls and words in which a program deletes a file it has found, or puts it elsewhere.
+#[rustfmt::skip]
+const DELETES_FOUND: &[&str] = &[
+    "os.remove", "os.unlink", "os.rmdir", "os.rename", "os.replace", "shutil.rmtree", "shutil.move", ".unlink(",
+    ".rmdir(", "unlinksync", "rmsync", "rmdirsync", "renamesync",
+];
+/// Where a program may get names of files from that are not written down in it.
+#[rustfmt::skip]
+const ELSEWHERE: &[&str] = &["argv", "environ", "process.env", "getenv", "input(", "stdin", "getcwd", "cwd(", ".parent", "pardir", "open("];
 /// Calls that delete what their first argument names.
 #[rustfmt::skip]
 const DELETE_CALLS: &[&str] = &[
@@ -340,6 +374,55 @@ fn runs_literally(arguments: &str) -> Option<(Act, &str)> {
     options.then(|| (Act::Shell(first.to_owned()), more))
 }
 
+/// The calls that move a file, where both names are written down: these, and the place of the call.
+fn moved(text: &str, lower: &str) -> Vec<(String, String, usize, usize)> {
+    let mut found = Vec::new();
+    for call in MOVE_CALLS {
+        for (at, _) in lower.match_indices(call) {
+            let from = at + call.len();
+            let both = quoted(text[from..].trim_start()).and_then(|(source, behind)| {
+                let (target, behind) = quoted(behind.trim_start().strip_prefix(',')?.trim_start())?;
+                behind
+                    .trim_start()
+                    .starts_with(')')
+                    .then_some((source, target, behind))
+            });
+            if let Some((source, target, behind)) = both {
+                let end = text.len() - behind.len();
+                found.push((source.to_owned(), target.to_owned(), at, end));
+            }
+        }
+    }
+    found
+}
+
+/// The folders a program goes through whose files it deletes, if they are all written down.
+fn goes_through(text: &str, lower: &str) -> Option<Vec<String>> {
+    let elsewhere = ELSEWHERE.iter().chain(HOMES);
+    let mut elsewhere = elsewhere.chain(DECODES.iter().filter(|way| **way != ".join("));
+    let climbs = text.contains("..") || text.contains(".git");
+    if climbs || elsewhere.any(|way| lower.contains(way)) {
+        return None;
+    }
+    let mut folders = Vec::new();
+    for call in SOURCES {
+        for (at, _) in lower.match_indices(call) {
+            if lower[..at].ends_with(reads_as_word) {
+                continue;
+            }
+            let (folder, _) = quoted(text[at + call.len()..].trim_start())?;
+            // All there is would be the project itself.
+            if folder.chars().all(|c| "*./?".contains(c)) {
+                return None;
+            }
+            folders.push(folder.to_owned());
+        }
+    }
+    let far = |piece: &str| piece.starts_with(['/', '~']) || piece.contains(":\\");
+    let far = text.split(['\'', '"', '`']).skip(1).step_by(2).any(far);
+    (!folders.is_empty() && !far).then_some(folders)
+}
+
 /// Takes apart a program written in another language than a shell's: what it runs or deletes in
 /// plain words, or why it has to be shown. `certain` says that the text is all there: no variable
 /// was put into it.
@@ -347,7 +430,8 @@ pub(super) fn program(text: &str, certain: bool) -> Result<Vec<Act>, String> {
     let worked_out = || Err("it runs a command that is worked out by a program".to_owned());
     // Keeps the places of the letters, unlike `to_lowercase`.
     let lower = text.to_ascii_lowercase();
-    let certain = certain && !DECODES.iter().any(|way| lower.contains(way));
+    let own = lower.replace("os.replace(", " ");
+    let certain = certain && !DECODES.iter().any(|way| own.contains(way));
     let mut acts = Vec::new();
     // What is understood is left out of the search that follows.
     let mut rest = text.to_owned();
@@ -385,6 +469,19 @@ pub(super) fn program(text: &str, certain: bool) -> Result<Vec<Act>, String> {
             if let Some((path, behind)) = named {
                 acts.push(Act::Deletes(path.to_owned()));
                 leave_out(at, text.len() - behind.len());
+            }
+        }
+    }
+    for (source, target, at, end) in moved(text, &lower).into_iter().filter(|_| certain) {
+        acts.push(Act::Deletes(source));
+        acts.push(Act::Deletes(target));
+        leave_out(at, end);
+    }
+    if let Some(folders) = goes_through(text, &lower) {
+        acts.extend(folders.into_iter().map(Act::Deletes));
+        for call in DELETES_FOUND {
+            for (at, _) in lower.match_indices(call) {
+                leave_out(at, at + call.len());
             }
         }
     }
@@ -459,6 +556,7 @@ pub(super) fn methods(text: &str) -> Option<String> {
         ".shellexecute",
         ".kill",
         "]::new",
+        "diagnostics.process",
     ];
     // These only hold a text or a number, and a folder more does no harm.
     let harmless = [
@@ -473,6 +571,7 @@ pub(super) fn methods(text: &str) -> Option<String> {
         "list[string]]::new",
         "[regex]::new",
         "[random]::new",
+        "stopwatch]::startnew",
     ];
     let mut rest = lower;
     for call in harmless {

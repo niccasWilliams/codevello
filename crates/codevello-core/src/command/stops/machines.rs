@@ -29,7 +29,9 @@ const TOOLS: &[Tool] = &[
         "shutdown", "reboot", "poweroff", "halt", "setx", "enable-psremoting", "set-itemproperty",
         "new-itemproperty", "remove-itemproperty", "clear-itemproperty", "rename-itemproperty", "sp", "rp",
         "set-executionpolicy", "regsvr32", "enable-windowsoptionalfeature", "install-windowsfeature",
-        "ip6tables", "iptables", "nft", "clear-recyclebin", "dseditgroup", "sysadminctl"],
+        "ip6tables", "iptables", "nft", "clear-recyclebin", "dseditgroup", "sysadminctl", "add-type", "gpupdate",
+        "import-certificate", "import-pfxcertificate",
+        "iisreset", "logoff", "mshta", "powercfg", "psexec", "rundll32", "set-date", "sfc", "winrs"],
         changes: SYSTEM, looks: &[] },
     Tool { names: &["passwd"], changes: SYSTEM, looks: &["-S", "--status"] },
     Tool { names: &["chsh"], changes: SYSTEM, looks: &["-l", "--list-shells"] },
@@ -38,6 +40,10 @@ const TOOLS: &[Tool] = &[
     Tool { names: &["bcdedit"], changes: SYSTEM, looks: &["", "/enum"] },
     Tool { names: &["csrutil"], changes: SYSTEM, looks: &["status"] },
     Tool { names: &["nvram"], changes: SYSTEM, looks: &["-p"] },
+    Tool { names: &["fsutil"], changes: SYSTEM, looks: &["fsinfo", "volume"] },
+    Tool { names: &["pnputil"], changes: SYSTEM, looks: &["/enum-*", "-e"] },
+    Tool { names: &["tzutil"], changes: SYSTEM, looks: &["/g", "/l"] },
+    Tool { names: &["wevtutil"], changes: SYSTEM, looks: &["qe", "el", "gl", "gp", "ep"] },
     Tool { names: &["reg"], changes: SYSTEM, looks: &["query"] },
     Tool { names: &["netsh"], changes: SYSTEM, looks: &["show"] },
     Tool { names: &["net"], changes: SYSTEM, looks: &["", "view", "statistics", "config", "help"] },
@@ -66,6 +72,8 @@ const TOOLS: &[Tool] = &[
 
     Tool { names: &["systemctl"], changes: SERVICES, looks: &["", "status", "show", "cat", "list-*", "is-*",
         "get-default", "help"] },
+    Tool { names: &["supervisorctl"], changes: SERVICES, looks: &["", "status", "tail", "avail", "version"] },
+    Tool { names: &["nginx"], changes: SERVICES, looks: &["-t", "-T", "-v", "-V"] },
     Tool { names: &["launchctl"], changes: SERVICES, looks: &["list", "print", "blame", "help", "version"] },
     Tool { names: &["crontab"], changes: SERVICES, looks: &["-l"] },
     Tool { names: &["schtasks"], changes: SERVICES, looks: &["", "/query"] },
@@ -98,7 +106,7 @@ const TOOLS: &[Tool] = &[
         "outdated", "status", "which", "help", "home", "prefix", "cat", "find", "--info"] },
     Tool { names: &["softwareupdate"], changes: SOFTWARE, looks: &["-l", "--list", "--history"] },
     Tool { names: &["msiexec", "install-package", "uninstall-package", "installer", "do-release-upgrade",
-        "add-apt-repository", "add-appxpackage", "remove-appxpackage"], changes: SOFTWARE, looks: &[] },
+        "add-apt-repository", "add-appxpackage", "remove-appxpackage", "install-psresource", "mas"], changes: SOFTWARE, looks: &[] },
 
     Tool { names: &["mount"], changes: DISKS, looks: &["", "-l"] },
     Tool { names: &["fdisk", "sfdisk", "gdisk", "parted"], changes: DISKS, looks: &["-l", "--list", "-d",
@@ -109,9 +117,9 @@ const TOOLS: &[Tool] = &[
         "history", "diff"] },
     Tool { names: &["swapon"], changes: DISKS, looks: &["", "-s", "--show"] },
     Tool { names: &["losetup"], changes: DISKS, looks: &["", "-a", "-l", "--all", "--list"] },
-    Tool { names: &["wipefs", "mkfs", "umount", "blkdiscard", "hdparm", "cryptsetup", "lvremove", "vgremove",
+    Tool { names: &["sshfs", "wipefs", "mkfs", "umount", "blkdiscard", "hdparm", "cryptsetup", "lvremove", "vgremove",
         "pvremove", "lvcreate", "lvresize", "lvextend", "lvreduce", "vgcreate", "pvcreate", "swapoff",
-        "diskpart", "format", "format-volume", "clear-disk", "fsck", "tune2fs", "resize2fs", "mkswap", "chkdsk", "initialize-disk"],
+        "mount-diskimage", "dismount-diskimage", "diskpart", "format", "format-volume", "clear-disk", "fsck", "tune2fs", "resize2fs", "mkswap", "chkdsk", "initialize-disk"],
         changes: DISKS, looks: &[] },
 ];
 
@@ -136,8 +144,9 @@ const NOUNS: &[&str] = &[
 /// The same by their beginnings, which name the product they belong to.
 #[rustfmt::skip]
 const PRODUCTS: &[&str] = &[
-    "az", "bits", "cfn", "ddb", "ec2", "ecr", "ecs", "eks", "iam", "lmfunction", "mg", "mpp", "net", "r53",
-    "rds", "s3", "sns", "sqs", "ssmp",
+    "ad", "az", "bits", "certificate", "cfn", "cluster", "dba", "ddb", "dnsserver", "ec2", "ecr", "ecs", "eks", "exo", "gp", "iam", "iis", "lmfunction", "mailbox", "mg", "mpp", "net", "pssession", "r53",
+    "rds", "s3", "selfsignedcertificate", "sns", "sqldatabase", "sqs", "ssmp", "vm", "windowscapability",
+    "windowsupdate",
 ];
 /// What a cmdlet may do with them.
 #[rustfmt::skip]
@@ -169,17 +178,24 @@ fn cmdlet(name: &str) -> bool {
     let Some((verb, noun)) = name.split_once('-') else {
         return false;
     };
+    // `Write-S3Object` sends a file there.
+    let sends = verb == "write" && ["s3", "ec2", "lm"].iter().any(|to| noun.starts_with(to));
+    if sends {
+        return true;
+    }
     if HARMLESS_VERBS.contains(&verb) || !verb.chars().all(|c| c.is_ascii_lowercase()) {
         return false;
     }
     let known_verbs = [
         "add",
         "approve",
+        "checkpoint",
         "clear",
         "copy",
         "disable",
         "dismount",
         "enable",
+        "enter",
         "grant",
         "initialize",
         "install",
@@ -219,7 +235,8 @@ fn cmdlet(name: &str) -> bool {
         return false;
     }
     // Looking for what was started with is no change of the network.
-    let product = PRODUCTS.iter().any(|product| noun.starts_with(product)) && noun != "netcat";
+    let product = PRODUCTS.iter().any(|product| noun.starts_with(product))
+        && !matches!(noun, "netcat" | "dbaquery" | "address");
     NOUNS.contains(&noun) || product
 }
 
@@ -283,7 +300,11 @@ pub(super) fn judge(name: &str, arguments: &[Word]) -> Outcome {
                             .is_some_and(|o| name.starts_with(o))
                     })
             };
-            if words.iter().any(elsewhere) {
+            // `icm server { … }` names the machine first.
+            let machine = operands(arguments)
+                .iter()
+                .any(|word| word.text != super::line::BLOCK);
+            if machine || words.iter().any(elsewhere) {
                 return stop(format!("`{name}` runs something on another machine"));
             }
         }

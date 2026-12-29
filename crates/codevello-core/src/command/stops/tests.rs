@@ -683,8 +683,6 @@ fn some_everyday_lines_ask_for_a_reason() {
         // The target holds credentials, and nobody was shown what is written there.
         "cp .env.example .env", "npx vercel env pull",
         "openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -nodes",
-        // What runs is worked out only then.
-        "$PYTHON -m pytest", "\"${CARGO:-cargo}\" test", "source <(kubectl completion bash)",
         // The data is gone for good.
         "rails db:drop",
         // It writes to the folders of the system.
@@ -692,8 +690,6 @@ fn some_everyday_lines_ask_for_a_reason() {
     ], true);
     check(Syntax::PowerShell, &[
         "Copy-Item .env.example .env",
-        // The name of a script may be that of a deployment.
-        "@('a','b') | % { npm run $_ }",
         // Empty outside of a script, so that this would be a folder of the drive.
         "Remove-Item \"$PSScriptRoot\\build\" -Recurse",
         // The runtime has a current folder of its own.
@@ -713,6 +709,17 @@ fn what_the_warning_names_runs() {
         // Something new outside takes nothing away.
         "touch /srv/x", "mkdir /srv/x", "git worktree add /srv/x",
     ], false);
+}
+
+/// Nothing in the judgement may take the program down, or let a line through because it did.
+#[test]
+fn a_failure_while_judging_asks() {
+    let failed = super::guarded(|| panic!("a cut within a character"));
+    assert!(failed.is_some());
+    assert!(super::guarded(|| None).is_none());
+    // The sign for Kelvin becomes a shorter letter.
+    check(Syntax::Posix, &["cmd /\u{212a} git push"], true);
+    check(Syntax::PowerShell, &["cmd /\u{212a} git push"], true);
 }
 
 /// Lines made to keep the judgement busy. What they mean does not matter, only that there is an
@@ -762,6 +769,15 @@ fn hostile_lines_are_judged_in_time() {
         "x=".to_owned() + &many("a", 40000) + ";echo " + &many("$x", 20000),
         many("python -c \"os.system('", 4000),
         many("psql -c 'delete from a", 4000),
+        many("echo $HOME;", 9000),
+        many("x=(a b); echo ${x[@]};", 4000),
+        many("for x in a b; do ", 5000) + "ls",
+        many("while read x; do ", 5000) + "ls",
+        many("echo a | tee b;", 8000),
+        many("cat <<E | tee x\na\nE\n", 6000),
+        many("foo \"git push\" ", 9000),
+        many("rm /tmp/scratch/a;", 9000),
+        many("echo '", 60001),
     ];
     let powershell = [
         many("&{", 40000),
@@ -770,6 +786,11 @@ fn hostile_lines_are_judged_in_time() {
         many("foreach ($x in ls) {", 24) + "ls" + &many("}", 24),
         many("\"$(", 20000),
         many("@'\n", 20000),
+        many("echo $pwd;", 6000),
+        many("ls | % { $_ };", 5000),
+        many("echo \u{201c}a\u{201d};", 8000),
+        many("$x = 'a'; echo $x;", 5000),
+        many("Remove-Item @p;", 8000),
         many("<#", 40000),
     ];
     for (lines, syntax) in [

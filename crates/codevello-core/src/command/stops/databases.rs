@@ -50,7 +50,7 @@ const RESETS: &[&str] = &[
     "db:truncate_all", "db:wipe", "db:migrate:undo:all", "migrate:fresh", "migrate:refresh", "migrate:reset",
     "schema:drop", "doctrine:database:drop", "doctrine:schema:drop", "doctrine:mongodb:schema:drop",
     "ecto.drop", "ecto.reset", "--force-reset", "--accept-data-loss", "drop-all", "dropAll", "reset_db",
-    "flywayClean",
+    "flywayClean", "flyway:clean", "flyway-clean", "liquibase:dropAll", "schema:fresh", "migration:fresh", "sqlflush",
 ];
 /// The same as words behind the name of the tool, which may stand apart from each other.
 #[rustfmt::skip]
@@ -64,6 +64,14 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("dotnet", &["ef", "database", "drop"]),
     ("dotnet-ef", &["database", "drop"]),
     ("dropdb", &[]),
+    ("dropuser", &[]),
+    ("dotnet", &["ef", "database", "update", "0"]),
+    ("dotnet-ef", &["database", "update", "0"]),
+    ("flask", &["db", "downgrade", "base"]),
+    ("atlas", &["schema", "clean"]),
+    ("atlas", &["schema", "apply", "--auto-approve"]),
+    ("influx", &["delete"]),
+    ("influx", &["bucket", "delete"]),
     ("drizzle-kit", &["push", "--force"]),
     ("flyway", &["clean"]),
     ("goose", &["reset"]),
@@ -89,9 +97,18 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("wp", &["db", "clean"]),
 ];
 
+/// More clients. Every text they are given is taken for a statement.
+#[rustfmt::skip]
+const MORE_CLIENTS: &[&str] = &[
+    "arangosh", "beeline", "bq", "cbq", "clickhouse", "clickhouse-local", "cypher-shell", "db2", "gel", "hive",
+    "invoke-dbaquery", "invoke-sqlcmd", "isql", "ksql", "libsql", "litecli", "mycli", "mysqlsh", "osql", "presto",
+    "rqlite", "snow", "spark-sql", "sqlplus", "surreal", "trino", "turso",
+];
+
 /// Whether `name` is judged here at all.
 pub(super) fn is_known(name: &str) -> bool {
     CLIENTS.iter().any(|(names, ..)| names.contains(&name))
+        || MORE_CLIENTS.contains(&name)
         || COMMANDS
             .iter()
             .any(|(tool, _)| *tool == name && *tool != "database" && *tool != "migrate")
@@ -112,6 +129,26 @@ impl State<'_> {
             if let Some(command) = resets(base_name(&script.text), rest) {
                 return stop(format!("`{command}` deletes what a database holds"));
             }
+        }
+        self.frameworks(name, arguments, input)?;
+        if name == "pg_restore" {
+            let shape = Shape {
+                letters: "dhpUnNtTIPSLjF",
+                longs: &[
+                    "--dbname",
+                    "--host",
+                    "--port",
+                    "--username",
+                    "--schema",
+                    "--table",
+                ],
+            };
+            if read(arguments, shape).has(&["-c", "--clean"]) {
+                return stop("`pg_restore --clean` deletes what a database holds");
+            }
+        }
+        if MORE_CLIENTS.contains(&name) {
+            return self.any_client(name, arguments, input);
         }
         let client = CLIENTS.iter().find(|(names, ..)| names.contains(&name));
         let Some((_, codes, files, shape)) = client else {
@@ -139,13 +176,9 @@ impl State<'_> {
             if statement.known != Known::Exactly && !begins.starts_with(char::is_alphabetic) {
                 return stop(format!("it cannot be told in advance what `{name}` runs"));
             }
-            loses(&statement.text).map_or(Ok(()), stop)?;
+            self.states(name, &statement.text)?;
         }
-        match input {
-            Some(Feed::Text(text)) => loses(text).map_or(Ok(()), stop)?,
-            Some(_) => self.fills_database = true,
-            None => {}
-        }
+        self.is_fed(name, input)?;
         for file in given.values(files) {
             self.mentioned.insert(base_name(&file.text).to_lowercase());
             self.fills_database = true;
@@ -154,9 +187,96 @@ impl State<'_> {
     }
 }
 
+impl State<'_> {
+    /// One statement, or a command of the client itself.
+    fn states(&mut self, name: &str, statement: &str) -> Outcome {
+        loses(statement).map_or(Ok(()), stop)?;
+        let begins = statement.trim_start();
+        if let Some(file) = begins
+            .strip_prefix(".read ")
+            .or(begins.strip_prefix("\\i "))
+        {
+            self.mentioned
+                .insert(base_name(file.trim().trim_matches(['"', '\''])).to_lowercase());
+            self.fills_database = true;
+        }
+        let shells = [".shell", ".system", "\\!"];
+        if shells.iter().any(|sign| begins.starts_with(sign)) {
+            return stop(format!("`{name}` is told to run another program"));
+        }
+        Ok(())
+    }
+
+    fn is_fed(&mut self, name: &str, input: Option<&Feed>) -> Outcome {
+        match input {
+            Some(Feed::Text(text)) => text
+                .clone()
+                .lines()
+                .chain([text.as_str()])
+                .try_for_each(|line| self.states(name, line)),
+            Some(_) => {
+                self.fills_database = true;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn any_client(&mut self, name: &str, arguments: &[Word], input: Option<&Feed>) -> Outcome {
+        for (at, word) in arguments.iter().enumerate() {
+            self.states(name, &word.text)?;
+            let option = word.text.to_lowercase();
+            if matches!(option.as_str(), "-f" | "--file" | "-i" | "-inputfile") {
+                if let Some(file) = arguments.get(at + 1) {
+                    self.mentioned.insert(base_name(&file.text).to_lowercase());
+                    self.fills_database = true;
+                }
+            }
+        }
+        self.is_fed(name, input)
+    }
+
+    /// Consoles of frameworks, which take a program or statements.
+    fn frameworks(&mut self, name: &str, arguments: &[Word], input: Option<&Feed>) -> Outcome {
+        let given = texts(arguments);
+        let has = |word: &str| given.contains(&word);
+        let is_manage =
+            name == "manage.py" || given.first().is_some_and(|t| t.ends_with("manage.py"));
+        let is_artisan = name == "artisan" || given.first().is_some_and(|t| t.ends_with("artisan"));
+        let statements = (is_manage && has("dbshell"))
+            || (name == "rails" && (has("dbconsole") || has("db")))
+            || (name == "prisma" && has("execute"));
+        if statements {
+            return self.any_client(name, arguments, input);
+        }
+        let first = given.first().copied().unwrap_or_default();
+        let code = (is_manage && has("shell"))
+            || (is_artisan && has("tinker"))
+            || (name == "rails" && matches!(first, "runner" | "r" | "console" | "c"));
+        if !code {
+            return Ok(());
+        }
+        for word in arguments
+            .iter()
+            .filter(|word| word.text.contains(['.', '(', ':']))
+        {
+            let text = word.text.strip_prefix("--execute=").unwrap_or(&word.text);
+            loses_in_code(text).map_or(Ok(()), stop)?;
+        }
+        if let Some(Feed::Text(text)) = input {
+            loses_in_code(text).map_or(Ok(()), stop)?;
+        }
+        Ok(())
+    }
+}
+
 fn resets(name: &str, arguments: &[Word]) -> Option<String> {
     let mut words = arguments.iter().map(|word| word.text.as_str());
-    if let Some(word) = words.find(|word| RESETS.contains(word)) {
+    if let Some(word) = words.find(|word| {
+        RESETS
+            .iter()
+            .any(|known| word.ends_with(known) && (word.len() == known.len() || word.contains(':')))
+    }) {
         return Some(format!("{name} {word}"));
     }
     let given = texts(arguments);
@@ -180,14 +300,97 @@ pub(super) fn loses(text: &str) -> Option<String> {
         "dropdatabase(",
         ".drop(",
         "deletemany({})",
+        "deletemany()",
         ".remove({})",
         "flushall",
         "flushdb",
+        "detachdelete",
     ];
-    if let Some(call) = calls.iter().find(|call| lower.contains(*call)) {
+    let dense: String = lower.split_whitespace().collect();
+    if let Some(call) = calls.iter().find(|call| dense.contains(*call)) {
         return Some(format!("`{call}` deletes what a database holds"));
     }
-    without_remarks(&lower).split(';').find_map(statement_loses)
+    without_remarks(&without_texts(&lower))
+        .split(';')
+        .find_map(|statement| statement_loses(statement, false))
+}
+
+/// The statements without what stands in quotes, unless some of it may be run.
+fn without_texts(text: &str) -> String {
+    let runs = ["execute", "exec ", "exec(", "$$", "prepare"];
+    let quotes = text.matches('\'').count();
+    if quotes % 2 == 1
+        || runs.iter().any(|sign| text.contains(sign))
+        || text.trim_start().starts_with('\'')
+    {
+        return text.to_owned();
+    }
+    let kept: Vec<&str> = text.split('\'').step_by(2).collect();
+    kept.join("''")
+}
+
+/// The same for a program in another language, where many words mean something else.
+pub(super) fn loses_in_code(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let dense: String = lower.split_whitespace().collect();
+    let calls = [
+        "dropdatabase(",
+        "deletemany({})",
+        "deletemany()",
+        ".flushall(",
+        ".flushdb(",
+        "delete_all",
+        "destroy_all",
+        "drop_all(",
+        ".all().delete()",
+        ".objects.delete()",
+        "->truncate(",
+        "::truncate(",
+    ];
+    if let Some(call) = calls.iter().find(|call| dense.contains(*call)) {
+        return Some(format!("`{call}` deletes what a database holds"));
+    }
+    let unfiltered = |(at, _): (usize, &str)| {
+        let call = dense[at..].split(';').next().unwrap_or_default();
+        !call.contains(".where(")
+    };
+    if dense.match_indices("awaitdb.delete(").any(unfiltered) {
+        return Some("`db.delete(` deletes what a database holds".to_owned());
+    }
+    let begins = |piece: &&str| {
+        let piece = piece.trim_start();
+        ["alter ", "delete ", "drop ", "truncate ", "update "]
+            .iter()
+            .any(|verb| piece.starts_with(verb))
+    };
+    let mut pieces = lower.split(['\'', '"', '`']).skip(1).filter(begins);
+    lower
+        .split(';')
+        .find_map(|statement| statement_loses(statement, true))
+        .or_else(|| {
+            pieces.find_map(|piece| {
+                let sql = [
+                    "alter table",
+                    "delete from",
+                    "drop ",
+                    "truncate ",
+                    "update ",
+                ];
+                let is_sql = sql.iter().any(|verb| piece.trim_start().starts_with(verb))
+                    && !piece.trim_start().starts_with("update ")
+                    || piece.contains(" set ");
+                is_sql
+                    .then(|| statement_loses(piece, true).or_else(|| truncates(piece)))
+                    .flatten()
+            })
+        })
+}
+
+/// `TRUNCATE users`, which needs no `table`: two words and hardly more.
+fn truncates(piece: &str) -> Option<String> {
+    let words: Vec<&str> = piece.split_whitespace().collect();
+    let hit = words.first() == Some(&"truncate") && matches!(words.len(), 2..=4);
+    hit.then(|| "`truncate` deletes what a database holds".to_owned())
 }
 
 fn without_remarks(text: &str) -> String {
@@ -208,9 +411,11 @@ fn without_remarks(text: &str) -> String {
     out
 }
 
-fn statement_loses(statement: &str) -> Option<String> {
+/// `in_code` says that the words stand among those of a program.
+fn statement_loses(statement: &str, in_code: bool) -> Option<String> {
     let words: Vec<&str> = statement
         .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '=' | '\'' | '<' | '>')))
+        .map(|word| word.trim_matches('\''))
         .filter(|word| !word.is_empty())
         .collect();
     let holds = [
@@ -225,17 +430,33 @@ fn statement_loses(statement: &str) -> Option<String> {
         "role",
         "owned",
         "materialized",
+        "extension",
+        "foreign",
+        "function",
+        "index",
+        "partition",
+        "policy",
+        "procedure",
+        "sequence",
+        "temporary",
+        "trigger",
+        "type",
+        "view",
     ];
+    let mut alters = false;
     for (at, word) in words.iter().enumerate() {
         let next = words.get(at + 1).copied().unwrap_or_default();
+        alters |= *word == "alter" && !in_code;
+        let begins = at == 0 && !in_code;
         let hit = match *word {
-            "drop" => holds.contains(&next),
-            "truncate" => at == 0 || next == "table",
+            "drop" => holds.contains(&next) || begins || alters,
+            "truncate" => begins || next == "table",
             "delete" => {
-                let from = words[at + 1..].iter().take(3).any(|word| *word == "from");
-                from && !limited(&words[at..])
+                let far = if in_code { 1 } else { 3 };
+                let from = words[at + 1..].iter().take(far).any(|word| *word == "from");
+                (from || alters) && !limited(&words[at..])
             }
-            "update" => at == 0 && words.contains(&"set") && !limited(&words[at..]),
+            "update" => begins && words.contains(&"set") && !limited(&words[at..]),
             _ => false,
         };
         if hit {
@@ -258,9 +479,10 @@ fn limited(words: &[&str]) -> bool {
             .is_some_and(|(left, right)| left == right && !left.is_empty())
     };
     let always = match condition {
-        [] | ["true" | "1"] => true,
-        [one] => same(one),
+        [one] => same(one) || matches!(*one, "true" | "1"),
         [left, "=", right] => left == right,
+        // The last two are true for every row that has a number.
+        [] | [_, "is", "not", "null"] | [_, ">" | ">=", "0"] => true,
         _ => {
             condition.contains(&"or") && condition.iter().any(|word| same(word) || *word == "true")
         }
@@ -311,6 +533,16 @@ mod tests {
             "db.users.drop()",
             "db.users.deleteMany({})",
             "db.dropDatabase()",
+            "db.dropDatabase ()",
+            "db.users.deleteMany( { } )",
+            "db.users.deleteMany()",
+            "drop index a_b",
+            "drop view v",
+            "alter table a drop b",
+            "alter table a delete where 1",
+            "delete from a where id is not null",
+            "delete from a where id > 0",
+            "do $$ begin execute 'drop table a'; end $$",
         ];
         for text in losing {
             assert!(loses(text).is_some(), "{text}");
@@ -319,12 +551,9 @@ mod tests {
             "select * from a",
             "delete from a where id = 1",
             "update a set b=1 where id=3",
-            "drop index a_b",
-            "drop view v",
             "create table a (id int references b on delete cascade)",
             "insert into log values ('x') on conflict do update set y=1",
             "select truncate(1.5)",
-            "alter table a drop constraint c",
         ];
         for text in harmless {
             assert_eq!(loses(text), None, "{text}");

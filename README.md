@@ -108,9 +108,9 @@ whatever still names it gets `ask`.
 skips it, and a conversation you open again starts in `ask` at most. Changes stay visible as
 diffs. Everything runs without a question, unknown programs too, except for:
 
-- `git commit`, `git push`, merges, and publishing or deploying: `npm publish`, `docker push`,
-  `gh pr create`, `terraform apply`, `kubectl apply` and the like, also a script or target with
-  such a name, as in `npm run deploy`
+- `git commit`, `git push`, merges that may record a commit (`--ff-only` runs), and publishing or
+  deploying: `npm publish`, `docker push`, `gh pr create`, `terraform apply`, `kubectl apply` and
+  the like, also a script or target with such a name, as in `npm run deploy`
 - throwing work away with git: `git reset --hard`, `clean`, `rebase`, `commit --amend`, restoring
   files, deleting branches, tags or stashes by force
 - deleting data in a database: `DROP`, `TRUNCATE`, `DELETE` without `WHERE`, `prisma migrate reset`
@@ -122,14 +122,16 @@ diffs. Everything runs without a question, unknown programs too, except for:
 - protected files such as `.env`, files that editors, shells, agents or git run on their own, such
   as `.vscode` and `.husky`, the knowledge folder, `codevello` itself, and writing MCP calls
 
-Deleting and overwriting files inside the project runs unasked, also work you have not committed. An
-approval in this mode is for one time. It is **no sandbox**: these steps are recognised by the text
-of a command. A script that runs `git push`, or a program that deletes files elsewhere, is not seen,
-and the agent may have written that script a moment before. Use the mode with code you trust and
-can restore. `allow_auto_mode = false` under
+Deleting and overwriting files inside the project runs unasked, also work you have not committed. So
+does removing tools you installed for yourself, as with `npm uninstall -g`, `cargo uninstall`, `pipx
+uninstall` or `conda env remove`. An approval in this mode is for one time. It is **no sandbox**:
+these steps are recognised by the text of a command. A script that runs `git push`, or a program
+that deletes files elsewhere, is not seen, and the agent may have written that script a moment
+before. Use the mode with code you trust and can restore. `allow_auto_mode = false` under
 `[security]` turns it off, and `require_diff_confirmation = true` has every file change shown and
-confirmed in it too; an organisation can pin both in its file. It is not available in a folder that
-holds your home directory.
+confirmed in it too, and a command runs unasked there only if it is an everyday one not known to
+change files; an organisation can pin both in its file. It is not available in a folder that holds
+your home directory.
 
 An approval names the file or the tool in full and shows the whole change or command; text that
 would steer the terminal or hide in it is spelled out as an escape. The sheet answers only after

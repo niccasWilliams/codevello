@@ -1,7 +1,7 @@
 //! Programs that run the command behind their options.
 
 use super::line::{Feed, Known, Word};
-use super::options::{is_flag, operands, plain_name, values};
+use super::options::{is_flag, joined, operands, plain_name, values};
 use super::programs::{is_judged, WORDLIKE};
 use super::scan::scan;
 use super::{stop, Halt, Outcome, State};
@@ -66,6 +66,26 @@ const ALONE: &[&str] = &[
 ];
 
 impl State<'_> {
+    /// What `parallel` runs for each word behind the `:::` in place `at`.
+    fn for_items(&mut self, arguments: &[Word], at: usize) -> Result<Feed, Halt> {
+        // `parallel 'gzip -k {}' ::: a b`.
+        let (template, items) = arguments.split_at(at);
+        let template = joined(&operands(template).into_iter().cloned().collect::<Vec<_>>());
+        for item in &items[1..] {
+            self.spend(template.len() + item.text.len())?;
+            let line = if template.contains("{}") {
+                template.replace("{}", &item.text)
+            } else {
+                format!("{template} {}", item.text)
+            };
+            if item.known != Known::Exactly {
+                return stop("`parallel` runs text that is worked out while it runs");
+            }
+            self.code(&line, Syntax::Posix)?;
+        }
+        Ok(Feed::Unknown)
+    }
+
     /// Runs the command that begins at the first word that cannot belong to an option.
     pub(super) fn wrapped(
         &mut self,
@@ -139,6 +159,9 @@ impl State<'_> {
                     self.stays(&folder, "env -C", true)?;
                 }
             }
+        }
+        if let Some(at) = arguments.iter().position(|word| word.text == ":::") {
+            return self.for_items(arguments, at);
         }
         if let ("xargs", Some(Feed::Text(text))) = (name, &input) {
             if let Some(mark) = values(arguments, "--replace", "-I").first() {

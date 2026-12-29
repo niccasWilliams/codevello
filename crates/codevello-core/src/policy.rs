@@ -63,8 +63,9 @@ const RUN_BY_OTHERS: &[&str] = &[
 ];
 /// The same for files with any name, by their ending.
 const RUN_BY_ENDING: &[&str] = &[".code-workspace"];
-/// Examples of a file with credentials. They hold none and are there to be read and shared.
-const EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+/// How examples of a `.env` file end, as in `.env.example` and `.env.local.example`. They hold no
+/// credentials and are there to be read and shared.
+const EXAMPLES: &[&str] = &[".example", ".sample", ".template"];
 /// First path segment under which the file tools reach the knowledge folder.
 pub const DOCS_ALIAS: &str = "@docs";
 
@@ -535,7 +536,7 @@ pub(crate) fn names_protected_file(relative: &Path) -> bool {
     let extension = Path::new(&name).extension().and_then(OsStr::to_str);
 
     name == ".env"
-        || (name.starts_with(".env.") && !EXAMPLES.contains(&name.as_str()))
+        || (name.starts_with(".env.") && !EXAMPLES.iter().any(|end| name.ends_with(end)))
         || PROTECTED_NAMES.contains(&name.as_str())
         || extension.is_some_and(|extension| PROTECTED_EXTENSIONS.contains(&extension))
         || parts
@@ -1012,6 +1013,12 @@ mod tests {
             ("npm run fix", "ask"),
             ("npm run codegen", "ask"),
             ("npx rubocop -a", "ask"),
+            ("npx rubocop -x", "ask"),
+            ("npx tsc", "ask"),
+            ("npx tsc -p .", "ask"),
+            ("tsc", "ask"),
+            ("tsc --noEmit", "allow"),
+            ("npm run tsc", "allow"),
             ("rubocop -a", "ask"),
             ("npx biome check --apply", "ask"),
             ("ruff check --fix-only src", "ask"),

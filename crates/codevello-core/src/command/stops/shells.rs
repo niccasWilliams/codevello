@@ -183,14 +183,14 @@ impl State<'_> {
 
     pub(super) fn command_prompt(&mut self, arguments: &[Word]) -> Outcome {
         let is_run = |word: &Word| {
-            let option = word.text.to_lowercase();
+            // `/K` may also be written with the sign for Kelvin, which is no letter of ASCII.
+            let option = word.text.to_ascii_lowercase();
             option.starts_with("/c") || option.starts_with("/k") || option.starts_with("/r")
         };
         let Some(at) = arguments.iter().position(is_run) else {
             return Ok(());
         };
-        let mut code = joined(&arguments[at..]);
-        code.drain(..2);
+        let code: String = joined(&arguments[at..]).chars().skip(2).collect();
         // `echo %PATH%` prints a variable, which starts nothing.
         let prints = code.trim_start().to_lowercase().starts_with("echo ")
             && !code.contains(['&', '|', '<', '>', '^']);
@@ -209,7 +209,17 @@ impl State<'_> {
     /// looks at something does not ask.
     pub(super) fn remote(&mut self, arguments: &[Word], input: Option<&Feed>) -> Outcome {
         let mut at = 0;
-        while let Some(word) = arguments.get(at).filter(|word| is_flag(word)) {
+        let mut host = false;
+        // Options may stand behind the name of the machine as well.
+        while let Some(word) = arguments.get(at) {
+            if !is_flag(word) {
+                if host {
+                    break;
+                }
+                host = true;
+                at += 1;
+                continue;
+            }
             if word.text.contains("ProxyCommand") || word.text.contains("LocalCommand") {
                 return stop("`ssh` is told to run another program");
             }
@@ -222,7 +232,7 @@ impl State<'_> {
             }
             at += 1 + usize::from(takes_value);
         }
-        let command = arguments.get(at + 1..).unwrap_or_default();
+        let command = arguments.get(at..).unwrap_or_default();
         if command.is_empty() {
             return match input {
                 None => Ok(()),
