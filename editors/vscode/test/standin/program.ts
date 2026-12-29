@@ -35,7 +35,7 @@ const greeting = {
   agentCapabilities: {
     loadSession: true,
     sessionCapabilities: { close: {}, list: {}, delete: {} },
-    _meta: { 'codevello/extensions': { chats: 1, messages: 1 }, 'codevello/chats': { maxOpen: 12, maxRunning: 4 } },
+    _meta: { 'codevello/extensions': { chats: 1, messages: 1, ...OFFERED }, 'codevello/chats': { maxOpen: 12, maxRunning: 4 } },
   },
 };
 const answers = {
@@ -52,6 +52,7 @@ const answers = {
     }
     return {};
   },
+  '_codevello/context/get': () => ({ connection: 'local' }),
   // An answer runs until it is stopped: what a test is about happens meanwhile.
   'session/prompt': undefined,
 };
@@ -84,9 +85,11 @@ lines.on('close', () => process.exit(0));
 
 /**
  * Puts the program where the extension starts it from, and says which program to name for
- * that. `refused` is what it refuses from its start on, with the reason.
+ * that. `refused` is what it refuses from its start on, with the reason, and `offered` what
+ * it says it can do besides chats and messages.
  */
-export function programIn(folder: string, refused: Readonly<Record<string, string>> = {}): string {
-  writeFileSync(join(folder, 'acp'), SOURCE.replace('REFUSED', JSON.stringify(Object.entries(refused))));
+export function programIn(folder: string, refused: Readonly<Record<string, string>> = {}, offered: readonly string[] = []): string {
+  const extensions = Object.fromEntries(offered.map((name) => [name, 1]));
+  writeFileSync(join(folder, 'acp'), SOURCE.replace('REFUSED', JSON.stringify(Object.entries(refused))).replace('OFFERED', JSON.stringify(extensions)));
   return process.execPath;
 }

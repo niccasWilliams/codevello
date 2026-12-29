@@ -51,7 +51,7 @@ function programs(): { ended(): Promise<void> } {
 const KEPT = 'codevello.openChats';
 
 /** A window on these folders, with what it kept from before. */
-function open(context: TestContext, kept?: (folder: Folder) => KeptChats, refused?: Readonly<Record<string, string>>) {
+function open(context: TestContext, kept?: (folder: Folder) => KeptChats, refused?: Readonly<Record<string, string>>, offered?: readonly string[]) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'codevello-window-')));
   const at = (name: string): string => {
     mkdirSync(join(root, name), { recursive: true });
@@ -59,7 +59,7 @@ function open(context: TestContext, kept?: (folder: Folder) => KeptChats, refuse
   };
   const [shop, storefront] = [folder(at('shop')), folder(at('storefront'), 1)] as const;
   editor.folders = [shop];
-  editor.settings = { 'codevello.executablePath': programIn(at('storage'), refused) };
+  editor.settings = { 'codevello.executablePath': programIn(at('storage'), refused, offered) };
   editor.panels = [];
   const started = programs();
   const memory = new Map<string, unknown>(kept === undefined ? [] : [[KEPT, kept(shop)]]);
@@ -247,7 +247,9 @@ test('what is open is written down while an answer is written, too', async (cont
   const window = open(context);
   const chat = await ready(window);
   send(chat, 'Go on.');
-  const writing = setInterval(() => void window.order({ method: 'test/tell', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'word ' } } } }), 40);
+  const word = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'word ' } };
+  // One that is still under way when the window closes is answered by nobody.
+  const writing = setInterval(() => void window.order({ method: 'test/tell', params: { sessionId: 's1', update: word } }).catch(() => undefined), 40);
   // Not in a hook: one that fails takes those after it along, and this would run for ever.
   await pause(1200).finally(() => clearInterval(writing));
   assert.equal(window.inMemory().chats[0]?.session, 's1');
@@ -370,3 +372,88 @@ test('a chat that took its time to open leaves the focus to the list that was op
   assert.equal(window.chats.chat, 'before');
   assert.deepEqual(told, []);
 });
+
+// ----- a window that closes while the program still owes it an answer -----
+
+const OFFERED = ['commands', 'fileSearch', 'modelRefresh', 'modelDiscovery', 'context', 'connectionEditing', 'retry'];
+const OPTIONS = [{ id: 'model', type: 'select', category: 'model', currentValue: 'a', options: [{ value: 'a' }, { value: 'b' }] }];
+const CHANGED = { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Change guide.md', kind: 'edit', status: 'completed', _meta: { 'codevello/change': { path: 'guide.md', additions: 1, deletions: 1, id: 'c1', undone: false } } };
+
+const changesOf = (chat: ChatController): string => chat.items().find((item) => item.kind === 'changes')?.id ?? '';
+
+/** What the user does that leaves the program owing an answer, by the request it is owed to. */
+const OWED: Readonly<Record<string, (window: Window, chat: ChatController) => unknown>> = {
+  'session/new': (window) => window.chats.newChat(),
+  'session/load': (window) => window.chats.openChat('other'),
+  'session/list': (_, chat) => chat.lookForRecent(),
+  'session/delete': (window) => window.chats.deleteChat({ id: 'other', title: 'Other' }),
+  'session/close': (window) => window.chats.close(),
+  'session/prompt': (_, chat) => {
+    send(chat, 'Go on.');
+    // The second one waits for the program to read it, as a request of its own.
+    send(chat, 'And use the port 5433.');
+  },
+  'session/set_config_option': (_, chat) => chat.receive({ type: 'setModel', value: 'b' }),
+  '_codevello/messages/withdraw': (_, chat) => {
+    send(chat, 'Go on.');
+    send(chat, 'And use the port 5433.');
+    return chat.receive({ type: 'withdraw', id: chat.frame().waiting?.[0]?.id ?? '' });
+  },
+  '_codevello/commands/list': (window) => window.chats.newChat(),
+  '_codevello/commands/output': (_, chat) => chat.receive({ type: 'commandOutput', id: 'one' }),
+  '_codevello/commands/stop': (_, chat) => chat.receive({ type: 'stopCommand', id: 'one' }),
+  '_codevello/changes/get': (_, chat) => chat.receive({ type: 'viewChanges', id: changesOf(chat) }),
+  '_codevello/changes/undo': (_, chat) => chat.receive({ type: 'undoChanges', id: changesOf(chat) }),
+  '_codevello/files/search': (_, chat) => chat.receive({ type: 'searchFiles', seq: 1, query: 'guide' }),
+  '_codevello/models/refresh': (_, chat) => chat.receive({ type: 'refreshModels' }),
+  '_codevello/models/seen': (_, chat) => chat.receive({ type: 'modelsSeen', values: ['b'] }),
+  '_codevello/context/get': (_, chat) => chat.receive({ type: 'getContext', seq: 1 }),
+  '_codevello/connections/save': async (_, chat) => {
+    await chat.receive({ type: 'getContext', seq: 1 });
+    await chat.receive({ type: 'setWindow', seq: 2, tokens: 32_000 });
+  },
+};
+
+/** Closes the window, and gives what nobody caught by then. */
+async function closed(window: Window): Promise<unknown[]> {
+  const uncaught: unknown[] = [];
+  const note = (error: unknown): void => void uncaught.push(error);
+  const others = process.listeners('unhandledRejection');
+  process.removeAllListeners('unhandledRejection');
+  process.on('unhandledRejection', note);
+  window.close();
+  await pause(30);
+  process.off('unhandledRejection', note);
+  others.forEach((listener) => process.on('unhandledRejection', listener));
+  return uncaught;
+}
+
+test('a window that closes before the program said what it is leaves no failure behind', async (context) => {
+  const window = open(context);
+  window.page(window.chats.current);
+  assert.deepEqual(await closed(window), []);
+});
+
+for (const [method, act] of Object.entries(OWED)) {
+  test(`a window that closes while the program owes an answer to ${method} leaves no failure behind`, async (context) => {
+    const window = open(context, undefined, undefined, OFFERED);
+    await ready(window);
+    // A chat that was told again, with a change that can be looked at and taken back.
+    await window.order({ method: 'test/hold', params: { what: 'session/load' } });
+    const opening = window.chats.openChat('before');
+    await until('the request', async () => (await window.calls('session/load')).length > 0);
+    await window.order({ method: 'test/tell', params: { sessionId: 'before', update: CHANGED } });
+    await window.order({ method: 'test/release', params: { what: 'session/load' } });
+    await opening;
+    const chat = window.chats.current;
+    await window.order({ method: 'test/tell', params: { sessionId: 'before', update: { sessionUpdate: 'config_option_update', configOptions: OPTIONS } } });
+    await until('the options', () => chat.frame().model !== undefined);
+    const before = (await window.calls(method)).length;
+
+    await window.order({ method: 'test/hold', params: { what: method } });
+    // As the page and the editor do it: nobody looks after what comes of it.
+    void act(window, chat);
+    await until('the request that is owed an answer', async () => (await window.calls(method)).length > before);
+    assert.deepEqual(await closed(window), []);
+  });
+}
