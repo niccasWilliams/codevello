@@ -4,6 +4,21 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## Unreleased
+
+- **Terraform in the workbench.** The map shows every stack with its environments and the number
+  of its resources, the modules it calls and whose state it reads. **Look Inside** leads from a
+  stack to its groups and to every resource, and stays calm with several hundred of them.
+- **What a plan would change**, from a pipeline run, a merge request or the map: one sentence
+  with the numbers, what would lose data first, the setting that forces a replacement, and a clear
+  word when a plan is incomplete or of another commit. The changes can be laid over the map.
+- **Template**, a new part: how far the repository is from the one that shows how its kind should
+  look, with what stands on both sides. A difference is declared as meant to be so or brought in
+  line, and a new repository is started from the template.
+- **Use It in a Repository**, from the map: who uses a component, a package or a Terraform module,
+  what it needs, its newest version and whether jobs reach it, for one repository or several.
+- Tasks for an agent are shown in full before anything starts.
+
 ## 0.3.1
 
 - The agent tells you sooner what it is doing, and no longer ends its work without an answer.
