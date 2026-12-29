@@ -224,7 +224,8 @@ fn blame(why: &str) -> Option<Blame> {
         "content must be a string",
         "content should be a valid string",
     ];
-    if has(&only_text) {
+    let not_a_string = ["should be a valid string", "str type expected"];
+    if has(&only_text) || (has(&["content"]) && has(&not_a_string)) {
         return Some(Blame::Model);
     }
     if !has(&["image", "vision", "multimodal", "multi-modal"]) {
@@ -396,6 +397,8 @@ mod tests {
             "No endpoints found that support image input",
             "messages[0]: unknown variant `image_url`, expected `text`",
             "'messages.0.content' : content must be a string",
+            "body.messages.1.content: Input should be a valid string",
+            "body.messages.1.content: str type expected",
             "this model is missing data required for image input",
             "text-model is not a multimodal model",
             "This model does not support image input.",
@@ -421,6 +424,7 @@ mod tests {
             (401, "image input is not supported"),
             (429, "too many images of this size"),
             (400, "temperature is not supported"),
+            (422, "body.user: Input should be a valid string"),
         ];
         for (status, message) in elsewhere {
             let error = judge(&[with_image.clone()], status, message);

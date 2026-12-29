@@ -461,7 +461,30 @@ fn error_text(payload: &Value) -> String {
         .filter_map(|pointer| payload.pointer(pointer)?.as_str());
     texts
         .next()
-        .map_or_else(|| payload.to_string(), str::to_owned)
+        .map(str::to_owned)
+        .or_else(|| validation_text(&payload["detail"]))
+        .unwrap_or_else(|| payload.to_string())
+}
+
+/// What a gateway built with `FastAPI` found wrong with a request. It repeats the refused value
+/// in front of the reason, and an image or a long text would leave no room for that.
+fn validation_text(detail: &Value) -> Option<String> {
+    let found = detail.as_array()?.iter().map(|one| {
+        let place = one["loc"].as_array().into_iter().flatten();
+        let place: Vec<String> = place
+            .map(|part| {
+                part.as_str()
+                    .map_or_else(|| part.to_string(), str::to_owned)
+            })
+            .collect();
+        let place = place.join(".");
+        match one["msg"].as_str() {
+            Some(why) => format!("{place}: {why}"),
+            None => place,
+        }
+    });
+    let found: Vec<String> = found.filter(|text| !text.is_empty()).collect();
+    (!found.is_empty()).then(|| found.join("; "))
 }
 
 /// The machine-readable part of an error object, `""` without one.
@@ -599,6 +622,22 @@ mod tests {
         for (payload, expected) in cases {
             assert!(error_text(&payload).contains(expected), "{payload}");
         }
+    }
+
+    #[test]
+    fn a_refused_value_does_not_hide_the_reason() {
+        let image = format!("data:image/png;base64,{}", "A".repeat(2_000));
+        let sent = json!([{ "type": "image_url", "image_url": { "url": image } }]);
+        let payload = json!({ "detail": [{
+            "type": "string_type",
+            "loc": ["body", "messages", 1, "content"],
+            "msg": "Input should be a valid string",
+            "input": sent,
+        }] });
+        assert_eq!(
+            error_text(&payload),
+            "body.messages.1.content: Input should be a valid string"
+        );
     }
 
     #[test]

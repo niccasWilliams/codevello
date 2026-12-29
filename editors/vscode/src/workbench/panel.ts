@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { ChatController } from '../chat/controller';
+import { samePath } from '../shared/paths';
 import { fromWorkbench, type Intent, type ToWorkbench, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
 import { actionRequest } from '../shared/workbenchRead';
 import { Desk, type Program } from './desk';
@@ -27,8 +28,8 @@ export function roots(): string[] {
 
 /** Text documents with changes that are not on disk yet, among `paths`. */
 function unsaved(paths: readonly string[]): vscode.TextDocument[] {
-  const named = new Set(paths);
-  return vscode.workspace.textDocuments.filter((document) => document.isDirty && document.uri.scheme === 'file' && named.has(document.uri.fsPath));
+  const isNamed = (file: string): boolean => paths.some((path) => samePath(path, file));
+  return vscode.workspace.textDocuments.filter((document) => document.isDirty && document.uri.scheme === 'file' && isNamed(document.uri.fsPath));
 }
 
 export class WorkbenchPanel implements vscode.Disposable {
