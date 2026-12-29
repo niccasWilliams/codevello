@@ -13,7 +13,8 @@ mod tool;
 
 pub use arguments::{tidied, usage};
 pub use background::{
-    BackgroundCommand, BackgroundCommands, BackgroundState, News, MAX_LIFETIME, MAX_RUNNING,
+    AllChats, BackgroundCommand, BackgroundCommands, BackgroundState, News, MAX_LIFETIME,
+    MAX_RUNNING, MAX_RUNNING_IN_ALL,
 };
 pub use diff::{DiffLine, DiffLineKind, UnifiedDiff};
 pub use error::ToolError;

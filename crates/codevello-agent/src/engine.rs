@@ -14,6 +14,7 @@ use crate::mcp_tools::{self, MCP_PREFIX, SEARCH_TOOL};
 use crate::open_files::{self, OpenFiles};
 use crate::prompt::{attached_file, build_system_prompt, prompt_parts, server_text};
 use crate::saved::{well_formed, SavedHistory};
+use crate::seen::SeenFiles;
 use crate::thrift;
 use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
@@ -26,8 +27,9 @@ use codevello_llm::{
 };
 use codevello_mcp::{McpError, McpManager};
 use codevello_tools::{
-    read_file, read_unsaved, run_shell_command, truncate_middle, AnswerOption, BackgroundCommands,
-    BuiltinTool, CommandOutput, FileChange, PendingFileWrite, ShellResult, Staged, UnifiedDiff,
+    read_file, read_unsaved, run_shell_command, text_on_disk, truncate_middle, AnswerOption,
+    BackgroundCommands, BuiltinTool, CommandOutput, FileChange, PendingFileWrite, ShellResult,
+    Staged, UnifiedDiff,
 };
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -97,6 +99,7 @@ pub struct AgentEngine {
     /// the inbox since.
     prompts: usize,
     background: BackgroundCommands,
+    seen: SeenFiles,
     inbox: Option<Arc<dyn Inbox>>,
     open_files: Option<Arc<dyn OpenFiles>>,
     host_tools: Option<Arc<dyn HostTools>>,
@@ -199,6 +202,7 @@ impl AgentEngine {
             finished: Mutex::default(),
             prompts: 1,
             background: BackgroundCommands::default(),
+            seen: SeenFiles::default(),
             inbox: None,
             open_files: None,
             host_tools: None,
@@ -233,6 +237,7 @@ impl AgentEngine {
     /// Starts over. Commands in the background belong to the conversation and end with it.
     pub fn clear_history(&mut self) {
         self.background.clear();
+        self.seen.clear();
         self.set_running(None);
         self.finished().clear();
         self.history.clear();
@@ -253,6 +258,7 @@ impl AgentEngine {
         self.set_running(None);
         self.finished().clear();
         self.prompts = 1;
+        self.seen.clear();
         self.history = well_formed(saved.messages);
         self.number_commands();
         self.last_usage = TokenUsage {
@@ -301,9 +307,12 @@ impl AgentEngine {
             // `@docs/…` is a workspace file first and a knowledge document second. A mention
             // that cannot be read stays plain text; the model can still ask for it.
             let excerpt = if let Some(text) = self.unsaved_text(path).await {
+                self.saw(&policy, path, Some(&text));
                 read_unsaved(path, &text, 1, MENTION_MAX_LINES)
             } else {
                 let read = |path: &str| read_file(&policy, path, 1, MENTION_MAX_LINES);
+                // Before it is read: what is written in between has then not been seen.
+                self.saw(&policy, path, None);
                 match read(path).or_else(|_| read(&format!("@{path}"))) {
                     Ok(excerpt) => excerpt,
                     Err(_) => continue,
@@ -320,6 +329,21 @@ impl AgentEngine {
             prompt.push_str(&attached_file(path, &text));
         }
         (prompt, attachments)
+    }
+
+    /// Notes what the model gets to see of a file: `text`, or what is saved.
+    fn saw(&self, policy: &PolicyEngine, path: &str, text: Option<&str>) {
+        let Ok(path) = policy.resolve_path(std::path::Path::new(path)) else {
+            return;
+        };
+        if policy.is_protected_file(&path) {
+            return;
+        }
+        if let Some(text) = text {
+            self.seen.note(&path, text);
+        } else if let Ok(text) = text_on_disk(&path) {
+            self.seen.note(&path, &text);
+        }
     }
 
     /// What the editor shows of a file the agent may read, if that is not what is saved.
@@ -376,6 +400,9 @@ impl AgentEngine {
             }
         }
         let resolved = policy.resolve_path(std::path::Path::new(path))?;
+        if lines.is_none() {
+            self.seen.note(&resolved, text);
+        }
         let shown = policy.display_path(&resolved);
         let mut shown = shown.unwrap_or_else(|| path.to_owned());
         if let Some((first, last)) = lines {
@@ -966,7 +993,10 @@ impl AgentEngine {
         };
         let target = tool.target_path().unwrap_or_default().to_owned();
         if let BuiltinTool::ReadFile { .. } = tool {
+            let policy = self.policy.read().await.clone();
             let shown = self.unsaved_text(&target).await;
+            // Before it is read: what is written in between has then not been seen.
+            self.saw(&policy, &target, shown.as_deref());
             if let Some(output) = shown.and_then(|text| tool.read_unsaved(&text)) {
                 return ToolOutcome::ok(output.content, output.summary);
             }
@@ -987,6 +1017,7 @@ impl AgentEngine {
                 return ToolOutcome::failed(content, "Unsaved changes");
             }
         }
+        let replaces = matches!(tool, BuiltinTool::WriteFile { .. });
         let staged = {
             let policy = self.policy.read().await.clone();
             // Reading and searching files block, which others that run beside must not feel.
@@ -1008,11 +1039,18 @@ impl AgentEngine {
                 Some(reason) => ToolOutcome::blocked(&reason),
             },
             Staged::Write(pending) => {
+                let change = pending.change();
+                if replaces {
+                    if let Some(why) = self.seen.objection(&change, approval.is_none()) {
+                        let content = format!("`{}` {why}", pending.display_path);
+                        return ToolOutcome::failed(content, "Not what was read");
+                    }
+                }
                 let kind = ApprovalKind::FileWrite {
                     diff: pending.diff.clone(),
                 };
-                let change = Some(pending.change());
-                let approved = self.approved(approval, call, kind, change, events).await;
+                let shown = Some(change.clone());
+                let approved = self.approved(approval, call, kind, shown, events).await;
                 // Typed while the question was open.
                 if approved && self.unsaved_text(&target).await.is_some() {
                     let content = format!(
@@ -1021,7 +1059,11 @@ impl AgentEngine {
                     );
                     return ToolOutcome::failed(content, "Unsaved changes").with_change(pending);
                 }
-                write_outcome(&pending, approved).with_change(pending)
+                let outcome = write_outcome(&pending, approved);
+                if !outcome.is_error {
+                    self.seen.changed(&change, replaces);
+                }
+                outcome.with_change(pending)
             }
             Staged::Shell {
                 command,

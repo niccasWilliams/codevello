@@ -13,6 +13,9 @@ use tokio::task::AbortHandle;
 
 /// Enough for a server, a watcher and a few builds; more is a loop that starts them.
 pub const MAX_RUNNING: usize = 8;
+/// The same for all chats of a program together, which share the memory and processors of one
+/// machine.
+pub const MAX_RUNNING_IN_ALL: usize = 24;
 /// A working day would be longer, but nobody misses a forgotten one after this.
 pub const MAX_LIFETIME: Duration = Duration::from_secs(4 * 60 * 60);
 /// Those that have ended keep their output for a while; the oldest go first.
@@ -56,7 +59,28 @@ pub struct News {
 #[derive(Clone)]
 pub struct BackgroundCommands(Arc<Shared>);
 
+/// The chats of one program, for the limit they share.
+#[derive(Clone, Default)]
+pub struct AllChats(Arc<Mutex<Vec<Weak<Shared>>>>);
+
+impl AllChats {
+    /// The commands of another chat.
+    pub fn chat(&self) -> BackgroundCommands {
+        let commands = BackgroundCommands::of(self.clone());
+        let mut chats = self.chats();
+        chats.retain(|chat| chat.strong_count() > 0);
+        chats.push(Arc::downgrade(&commands.0));
+        drop(chats);
+        commands
+    }
+
+    fn chats(&self) -> MutexGuard<'_, Vec<Weak<Shared>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 struct Shared {
+    all: AllChats,
     state: Mutex<State>,
     /// Counts what has happened: a start or an end.
     changes: watch::Sender<u64>,
@@ -98,7 +122,14 @@ struct Told {
 
 impl Default for BackgroundCommands {
     fn default() -> Self {
+        AllChats::default().chat()
+    }
+}
+
+impl BackgroundCommands {
+    fn of(all: AllChats) -> Self {
         Self(Arc::new(Shared {
+            all,
             state: Mutex::default(),
             changes: watch::Sender::new(0),
         }))
@@ -224,12 +255,26 @@ impl BackgroundCommands {
         lifetime: Duration,
         redactor: SecretRedactor,
     ) -> Result<String, String> {
+        // Held until the command counts, so that two chats cannot both take the last place.
+        let chats = self.0.all.chats();
+        let in_all: usize = chats
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|chat| BackgroundCommands(chat).running())
+            .sum();
         let mut state = self.state();
         if state.closed {
             return Err("The chat is being closed.".to_owned());
         }
-        let running = state.all.iter().filter(|entry| entry.is_running());
-        if running.count() >= MAX_RUNNING {
+        let running = state.all.iter().filter(|entry| entry.is_running()).count();
+        if in_all >= MAX_RUNNING_IN_ALL {
+            return Err(format!(
+                "{in_all} commands already run in the background in all chats together, which is \
+                 the limit; {running} of them are in this chat. Wait for one of these or stop one, \
+                 or ask the user to stop one in another chat."
+            ));
+        }
+        if running >= MAX_RUNNING {
             return Err(format!(
                 "{MAX_RUNNING} commands already run in the background, which is the limit. Wait \
                  for one or stop one."
@@ -620,6 +665,33 @@ mod tests {
             () = future => false,
             () = tokio::task::yield_now() => true,
         }
+    }
+
+    #[tokio::test]
+    async fn the_chats_of_a_program_share_a_limit() {
+        let all = AllChats::default();
+        let chat = || Chat {
+            dir: tempdir().unwrap(),
+            commands: all.chat(),
+        };
+        let busy: Vec<Chat> = (0..MAX_RUNNING_IN_ALL / MAX_RUNNING)
+            .map(|_| chat())
+            .collect();
+        for chat in &busy {
+            for _ in 0..MAX_RUNNING {
+                chat.start(SLEEP).unwrap();
+            }
+        }
+        let another = chat();
+        let refused = another.start(SLEEP).unwrap_err();
+        assert!(refused.contains("in all chats together"), "{refused}");
+        assert!(refused.contains("0 of them are in this chat"), "{refused}");
+        // Another program's chat, or one without others, is not held up by them.
+        assert!(Chat::new().start(SLEEP).is_ok());
+
+        busy[0].commands.close();
+        another.start(SLEEP).unwrap();
+        assert_eq!(busy[1].commands.running(), MAX_RUNNING);
     }
 
     #[tokio::test]

@@ -12,6 +12,7 @@ mod mcp_tools;
 mod open_files;
 mod prompt;
 mod saved;
+mod seen;
 mod thrift;
 mod usage;
 
