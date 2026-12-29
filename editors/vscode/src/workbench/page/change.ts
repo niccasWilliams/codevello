@@ -46,16 +46,30 @@ function taskList(tasks: readonly Task[], handed?: readonly Handed[], ways?: { o
       'details',
       { class: `task${how === undefined ? '' : ` ${how.state}`}` },
       h('summary', {}, icon('chevron'), h('span', { class: 'task-title' }, ...worded(task.title)), h('span', { class: 'muted task-where', title: task.cwd }, icon('folder'), exact(folderName(task.cwd)))),
-      how !== undefined && h('p', { class: `task-handed ${how.state}` }, icon(handedWords(how)[0]), h('span', {}, handedWords(how)[1])),
       h('p', { class: 'muted task-cwd' }, 'Works in ', h('code', {}, exact(task.cwd))),
       h('pre', { class: 'task-prompt', tabindex: '0', 'aria-label': `What the chat is told for: ${task.title}` }, exact(task.prompt)),
       (task.attachments?.length ?? 0) > 0 && h('p', { class: 'muted task-files' }, 'With these files attached: ', ...(task.attachments ?? []).flatMap((file, at) => [at > 0 && ', ', h('code', {}, exact(file))])),
-      how?.state === 'waiting' && h('div', { class: 'form-actions' }, how.why === 'elsewhere' && ways !== undefined && button('Open the Folder', { class: 'secondary small' }, () => ways.open({ path: task.cwd })), copy),
     );
-    item.open = how === undefined ? index < FEW_TASKS || tasks.length <= FEW_TASKS : how.state !== 'started' && tasks.length <= FEW_TASKS;
-    // The way to the chat stands beside the task, also while the task is folded.
+    // Before the press the text is what one reads; after it, the text was read and is folded.
+    item.open = how === undefined && (index < FEW_TASKS || tasks.length <= FEW_TASKS);
+    // What became of the task stands beside it, also while it is folded: a task that is with
+    // no chat, or stands unsent in one, must not look like the ones that are at work.
     const chat = how?.chat;
-    return h('li', {}, item, chat !== undefined && ways !== undefined && button(`Show the chat for: ${task.title}`, { class: 'link small with-icon task-chat' }, () => ways.showChat(chat), icon('chat'), 'Show the Chat'));
+    const left = how !== undefined && how.state !== 'started';
+    return h(
+      'li',
+      {},
+      item,
+      left && h('p', { class: `task-handed ${how.state}` }, icon(handedWords(how)[0]), h('span', {}, handedWords(how)[1])),
+      (chat !== undefined || how?.state === 'waiting') &&
+        h(
+          'div',
+          { class: 'task-ways' },
+          chat !== undefined && ways !== undefined && button(`Show the chat for: ${task.title}`, { class: 'link small with-icon task-chat' }, () => ways.showChat(chat), icon('chat'), 'Show the Chat'),
+          how?.state === 'waiting' && how.why === 'elsewhere' && ways !== undefined && button('Open the Folder', { class: 'secondary small' }, () => ways.open({ path: task.cwd })),
+          how?.state === 'waiting' && copy,
+        ),
+    );
   });
   const all = button('Open All', { class: 'link small' }, () => {
     for (const item of list.querySelectorAll('details')) {
@@ -285,11 +299,17 @@ export class Change {
         button(blocked === null ? 'Cancel' : 'Close', { class: 'quiet' }, () => this.close()),
       ),
     );
-    // Where the keys land: on the button only where a slip costs nothing.
+    // Where the keys land: on the button only where a slip costs nothing. A task is longer
+    // than a window, and its button stands below it: the keys land where the reading starts,
+    // or the first thing in sight would be the button and none of the words it sends.
+    const tasks = (preview.tasks?.length ?? 0) > 0;
     if (needsName) {
       typed.focus();
-    } else if (blocked === null && preview.care === 'safe') {
+    } else if (blocked === null && preview.care === 'safe' && !tasks) {
       go.focus();
+    } else if (tasks) {
+      this.element.focus({ preventScroll: true });
+      this.element.scrollIntoView({ block: 'start' });
     } else {
       this.element.focus();
     }

@@ -473,6 +473,14 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await click('.template-align .primary');
   await until('the task in full', async () => (await count('.change .task-prompt')) >= 1);
   assert.match(await text('.change .task-prompt'), /Limits/, 'every word the agent is told is shown');
+  // A task is longer than the window. It opens at its start, with the keys on the change and
+  // not on the button below everything that is to be read first.
+  assert.equal(await read<boolean>(`doc.activeElement === doc.querySelector('.change')`), true, 'the keys are on the change, not on its button');
+  assert.equal(
+    await read<boolean>(`(() => { const top = doc.querySelector('.change').getBoundingClientRect().top; const panel = doc.querySelector('.wb-panel').getBoundingClientRect(); return top >= panel.top - 1 && top < panel.top + panel.height / 2; })()`),
+    true,
+    'the start of the task is in sight',
+  );
   assert.equal(starts(), ran, 'reading the task starts nothing');
   await shot('workbench-task-dark', SIZE);
   await click('.change button.primary');
