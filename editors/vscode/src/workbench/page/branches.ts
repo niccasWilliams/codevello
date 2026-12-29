@@ -420,7 +420,7 @@ export class BranchesPart implements Part {
 
   // ----- the lists -----
 
-  private branchRow(branch: Branch, status: GitStatus): HTMLElement {
+  private branchRow(branch: Branch, status: GitStatus, onWay: boolean): HTMLElement {
     const lock = this.lock(branch.name);
     const ways: HTMLElement[] = [];
     if (branch.current) {
@@ -444,9 +444,10 @@ export class BranchesPart implements Part {
       h(
         'div',
         { class: 'row-main' },
-        h('div', { class: 'row-title' }, icon('branch'), h('code', { class: 'row-name', title: branch.name }, exact(branch.name)), branch.current && tag('you are here', 'check'), branch.merged && !branch.current && tag('merged')),
+        h('div', { class: 'row-title' }, icon('branch'), h('code', { class: 'row-name', title: branch.name }, exact(branch.name)), branch.current && tag('you are here', 'check'), branch.merged && !branch.current && tag('merged'), lock !== undefined && onWay && tag('protected', 'lock')),
         h('div', { class: 'row-facts muted' }, facts.join(' \u00b7 ')),
-        lock !== undefined && h('div', { class: 'lock-words' }, icon('lock'), h('span', {}, lockWords(lock))),
+        // A stage has its rule written out on the way above; here the word is enough.
+        lock !== undefined && !onWay && h('div', { class: 'lock-words' }, icon('lock'), h('span', {}, lockWords(lock))),
       ),
       h('div', { class: 'row-ways' }, ...ways),
     );
@@ -468,7 +469,7 @@ export class BranchesPart implements Part {
     const signedIn = this.shell.gitlab()?.signedIn === true;
     set(this.body, 
       block('Where you are', status.stages.length > 0 || status.branch !== undefined ? this.path(status) : false, this.next(status), this.working(status)),
-      block(`Branches (${this.branches.length})`, this.branches.length === 0 ? nothing('branch', 'No branches could be read.') : h('ul', { class: 'rows' }, ...this.branches.map((branch) => this.branchRow(branch, status))), refs?.unknown !== undefined && h('p', { class: 'muted' }, ...worded(refs.unknown))),
+      block(`Branches (${this.branches.length})`, this.branches.length === 0 ? nothing('branch', 'No branches could be read.') : h('ul', { class: 'rows' }, ...this.branches.map((branch) => this.branchRow(branch, status, status.stages.some((stage) => stage.branch === branch.name)))), refs?.unknown !== undefined && h('p', { class: 'muted' }, ...worded(refs.unknown))),
       block(
         'Versions',
         tags.length === 0

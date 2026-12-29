@@ -159,7 +159,8 @@ export class VersionsPart implements Part {
           'div',
           { class: 'row-facts' },
           h('span', { class: `pin ${moving ? 'moving' : 'fixed'}` }, icon(inVariable(use) ? 'sliders' : moving ? 'cycle' : 'pin'), h('span', {}, pinWords(use))),
-          h('span', { class: `state ${tone}` }, icon(sign), h('span', {}, useStateWords(use))),
+          // What moves says so in how it is held: the same words twice would only be longer.
+          use.state !== 'moving' && h('span', { class: `state ${tone}` }, icon(sign), h('span', {}, useStateWords(use))),
           placeLink(this.shell, use.place),
         ),
       ),

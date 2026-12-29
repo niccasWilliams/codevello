@@ -567,6 +567,7 @@ button.link.place {
 
 .row-name {
   min-width: 0;
+  max-width: calc(100% - 22px);
   overflow-wrap: anywhere;
   font-weight: 600;
 }
@@ -597,6 +598,12 @@ button.link.place {
 
 .use-written {
   color: var(--muted);
+}
+
+.row-ways .picker {
+  color: var(--fg);
+  border-color: var(--line-strong);
+  padding: 0 6px 0 8px;
 }
 
 .use.asked {
@@ -1041,16 +1048,8 @@ button.busy {
 
 /* ----- the map ----- */
 
-.wb-panel:has(> .map-part) {
-  display: flex;
-  flex-direction: column;
-  padding-bottom: var(--s5);
-}
-
 .map-part {
-  flex: 1;
   max-width: none;
-  min-height: 420px;
   gap: var(--s4);
 }
 
@@ -1099,11 +1098,10 @@ button.busy {
 }
 
 .map-body {
-  flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: var(--s6);
-  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
 }
 
 .map-picture {
@@ -1115,8 +1113,7 @@ button.busy {
 }
 
 .map-stage {
-  flex: 1;
-  min-height: 300px;
+  height: clamp(320px, 58vh, 780px);
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
   overflow: hidden;
@@ -1265,7 +1262,9 @@ button.busy {
 }
 
 .node-mark path {
-  stroke: none;
+  stroke: var(--vscode-editor-background);
+  stroke-width: 2;
+  paint-order: stroke;
 }
 
 .node-mark.warn path {
@@ -1349,7 +1348,7 @@ button.busy {
 .map-svg.far .node text,
 .map-svg.far .node .icon,
 .map-svg.far .node-mark text {
-  display: none;
+  visibility: hidden;
 }
 
 .map-svg.far .node-box {
@@ -1402,15 +1401,42 @@ button.busy {
   border-radius: 2px;
 }
 
+/* What is picked is told below the picture, in columns: the picture needs the whole width
+   for its names to stay readable. Beside it only where there is room for both. */
 .map-readout {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s4);
+  columns: 340px;
+  column-gap: 40px;
   min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding-left: var(--s6);
-  border-left: 1px solid var(--line);
+}
+
+.map-readout > * {
+  break-inside: avoid;
+  margin-bottom: var(--s4);
+}
+
+.map-readout .findings-list {
+  break-inside: auto;
+}
+
+.map-readout .finding {
+  break-inside: avoid;
+}
+
+@media (min-width: 1440px) {
+  .map-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: var(--s6);
+    align-items: start;
+  }
+
+  .map-readout {
+    columns: auto;
+    max-height: calc(58vh + 30px);
+    overflow: auto;
+    padding-left: var(--s6);
+    border-left: 1px solid var(--line);
+  }
 }
 
 .readout-head {
@@ -1760,7 +1786,7 @@ button.busy {
 
 .job-from {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--s2);
   overflow-wrap: anywhere;
 }
@@ -1768,6 +1794,7 @@ button.busy {
 .job-from .icon {
   width: 12px;
   height: 12px;
+  margin-top: 3px;
 }
 
 .job-ways {
@@ -2175,9 +2202,15 @@ button.busy {
 
 /* ----- the environment ----- */
 
+.env-body {
+  display: grid;
+  grid-template-columns: minmax(0, 76ch) minmax(240px, 1fr);
+  gap: var(--s7) 48px;
+  align-items: start;
+}
+
 .env-form {
   gap: var(--s6);
-  max-width: 84ch;
 }
 
 .env-form .segmented button {
@@ -2230,18 +2263,6 @@ button.busy {
 /* ----- narrow tabs: beside another editor, or on a small screen ----- */
 
 @media (max-width: 860px) {
-  .map-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(300px, 1fr) auto;
-  }
-
-  .map-readout {
-    max-height: 34vh;
-    padding: var(--s4) 0 0;
-    border-left: 0;
-    border-top: 1px solid var(--line);
-  }
-
   .pipe-body:has(> .pipe-log:not([hidden])) {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2253,7 +2274,8 @@ button.busy {
   }
 
   .ways,
-  .halfway {
+  .halfway,
+  .env-body {
     grid-template-columns: minmax(0, 1fr);
   }
 }

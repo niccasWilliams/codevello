@@ -235,7 +235,7 @@ export function branchName(template: string, values: Readonly<Record<string, str
     })
     .join('');
   if (missing !== undefined) {
-    return { name, problem: missing === 'text' ? 'Say in a few words what the branch is for.' : `Fill in ${missing}.` };
+    return { name, problem: missing === 'text' ? 'Say in a few words what the branch is for.' : `The ${missing} is still missing.` };
   }
   const whole = !name.includes('{');
   if (whole && !isRefName(name)) {

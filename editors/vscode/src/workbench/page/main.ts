@@ -286,13 +286,13 @@ class Workbench implements Shell {
         h(
           'p',
           { class: 'wb-facts' },
-          kind !== '' && about !== undefined && h('span', { class: `certainty ${about.kindCertainty}`, title: CERTAINTY_WORDS[about.kindCertainty] }, kind, about.kindCertainty === 'guessed' && h('span', { class: 'muted' }, ', a guess')),
+          kind !== '' && about !== undefined && h('span', { class: `certainty ${about.kindCertainty}`, title: CERTAINTY_WORDS[about.kindCertainty] }, about.kindCertainty === 'guessed' ? `${kind}, a guess` : kind),
           about?.version !== undefined && h('span', { class: 'wb-fact' }, icon('tag'), h('code', {}, exact(about.version))),
           internet !== undefined && h('span', { class: 'wb-fact' }, icon(internet === 'yes' ? 'globe' : 'noEntry'), INTERNET_WORDS[internet]),
           about !== undefined && about.counts.users > 0 && h('span', { class: 'wb-fact' }, icon('user'), `used by ${plural(about.counts.users, 'repository', 'repositories')} here`),
         ),
       ),
-      h('div', { class: 'wb-side' }, chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(), icon('refresh'))),
+      h('div', { class: 'wb-side' }, server !== undefined && chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(), icon('refresh'))),
     );
     this.drawNotes();
   }

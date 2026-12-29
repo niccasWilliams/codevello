@@ -383,7 +383,7 @@ export class PipelinePart implements Part {
         const marked = diagnosis?.line === number;
         body.append(h('li', { class: marked ? 'marked' : '', ...(marked ? { 'aria-current': 'true' } : {}) }, h('span', { class: 'log-no' }, String(number)), h('span', { class: 'log-text' }, exact(line))));
       });
-      const reason = section.reason === 'error' ? tag('where it failed', 'cross', 'err') : section.reason === 'command' ? tag('command') : section.reason === 'end' ? tag('end') : false;
+      const reason = section.reason === 'error' && tag('where it failed', 'cross', 'err');
       parts.push(h('section', { class: `log-section ${section.reason}` }, h('h4', {}, exact(section.title), reason), body));
       next = Math.max(next, section.firstLine + section.lines.length);
     }

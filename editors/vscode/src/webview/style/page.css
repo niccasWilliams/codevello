@@ -438,6 +438,15 @@ body {
   opacity: 1;
 }
 
+/* In high contrast every button has the same ground and line: the chosen one is told by a
+   stronger line and weight, not by a fill that is not there. */
+.vscode-high-contrast .segmented button[aria-checked='true'] {
+  font-weight: 600;
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+  outline-offset: -3px;
+}
+
 .pairs {
   display: flex;
   flex-direction: column;

@@ -168,9 +168,7 @@ export class EnvironmentPart implements Part {
     notes.value = draft.notes;
     const reachable = field('Which hosts do jobs reach all the same?', typed('reachable', input(draft.reachable, { placeholder: 'packages.example.com' })), 'A package index or a mirror inside your network, for example. Separate several with commas.', { note: this.origin(data, 'reachable') || h('span', {}) });
     reachable.hidden = draft.internet === 'yes';
-    set(this.element, 
-      this.head(),
-      h(
+    const form = h(
         'section',
         { class: 'block env-form' },
         places.length > 1 &&
@@ -213,7 +211,8 @@ export class EnvironmentPart implements Part {
         ),
         h('p', { class: 'muted' }, 'Saved for you alone, in your own settings. Shared, they are written to ', h('code', {}, '.codevello/repository.json'), ' and go into the repository with your next commit.'),
         this.slot,
-      ),
+      );
+    const layers =
       data.layers.length > 0 &&
         block(
           'Where the answers come from',
@@ -226,7 +225,7 @@ export class EnvironmentPart implements Part {
               return h('li', {}, icon('folder'), h('div', {}, h('code', { title: layer.folder }, exact(layer.folder === path ? 'This repository' : layer.folder)), tag(ORIGIN_WORDS[layer.origin], ORIGIN_SIGN[layer.origin]), h('div', { class: 'muted' }, said.length === 0 ? 'Says nothing of its own.' : exact(said.join(' \u00b7 ')))));
             }),
           ),
-        ),
-    );
+        );
+    set(this.element, this.head(), h('div', { class: 'env-body' }, form, layers));
   }
 }
