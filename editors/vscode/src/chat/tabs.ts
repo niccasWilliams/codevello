@@ -113,8 +113,13 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
    * moment after it was shown. Says no if something else keeps that place.
    */
   inFront(chat: ChatController): Promise<boolean> {
+    return this.once(chat, (panel) => panel.active);
+  }
+
+  /** Waits until the tab of a chat is as `reached` says, and says no if that does not come. */
+  private once(chat: ChatController, reached: (panel: vscode.WebviewPanel) => boolean): Promise<boolean> {
     const panel = this.tabs.get(chat)?.panel;
-    if (panel === undefined || panel.active) {
+    if (panel === undefined || reached(panel)) {
       return Promise.resolve(panel !== undefined);
     }
     return new Promise((done) => {
@@ -122,10 +127,10 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
         clearTimeout(timer);
         moved.dispose();
         closed.dispose();
-        done(this.tabs.get(chat)?.panel === panel && panel.active);
+        done(this.tabs.get(chat)?.panel === panel && reached(panel));
       };
       const timer = setTimeout(end, FRONT_MS);
-      const moved = panel.onDidChangeViewState(() => (panel.active ? end() : undefined));
+      const moved = panel.onDidChangeViewState(() => (reached(panel) ? end() : undefined));
       const closed = panel.onDidDispose(() => {
         clearTimeout(timer);
         moved.dispose();
@@ -140,12 +145,14 @@ export class ChatTabs implements vscode.WebviewPanelSerializer, vscode.Disposabl
   }
 
   /** Brings the tab of a chat to the front, opening it if it has none, and tells its page. */
-  reveal(chat: ChatController, message: ToView): void {
+  async reveal(chat: ChatController, message: ToView): Promise<void> {
     this.set(chat, true);
     const tab = this.tabs.get(chat);
     tab?.page.hold(message);
     // Without the focus, as in the side bar: the page takes it, and nothing else does after it.
+    // It cannot while its tab is behind another one.
     tab?.panel.reveal(undefined, true);
+    await this.once(chat, (panel) => panel.visible);
     tab?.page.deliver();
   }
 

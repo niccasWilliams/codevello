@@ -418,7 +418,7 @@ test('a window that goes leaves its chats in their tabs, for the next one to fin
   const window = open(context);
   const chat = await ready(window);
   const tabs = new ChatTabs(window.shop.uri as unknown as vscode.Uri, window.chats, () => undefined);
-  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => Promise.resolve(tabs.reveal(one, message)), raise: (one) => tabs.raise(one), inSight: () => true, inFront: (one) => tabs.inFront(one) });
+  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => tabs.reveal(one, message), raise: (one) => tabs.raise(one), inSight: () => true, inFront: (one) => tabs.inFront(one) });
   await window.chats.toTab(chat);
   const panel = editor.panels.find((one) => one.viewType === TAB_TYPE) as Panel;
   // As the editor does it: what the extension registered goes first, in the order it was registered.
@@ -433,7 +433,7 @@ test('only the tab of the chat is moved to a window of its own, once it is in fr
   const chat = await ready(window);
   const tabs = new ChatTabs(window.shop.uri as unknown as vscode.Uri, window.chats, () => undefined);
   context.after(() => tabs.dispose());
-  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => Promise.resolve(tabs.reveal(one, message)), raise: (one) => tabs.raise(one), inSight: () => true, inFront: (one) => tabs.inFront(one) });
+  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => tabs.reveal(one, message), raise: (one) => tabs.raise(one), inSight: () => true, inFront: (one) => tabs.inFront(one) });
   await window.chats.toTab(chat);
   const panel = editor.panels.find((one) => one.viewType === TAB_TYPE) as Panel;
   const moves = (): number => editor.commands.filter(([name]) => name === 'workbench.action.moveEditorToNewWindow').length;

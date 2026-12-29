@@ -2066,7 +2066,8 @@ async function several(api: TestApi): Promise<void> {
   // A chat moves into a tab of the editor and back. It is never in both places.
   await vscode.commands.executeCommand('codevello.chatToTab', keyOf(api, PROMPTS.edit));
   await until('the tab of the chat', () => chatTabs().length === 1);
-  assert.deepEqual(chatTabs(), [`${cut(PROMPTS.edit, 32)} \u00b7 waits for you`]);
+  // The editor is told the name after it was asked for the tab.
+  await until('the name of the tab', () => chatTabs()[0] === `${cut(PROMPTS.edit, 32)} \u00b7 waits for you`);
   assert.notEqual(api.controller.side?.key, keyOf(api, PROMPTS.edit), 'the side bar shows another chat now');
   assert.equal(api.controller.waiting, 1, 'moving it answered nothing');
   assert.equal(api.controller.list().find((chat) => chat.title === PROMPTS.hang)?.state, 'running');
