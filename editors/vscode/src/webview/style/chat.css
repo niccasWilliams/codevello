@@ -1319,6 +1319,18 @@ button.option.quiet:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
+/* The way to the workbench, with what is new there above it. */
+.tour .eyebrow {
+  margin-bottom: var(--s2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tour-entry > .icon {
+  color: var(--accent);
+}
+
 .recent-head {
   display: flex;
   align-items: baseline;

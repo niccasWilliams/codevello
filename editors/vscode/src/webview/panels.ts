@@ -98,6 +98,21 @@ function starters(frame: Frame, compose: (request: string) => void): HTMLElement
 }
 
 /**
+ * The way to the workbench from an empty chat. The strip above the chat leads there too,
+ * but it can be put away, and whoever has just updated has not seen either yet.
+ */
+function tour(): HTMLElement {
+  const open = h(
+    'button',
+    { type: 'button', class: 'starter tour-entry', title: 'Open the workbench: the map of this repository, its pipeline, branches, versions and environment' },
+    icon('graph'),
+    h('span', { class: 'starter-text' }, 'Open the workbench'),
+  );
+  open.addEventListener('click', () => send({ type: 'workbench' }));
+  return h('section', { class: 'tour', 'aria-labelledby': 'tour-head' }, h('h3', { id: 'tour-head', class: 'eyebrow' }, 'New: map, pipeline, branches'), h('ul', { class: 'starters' }, h('li', {}, open)));
+}
+
+/**
  * The newest earlier chats of the project, to go on with one of them instead of beginning.
  * A title is text of a saved file: it is drawn as text, with nothing hidden in it.
  */
@@ -163,5 +178,5 @@ export function welcome(frame: Frame, compose: (request: string) => void): HTMLE
       ),
     );
   }
-  return h('div', { class: 'welcome' }, head, starters(frame, compose), recent(frame));
+  return h('div', { class: 'welcome' }, head, starters(frame, compose), tour(), recent(frame));
 }

@@ -263,6 +263,9 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the strip', () => tools.readChat<string>(`doc.querySelector('.glance-name')?.textContent ?? ''`).then((name) => name.includes('retry-payments'), () => false));
   assert.equal(await tools.readChat<number>(`doc.querySelectorAll('.glance-path li').length`), 3);
   assert.equal(await tools.readChat<string>(`doc.querySelector('.glance-next button')?.textContent ?? ''`), 'Update from dev');
+  // The workbench is named where the repository is shown, and offered in an empty chat.
+  assert.equal(await tools.readChat<string>(`doc.querySelector('.glance-open')?.textContent ?? ''`), 'Workbench');
+  assert.equal(await tools.readChat<number>(`doc.querySelectorAll('.welcome .tour-entry').length`), 1);
   assert.equal(await tools.readChat<boolean>(`doc.documentElement.scrollWidth <= win.innerWidth`), true, 'the strip does not make the view scroll sideways');
   await shot('workbench-strip-dark', { ...SIZE, sideBar: 300 });
   await vscode.commands.executeCommand('codevello.hideOverview');
