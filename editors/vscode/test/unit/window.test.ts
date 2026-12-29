@@ -16,7 +16,7 @@ import type { ChatController } from '../../src/chat/controller';
 import type { DiffDocuments } from '../../src/chat/diffs';
 import { ChatPage } from '../../src/chat/page';
 import { ChatTabs, TAB_TYPE } from '../../src/chat/tabs';
-import type { ToView } from '../../src/shared/messages';
+import { MAX_PROMPT_CHARS, type ToView } from '../../src/shared/messages';
 import type { KeptChats } from '../../src/shared/openChats';
 
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -264,6 +264,27 @@ test('a message nobody read is kept when the window goes', async (context) => {
   assert.equal(chat.frame().waiting?.length, 1);
   window.close();
   assert.equal(window.inMemory().chats[0]?.draft, 'And use the port 5433.');
+});
+
+test('a message that is too large for the program is back in the prompt with all it carried', async (context) => {
+  const window = open(context);
+  const chat = await ready(window);
+  for (const name of ['one.log', 'two.log']) {
+    await chat.receive({ type: 'attachFile', name, text: 'x'.repeat(5_000_000) });
+  }
+  send(chat, 'What went wrong?');
+  await until('the message to come back', () => chat.draft === 'What went wrong?');
+  assert.deepEqual(chat.frame().attachments?.map((one) => one.name), ['one.log', 'two.log']);
+  assert.equal(chat.items().some((item) => item.kind === 'user'), false, 'it was not said in the chat');
+  assert.equal(chat.frame().running, false);
+});
+
+test('a prompt as long as one may be is kept whole over a restart of the window', async (context) => {
+  const window = open(context);
+  const chat = await ready(window);
+  await chat.receive({ type: 'draft', text: 'x'.repeat(MAX_PROMPT_CHARS), at: 1 });
+  window.close();
+  assert.equal(window.inMemory().chats[0]?.draft?.length, MAX_PROMPT_CHARS);
 });
 
 test('a long prompt comes back whole when its page does', async (context) => {

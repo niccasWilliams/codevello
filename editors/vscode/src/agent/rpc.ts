@@ -77,7 +77,7 @@ export class RpcPeer {
     const id = this.nextId++;
     const line = encodeLine({ jsonrpc: '2.0', id, method, params });
     if (line === undefined) {
-      return Promise.reject(new RpcError(ErrorCode.InvalidRequest, 'The message is too large to send.'));
+      return Promise.reject(new RpcError(ErrorCode.InvalidRequest, 'The message is too large to send.', { reason: 'too_large' }));
     }
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });

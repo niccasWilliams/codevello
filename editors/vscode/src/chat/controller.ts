@@ -156,6 +156,8 @@ interface Turn {
 }
 
 /** The errors of a prompt that failed for its images. */
+/** A message refused for one of these was read by nobody: it goes back into the prompt. */
+const REFUSED_UNREAD = ['too_many_running', 'too_large'];
 const IMAGE_REASONS = ['images_unsupported', 'image_refused'];
 
 const AUTO_CONTEXT: readonly AutoContext[] = ['fileAndSelection', 'selection', 'never'];
@@ -1586,7 +1588,7 @@ export class ChatController {
       if (generation !== this.agent.life || turn !== this.turn || error instanceof ConnectionClosed) {
         return;
       }
-      if (back !== undefined && reason(error) === 'too_many_running') {
+      if (back !== undefined && REFUSED_UNREAD.includes(reason(error) ?? '')) {
         this.apply([...this.transcript.unsent(), ...this.transcript.notice('warning', 'Not sent yet', describe(error))]);
         this.giveBack(back);
       } else {

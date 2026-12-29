@@ -71,5 +71,6 @@ export class LineDecoder {
 export function encodeLine(message: unknown, limit: number = MAX_MESSAGE_BYTES): string | undefined {
   // JSON.stringify escapes line breaks inside strings, so the line has none.
   const line = JSON.stringify(message);
-  return Buffer.byteLength(line, 'utf8') > limit ? undefined : `${line}\n`;
+  // The program counts the line break as well.
+  return Buffer.byteLength(line, 'utf8') + 1 > limit ? undefined : `${line}\n`;
 }

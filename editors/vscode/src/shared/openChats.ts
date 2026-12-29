@@ -2,6 +2,7 @@
 // notification name them, and as the window keeps them over a reload. Titles come from
 // conversations: they are shown, never acted on.
 
+import { MAX_PROMPT_CHARS } from './messages';
 import type { SameFile } from './model';
 
 /** Where a chat is shown: in the side bar, or in a tab of the editor, which can be a window of its own. */
@@ -134,8 +135,8 @@ export interface KeptChats {
 const MAX_KEPT = 32;
 /** A name a task gives a chat is a few words. */
 export const MAX_NAME_CHARS = 80;
-/** A prompt can be long; what the window keeps of it is bounded all the same. */
-export const MAX_KEPT_DRAFT_CHARS = 100_000;
+/** What can be sent is kept whole. What came back into a prompt can make it longer than that. */
+export const MAX_KEPT_DRAFT_CHARS = MAX_PROMPT_CHARS;
 
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;

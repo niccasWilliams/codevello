@@ -820,6 +820,40 @@ async function theContextThatGoesAlongIsASetting(): Promise<void> {
   await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
 }
 
+/** A huge log pasted into the prompt: nothing of it goes away by itself, and the way on stands beside it. */
+async function aPromptThatIsTooLongStaysAndSaysSo(api: TestApi): Promise<void> {
+  const [key, said] = [api.controller.current.key, api.controller.items().length];
+  const state = (): Promise<{ length: number; line: string; disabled: boolean }> =>
+    inView("({ length: doc.querySelector('textarea').value.length, line: doc.querySelector('[data-strip=\"long\"]')?.textContent ?? '', disabled: doc.querySelector('.send').disabled })");
+  await inView(
+    `(() => { const input = doc.querySelector('textarea'); const log = 'line of a log\\n'.repeat(20000); input.value = 'What went wrong here? '; input.dispatchEvent(new win.Event('input'));
+      const data = new win.DataTransfer(); data.setData('text/plain', log); input.dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: data }));
+      input.value += log; input.dispatchEvent(new win.Event('input')); return true; })()`,
+  );
+  const long = await state();
+  assert.equal(long.length, 280_022);
+  assert.match(long.line, /280,022 .*200,000/);
+  assert.equal(long.disabled, true);
+  await shot('prompt-too-long');
+  await inView("doc.querySelector('textarea').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+  await inView("doc.querySelector('.send').click()");
+  // Another chat and back: the page still has it, and still says so.
+  const other = api.controller.list().find((chat) => chat.key !== key)?.key;
+  await vscode.commands.executeCommand('codevello.showChat', other);
+  await until('the other chat without the line', async () => (await state()).line === '');
+  await vscode.commands.executeCommand('codevello.showChat', key);
+  await until('the long prompt to be back', async () => (await state()).length === 280_022 && (await state()).line !== '');
+  assert.equal(api.controller.items().length, said, 'nothing was sent');
+  // What was pasted goes along as a file, and the question stays.
+  await inView("doc.querySelector('[data-strip=\"long\"] button').click()");
+  await until('the text to be attached', () => api.controller.frame().attachments?.length === 1);
+  await until('the question alone in the prompt', async () => (await prompt()) === 'What went wrong here? ');
+  const { line, disabled } = await state();
+  assert.deepEqual([line, disabled], ['', false]);
+  await inView("doc.querySelector('.tray .attachment-remove').click()");
+  await until('nothing to be attached', () => api.controller.frame().attachments === undefined);
+}
+
 /**
  * A running command reports all of its output several times a second. The view is given
  * such reports here as the program sends them, and has to leave alone what a user holds
@@ -2120,6 +2154,7 @@ async function several(api: TestApi): Promise<void> {
   // (The steps above sent from this chat past its page, which emptied what the window kept for it.)
   await vscode.commands.executeCommand('codevello.showChat', second);
   await until('the chat with the question', async () => api.controller.chat === asking && (await inView<number>("doc.querySelectorAll('.item.question.done').length")) === 1);
+  await aPromptThatIsTooLongStaysAndSaysSo(api);
   await type('Use the port 5433.');
   // Drawn by a window that had not heard the last letters yet: they stay, and it is told.
   const late = JSON.stringify({ type: 'reset', frame: api.controller.frame(), items: api.controller.items(), draft: 'Use the port 54', heard: 1 });

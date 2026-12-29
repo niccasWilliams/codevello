@@ -4,11 +4,12 @@ import type { BackgroundCommand, Choice } from '../agent/protocol';
 import { type Pending, sizeText } from '../shared/attachments';
 import { withMentions, withRequest } from '../shared/draft';
 import { plural, tokens } from '../shared/format';
+import { MAX_PROMPT_CHARS } from '../shared/messages';
 import type { AutoContext, ContextAnswer, Frame, Select } from '../shared/model';
 import { elapsed } from '../shared/steps';
 import { usageShown } from '../shared/usage';
 import { draft, keepDraft, send } from './api';
-import { attachAll, attachRead, carriesFiles, draggedUris, pictureUrl } from './attach';
+import { attachAll, attachRead, attachText, carriesFiles, draggedUris, pictureUrl } from './attach';
 import { contextBody, ring } from './context';
 import { add, button, exact, h, icon, iconButton, type IconName, set } from './dom';
 import { showPicture } from './lightbox';
@@ -68,6 +69,8 @@ function groupsOf(select: Select, kind: Kind): MenuGroup[] {
   }));
 }
 
+const PASTED_NAME = 'Pasted text.txt';
+
 export class Composer {
   readonly element: HTMLElement;
   private readonly input = h('textarea', {
@@ -101,6 +104,10 @@ export class Composer {
   private readonly dropPlace = h('div', { class: 'drop-place', 'aria-hidden': 'true' }, icon('clip'), h('span', {}, 'Drop to attach'));
   /** Said while something that was pasted or dropped is looked at, and of what was not taken. */
   private said = '';
+  /** The longest text that was pasted and still stands in the prompt. */
+  private pasted = '';
+  /** A text on its way into a file, and what was attached before. It leaves the prompt once it is there. */
+  private moving: { readonly text: string; readonly before: readonly string[] } | undefined;
   private readonly suggestions = h('div', { class: 'suggestions', id: 'file-suggestions', role: 'listbox', 'aria-label': 'Files' });
   private readonly controls = h('div', { class: 'controls' });
   /** What is said above the prompt for as long as it holds: a mode that acts unasked, a window that fills up. */
@@ -158,6 +165,12 @@ export class Composer {
       if (files.length > 0 && this.frame?.attach !== undefined) {
         event.preventDefault();
         void this.take(files);
+        return;
+      }
+      // As the text field takes it over.
+      const text = (event.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
+      if (text.length > this.pasted.length || !this.input.value.includes(this.pasted)) {
+        this.pasted = text;
       }
     });
     this.watchDrops();
@@ -174,6 +187,7 @@ export class Composer {
    * where the host does not have it like this.
    */
   write(text: string, tell = false): void {
+    this.moving = undefined;
     if (this.input.value !== text) {
       this.input.value = text;
       this.grow();
@@ -210,6 +224,7 @@ export class Composer {
    */
   update(frame: Frame): void {
     this.frame = frame;
+    this.moved();
     // The line above the box says what Enter does then; the box does not say it a second time.
     this.input.placeholder = frame.running ? 'Write a message' : PLACEHOLDER;
     // While a turn runs, Enter does something else than usual, and which is said in the box.
@@ -223,7 +238,7 @@ export class Composer {
     this.draw('tray', JSON.stringify([frame.attachments, frame.attachNote, this.said]), () => this.drawTray());
     this.enableSubmit();
     this.draw('chips', JSON.stringify([frame.context, frame.autoContext]), () => this.drawChips());
-    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting, this.blind(), frame.compactLater]), () => this.drawStrips());
+    this.showStrips(frame);
     if (this.menu !== undefined) {
       // The button a list hangs on stays until the list is closed; the list itself follows.
       const select = this.selectOf(this.menu.kind);
@@ -680,6 +695,47 @@ export class Composer {
     return (options.find((option) => option.value === 'ask') ?? options.find((option) => option.warning === undefined))?.value;
   }
 
+  private showStrips(frame: Frame): void {
+    const long = this.tooLong ? this.input.value.length : 0;
+    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting, this.blind(), frame.compactLater, long, frame.attach?.files !== undefined]), () => this.drawStrips());
+  }
+
+  private get tooLong(): boolean {
+    return this.input.value.length > MAX_PROMPT_CHARS;
+  }
+
+  /** Has the pasted text go along as a file. Where all is one text, or too long without it as well, that is the prompt. */
+  private moveToFile(): void {
+    const { value } = this.input;
+    const limits = this.frame?.attach;
+    if (limits === undefined || this.moving !== undefined) {
+      return;
+    }
+    const alone = this.pasted !== '' && value.includes(this.pasted) && value.length - this.pasted.length <= MAX_PROMPT_CHARS;
+    const text = alone ? this.pasted : value;
+    if (!attachText(PASTED_NAME, text, limits)) {
+      return this.say('Not attached: the text is too large. Save it in the project and name the file with @.');
+    }
+    this.moving = { text, before: (this.frame?.attachments ?? []).map((one) => one.id) };
+  }
+
+  /** The text is a file at the prompt now, so it goes out of the prompt, and not before that. */
+  private moved(): void {
+    const { moving } = this;
+    if (moving === undefined || this.frame?.attachments?.some((one) => one.name === PASTED_NAME && !moving.before.includes(one.id)) !== true) {
+      return;
+    }
+    this.moving = undefined;
+    const at = this.input.value.indexOf(moving.text);
+    if (at >= 0) {
+      this.pasted = '';
+      this.input.value = this.input.value.slice(0, at) + this.input.value.slice(at + moving.text.length);
+      keepDraft(this.input.value);
+      this.grow();
+      this.input.focus();
+    }
+  }
+
   /** What holds for the whole chat and must not be overlooked, each with the way out of it. */
   private drawStrips(): void {
     const frame = this.frame;
@@ -694,6 +750,23 @@ export class Composer {
           icon(MODE_SIGN[mode.value] ?? 'bolt'),
           h('span', { class: 'strip-text', title: mode.warning }, h('strong', {}, `${mode.name} mode is on`), h('span', { class: 'strip-more' }, 'Changes and commands run without asking')),
           calm !== undefined && button('Turn off', { class: 'quiet small' }, () => send({ type: 'setMode', value: calm })),
+        ),
+      );
+    }
+    if (this.tooLong) {
+      const files = frame?.attach?.files !== undefined;
+      rows.push(
+        h(
+          'div',
+          { class: 'strip wraps full', role: 'status', 'data-strip': 'long' },
+          icon('problem'),
+          h('span', { class: 'strip-text' }, h('strong', {}, 'Too long to send')),
+          files && h('span', { class: 'strip-actions' }, button('Attach as a file', { class: 'quiet small', title: 'The model gets the parts that matter most. A file saved in the project it can read whole.' }, () => this.moveToFile())),
+          h(
+            'span',
+            { class: 'strip-why' },
+            `${plural(this.input.value.length, 'character')}, and ${MAX_PROMPT_CHARS.toLocaleString('en-US')} can be sent. ${files ? 'Attach the text as a file' : 'Save the text as a file in the project and name it with @'}, or shorten it. Until then only this view keeps it.`,
+          ),
         ),
       );
     }
@@ -947,9 +1020,12 @@ export class Composer {
   private enableSubmit(): void {
     if (this.submitButton !== undefined) {
       const nothing = this.input.value.trim() === '' && (this.frame?.attachments?.length ?? 0) === 0;
-      this.submitButton.disabled = nothing;
+      this.submitButton.disabled = nothing || this.tooLong;
       // While a turn runs there is one thing to press, stopping, until there is something to add.
       this.submitButton.hidden = nothing && this.frame?.running === true;
+    }
+    if (this.frame !== undefined) {
+      this.showStrips(this.frame);
     }
   }
 
@@ -958,6 +1034,10 @@ export class Composer {
     const text = this.input.value;
     const attached = (this.frame?.attachments?.length ?? 0) > 0;
     if ((text.trim() === '' && !attached) || this.frame?.blocked !== undefined) {
+      return;
+    }
+    if (this.tooLong) {
+      this.strips.querySelector<HTMLElement>('[data-strip="long"] button')?.focus();
       return;
     }
     if (this.blind() !== undefined && !withoutImages) {

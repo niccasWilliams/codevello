@@ -60,6 +60,9 @@ Notable changes are listed here. The format follows
   chat is drawn, shown again, moved to a tab or replaced by a new one at that very moment. A message
   sent at such a moment is back in the prompt, and what you write while a message waits stays when
   that message is sent.
+- A prompt that is too long to send, such as a pasted log, no longer vanishes in VS Code. It stays, a
+  line above it says how long it is and what the limit is, and one press attaches the pasted text as
+  a file. A message too large for the program comes back into the prompt with its attachments.
 - A press in the workbench of the editor was lost when the page looked again at that moment.
 - A server that connected at the very moment its list was read stayed "Connecting" in the settings of
   the editor, without its tools, until something else changed.

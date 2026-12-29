@@ -33,4 +33,7 @@ test('a line over the limit is dropped once and the next one is read', () => {
 test('a message is one line, and one over the limit is not sent', () => {
   assert.equal(encodeLine({ text: 'a\nb' }), '{"text":"a\\nb"}\n');
   assert.equal(encodeLine({ text: 'x'.repeat(20) }, 16), undefined);
+  // The program counts the line break as well, and would answer nothing to a line it dropped.
+  assert.equal(encodeLine('x'.repeat(13), 16)?.length, 16);
+  assert.equal(encodeLine('x'.repeat(14), 16), undefined);
 });

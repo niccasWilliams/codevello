@@ -3,6 +3,7 @@
 // picture is asked from the host by its id.
 
 import { fitted, imageType, type Limits, SNIFF_BYTES } from '../shared/attachments';
+import { MAX_ATTACHED_CHARS } from '../shared/messages';
 import { send } from './api';
 
 /** Text is sent as text up to this size; the program cuts what the model gets itself. */
@@ -189,6 +190,24 @@ export async function attachAll(files: readonly File[], limits: Limits): Promise
     send(text === undefined ? { type: 'attachFile', name, data: toBase64(bytes) } : { type: 'attachFile', name, text });
   }
   return refused;
+}
+
+/** Attaches a text as a file. Says `false` where it is too large for one. */
+export function attachText(name: string, text: string, limits: Limits): boolean {
+  const bytes = new TextEncoder().encode(text);
+  if (limits.files === undefined || bytes.length > limits.files.maxBytes) {
+    return false;
+  }
+  if (bytes.length <= MAX_TEXT_BYTES) {
+    send({ type: 'attachFile', name, text });
+    return true;
+  }
+  const data = toBase64(bytes);
+  if (data.length > MAX_ATTACHED_CHARS) {
+    return false;
+  }
+  send({ type: 'attachFile', name, data });
+  return true;
 }
 
 /** Images the host read from files: scaled here and attached like pasted ones. */

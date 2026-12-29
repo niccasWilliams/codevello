@@ -1,7 +1,7 @@
 // The one channel out of the page: messages to the extension host.
 
 import { withRequest } from '../shared/draft';
-import type { FromView } from '../shared/messages';
+import { type FromView, MAX_PROMPT_CHARS } from '../shared/messages';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
@@ -84,7 +84,10 @@ export function keepDraft(text: string): void {
     written.set(chat, { text, at: last });
   }
   api.setState({ ...(chat === undefined ? {} : { chat }), draft: text, at: last });
-  send({ type: 'draft', text, at: last });
+  // One the host would not take stays here alone, which the line above the prompt says.
+  if (text.length <= MAX_PROMPT_CHARS) {
+    send({ type: 'draft', text, at: last });
+  }
 }
 
 /**
