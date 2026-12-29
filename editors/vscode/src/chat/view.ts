@@ -164,6 +164,8 @@ export class ChatView implements vscode.WebviewViewProvider {
   /**
    * The page. Its policy allows this extension's script, by a nonce, and its style sheet;
    * no inline script, no remote content, no connections, no forms that submit anywhere.
+   * An image is shown from the memory of the page alone (`blob:`): one the user attached,
+   * after the page itself found it to be a bitmap. No address, no `data:`, and so no SVG.
    */
   private html(webview: vscode.Webview, dist: vscode.Uri): string {
     const nonce = randomBytes(16).toString('base64');
@@ -172,6 +174,7 @@ export class ChatView implements vscode.WebviewViewProvider {
     const policy = [
       "default-src 'none'",
       `style-src ${webview.cspSource}`,
+      'img-src blob:',
       `script-src 'nonce-${nonce}'`,
       "form-action 'none'",
       "base-uri 'none'",

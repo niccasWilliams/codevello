@@ -493,3 +493,166 @@ test('a file that is not saved is asked about as such, once, with the way on nam
   assert.equal(approval.reason, why);
   assert.deepEqual(approval.choices.map((choice) => choice.label), ['Save and Continue', 'Leave the file alone']);
 });
+
+test('a step says since when it runs: from its start, and from the answer where it had to ask', () => {
+  let clock = 1000;
+  const log = new Transcript((path) => path, () => clock);
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-0', title: 'Read guide.md', kind: 'read', status: 'in_progress' });
+  assert.equal(tool(log.snapshot()).startedAt, 1000);
+
+  clock = 2000;
+  log.approvalRequested('a1', APPROVAL);
+  clock = 9000;
+  log.approvalResolved('a1', 'allowed');
+  assert.equal(tool(log.snapshot(), 1).startedAt, 9000);
+  assert.equal(tool(log.snapshot()).startedAt, 1000);
+});
+
+const COMMAND = {
+  sessionId: 's',
+  toolCall: {
+    toolCallId: 'call-2',
+    title: 'Run a shell command in tools',
+    status: 'pending',
+    content: [{ type: 'content', content: { type: 'text', text: 'npm test' } }],
+    rawInput: { command: 'npm test', cwd: 'tools' },
+    _meta: { 'codevello/reason': 'The auto mode asks here: the command reaches the network.' },
+  },
+  options: [
+    { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'allow-session', name: 'Allow this exact command for the session', kind: 'allow_always' },
+    { optionId: 'allow-alike', name: 'Allow `npm test …` for the session', kind: 'allow_always' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ],
+};
+
+test('in the mode that runs through, a command is allowed for one time only', () => {
+  const asked = (mode?: string): NonNullable<ReturnType<typeof tool>['approval']> => {
+    const log = new Transcript((path) => path);
+    log.approvalRequested('a1', COMMAND, mode);
+    const approval = tool(log.snapshot()).approval;
+    assert.ok(approval);
+    return approval;
+  };
+  const auto = asked('auto');
+  assert.deepEqual(auto.choices.map((choice) => choice.id), ['allow-once', 'deny']);
+  assert.equal(auto.auto, true);
+  assert.equal(auto.where, 'tools');
+  assert.equal(auto.body, 'npm test');
+  // Every other mode offers what the program offers, and a tool keeps its answers in auto too.
+  assert.deepEqual(asked('ask').choices.map((choice) => choice.id), ['allow-once', 'allow-session', 'allow-alike', 'deny']);
+  assert.equal(asked('ask').auto, undefined);
+  assert.equal(asked().choices.length, 4);
+  const log = new Transcript((path) => path);
+  log.approvalRequested('a2', { ...APPROVAL, options: [...APPROVAL.options, { optionId: 'allow-session', name: 'Allow this tool for the session', kind: 'allow_always' }] }, 'auto');
+  assert.equal(tool(log.snapshot()).approval?.choices.length, 3);
+});
+
+test('images of a chat that is opened again belong to their message, and one that is gone is a mark', () => {
+  const log = new Transcript((path) => path);
+  const chunk = (content: unknown): void => void log.update({ sessionUpdate: 'user_message_chunk', messageId: 'msg_0', content });
+  chunk({ type: 'text', text: 'Why is the total cut off?' });
+  chunk({ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=', _meta: { 'codevello/image': { id: '9f86', name: 'Screenshot.png', width: 1280, height: 720, bytes: 48_211, missing: false } } });
+  chunk({ type: 'text', text: '[image no longer stored]', _meta: { 'codevello/image': { id: 'aa11', name: 'old.png', missing: true } } });
+  chunk({ type: 'resource_link', uri: 'file:///w/build.log', name: 'build.log' });
+  const [item, ...rest] = log.snapshot();
+  assert.equal(rest.length, 0);
+  assert.ok(item?.kind === 'user');
+  // The note in the place of the image that is gone is no text of the user.
+  assert.equal(item.text, 'Why is the total cut off?');
+  assert.deepEqual(item.attached, ['/w/build.log']);
+  assert.equal(item.pictures?.length, 2);
+  const [shown, gone] = item.pictures ?? [];
+  assert.deepEqual({ ...shown, id: '' }, { id: '', name: 'Screenshot.png', width: 1280, height: 720, bytes: 48_211 });
+  assert.deepEqual(log.pictures.get(shown?.id ?? ''), { mimeType: 'image/png', data: 'iVBORw0KGgo=' });
+  assert.equal(gone?.missing, true);
+  assert.equal(gone?.name, 'old.png');
+  assert.equal(log.pictures.get(gone?.id ?? ''), undefined);
+  // The same image in two messages is two pictures.
+  log.update({ sessionUpdate: 'user_message_chunk', messageId: 'msg_1', content: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=', _meta: { 'codevello/image': { id: '9f86', name: 'Screenshot.png' } } } });
+  const second = log.snapshot()[1];
+  assert.ok(second?.kind === 'user');
+  assert.notEqual(second.pictures?.[0]?.id, shown?.id);
+  assert.equal(second.text, '');
+});
+
+test('a request that failed for its images can be repeated without them', () => {
+  const log = new Transcript((path) => path);
+  log.user('Look', [], [{ id: 'a1', name: 'Screenshot.png' }]);
+  log.failed('The model small does not see images.', true, true);
+  const notice = log.snapshot()[1];
+  assert.ok(notice?.kind === 'notice');
+  assert.equal(notice.withoutImages, true);
+  const first = log.snapshot()[0];
+  assert.ok(first?.kind === 'user');
+  assert.deepEqual(first.pictures, [{ id: 'a1', name: 'Screenshot.png' }]);
+  // Where nothing can be repeated, nothing is offered.
+  const other = new Transcript((path) => path);
+  other.failed('No.', false, true);
+  const plain = other.snapshot()[0];
+  assert.ok(plain?.kind === 'notice');
+  assert.equal(plain.withoutImages, undefined);
+});
+
+test('steps that run at the same time are told apart by their call, whatever order their news come in', () => {
+  let clock = 0;
+  const log = new Transcript((path) => path, () => (clock += 1000));
+  const call = (id: string, more: Record<string, unknown>): void => void log.update({ sessionUpdate: more['title'] === undefined ? 'tool_call_update' : 'tool_call', toolCallId: id, ...more });
+  call('a', { title: '$ npm test --workspace=cart', kind: 'execute', status: 'in_progress' });
+  call('b', { title: 'Read guide.md', kind: 'read', status: 'in_progress' });
+  call('c', { title: '$ npm test --workspace=stock', kind: 'execute', status: 'in_progress' });
+  // The second ends first, the first writes meanwhile, and the third waits for a yes.
+  call('b', { status: 'completed', rawOutput: { output: 'guide' } });
+  call('a', { rawOutput: { output: 'cart: 12 of 40' } });
+  log.approvalRequested('r1', { ...COMMAND, toolCall: { ...COMMAND.toolCall, toolCallId: 'c' } });
+  call('a', { status: 'completed', rawOutput: { output: 'cart: ok' } });
+  const [a, b, c] = [tool(log.snapshot(), 0), tool(log.snapshot(), 1), tool(log.snapshot(), 2)];
+  assert.deepEqual([a.status, b.status, c.status], ['done', 'done', 'waiting']);
+  assert.deepEqual([a.detail, b.detail], ['cart: ok', 'guide']);
+  assert.equal(c.approval?.requestId, 'r1');
+  assert.equal(a.approval, undefined);
+  assert.deepEqual([a.startedAt, b.startedAt, c.startedAt], [1000, 2000, 3000]);
+  assert.equal(log.snapshot().length, 3, 'no step is listed twice');
+  // The answer goes to the step that asked, and that one runs from then on.
+  log.approvalResolved('r1', 'allowed');
+  assert.equal(tool(log.snapshot(), 2).status, 'running');
+  assert.equal(tool(log.snapshot(), 0).status, 'done');
+  call('c', { status: 'failed', rawOutput: { output: 'stock: 1 failed' } });
+  assert.deepEqual(log.snapshot().map((item) => (item.kind === 'tool' ? item.status : '')), ['done', 'done', 'failed']);
+});
+
+test('a suggestion of the model is shown with its reason, and what it would do stays with the host', () => {
+  const log = new Transcript((path) => path);
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'p', title: 'Propose a strategy', kind: 'other', status: 'in_progress' });
+  const proposal = { kind: 'strategy', title: 'Remember how this repository works', why: 'Most merges went from dev to main.', action: { kind: 'git.saveStrategy', origin: 'private', strategy: {}, label: 'Save' } };
+  log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'p', status: 'completed', _meta: { 'codevello/proposal': proposal } });
+  const item = tool(log.snapshot());
+  assert.deepEqual(item.proposal, { title: 'Remember how this repository works', why: 'Most merges went from dev to main.', label: 'Save' });
+  assert.deepEqual(log.proposal(item.id), proposal.action);
+  // What names no change the workbench knows is no suggestion, and neither is one without a title.
+  const other = new Transcript((path) => path);
+  other.update({ sessionUpdate: 'tool_call', toolCallId: 'q', title: 'Propose', kind: 'other', _meta: { 'codevello/proposal': { ...proposal, action: { kind: 'shell.run', command: 'rm -rf /' } } } });
+  other.update({ sessionUpdate: 'tool_call', toolCallId: 'r', title: 'Propose', kind: 'other', _meta: { 'codevello/proposal': { ...proposal, title: ' ' } } });
+  assert.equal(tool(other.snapshot(), 0).proposal, undefined);
+  assert.equal(tool(other.snapshot(), 1).proposal, undefined);
+  assert.equal(other.proposal(tool(other.snapshot(), 0).id), undefined);
+});
+
+test('a message the running turn read stands where it was taken, and the turn keeps its changes together', () => {
+  const log = transcript();
+  log.user('Raise the timeouts', []);
+  change(log, 'c1', 'guide.md', 'timeout = 30\n', 'timeout = 60\n');
+  const told = log.between('And in the readme too', ['notes.md']);
+  const added = log.snapshot().at(-1);
+  assert.ok(added?.kind === 'user' && added.between === true && added.text === 'And in the readme too');
+  assert.deepEqual(told, [{ type: 'append', item: added }]);
+  assert.equal(log.snapshot().some((item) => item.kind === 'changes'), false, 'it ends nothing: the turn goes on');
+
+  log.update(chunk('agent_message_chunk', 'The readme as well, then.'));
+  change(log, 'c2', 'README.md', 'a\n', 'b\n');
+  log.settle();
+  const listed = log.snapshot().at(-1);
+  assert.ok(listed?.kind === 'changes');
+  assert.deepEqual(listed.files.map((file) => file.label), ['guide.md', 'README.md'], 'what was changed before the message belongs to the same turn');
+  assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool', 'user', 'assistant', 'tool', 'changes']);
+});

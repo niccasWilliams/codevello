@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   agentInfo,
+  backgroundCommands,
   commandNames,
   contextReport,
   filePaths,
@@ -175,10 +176,21 @@ test('a question form yields its options with their descriptions', () => {
   });
   assert.deepEqual(form, {
     question: 'Which database?',
-    options: [{ label: 'Postgres', description: 'What production runs.' }, { label: 'SQLite' }],
+    // The program asks the model to name the answer it would give first.
+    options: [{ label: 'Postgres', description: 'What production runs.', recommended: true }, { label: 'SQLite' }],
     choiceField: 'choice',
     textField: 'answer',
   });
+  // A form of another agent has no such order, and neither has a single answer.
+  const plain = { type: 'string', oneOf: [{ const: 'Yes' }, { const: 'No' }] };
+  assert.deepEqual(questionForm({ mode: 'form', message: 'Go on?', requestedSchema: { properties: { choice: plain } } })?.options, [{ label: 'Yes' }, { label: 'No' }]);
+  const single = questionForm({
+    mode: 'form',
+    message: 'Go on?',
+    requestedSchema: { properties: { choice: { type: 'string', oneOf: [{ const: 'Yes' }] } } },
+    _meta: { 'codevello/question': { options: [{ label: 'Yes', description: ' ' }] } },
+  });
+  assert.deepEqual(single?.options, [{ label: 'Yes' }]);
   assert.equal(questionForm({ mode: 'url', url: 'https://example.com' }), undefined);
   assert.equal(questionForm({ mode: 'form', requestedSchema: { properties: { n: { type: 'number' } } } }), undefined);
 });
@@ -254,4 +266,58 @@ test('the account of the context window is read part by part', () => {
 test('the commands of a session are read by name', () => {
   assert.deepEqual(commandNames({ availableCommands: [{ name: 'compact', description: 'x' }, { description: 'no name' }, 'odd'] }), ['compact']);
   assert.deepEqual(commandNames({}), []);
+});
+
+test('what a prompt may carry is read from the capabilities, and an older program carries text alone', () => {
+  const info = (promptCapabilities: unknown): ReturnType<typeof agentInfo> => agentInfo({ protocolVersion: 1, agentCapabilities: { promptCapabilities } });
+  assert.equal(info(undefined).attach, undefined);
+  assert.equal(info({ image: false, _meta: { 'codevello/images': { maxCount: 4 } } }).attach, undefined);
+  // Images without a word on their size get the usual limits, and no files go along.
+  const plain = info({ image: true }).attach;
+  assert.equal(plain?.images.suggestedSide, 2048);
+  assert.equal(plain?.images.maxCount, 10);
+  assert.equal(plain?.files, undefined);
+  const full = info({
+    image: true,
+    _meta: {
+      'codevello/images': { mimeTypes: ['image/png', 7], maxCount: 4, maxBytes: 1000, maxTotalBytes: 3000, maxSide: 8000, suggestedSide: 1024 },
+      'codevello/files': { maxBytes: 500, maxChars: 100 },
+    },
+  }).attach;
+  assert.deepEqual(full, { images: { mimeTypes: ['image/png'], maxCount: 4, maxBytes: 1000, maxTotalBytes: 3000, suggestedSide: 1024 }, files: { maxBytes: 500 } });
+});
+
+test('a model says whether it sees images, and only yes and no are taken as known', () => {
+  const [models] = selectOptions([
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: 'a',
+      options: [
+        { value: 'a', name: 'a', _meta: { 'codevello/model': { images: 'no' } } },
+        { value: 'b', name: 'b', _meta: { 'codevello/model': { images: 'yes' } } },
+        { value: 'c', name: 'c', _meta: { 'codevello/model': { images: 'unknown' } } },
+        { value: 'd', name: 'd' },
+      ],
+    },
+  ]);
+  assert.deepEqual(models?.groups.flatMap((group) => group.options.map((option) => option.images)), ['no', 'yes', undefined, undefined]);
+});
+
+test('the commands in the background are read as listed, and one nobody can place is left out', () => {
+  const listed = backgroundCommands([
+    { id: 'c1', command: 'npm run dev', state: 'running', exitCode: null, startedAt: '2026-01-05T10:00:00Z', endedAt: null, lastLine: 'ready on port 5173' },
+    { id: 'c2', command: 'npm test', state: 'exited', exitCode: 1, startedAt: '2026-01-05T10:00:00Z', endedAt: '2026-01-05T10:01:06Z', lastLine: '' },
+    { id: 'c3', command: 'sleep 9', state: 'paused' },
+    { command: 'no id', state: 'running' },
+    'c5',
+  ]);
+  assert.deepEqual(listed, [
+    { id: 'c1', command: 'npm run dev', state: 'running', startedAt: Date.parse('2026-01-05T10:00:00Z'), lastLine: 'ready on port 5173' },
+    { id: 'c2', command: 'npm test', state: 'exited', exitCode: 1, startedAt: Date.parse('2026-01-05T10:00:00Z'), endedAt: Date.parse('2026-01-05T10:01:06Z') },
+  ]);
+  assert.deepEqual(backgroundCommands(undefined), []);
+  assert.deepEqual(backgroundCommands([{ id: 'c1', command: 'x', state: 'running', startedAt: 'yesterday' }]), [{ id: 'c1', command: 'x', state: 'running' }]);
 });

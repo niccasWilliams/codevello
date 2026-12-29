@@ -624,3 +624,13 @@ a:hover {
 .fold-part[open] > summary .icon {
   transform: rotate(90deg);
 }
+
+/* Said to a screen reader and drawn nowhere. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

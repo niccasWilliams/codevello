@@ -67,7 +67,7 @@ const ENOUGH_BELOW = 280;
  * page, and else on the side with more room: above the prompt at the foot of the side bar.
  * The side depends on the room alone, so it does not change while a list is searched.
  */
-function float(anchor: HTMLElement, element: HTMLElement, width: number, onClose: () => void): Floating {
+function float(anchor: HTMLElement, element: HTMLElement, width: number, onClose: () => void, tallest = 420): Floating {
   open?.close();
   const place = (): void => {
     const at = anchor.getBoundingClientRect();
@@ -78,7 +78,7 @@ function float(anchor: HTMLElement, element: HTMLElement, width: number, onClose
     const up = below < ENOUGH_BELOW && above > below;
     element.style.width = `${wide}px`;
     element.style.left = `${Math.max(MARGIN, Math.min(at.left, viewWidth - wide - MARGIN))}px`;
-    element.style.maxHeight = `${Math.max(120, Math.min(up ? above : below, 420))}px`;
+    element.style.maxHeight = `${Math.max(120, Math.min(up ? above : below, tallest))}px`;
     element.style.top = up ? '' : `${at.bottom + 4}px`;
     element.style.bottom = up ? `${viewHeight - at.top + 4}px` : '';
   };
@@ -321,7 +321,8 @@ export function openMenu(options: MenuOptions): Menu {
 /** A small window at a button, for something to read and act on. */
 export function openPopover(anchor: HTMLElement, label: string, body: HTMLElement, onClose: () => void = () => undefined): { close(): void; place(): void } {
   const element = h('div', { class: 'menu popover', role: 'dialog', 'aria-label': label, tabindex: '-1' }, body);
-  const floating = float(anchor, element, 320, onClose);
+  // An account is read as a whole, so it takes the room there is before it scrolls.
+  const floating = float(anchor, element, 320, onClose, 560);
   element.focus();
   return floating;
 }

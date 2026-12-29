@@ -1,7 +1,8 @@
 // What the chat view shows, as plain data. The extension host keeps it and sends it to the
 // webview, which only draws: closing and reopening the view loses nothing.
 
-import type { ChoiceGroup, ContextReport, QuestionOption, UsageReport } from '../agent/protocol';
+import type { BackgroundCommand, ChoiceGroup, ContextReport, QuestionOption, UsageReport } from '../agent/protocol';
+import type { Limits, Pending, Picture } from './attachments';
 import type { ChatEntry } from './chats';
 
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed';
@@ -32,12 +33,27 @@ export interface Approval {
   readonly title: string;
   /** The command or the arguments, in full. Empty for a file change. */
   readonly body: string;
+  /** The folder a command runs in, where that is not the root of the project. */
+  readonly where?: string;
+  /**
+   * Asked in the mode that runs through, which stops only for what it holds risky: the
+   * reason then names that risk.
+   */
+  readonly auto?: boolean;
   /** Why the policy asks. */
   readonly reason: string;
   readonly choices: readonly ApprovalChoice[];
   /** The file whose unsaved changes have to be saved first. It is not the change that is allowed. */
   readonly unsaved?: string;
   readonly outcome?: ApprovalOutcome;
+}
+
+/** A suggestion of the model that the user can look at before anything holds. */
+export interface Proposal {
+  readonly title: string;
+  readonly why: string;
+  /** What the step is called where it is confirmed, such as `Save`. */
+  readonly label: string;
 }
 
 export interface DiffSummary {
@@ -64,7 +80,16 @@ export interface ChangedFile extends DiffSummary {
 }
 
 export type Item =
-  | { readonly id: string; readonly kind: 'user'; readonly text: string; readonly attached: readonly string[] }
+  | {
+      readonly id: string;
+      readonly kind: 'user';
+      readonly text: string;
+      readonly attached: readonly string[];
+      /** The images that went with it. Their content is asked for when they are shown. */
+      readonly pictures?: readonly Picture[];
+      /** Written while a turn ran and read by it: it began no turn of its own. */
+      readonly between?: boolean;
+    }
   | { readonly id: string; readonly kind: 'assistant'; readonly text: string }
   | { readonly id: string; readonly kind: 'thought'; readonly text: string }
   | {
@@ -73,6 +98,8 @@ export type Item =
       readonly title: string;
       /** The protocol's category: read, search, edit, execute or other. */
       readonly toolKind: string;
+      /** What the model suggests for the repository. The user looks at it in the workbench; here nothing happens. */
+      readonly proposal?: Proposal;
       readonly status: ToolStatus;
       /** What the tool wrote, or how it ended if it wrote nothing. */
       readonly detail: string;
@@ -81,6 +108,8 @@ export type Item =
       readonly diff?: DiffSummary;
       readonly approval?: Approval;
       readonly durationMs?: number;
+      /** When it began to run, by the clock of the extension host, in milliseconds since 1970. */
+      readonly startedAt?: number;
     }
   | {
       readonly id: string;
@@ -102,6 +131,8 @@ export type Item =
       readonly text: string;
       /** The request that failed can be repeated. */
       readonly retry?: boolean;
+      /** It failed for its images, so it can be repeated without them too. */
+      readonly withoutImages?: boolean;
     };
 
 export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'kind'>> & {
@@ -109,6 +140,7 @@ export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'ki
   /** Of a prompt that is told again in pieces. */
   readonly text?: string;
   readonly attached?: readonly string[];
+  readonly pictures?: readonly Picture[];
   readonly files?: readonly ChangedFile[];
   readonly retry?: boolean;
 };
@@ -164,6 +196,8 @@ export interface Frame {
   readonly folder: string;
   readonly folders: number;
   readonly running: boolean;
+  /** Since when the answer has been running, by the clock of the extension host. */
+  readonly runningSince?: number;
   /** The title of the chat, once something was said in it, with nothing hidden in it. */
   readonly title?: string;
   /** What runs is not an answer but the summary of the conversation so far. */
@@ -177,6 +211,23 @@ export interface Frame {
   readonly autoContext: AutoContext;
   /** The message written while an answer was running, which is sent when that answer is done. */
   readonly queued?: string;
+  /** How many images and files wait with it. */
+  readonly queuedWith?: number;
+  /**
+   * The program takes messages while a turn runs: what is sent then is read before its next
+   * step and begins nothing new.
+   */
+  readonly canAdd?: boolean;
+  /** Messages sent while a turn ran that the program has not read yet. Each can be taken back. */
+  readonly waiting?: readonly WaitingMessage[];
+  /** Commands the model left running, and those that ended lately, in the order they began. */
+  readonly background?: readonly BackgroundCommand[];
+  /** What a message may carry besides text. Missing for a program that takes text alone. */
+  readonly attach?: Limits;
+  /** What waits at the prompt to go with the next message. */
+  readonly attachments?: readonly Pending[];
+  /** Why the last thing was not attached, until something else is. */
+  readonly attachNote?: string;
   readonly canSetUp: boolean;
   readonly canSearchFiles: boolean;
   /** The connection in use can be asked again which models it serves. */
@@ -185,12 +236,23 @@ export interface Frame {
   readonly canShowContext: boolean;
   /** The conversation so far can be summarised to free room. */
   readonly canCompact: boolean;
+  /** The user put the recommendation to compact away for this chat. */
+  readonly compactLater?: boolean;
+  /** The length of the context window can be set for the connection in use, here. */
+  readonly canSetWindow?: boolean;
   /** The program keeps chats, so earlier ones can be listed and opened. */
   readonly canOpenChats: boolean;
   /** The newest other chats of the project, which the empty chat offers. */
   readonly recent: readonly ChatEntry[];
   /** The built-in offline connection is in use, which answers without a model. */
   readonly demo: boolean;
+}
+
+export interface WaitingMessage {
+  readonly id: string;
+  readonly text: string;
+  /** How many images and files go with it. */
+  readonly attached: number;
 }
 
 /** What the view asked about the context window, or why there is no answer. */

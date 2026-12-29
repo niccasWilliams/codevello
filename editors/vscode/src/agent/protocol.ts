@@ -2,6 +2,7 @@
 // program and the extension are released together but need not be the same version, so a
 // field that is missing or of another type is treated as absent, never trusted.
 
+import { type Limits, USUAL_IMAGES } from '../shared/attachments';
 import { count, defined, isRecord, list, record, text } from '../shared/read';
 
 export { count, list, record, text };
@@ -27,6 +28,28 @@ export interface AgentInfo {
   /** Saved chats can be listed and opened again. A program without this has one chat per start. */
   readonly canOpenSessions: boolean;
   readonly canDeleteSessions: boolean;
+  /** Images and files a prompt may carry. A program that names none takes text alone. */
+  readonly attach?: Limits;
+}
+
+/** What the program says a prompt may carry besides its text. */
+function attachLimits(prompt: Record<string, unknown>): Limits | undefined {
+  if (prompt['image'] !== true) {
+    return undefined;
+  }
+  const said = record(meta(prompt, 'images'));
+  const types = list(said['mimeTypes']).map(text).filter(defined);
+  const files = meta(prompt, 'files');
+  return {
+    images: {
+      mimeTypes: types.length > 0 ? types : USUAL_IMAGES.mimeTypes,
+      maxCount: count(said['maxCount']) ?? USUAL_IMAGES.maxCount,
+      maxBytes: count(said['maxBytes']) ?? USUAL_IMAGES.maxBytes,
+      maxTotalBytes: count(said['maxTotalBytes']) ?? USUAL_IMAGES.maxTotalBytes,
+      suggestedSide: count(said['suggestedSide']) ?? USUAL_IMAGES.suggestedSide,
+    },
+    ...(isRecord(files) ? { files: { maxBytes: count(files['maxBytes']) ?? 8 * 1024 * 1024 } } : {}),
+  };
 }
 
 export function agentInfo(result: unknown): AgentInfo {
@@ -41,6 +64,7 @@ export function agentInfo(result: unknown): AgentInfo {
     }
   }
   const sessions = record(capabilities['sessionCapabilities']);
+  const attach = attachLimits(record(capabilities['promptCapabilities']));
   return {
     protocolVersion: count(answer['protocolVersion']),
     name: text(info['title']) ?? text(info['name']) ?? 'Codevello',
@@ -49,6 +73,7 @@ export function agentInfo(result: unknown): AgentInfo {
     canCloseSessions: isRecord(sessions['close']),
     canOpenSessions: capabilities['loadSession'] === true && isRecord(sessions['list']),
     canDeleteSessions: isRecord(sessions['delete']),
+    ...(attach === undefined ? {} : { attach }),
   };
 }
 
@@ -111,6 +136,8 @@ export interface Choice {
   readonly isNew?: boolean;
   /** What the user has to agree to before this is chosen, as for the mode `auto`. */
   readonly warning?: string;
+  /** Whether the model sees images, where the program knows. */
+  readonly images?: 'yes' | 'no';
 }
 
 export interface ChoiceGroup {
@@ -146,6 +173,7 @@ function choice(value: unknown): Choice | undefined {
     ...(description === undefined || description === '' ? {} : { description }),
     ...(window === undefined || window === 0 ? {} : { contextWindow: window }),
     ...(model['isNew'] === true ? { isNew: true } : {}),
+    ...(model['images'] === 'yes' || model['images'] === 'no' ? { images: model['images'] } : {}),
     ...(warning === undefined || warning === '' ? {} : { warning }),
   };
 }
@@ -241,6 +269,8 @@ export function toolContent(value: unknown): ToolContent {
 export interface QuestionOption {
   readonly label: string;
   readonly description?: string;
+  /** The answer the model would give itself. The program asks it to name that one first. */
+  readonly recommended?: boolean;
 }
 
 /** A question of the model, taken from a form request. */
@@ -289,15 +319,18 @@ export function questionForm(params: unknown): QuestionForm | undefined {
       if (label === undefined) {
         return undefined;
       }
-      return { label, ...(description === undefined ? {} : { description }) };
+      return { label, ...(description === undefined || description.trim() === '' ? {} : { description }) };
     })
     .filter(defined);
   if (choiceField === undefined && textField === undefined) {
     return undefined;
   }
+  // Only the program's own question has an order that means something: a form of anybody
+  // else lists its answers as it likes.
+  const ordered = described.length === options.length && described.length > 1;
   return {
     question: text(request['message']) ?? '',
-    options: described.length === options.length ? described : options,
+    options: described.length === options.length ? described.map((option, index) => (ordered && index === 0 ? { ...option, recommended: true } : option)) : options,
     choiceField,
     textField,
   };
@@ -349,6 +382,8 @@ export interface ContextPart {
 
 /** What the next request carries besides the new message. */
 export interface ContextReport {
+  /** The connection in use, by its name. */
+  readonly connection?: string;
   readonly model: string;
   /** `undefined` when nobody knows it. */
   readonly window: number | undefined;
@@ -381,7 +416,9 @@ export function contextReport(result: unknown): ContextReport {
     })
     .filter(defined);
   const window = count(answer['contextWindow']);
+  const connection = text(answer['connection']);
   return {
+    ...(connection === undefined || connection === '' ? {} : { connection }),
     model: text(answer['model']) ?? '',
     window: window === undefined || window === 0 ? undefined : window,
     windowSource: text(answer['contextWindowSource']) ?? 'unknown',
@@ -423,4 +460,52 @@ export function undoReport(value: unknown): UndoReport {
     return path === undefined ? [] : [{ path, action: action === 'restore' || action === 'delete' ? action : 'keep', reason: text(file['reason']) ?? '' }];
   });
   return { files, commands: report['commands'] === true };
+}
+
+/** A command the model started and left running, as the program lists it. */
+export interface BackgroundCommand {
+  readonly id: string;
+  /** As it was typed. It can have several lines. */
+  readonly command: string;
+  readonly state: 'running' | 'exited' | 'timedOut' | 'stoppedByUser' | 'stoppedByModel';
+  /** Only of one that ended by itself, and not if a signal ended it. */
+  readonly exitCode?: number;
+  /** In milliseconds since 1970, by the clock of the machine the program runs on. */
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  /** The last line it printed that is not blank. */
+  readonly lastLine?: string;
+}
+
+const COMMAND_STATES: readonly BackgroundCommand['state'][] = ['running', 'exited', 'timedOut', 'stoppedByUser', 'stoppedByModel'];
+
+function moment(value: unknown): number | undefined {
+  const at = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/** The complete list of the commands in the background. One with a state nobody knows is left out. */
+export function backgroundCommands(value: unknown): BackgroundCommand[] {
+  return list(value)
+    .map((entry): BackgroundCommand | undefined => {
+      const command = record(entry);
+      const id = text(command['id']);
+      const state = COMMAND_STATES.find((known) => known === command['state']);
+      if (id === undefined || id === '' || state === undefined) {
+        return undefined;
+      }
+      const startedAt = moment(command['startedAt']);
+      const endedAt = moment(command['endedAt']);
+      const lastLine = text(command['lastLine']);
+      return {
+        id,
+        command: text(command['command']) ?? '',
+        state,
+        ...(typeof command['exitCode'] === 'number' ? { exitCode: command['exitCode'] } : {}),
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(endedAt === undefined ? {} : { endedAt }),
+        ...(lastLine === undefined || lastLine === '' ? {} : { lastLine }),
+      };
+    })
+    .filter(defined);
 }

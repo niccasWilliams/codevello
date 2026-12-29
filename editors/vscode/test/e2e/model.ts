@@ -32,6 +32,8 @@ export const PROMPTS = {
   both: 'Raise the timeout, note the reason in the docs and check them.',
   read: 'Read me the guide as it is now.',
   taken: 'Which of your changes did I undo?',
+  background: 'Start the watcher and leave it running.',
+  picture: 'What is in this picture?',
 } as const;
 
 /** The words a prompt is known by. A prompt may be longer than these, as a pasted text is. */
@@ -48,6 +50,8 @@ const KNOWN = {
   both: 'note the reason',
   read: 'Read me',
   taken: 'did I undo',
+  background: 'leave it running',
+  picture: 'in this picture',
   edit: 'timeout',
 } as const;
 
@@ -56,6 +60,8 @@ const KNOWN = {
  * latter `echo` and `sleep` are other names for `Write-Output` and `Start-Sleep`.
  */
 export const COMMAND = 'echo one; sleep 2; echo two; sleep 2; echo three';
+/** A command that prints a line and then stays, as a watcher or a server does. */
+export const WATCH = 'echo watching; sleep 120';
 /** A file one answer creates, and a command that goes into the folder of that file. */
 export const NOTES = 'docs/notes.md';
 export const CHECK = 'cd docs; echo checked; sleep 1';
@@ -75,6 +81,9 @@ export const ANSWERS = {
   edited: 'Done. The guide has the new timeout.',
   rejected: 'Understood. I left the guide as it is.',
   ran: 'All three steps of the release check ran.',
+  watching: 'The watcher runs in the background now.',
+  /** To `PROMPTS.picture`: how many images came with the message. */
+  pictures: (images: number): string => `I was sent ${images} image with this.`,
   status: 'Nothing I can tell: this folder is not under version control yet.',
   slow: 'None so far: no test in this project reads `guide.md`.',
   /** To `PROMPTS.review`, whose request fails once: how often the model was told of each thing. */
@@ -207,7 +216,8 @@ function reply(messages: readonly Message[]): string[] | undefined {
   if (last?.role === 'tool') {
     // The program says in the result of a tool that the user rejected it.
     const rejected = JSON.stringify(last.content ?? '').includes('The user rejected');
-    return text(asked.includes(KNOWN.status) ? ANSWERS.status : asked.includes(KNOWN.command) ? ANSWERS.ran : rejected ? ANSWERS.rejected : ANSWERS.edited);
+    const ran = asked.includes(KNOWN.background) ? ANSWERS.watching : asked.includes(KNOWN.command) ? ANSWERS.ran : undefined;
+    return text(asked.includes(KNOWN.status) ? ANSWERS.status : (ran ?? (rejected ? ANSWERS.rejected : ANSWERS.edited)));
   }
   if (asked.includes(KNOWN.status)) {
     return call('run_shell', { command: STATUS });
@@ -217,6 +227,13 @@ function reply(messages: readonly Message[]): string[] | undefined {
   }
   if (asked.includes(KNOWN.command)) {
     return call('run_shell', { command: COMMAND });
+  }
+  if (asked.includes(KNOWN.picture)) {
+    const parts: unknown[] = Array.isArray(prompt?.content) ? prompt.content : [];
+    return text(ANSWERS.pictures(parts.filter((part) => JSON.stringify(part).includes('"image_url"')).length));
+  }
+  if (asked.includes(KNOWN.background)) {
+    return call('run_shell', { command: WATCH, background: true });
   }
   if (asked.includes(KNOWN.restore)) {
     return call('edit_file', { path: GUIDE, old_text: AFTER, new_text: BEFORE });

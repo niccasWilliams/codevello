@@ -22,9 +22,13 @@ import type {
   DiffSummary,
   Item,
   ItemPatch,
+  Proposal,
   ToolStatus,
 } from '../shared/model';
+import { type Picture, Pictures } from '../shared/attachments';
 import { PROBLEMS_LABEL, withoutProblems } from '../shared/problems';
+import type { ActionRequest } from '../shared/workbench';
+import { actionRequest } from '../shared/workbenchRead';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -116,8 +120,17 @@ export class Transcript {
   private readonly diffs = new Map<string, FileDiff>();
   /** Item ids by the program's ids of the prompts it tells again. */
   private readonly prompts = new Map<string, string>();
+  /** What each suggestion of the model would do, by the item that shows it. */
+  private readonly proposals = new Map<string, ActionRequest>();
+  /** The content of the images shown, for as long as this chat is on screen. */
+  readonly pictures = new Pictures();
+  private nextPicture = 1;
 
-  constructor(private readonly label: Labeller) {}
+  constructor(
+    private readonly label: Labeller,
+    /** The clock steps are stamped by, so the view can say how long one has been running. */
+    private readonly now: () => number = Date.now,
+  ) {}
 
   snapshot(): readonly Item[] {
     return this.items;
@@ -219,8 +232,16 @@ export class Transcript {
   }
 
   /** The request failed. `retry` says that the program can repeat it. */
-  failed(why: string, retry: boolean): Change[] {
-    const item: Item = { id: this.id(), kind: 'notice', severity: 'error', title: 'The request failed', text: why, ...(retry ? { retry } : {}) };
+  failed(why: string, retry: boolean, withoutImages = false): Change[] {
+    const item: Item = {
+      id: this.id(),
+      kind: 'notice',
+      severity: 'error',
+      title: 'The request failed',
+      text: why,
+      ...(retry ? { retry } : {}),
+      ...(retry && withoutImages ? { withoutImages } : {}),
+    };
     return [this.append(item)];
   }
 
@@ -241,8 +262,44 @@ export class Transcript {
       .map((item) => this.remove(item.id));
   }
 
-  user(prompt: string, attached: readonly string[]): Change[] {
-    return [...this.pass(), ...this.closeTurn(), this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
+  user(prompt: string, attached: readonly string[], pictures: readonly Picture[] = []): Change[] {
+    const item: Item = { id: this.id(), kind: 'user', text: prompt, attached, ...(pictures.length === 0 ? {} : { pictures }) };
+    return [...this.pass(), ...this.closeTurn(), this.append(item)];
+  }
+
+  /**
+   * A message the running turn has read. It stands where the program said it was taken: what
+   * comes before it was written without knowing it. The turn goes on, so nothing is closed.
+   */
+  between(prompt: string, attached: readonly string[], pictures: readonly Picture[] = []): Change[] {
+    return [this.append({ id: this.id(), kind: 'user', text: prompt, attached, between: true, ...(pictures.length === 0 ? {} : { pictures }) })];
+  }
+
+  /** An image of a prompt in a chat that is opened again, or the note that it is gone. */
+  private picture(content: Record<string, unknown>): Picture | undefined {
+    const said = record(meta(content, 'image'));
+    const data = text(content['data']);
+    const mimeType = text(content['mimeType']);
+    const here = content['type'] === 'image' && data !== undefined && mimeType !== undefined;
+    if (!here && said['missing'] !== true) {
+      return undefined;
+    }
+    // Two messages may show the same image, so the place in the chat is part of what names it.
+    const id = `p${this.items.length}-${this.nextPicture++}-${text(said['id']) ?? ''}`.slice(0, 80);
+    if (here) {
+      this.pictures.put(id, mimeType, data);
+    }
+    const width = count(said['width']);
+    const height = count(said['height']);
+    const bytes = count(said['bytes']);
+    return {
+      id,
+      name: text(said['name']) ?? 'Image',
+      ...(width === undefined || width === 0 ? {} : { width }),
+      ...(height === undefined || height === 0 ? {} : { height }),
+      ...(bytes === undefined ? {} : { bytes }),
+      ...(here ? {} : { missing: true }),
+    };
   }
 
   /**
@@ -251,7 +308,8 @@ export class Transcript {
    * changed nothing.
    */
   private closeTurn(): Change[] {
-    const from = this.items.findLastIndex((item) => item.kind === 'user' || item.kind === 'changes');
+    // A message that was read in between began no turn: what was changed before it counts too.
+    const from = this.items.findLastIndex((item) => (item.kind === 'user' && item.between !== true) || item.kind === 'changes');
     const files = new Map<string, ChangedFile>();
     const sets = new Map<string, FileSteps>();
     for (const item of this.items.slice(from + 1)) {
@@ -311,13 +369,16 @@ export class Transcript {
    * went with it. Pieces under one id are one prompt.
    */
   private told(messageId: string | undefined, content: Record<string, unknown>): Change[] {
-    const written = content['type'] === 'text' ? (text(content['text']) ?? '') : '';
+    const picture = this.picture(content);
+    // The note that stands for an image that is gone is no text of the user.
+    const written = content['type'] === 'text' && picture === undefined ? (text(content['text']) ?? '') : '';
     const file = content['type'] === 'resource_link' ? this.attachment(content) : undefined;
-    if (written === '' && file === undefined) {
+    if (written === '' && file === undefined && picture === undefined) {
       return [];
     }
     const known = this.items.find((item) => messageId !== undefined && item.id === this.prompts.get(messageId));
     const before = known?.kind === 'user' ? known : { text: '', attached: [] as readonly string[] };
+    const pictures = [...((known?.kind === 'user' ? known.pictures : undefined) ?? []), ...(picture === undefined ? [] : [picture])];
     // Problems that went with the prompt are a mark again, as they were when it was sent,
     // and come after the files as they did then.
     const sent = withoutProblems(before.text + written);
@@ -326,6 +387,7 @@ export class Transcript {
     const now = {
       text: sent?.text ?? before.text + written,
       attached: [...files, ...(file === undefined ? [] : [file]), ...marks, ...(sent === undefined ? [] : [sent.label])],
+      ...(pictures.length === 0 ? {} : { pictures }),
     };
     if (known?.kind === 'user') {
       return this.patch(known.id, now);
@@ -424,7 +486,9 @@ export class Transcript {
     const before = this.items.find((candidate) => candidate.id === itemId);
     const known = before?.kind === 'tool' ? before.diff : undefined;
     const diff = content.diff === undefined ? this.kept(meta(update, 'change')) : this.summary(content.diff, update['rawInput'], known, meta(update, 'change'));
+    const proposal = this.proposed(itemId, meta(update, 'proposal'));
     return {
+      ...(proposal === undefined ? {} : { proposal }),
       ...(status === undefined ? {} : { status }),
       ...(title === undefined ? {} : { title }),
       ...(detail === '' ? {} : { detail }),
@@ -432,6 +496,27 @@ export class Transcript {
       ...(diff === undefined ? {} : { diff }),
       ...(duration === undefined ? {} : { durationMs: duration }),
     };
+  }
+
+  /**
+   * A suggestion of the model, as the program checked it. Only what names a change the
+   * workbench knows and says what it is for is shown; the change itself stays here.
+   */
+  private proposed(itemId: string, value: unknown): Proposal | undefined {
+    const said = record(value);
+    const request = actionRequest(said['action']);
+    const title = text(said['title'])?.trim() ?? '';
+    if (request === undefined || title === '') {
+      return undefined;
+    }
+    this.proposals.set(itemId, request);
+    return { title, why: text(said['why'])?.trim() ?? '', label: text(record(said['action'])['label'])?.trim() || 'Apply' };
+  }
+
+  /** What the suggestion an item shows would do, as the program named it, for the workbench to preview. */
+  proposal(itemId: string): ActionRequest | undefined {
+    const item = this.items.find((candidate) => candidate.id === itemId);
+    return item?.kind !== 'tool' || item.proposal === undefined ? undefined : this.proposals.get(itemId);
   }
 
   private startTool(callId: string, update: Record<string, unknown>): Change[] {
@@ -444,6 +529,7 @@ export class Transcript {
       toolKind: text(update['kind']) ?? 'other',
       status: 'running',
       detail: '',
+      startedAt: this.now(),
       ...this.toolFields(update, id),
     };
     return [this.append(item)];
@@ -486,8 +572,12 @@ export class Transcript {
     }
   }
 
-  /** The program asks for an approval; it is shown on the tool call it belongs to. */
-  approvalRequested(requestId: string, params: unknown): Change[] {
+  /**
+   * The program asks for an approval; it is shown on the tool call it belongs to. `mode` is
+   * the permission mode of the chat. In `auto` a command is allowed for one time only: an
+   * answer that would hold for the session is not offered, whatever the program lists.
+   */
+  approvalRequested(requestId: string, params: unknown, mode?: string): Change[] {
     const request = record(params);
     const call = record(request['toolCall']);
     const callId = text(call['toolCallId']) ?? `approval-${requestId}`;
@@ -505,18 +595,25 @@ export class Transcript {
       this.diffs.set(tool.id, content.diff);
     }
     const unsaved = text(record(meta(call, 'unsaved'))['path']);
+    const kind = unsaved === undefined ? approvalKind(call, content.diff !== undefined) : 'edit';
+    const where = text(record(call['rawInput'])['cwd']);
+    const auto = mode === 'auto';
     const approval: Approval = {
       requestId,
-      kind: unsaved === undefined ? approvalKind(call, content.diff !== undefined) : 'edit',
+      kind,
       title: text(call['title']) ?? 'Approve this action?',
       // Of a file that is not saved, the reason says the same.
       body: content.diff === undefined && unsaved === undefined ? content.texts.join('\n') : '',
       reason: text(meta(call, 'reason')) ?? '',
-      choices: permissionOptions(request['options']).map((option) => ({
-        id: option.id,
-        label: unsaved !== undefined && option.kind === 'allow_once' ? 'Save and Continue' : option.name,
-        role: role(option.kind),
-      })),
+      choices: permissionOptions(request['options'])
+        .map((option) => ({
+          id: option.id,
+          label: unsaved !== undefined && option.kind === 'allow_once' ? 'Save and Continue' : option.name,
+          role: role(option.kind),
+        }))
+        .filter((choice) => !(auto && kind === 'command' && choice.role === 'session')),
+      ...(where === undefined || where === '' ? {} : { where }),
+      ...(auto ? { auto } : {}),
       ...(unsaved === undefined ? {} : { unsaved }),
     };
     const patch: ItemPatch = {
@@ -538,6 +635,8 @@ export class Transcript {
     return this.patch(tool.id, {
       approval: { ...tool.approval, outcome },
       status: allowed ? 'running' : 'failed',
+      // It runs from the answer on, not from the question.
+      ...(allowed ? { startedAt: this.now() } : {}),
     });
   }
 
