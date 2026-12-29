@@ -1,5 +1,6 @@
 //! The connection to one editor: reads its messages, answers them and keeps its sessions.
 
+use crate::attach;
 use crate::changes;
 use crate::connections::{self, Named, Renaming, Submitted, Tested};
 use crate::files;
@@ -322,7 +323,7 @@ impl Server {
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": true,
-                "promptCapabilities": { "image": false, "audio": false, "embeddedContext": true },
+                "promptCapabilities": attach::capabilities(),
                 "mcpCapabilities": { "http": true, "sse": false },
                 "sessionCapabilities": { "close": {}, "delete": {}, "list": {}, "resume": {} },
                 "_meta": {
@@ -332,6 +333,7 @@ impl Server {
                         "connectionEditing": 1,
                         "context": 1,
                         "fileSearch": 1,
+                        "images": 1,
                         "mcp": 1,
                         "mcpImport": 1,
                         "modelDiscovery": 1,
@@ -370,12 +372,16 @@ impl Server {
         let (id, at) = (session_id.clone(), root.clone());
         let saved = self.patiently(move |host| Saved::open(&host.sessions(), &id, &at));
         let saved = saved.await.map_err(refused)?;
-        let record = saved.record.clone();
+        let mut record = saved.record.clone();
         let (channel, servers) = (self.channel(), &setup.mcp_servers);
         let reopened = Session::reopen(&self.host, channel.clone(), root, servers, saved);
         let (session, connected) = reopened.await?;
 
         if replay {
+            let store = self.host.sessions();
+            for image in record.messages.iter_mut().flat_map(|m| &mut m.images) {
+                store.restore_image(&session_id, image);
+            }
             let updates = {
                 let kept = self.host.sessions().kept_changes(&record.id);
                 transcript::replay(&record, &session.root, channel.features, &kept)
@@ -530,6 +536,7 @@ impl Server {
             let session = self.session(&prompt.session_id)?;
             let busy = || RpcError::invalid_request("this session is still answering a prompt");
             let stop = session.begin_turn(id.clone()).ok_or_else(busy)?;
+            let without_images = prompt.without_images();
             let failed = session.take_failed();
             let work = if prompt.is_retry() {
                 failed.ok_or_else(|| {
@@ -541,7 +548,7 @@ impl Server {
             } else {
                 Work::Prompt(prompt.blocks)
             };
-            Ok((session, work, stop))
+            Ok((session, (work, without_images), stop))
         });
         let (session, work, stop) = match started {
             Ok(started) => started,
@@ -569,7 +576,7 @@ impl Server {
         &self,
         channel: &Channel,
         session: &Session,
-        work: Work,
+        (work, without_images): (Work, bool),
         stop: &Notify,
     ) -> Result<Value, RpcError> {
         let turn = async {
@@ -589,19 +596,18 @@ impl Server {
             let mut engine = session.engine.lock().await;
             session.refresh_context(&self.host, &mut engine).await;
             drop(engine);
-            let failed = turn::run(channel, session, work, connection).await;
-            if failed.is_some() {
-                session.failed_at(Work::Resume);
-            }
-            Ok(failed)
+            let failed = turn::run(channel, session, work, connection, without_images).await;
+            Ok(failed.map(|failure| {
+                session.failed_at(failure.again);
+                failure.error
+            }))
         };
         tokio::select! {
             biased;
             () = stop.notified() => Ok(json!({ "stopReason": "cancelled" })),
             finished = AssertUnwindSafe(turn).catch_unwind() => match finished {
                 Ok(Ok(None)) => Ok(json!({ "stopReason": "end_turn" })),
-                Ok(Ok(Some(error))) => Err(RpcError::failed(error)),
-                Ok(Err(error)) => Err(error),
+                Ok(Ok(Some(error)) | Err(error)) => Err(error),
                 Err(_) => Err(RpcError::failed(
                     "The request ended on an internal error, which is a bug.",
                 )),

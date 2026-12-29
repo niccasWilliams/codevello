@@ -122,6 +122,12 @@ impl Prompt {
         meta.is_some_and(|meta| meta[format!("{META_PREFIX}retry")] == true)
     }
 
+    /// Whether images are to be left out, now and in what follows: the model does not take them.
+    pub(crate) fn without_images(&self) -> bool {
+        let meta = self.meta.as_ref();
+        meta.is_some_and(|meta| meta[format!("{META_PREFIX}withoutImages")] == true)
+    }
+
     /// The command the prompt consists of, without its slash. What the editor attached on its
     /// own, such as the open file, does not count.
     pub(crate) fn command(&self) -> Option<&str> {
@@ -134,8 +140,8 @@ impl Prompt {
     }
 }
 
-/// The parts of a prompt this agent reads. Images and audio are not advertised, so an
-/// editor that follows the protocol never sends them.
+/// The parts of a prompt this agent reads. Audio is not advertised, so an editor that follows
+/// the protocol never sends it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum ContentBlock {
@@ -144,9 +150,20 @@ pub(crate) enum ContentBlock {
     },
     ResourceLink {
         uri: String,
+        #[serde(rename = "_meta", default)]
+        meta: BlockMeta,
     },
     Resource {
         resource: EmbeddedResource,
+        #[serde(rename = "_meta", default)]
+        meta: BlockMeta,
+    },
+    /// The claimed type is not read: the content tells.
+    Image {
+        data: String,
+        /// Names the image, by a file or any other address.
+        #[serde(default)]
+        uri: Option<String>,
     },
     #[serde(other)]
     Unsupported,
@@ -155,8 +172,23 @@ pub(crate) enum ContentBlock {
 #[derive(Debug, Deserialize)]
 pub(crate) struct EmbeddedResource {
     pub uri: String,
-    /// Absent for a binary resource, which is not read.
     pub text: Option<String>,
+    /// Base64, for what the editor did not read as text.
+    pub blob: Option<String>,
+}
+
+/// What an editor adds to a block, whatever it looks like.
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct BlockMeta(Option<Value>);
+
+impl BlockMeta {
+    /// The user attached exactly this, by dropping, pasting or choosing it. Files the editor
+    /// adds on its own, such as the open one, come without the mark.
+    pub(crate) fn by_hand(&self) -> bool {
+        let meta = self.0.as_ref();
+        meta.is_some_and(|meta| meta[format!("{META_PREFIX}byHand")] == true)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -478,14 +510,14 @@ mod tests {
                 { "type": "text", "text": "hi" },
                 { "type": "resource_link", "uri": "file:///a", "name": "a" },
                 { "type": "resource", "resource": { "uri": "file:///b", "text": "b" } },
-                { "type": "image", "data": "", "mimeType": "image/png" },
+                { "type": "image", "data": "", "mimeType": "image/png", "uri": null },
                 { "type": "from_the_future" },
             ],
         }))
         .unwrap();
 
         assert_eq!(prompt.blocks.len(), 5);
-        assert!(matches!(prompt.blocks[3], ContentBlock::Unsupported));
+        assert!(matches!(prompt.blocks[3], ContentBlock::Image { .. }));
         assert!(matches!(prompt.blocks[4], ContentBlock::Unsupported));
         assert!(params::<Prompt>(json!({ "prompt": [] })).is_err());
     }

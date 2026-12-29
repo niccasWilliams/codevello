@@ -560,6 +560,16 @@ mod tests {
     use codevello_core::PermissionMode;
     use tempfile::{tempdir, TempDir};
 
+    #[test]
+    fn bytes_come_only_from_a_regular_file_of_bounded_size() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.bin");
+        fs::write(&file, [0, 159, 1]).unwrap();
+        assert_eq!(read_bytes(&file, 3).unwrap(), [0, 159, 1]);
+        read_bytes(&file, 2).unwrap_err();
+        read_bytes(dir.path(), 3).unwrap_err();
+    }
+
     fn workspace(files: &[(&str, &str)]) -> (TempDir, PolicyEngine) {
         let dir = tempdir().unwrap();
         for (path, content) in files {

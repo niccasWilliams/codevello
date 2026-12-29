@@ -55,6 +55,8 @@
 # context_window = 200000
 # "auto" finds out whether a model needs "responses" or "chat" (/chat/completions).
 # wire_api = "auto"
+# Whether the model sees images: "yes", "no", or "auto" to find out.
+# images = "auto"
 # How long the model thinks: none, minimal, low, medium, high, xhigh or max, as far as it knows
 # them. Left out, the model decides.
 # reasoning_effort = "medium"

@@ -5,7 +5,7 @@ use crate::rpc::RpcError;
 use crate::server::{locked, Server};
 use crate::session::Session;
 use codevello_agent::{
-    conversation_parts, AgentEngine, ContextPart, ContextPartKind, SavedHistory,
+    conversation_parts, AgentEngine, ContextPart, ContextPartKind, SavedHistory, Sight,
 };
 use codevello_core::ContextSourceKind;
 use codevello_llm::TokenUsage;
@@ -16,21 +16,24 @@ use serde_json::{json, Value};
 #[derive(Default)]
 pub(crate) struct Usage {
     parts: Vec<ContextPart>,
+    /// The model the images in it were counted for.
+    sight: Sight,
     /// The last answer with the request before it, as counted by the provider or, where it does
     /// not say, estimated.
     pub last: TokenUsage,
 }
 
 impl Usage {
-    async fn count(engine: &AgentEngine, context_window: usize) -> Self {
-        let (parts, last) = engine.next_request(context_window).await;
-        Self { parts, last }
+    async fn count(engine: &AgentEngine, context_window: usize, sight: Sight) -> Self {
+        let (parts, last) = engine.next_request(context_window, &sight).await;
+        Self { parts, sight, last }
     }
 
     /// Replaces the conversation in it and leaves the rest.
     pub(crate) fn history_changed(&mut self, history: &SavedHistory) {
         self.parts.retain(|part| !part.is_conversation());
-        self.parts.extend(conversation_parts(&history.messages));
+        let conversation = conversation_parts(&history.messages, &self.sight);
+        self.parts.extend(conversation);
     }
 
     pub(crate) fn estimate(&self) -> usize {
@@ -70,7 +73,7 @@ impl Server {
 pub(crate) async fn count(session: &Session, engine: &AgentEngine) {
     // 0 stands for a window nobody knows, which the engine then assumes.
     let window = session.window().tokens.unwrap_or(0);
-    let counted = Usage::count(engine, window).await;
+    let counted = Usage::count(engine, window, session.sight()).await;
     *locked(&session.usage) = counted;
 }
 
@@ -106,5 +109,6 @@ fn kind_id(kind: ContextPartKind) -> &'static str {
         Kind::Answers => "answers",
         Kind::ToolResults => "toolResults",
         Kind::AttachedFiles => "attachedFiles",
+        Kind::Images => "images",
     }
 }
