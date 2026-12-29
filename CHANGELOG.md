@@ -6,6 +6,16 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Images in a message, on all routes: PNG, JPEG, WebP and GIF, in editors and in the terminal as
+  `@path`. They stay with the conversation, count in the context view, and are replaced by a note
+  once they are far back. `images` of a connection says whether the model sees them, if the program
+  does not find out. Metadata such as the place of a photo is removed.
+- In editors, files and texts attached by hand, also from outside the project or without a file.
+  Long logs are reduced to what matters, other long texts to their first lines, and the model is
+  told so. Protected files stay refused.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
