@@ -56,6 +56,20 @@ export const type = (text: string): Promise<string> =>
     `(() => { const input = doc.querySelector('textarea'); input.value = ${JSON.stringify(text)}; input.dispatchEvent(new win.Event('input')); return input.value; })()`,
   );
 
+/**
+ * Where the focus is, from the outside in: the window, the frame the editor made for the page,
+ * and the page. A window without it is not in front, and then no page can have it.
+ */
+async function whereTheFocusIs(): Promise<string> {
+  const said = (what: string, from: string): string =>
+    `(() => { const at = ${from}.activeElement; return '${what} ' + (${from}.hasFocus() ? 'has it' : 'does not have it') + ', at ' + (at === null ? 'nothing' : [at.tagName.toLowerCase(), ...at.classList].join('.')); })()`;
+  const window = await page<string>('look', said('the window', 'document')).catch(String);
+  const inside = await inView<string>(`${said('the frame', 'document')} + '; ' + ${said('the page', 'doc')}`).catch(String);
+  return `${window}; ${inside}`;
+}
+
 /** Waits until whoever types writes into the prompt of the chat: the page has the focus, and the prompt has it there. */
 export const cursorInPrompt = (after: string): Promise<boolean> =>
-  until(`the cursor in the prompt after ${after}`, () => inView<boolean>("doc.hasFocus() && doc.activeElement === doc.querySelector('textarea')"), 10_000);
+  until(`the cursor in the prompt after ${after}`, () => inView<boolean>("doc.hasFocus() && doc.activeElement === doc.querySelector('textarea')"), 10_000).catch(async (error: unknown) => {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}. The focus: ${await whereTheFocusIs()}`);
+  });

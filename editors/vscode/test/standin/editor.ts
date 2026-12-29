@@ -111,9 +111,19 @@ export function folder(path: string, index = 0): Folder {
   return { uri: Uri.file(path), name: basename(path), index };
 }
 
+/** A colour or a sign of the theme, by its name. */
+class Themed {
+  constructor(
+    readonly id: string,
+    readonly color?: Themed,
+  ) {}
+}
+
 const vscode = {
   EventEmitter,
   Uri,
+  ThemeColor: Themed,
+  ThemeIcon: Themed,
   Disposable: { from: (...all: { dispose(): void }[]) => ({ dispose: () => all.forEach((one) => one.dispose()) }) },
   CodeActionKind: { QuickFix: 'quickfix' },
   ViewColumn: { Active: -1 },
@@ -134,6 +144,13 @@ const vscode = {
   },
   window: {
     activeTextEditor: undefined,
+    createTreeView: () => ({
+      visible: true,
+      selection: [],
+      onDidChangeVisibility: new EventEmitter<void>().event,
+      reveal: () => Promise.resolve(),
+      dispose: () => undefined,
+    }),
     createWebviewPanel: (viewType: string, title: string) => {
       const panel = new Panel(viewType, title);
       editor.panels.push(panel);

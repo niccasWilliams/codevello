@@ -140,18 +140,19 @@ function payCursor(): void {
 }
 
 /**
- * The user went to this chat. The editor brings its page to the front, but now and then the
- * focus stops at the frame around it, so the page takes it, even with no prompt to see yet.
+ * The user went to this chat. The editor brought its page to the front and left the focus
+ * where it was, so the page takes it, even with no prompt to see yet. A page of a window that
+ * is not in front gets none: its cursor waits until that window is.
  */
 function takeFocus(ask: number): void {
   if (composer.element.hidden) {
     scroller.focus({ preventScroll: true });
-    cursorOwed = true;
   } else {
-    cursorOwed = false;
     composer.focus();
   }
-  send({ type: 'arrived', ask });
+  const focused = document.hasFocus();
+  cursorOwed = !focused || Boolean(composer.element.hidden);
+  send({ type: 'arrived', ask, focused });
 }
 
 window.addEventListener('focus', payCursor);

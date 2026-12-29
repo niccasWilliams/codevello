@@ -1908,6 +1908,28 @@ async function everyWayToAnotherChatLeadsIntoItsPrompt(api: TestApi, rows: reado
   }
 }
 
+/**
+ * The editor says that it is done with a view before it gives the view the focus, and gives it
+ * to the frame around the page. Here that comes late for certain: after the page took the focus.
+ */
+async function theFocusOfTheEditorComesLateAndTakesNothing(ways: Readonly<Record<string, () => Promise<unknown>>>, elsewhere = 'codevello.chats.focus'): Promise<void> {
+  const frames = "[...document.querySelectorAll('iframe.webview')]";
+  await inWindow(
+    `(() => { for (const frame of ${frames}) { const real = frame.contentWindow;
+        Object.defineProperty(frame, 'contentWindow', { configurable: true, get: () => ({ focus: () => setTimeout(() => real.focus(), 150), postMessage: (...all) => real.postMessage(...all) }) }); } return true; })()`,
+  );
+  for (const [how, go] of Object.entries(ways)) {
+    await vscode.commands.executeCommand(elsewhere);
+    await until('the focus in the list', () => inWindow<boolean>("document.activeElement.closest('.monaco-list') !== null"));
+    // The frame looks four times a second whether it has the focus, and has to know that it does not.
+    await pause(300);
+    await go();
+    await pause(500);
+    await cursorInPrompt(`${how}, with an editor that is late`);
+  }
+  await inWindow(`(() => { for (const frame of ${frames}) { delete frame.contentWindow; } return true; })()`);
+}
+
 async function several(api: TestApi): Promise<void> {
   standInForQuestions();
   await theme('Default Dark Modern');
@@ -2019,6 +2041,12 @@ async function several(api: TestApi): Promise<void> {
 
   await everyWayToAnotherChatLeadsIntoItsPrompt(api, [changing, asking, working]);
   step(everyWayToAnotherChatLeadsIntoItsPrompt.name);
+  await theFocusOfTheEditorComesLateAndTakesNothing({
+    'going to another chat': () => Promise.resolve(vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit))),
+    'going to the same chat': () => Promise.resolve(vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit))),
+    'the mouse in the list': () => page('clickWindow', '.sidebar .pane-body .monaco-list-row[data-index="2"]'),
+  });
+  step(theFocusOfTheEditorComesLateAndTakesNothing.name);
   assert.equal(api.controller.chat, working);
   // And from anywhere: the list of the editor, with the chat that waits ahead.
   void vscode.commands.executeCommand('codevello.openChats');
@@ -2038,12 +2066,19 @@ async function several(api: TestApi): Promise<void> {
   // A chat moves into a tab of the editor and back. It is never in both places.
   await vscode.commands.executeCommand('codevello.chatToTab', keyOf(api, PROMPTS.edit));
   await until('the tab of the chat', () => chatTabs().length === 1);
-  assert.deepEqual(chatTabs(), [`${cut(PROMPTS.edit, 32)} \u00b7 waits for you`]);
+  // The editor is told the name after it was asked for the tab.
+  await until('the name of the tab', () => chatTabs()[0] === `${cut(PROMPTS.edit, 32)} \u00b7 waits for you`);
   assert.notEqual(api.controller.side?.key, keyOf(api, PROMPTS.edit), 'the side bar shows another chat now');
   assert.equal(api.controller.waiting, 1, 'moving it answered nothing');
   assert.equal(api.controller.list().find((chat) => chat.title === PROMPTS.hang)?.state, 'running');
   await until('the chat in its tab', () => api.tabs.isLoaded(api.controller.current));
   await until('the row to say where the chat is', async () => (await chatLines())[0] === `${inRow(PROMPTS.edit)} | ${waitsFor} \u00b7 in a tab`);
+  // With the files in the side bar, the only chat page to look at is that of the tab.
+  await vscode.commands.executeCommand('workbench.view.explorer');
+  await theFocusOfTheEditorComesLateAndTakesNothing({
+    'going to a chat in a tab': () => Promise.resolve(vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit))),
+  }, 'workbench.files.action.focusFilesExplorer');
+  await vscode.commands.executeCommand('codevello.chats.focus');
   // Into a window of its own, with the editor's own means: the same chat, live in that one place.
   await vscode.commands.executeCommand('codevello.chatToWindow', keyOf(api, PROMPTS.edit));
   await pause(1_500);

@@ -47,8 +47,8 @@ export type ToView =
 
 export type FromView =
   | { readonly type: 'ready' }
-  /** The page has the focus, as `ask` wanted it. */
-  | { readonly type: 'arrived'; readonly ask: number }
+  /** The page took the focus, as `ask` wanted it. It has none after that if its window is not in front. */
+  | { readonly type: 'arrived'; readonly ask: number; readonly focused: boolean }
   /**
    * What is written in the prompt and not sent, kept with its chat so it is there after a
    * switch or a reload. `at` grows with every one, also from one page to the next.
@@ -190,7 +190,7 @@ export function fromView(value: unknown): FromView | undefined {
     case 'unqueue':
       return { type: value['type'] };
     case 'arrived':
-      return typeof value['ask'] === 'number' ? { type: 'arrived', ask: value['ask'] } : undefined;
+      return typeof value['ask'] === 'number' ? { type: 'arrived', ask: value['ask'], focused: value['focused'] === true } : undefined;
     case 'draft':
       return typeof value['text'] === 'string' && value['text'].length <= MAX_PROMPT_CHARS && Number.isSafeInteger(value['at']) ? { type: 'draft', text: value['text'], at: value['at'] as number } : undefined;
     case 'retry':
