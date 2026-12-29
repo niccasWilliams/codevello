@@ -83,7 +83,6 @@ impl Palette {
         match mode {
             PermissionMode::ReadOnly => self.accent,
             PermissionMode::AskOnWrite => self.warning,
-            PermissionMode::AutoEdit => self.success,
             PermissionMode::Auto => self.error,
         }
     }

@@ -27,13 +27,15 @@
 # docs_dir = "~/handbook"
 
 # [security]
-# read_only: no changes at all · ask_on_write: every change needs approval · auto_edit
+# read_only: no changes at all · ask_on_write: every change needs approval
 # default_mode = "ask_on_write"
 # allow_shell_commands = true
-# The auto mode runs changes and everyday commands without asking. It is chosen for one session
-# at a time with /mode or --mode auto and can never be the default. false turns it off.
+# The auto mode runs changes and commands without asking, except for a list of steps such as
+# commits, publishing and deleting outside the project. It is chosen for one session at a time
+# with /mode or --mode auto and can never be the default. false turns it off.
 # allow_auto_mode = true
-# require_diff_confirmation = true
+# true has every file change shown and confirmed in the auto mode too.
+# require_diff_confirmation = false
 # audit_mcp_calls = true
 # Editors ask the connection in use for its models, at most every six hours.
 # discover_models = true

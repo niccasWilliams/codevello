@@ -202,7 +202,7 @@ async fn bytes_sent(script: &Script, tasks: usize) -> usize {
     let root = dir.path().join("project");
     fs::create_dir_all(&root).unwrap();
     let mcp = McpManager::empty(AuditLogger::new(false, dir.path().join("audit.jsonl")));
-    let policy = PolicyEngine::new(root.clone(), PermissionMode::AutoEdit, true, false);
+    let policy = PolicyEngine::new(root.clone(), PermissionMode::AskOnWrite, true, false);
     let paths = ConfigPaths::new(dir.path().join("user"), None);
     let mut engine = AgentEngine::new(
         BrandIdentity::default(),

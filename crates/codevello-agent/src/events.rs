@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalDecision {
     AllowOnce,
-    /// Also every later change or call of this tool; of commands only this one, word for word.
+    /// Also every later call of this tool; of commands only this one, word for word.
     AllowForSession,
     /// Also every everyday command that starts like this one, see
     /// [`ApprovalKind::ShellCommand::beginning`].
@@ -39,27 +39,21 @@ pub enum ApprovalKind {
 
 impl ApprovalKind {
     /// Whether "for the session" is an answer worth offering in `mode`: only where the policy
-    /// would then stop asking. Read-only asks for every command again, and a file change
-    /// keeps its diff review until the mode allows edits without one.
+    /// would then stop asking. A file change that is asked about is to be seen every time,
+    /// read-only asks for every command again, and what the auto mode stops for it stops for
+    /// each time.
     pub fn can_allow_for_session(&self, mode: PermissionMode) -> bool {
-        !matches!(
-            (self, mode),
-            (_, PermissionMode::ReadOnly)
-                | (
-                    Self::FileWrite { .. },
-                    // The auto mode asks only about files that are to be seen every time.
-                    PermissionMode::AskOnWrite | PermissionMode::Auto
-                )
-        )
+        match self {
+            Self::FileWrite { .. } => false,
+            Self::ShellCommand { .. } => mode == PermissionMode::AskOnWrite,
+            Self::McpWrite { .. } => mode != PermissionMode::ReadOnly,
+        }
     }
 
-    /// The beginning of a command that can be allowed for the session in `mode`, if any. The
-    /// auto mode runs such commands anyway.
+    /// The beginning of a command that can be allowed for the session in `mode`, if any.
     pub fn beginning_to_allow(&self, mode: PermissionMode) -> Option<&str> {
         match self {
-            Self::ShellCommand { beginning, .. }
-                if matches!(mode, PermissionMode::AskOnWrite | PermissionMode::AutoEdit) =>
-            {
+            Self::ShellCommand { beginning, .. } if mode == PermissionMode::AskOnWrite => {
                 beginning.as_deref()
             }
             _ => None,

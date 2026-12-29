@@ -146,15 +146,11 @@ fn mode_section(mode: PermissionMode) -> String {
             "Every file change is shown to the user as a diff and written only after approval. \
              Shell commands and writing MCP calls need approval too."
         }
-        PermissionMode::AutoEdit => {
-            "File changes are written without a prompt once the user approved the tool. Shell \
-             commands and writing MCP calls still need approval."
-        }
         PermissionMode::Auto => {
-            "File changes and everyday commands inside the workspace run at once, without a \
-             prompt. Commands that reach further, delete much, publish or cannot be judged from \
-             their text ask the user, and so do writing MCP calls. Keep commands plain, one tool \
-             at a time, and never rephrase one to avoid the question."
+            "File changes and commands run at once, without a prompt. Commits, pushes, publishing \
+             and deploying, throwing work away, changes outside the workspace and administrator \
+             rights ask the user, and so do writing MCP calls. Keep commands plain, and never \
+             rephrase one or put it into a script to avoid the question."
         }
     };
     format!(
@@ -333,7 +329,6 @@ mod tests {
         for mode in [
             PermissionMode::ReadOnly,
             PermissionMode::AskOnWrite,
-            PermissionMode::AutoEdit,
             PermissionMode::Auto,
         ] {
             let prompt = build_system_prompt(&BrandIdentity::default(), "app", mode, &context, &[]);

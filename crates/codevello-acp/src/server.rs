@@ -23,6 +23,7 @@ use codevello_auth::SecretStore;
 use codevello_core::{
     knowledge, AppConfig, BrandIdentity, ConfigError, ConfigPaths, ModelCatalog, ModelProfile,
     PermissionMode, SecretRedactor, SessionError, SessionSummary, UtcTime, AUTO_MODE_WARNING,
+    RETIRED_MODE, RETIRED_MODE_NOTICE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
 use futures_util::FutureExt;
@@ -150,6 +151,8 @@ fn too_long() -> RpcError {
     RpcError::invalid_request(format!("a message may not be larger than {limit} MiB"))
 }
 
+const RETIRED_MODE_TITLE: &str = "Mode changed to ask";
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OptionalSession {
@@ -274,12 +277,24 @@ impl Server {
                     let update = update(&session, "available_commands_update", commands);
                     out.notify("session/update", update).await;
                     if let Ok(session) = server.session(&session) {
+                        server.tell_of_retired_mode(&session).await;
                         server.look_for_models(&session);
                     }
                 }
                 Err(error) => out.respond(&id, Err(error)).await,
             }
         });
+    }
+
+    /// Says that the configuration names a mode that no longer exists, where that is seen
+    /// beside the conversation instead of in it.
+    async fn tell_of_retired_mode(&self, session: &Session) {
+        let channel = self.channel();
+        if session.config().names_retired_mode && channel.features.notices {
+            channel
+                .notice(session, "warning", RETIRED_MODE_TITLE, RETIRED_MODE_NOTICE)
+                .await;
+        }
     }
 
     /// Runs `work` as long as the editor is there.
@@ -640,6 +655,13 @@ impl Server {
         session.transcript.note(|record| record.mode = Some(saved));
         let channel = self.channel();
         channel.save(session).await;
+        if id == RETIRED_MODE {
+            // The editor believes in the mode it named, so it is told which one it got.
+            self.mode_changed(session, mode).await;
+            channel
+                .notice(session, "warning", RETIRED_MODE_TITLE, RETIRED_MODE_NOTICE)
+                .await;
+        }
         if mode == PermissionMode::Auto && before != mode {
             let title = "Auto mode is on";
             channel

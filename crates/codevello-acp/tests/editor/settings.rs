@@ -73,7 +73,7 @@ async fn no_chat_can_be_set_to_start_in_the_auto_mode() {
     let setting = editor.setting(&session, "defaultMode").await;
     let offered = setting["options"].as_array().unwrap().iter();
     let offered: Vec<&str> = offered.map(|mode| mode["id"].as_str().unwrap()).collect();
-    assert_eq!(offered, ["read-only", "ask", "auto-edit"]);
+    assert_eq!(offered, ["read-only", "ask"]);
 
     let refused = editor.set(&session, "defaultMode", "auto".into()).await;
     let error = refused.outcome.unwrap_err();
@@ -83,7 +83,7 @@ async fn no_chat_can_be_set_to_start_in_the_auto_mode() {
     // Written by hand, it is shown as what a new chat makes of it.
     editor.write_config("config", "[security]\ndefault_mode = \"auto\"\n");
     let setting = editor.setting(&session, "defaultMode").await;
-    assert_eq!(setting["value"], "auto-edit");
+    assert_eq!(setting["value"], "ask");
 }
 
 #[tokio::test]
@@ -142,10 +142,10 @@ async fn turning_the_auto_mode_off_takes_it_from_open_chats() {
     assert_eq!(off.result()["setting"]["source"], "user");
     assert_eq!(off.result()["applies"], "now");
     let mode = off.updates("current_mode_update");
-    assert_eq!(mode[0]["currentModeId"], "auto-edit");
+    assert_eq!(mode[0]["currentModeId"], "ask");
     let options = &off.updates("config_option_update")[0]["configOptions"][0];
-    assert_eq!(options["currentValue"], "auto-edit");
-    assert_eq!(options["options"].as_array().unwrap().len(), 3);
+    assert_eq!(options["currentValue"], "ask");
+    assert_eq!(options["options"].as_array().unwrap().len(), 2);
     let refused = editor.call("session/set_config_option", auto.clone()).await;
     let error = refused.outcome.unwrap_err();
     assert_eq!(error["code"], -32602);
@@ -153,20 +153,14 @@ async fn turning_the_auto_mode_off_takes_it_from_open_chats() {
 
     let on = editor.set(&session, "allowAutoMode", true.into()).await;
     let options = &on.updates("config_option_update")[0]["configOptions"][0];
-    assert_eq!(
-        options["currentValue"], "auto-edit",
-        "allowed, not switched on"
-    );
-    assert_eq!(options["options"][3]["value"], "auto");
+    assert_eq!(options["currentValue"], "ask", "allowed, not switched on");
+    assert_eq!(options["options"][2]["value"], "auto");
 }
 
 #[tokio::test]
 async fn the_organisation_can_turn_the_auto_mode_off() {
-    for org in [
-        "allow_auto_mode = false",
-        // Who wants every change confirmed does not want a mode that confirms none.
-        "require_diff_confirmation = true",
-    ] {
+    {
+        let org = "allow_auto_mode = false";
         let editor = Editor::start([]);
         editor.write_config("org", &format!("[security]\n{org}\n"));
         editor.write_config("config", "[security]\nallow_auto_mode = true\n");
@@ -184,6 +178,45 @@ async fn the_organisation_can_turn_the_auto_mode_off() {
         let error = refused.outcome.unwrap_err();
         assert_eq!(error["data"]["reason"], "organization", "{org}");
     }
+}
+
+/// Someone who wants every change confirmed gets that in the auto mode too.
+#[tokio::test]
+async fn the_organisation_can_have_every_change_confirmed_in_the_auto_mode() {
+    let editor = Editor::start([]);
+    editor.write_config("org", "[security]\nrequire_diff_confirmation = true\n");
+    editor.write_config("config", "[security]\nrequire_diff_confirmation = false\n");
+    let mut editor = Editor::beside(&editor.dir, [edit_guide()]).await;
+    let session = editor.session().await;
+    let setting = editor.setting(&session, "requireDiffConfirmation").await;
+    assert_eq!(
+        (&setting["value"], &setting["editable"]),
+        (&json!(true), &json!(false))
+    );
+    let auto = json!({ "sessionId": session, "modeId": "auto" });
+    editor.call("session/set_mode", auto).await;
+
+    let turn = editor.turn(&session, "raise the timeout").await;
+
+    let [asked] = turn.asked.as_slice() else {
+        panic!("the change has to be shown: {:?}", turn.asked)
+    };
+    let options = asked["params"]["options"].as_array().unwrap().iter();
+    let ids: Vec<&Value> = options.map(|option| &option["optionId"]).collect();
+    assert_eq!(ids, ["allow-once", "deny"]);
+}
+
+#[tokio::test]
+async fn a_configured_mode_that_was_retired_asks_and_says_so_once() {
+    let mut editor = Editor::greeted([]).await;
+    editor.write_config("config", "[security]\ndefault_mode = \"auto_edit\"\n");
+    let session = editor.session().await;
+    let turn = editor.turn(&session, "hi").await;
+    let notices = turn.updates("notice");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["title"], "Mode changed to ask");
+    let setting = editor.setting(&session, "defaultMode").await;
+    assert_eq!(setting["value"], "ask");
 }
 
 #[tokio::test]

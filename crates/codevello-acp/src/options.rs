@@ -6,6 +6,7 @@ use crate::rpc::RpcError;
 use crate::META_PREFIX;
 use codevello_core::{
     AppConfig, Effort, ModelCatalog, ModelProfile, PermissionMode, AUTO_MODE_WARNING, DEMO_PROFILE,
+    RETIRED_MODE,
 };
 use codevello_llm::ModelFacts;
 use serde_json::{json, Value};
@@ -16,7 +17,7 @@ pub(crate) const EFFORT: &str = "thought_level";
 /// Chooses no effort: the model decides, and nothing is sent.
 const DEFAULT_EFFORT: &str = "default";
 
-const MODES: [(PermissionMode, &str, &str); 4] = [
+const MODES: [(PermissionMode, &str, &str); 3] = [
     (
         PermissionMode::ReadOnly,
         "Read-only",
@@ -28,15 +29,10 @@ const MODES: [(PermissionMode, &str, &str); 4] = [
         "Every file change is shown as a diff and needs your approval.",
     ),
     (
-        PermissionMode::AutoEdit,
-        "Auto-edit",
-        "An edit tool you approved for the session applies its changes without asking again.",
-    ),
-    (
         PermissionMode::Auto,
         "Auto",
-        "Changes and everyday commands in the project run without asking. Anything that reaches \
-         further, deletes much or publishes still asks.",
+        "Changes and commands run without asking. Commits, pushes, publishing, throwing work \
+         away, reaching outside the project and administrator rights still ask.",
     ),
 ];
 
@@ -66,8 +62,12 @@ impl Modes {
     }
 }
 
-/// The mode an editor names by the id it was given in [`mode_state`].
+/// The mode an editor names by the id it was given in [`mode_state`]. One that still knows the
+/// retired mode gets the stricter one that asks.
 pub(crate) fn mode_named(id: &str) -> Option<PermissionMode> {
+    if id == RETIRED_MODE {
+        return Some(PermissionMode::AskOnWrite);
+    }
     MODES
         .iter()
         .find_map(|(mode, ..)| (mode.label() == id).then_some(*mode))
@@ -308,27 +308,24 @@ mod tests {
             assert_eq!(mode_named(mode.label()), Some(mode));
         }
         assert_eq!(mode_named("yolo"), None);
-        assert_eq!(
-            mode_state(modes(PermissionMode::AutoEdit))["currentModeId"],
-            "auto-edit"
-        );
+        assert_eq!(mode_named("auto-edit"), Some(PermissionMode::AskOnWrite));
     }
 
     #[test]
     fn the_auto_mode_is_offered_with_its_warning_or_not_at_all() {
         let mut modes = modes(PermissionMode::AskOnWrite);
         let state = mode_state(modes);
-        let last = &state["availableModes"][3];
+        let last = &state["availableModes"][2];
         assert_eq!(last["id"], "auto");
         assert_eq!(last["_meta"]["codevello/warning"], AUTO_MODE_WARNING);
         let options = config_options(&config(), modes, &ModelCatalog::default(), by_name);
-        assert_eq!(options[0]["options"][3]["value"], "auto");
+        assert_eq!(options[0]["options"][2]["value"], "auto");
 
         modes.auto = false;
         let state = mode_state(modes);
-        assert_eq!(state["availableModes"].as_array().unwrap().len(), 3);
+        assert_eq!(state["availableModes"].as_array().unwrap().len(), 2);
         let options = config_options(&config(), modes, &ModelCatalog::default(), by_name);
-        assert_eq!(options[0]["options"].as_array().unwrap().len(), 3);
+        assert_eq!(options[0]["options"].as_array().unwrap().len(), 2);
     }
 
     #[test]
