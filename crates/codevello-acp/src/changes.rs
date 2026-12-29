@@ -80,10 +80,17 @@ pub(crate) async fn undo(session: &Session, wanted: &Undo) -> Result<Value, RpcE
         .transcript
         .note(|record| ran_commands(record, &wanted.changes));
     let mut files = plan(session, &wanted.changes).await?;
+    let policy = session.policy.read().await.clone();
     if !wanted.check {
         for file in &mut files {
-            if let Some(Err(error)) = file.undo.as_ref().ok().map(PendingUndo::commit) {
-                file.undo = Err(reason(&error));
+            match file.undo.as_ref().map(PendingUndo::commit) {
+                Ok(Ok(())) => {
+                    if let Ok(path) = policy.resolve_path(Path::new(&file.path)) {
+                        session.files.note_changed(&path);
+                    }
+                }
+                Ok(Err(error)) => file.undo = Err(reason(&error)),
+                Err(_) => {}
             }
         }
         remember(session, &files).await;

@@ -134,7 +134,7 @@ impl Editor {
         }
     }
 
-    async fn await_state(&mut self, name: &str, state: &str) -> Value {
+    pub(super) async fn await_state(&mut self, name: &str, state: &str) -> Value {
         let wanted = |params: &Value| params["name"] == name && params["server"]["state"] == state;
         self.await_told("mcp/changed", wanted).await["server"].clone()
     }

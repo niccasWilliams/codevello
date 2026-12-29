@@ -1,5 +1,6 @@
 //! One turn of the agent, told to the editor as it happens.
 
+use crate::chats::{Asking, Chats};
 use crate::context;
 use crate::messages::tell_taken;
 use crate::prompt::{assemble, Assembled};
@@ -13,7 +14,8 @@ use crate::session::{Session, Work};
 use crate::transcript::{self, ROLE_COMPACTION, ROLE_THOUGHT};
 use crate::META_PREFIX;
 use codevello_agent::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, Compaction, Connection, Prompt, Question,
+    AgentEvent, ApprovalDecision, ApprovalKind, ApprovalRequest, Compaction, Connection, Prompt,
+    Question,
 };
 use codevello_core::{
     BrandIdentity, ChangeTexts, PermissionMode, SavedChange, SavedMessage, ROLE_ASSISTANT,
@@ -22,6 +24,7 @@ use codevello_core::{
 use codevello_llm::{ContextWindow, TokenUsage};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use tokio::sync::mpsc;
 
 const AGENT_EVENT_BUFFER: usize = 256;
@@ -88,6 +91,7 @@ pub(crate) struct Failure {
 /// on without those it has so far.
 pub(crate) async fn run(
     channel: &Channel,
+    chats: &Chats,
     session: &Session,
     work: Work,
     connection: Connection,
@@ -98,13 +102,7 @@ pub(crate) async fn run(
         engine.leave_out_images();
     }
     context::count(session, &engine).await;
-    let mut reporter = Reporter {
-        channel,
-        session,
-        open: HashMap::new(),
-        error: None,
-        refused_images: None,
-    };
+    let mut reporter = Reporter::new(channel, chats, session);
     let prompt = if let Work::Prompt(blocks) = &work {
         let assembled = assemble(&engine, &session.root, blocks).await;
         let has_images = !assembled.prompt.images.is_empty() && !without_images;
@@ -210,16 +208,15 @@ fn unseen(session: &Session) -> String {
 
 /// Compacts the conversation because the user asked for it, and says what came of it. Dropped
 /// half-way, it leaves the conversation as it was.
-pub(crate) async fn compact(channel: &Channel, session: &Session, connection: Connection) {
+pub(crate) async fn compact(
+    channel: &Channel,
+    chats: &Chats,
+    session: &Session,
+    connection: Connection,
+) {
     let mut engine = session.engine.lock().await;
     let done = engine.compact(&connection).await;
-    let reporter = Reporter {
-        channel,
-        session,
-        open: HashMap::new(),
-        error: None,
-        refused_images: None,
-    };
+    let reporter = Reporter::new(channel, chats, session);
     if done.after == done.before {
         let body = "The conversation is still too short to gain anything from it.";
         return reporter.notice("info", "Nothing to compact", body).await;
@@ -288,15 +285,39 @@ struct OpenCall {
 
 struct Reporter<'a> {
     channel: &'a Channel,
+    chats: &'a Chats,
     session: &'a Session,
     /// Calls that have started and not finished, by the model's id.
     open: HashMap<String, OpenCall>,
+    /// The call that wants to change a file and asks about it, by the model's id.
+    asking: Option<(String, Asking<'a>)>,
     error: Option<String>,
     /// Set if images were the reason: because of the model, or because of one image.
     refused_images: Option<bool>,
 }
 
-impl Reporter<'_> {
+impl<'a> Reporter<'a> {
+    fn new(channel: &'a Channel, chats: &'a Chats, session: &'a Session) -> Self {
+        Self {
+            channel,
+            chats,
+            session,
+            open: HashMap::new(),
+            asking: None,
+            error: None,
+            refused_images: None,
+        }
+    }
+
+    /// Notes that a call asks about the file at `path`, and says which other chats have to do
+    /// with it. Noted first: of two that ask at the same time, one at least gets to know.
+    fn asks_about(&mut self, call_id: &str, path: &Path, shown: &str) -> Option<Value> {
+        // Let go of the last one first, or it would take the new note along.
+        self.asking = None;
+        self.asking = Some((call_id.to_owned(), self.session.files.ask(path)));
+        self.chats.same_file(self.session, path, shown)
+    }
+
     async fn update(&self, kind: &str, fields: Value) {
         self.channel.update(self.session, kind, fields).await;
     }
@@ -328,8 +349,12 @@ impl Reporter<'_> {
             AgentEvent::ApprovalRequested(request) => self.ask_approval(request).await,
             AgentEvent::QuestionAsked(question) => self.ask_question(question).await,
             AgentEvent::UnsavedChanges(file) => {
+                let policy = self.session.policy.read().await.clone();
+                let resolved = policy.resolve_path(Path::new(&file.path)).ok();
+                let same_file =
+                    resolved.and_then(|path| self.asks_about(&file.call_id, &path, &file.path));
                 let call = self.known(&file.call_id);
-                let params = unsaved_request(&self.session.id, call, &file.path);
+                let params = unsaved_request(&self.session.id, call, &file.path, same_file);
                 let answer = self
                     .channel
                     .out
@@ -436,6 +461,12 @@ impl Reporter<'_> {
         else {
             return;
         };
+        if let (Some(change), false) = (&change, is_error) {
+            self.session.files.note_changed(&change.absolute_path);
+        }
+        if self.asking.as_ref().is_some_and(|(of, _)| *of == call_id) {
+            self.asking = None;
+        }
         let duration_ms = u64::try_from(duration_ms).ok();
         let mut changed = diff.map(|diff| SavedChange {
             path: diff.path,
@@ -497,7 +528,13 @@ impl Reporter<'_> {
 
     /// Puts the approval to the editor's user and hands the decision to the engine. While
     /// the editor is asked, the call counts as pending.
-    async fn ask_approval(&self, request: ApprovalRequest) {
+    async fn ask_approval(&mut self, request: ApprovalRequest) {
+        let same_file = match (&request.kind, &request.change) {
+            (ApprovalKind::FileWrite { diff }, Some(change)) => {
+                self.asks_about(&request.call_id, &change.absolute_path, &diff.path)
+            }
+            _ => None,
+        };
         let mode = self.session.mode().await;
         let options = approval_options(&request.kind, mode);
         let call_id = self.known(&request.call_id);
@@ -508,6 +545,7 @@ impl Reporter<'_> {
                 &request.kind,
                 request.change.as_ref(),
                 &request.reason,
+                same_file,
             ),
             "options": &options,
         });

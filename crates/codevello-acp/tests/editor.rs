@@ -32,6 +32,8 @@ use tokio::task::JoinHandle;
 
 #[path = "editor/address.rs"]
 mod address;
+#[path = "editor/chats.rs"]
+mod chats;
 #[path = "editor/images.rs"]
 mod images;
 #[path = "editor/mcp.rs"]
