@@ -611,6 +611,8 @@ export interface JobLog {
 export interface PlanAnswer {
   /** The pipeline that was looked at. */
   readonly pipeline?: number;
+  /** The commit it ran for, in full. What was committed later is not in the plans. */
+  readonly commit?: string;
   /** The most dangerous first. */
   readonly plans: readonly PipelinePlan[];
   /** Why a job that looks like a plan has none here, or only part of one; in words. */

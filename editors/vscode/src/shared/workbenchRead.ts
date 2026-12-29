@@ -949,7 +949,7 @@ function pipelinePlan(value: unknown): PipelinePlan | undefined {
 
 export function planAnswer(value: unknown): PlanAnswer {
   const entry = record(value);
-  return { ...optional('pipeline', count(entry['pipeline'])), plans: many(entry['plans'], pipelinePlan, 100), notes: texts(entry['notes']).slice(0, 50) };
+  return { ...optional('pipeline', count(entry['pipeline'])), ...optional('commit', text(entry['commit'])), plans: many(entry['plans'], pipelinePlan, 100), notes: texts(entry['notes']).slice(0, 50) };
 }
 
 export function protectedRefs(value: unknown): ProtectedRefs {

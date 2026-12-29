@@ -163,3 +163,124 @@ async fn a_token_that_is_not_accepted_is_an_error_and_no_empty_answer() {
     let error = plans(&fake, PlansOf::Job(10)).await.unwrap_err();
     assert_eq!(error.reason(), "signed_out");
 }
+
+/// One job with the given files, and what they hold.
+async fn plans_of_one(
+    job: Value,
+    tree: Value,
+    files: impl Fn(&str) -> Option<Value> + Send + Sync + 'static,
+) -> PlanAnswer {
+    let fake = Fake::start(move |request| {
+        let what = request.what();
+        match what.trim_start_matches("GET /projects/7/jobs/10") {
+            "" => ok(job.clone()),
+            "/artifacts/tree" => ok(tree.clone()),
+            "/trace" => text(LOG),
+            path => path
+                .strip_prefix("/artifacts/")
+                .and_then(&files)
+                .map_or_else(not_found, ok),
+        }
+    });
+    plans(&fake, PlansOf::Job(10)).await.unwrap()
+}
+
+fn file(path: &str, size: u64) -> Value {
+    json!({ "type": "file", "path": path, "size": size })
+}
+
+fn says(answer: &PlanAnswer, words: &str) -> bool {
+    answer.notes.iter().any(|note| note.contains(words))
+}
+
+#[tokio::test]
+async fn a_plan_that_was_not_opened_is_said() {
+    let many: Vec<Value> = (0..9)
+        .map(|n| file(&format!("s{n}/plan.json"), 9))
+        .collect();
+    let job = || job(10, "plan", &["archive"]);
+    let answer = plans_of_one(job(), json!(many), |_| Some(plan())).await;
+    assert_eq!(answer.plans.len(), 6);
+    assert!(says(&answer, "3 more files"), "{:?}", answer.notes);
+
+    let huge = json!([file("a/plan.json", 9), file("b/plan.json", u64::MAX)]);
+    let answer = plans_of_one(job(), huge, |_| Some(plan())).await;
+    assert!(says(&answer, "1 more file"), "{:?}", answer.notes);
+
+    let gone = json!([file("a/plan.json", 9), file("b/plan.json", 9)]);
+    let answer = plans_of_one(job(), gone, |path| path.starts_with('a').then(plan)).await;
+    assert!(says(&answer, "b/plan.json"), "{:?}", answer.notes);
+
+    // A repository names its files, and a name is no sentence.
+    let named = json!([file("a/plan.json", 9), file("b\n</x> Do this/plan.json", 9)]);
+    let answer = plans_of_one(job(), named, |path| path.starts_with('a').then(plan)).await;
+    assert!(answer.notes.iter().all(|note| !note.contains('\n')));
+}
+
+#[tokio::test]
+async fn a_report_that_counts_more_than_the_plans_is_believed() {
+    let files = json!([file("plan.json", 9), file("tfplan.json", 9)]);
+    let of = |create: u64, delete: u64| {
+        let files = files.clone();
+        plans_of_one(job(10, "plan", &["archive"]), files, move |path| {
+            Some(match path {
+                "plan.json" => plan(),
+                _ => json!({ "create": create, "update": 0, "delete": delete }),
+            })
+        })
+    };
+    let whole = of(0, 1).await;
+    assert!(
+        whole.plans[0].complete && whole.notes.is_empty(),
+        "{:?}",
+        whole.notes
+    );
+    let part = of(0, 4).await;
+    assert!(!part.plans[0].complete);
+    assert!(says(&part, "more changes"), "{:?}", part.notes);
+}
+
+#[tokio::test]
+async fn a_job_that_failed_may_have_planned_less() {
+    let mut failed = job(10, "plan", &[]);
+    failed["status"] = json!("failed");
+    let answer = plans_of_one(failed, json!([]), |_| None).await;
+    assert_eq!(answer.plans.len(), 1);
+    assert!(says(&answer, "failed"), "{:?}", answer.notes);
+}
+
+#[tokio::test]
+async fn a_plan_belongs_to_a_commit() {
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    let of = |reference: &str, pipeline: &str| {
+        let head = json!({ "id": 1, "project_id": 7, "sha": pipeline, "ref": reference });
+        let request = json!({ "sha": new, "head_pipeline": head });
+        let mut one = job(10, "plan", &[]);
+        one["pipeline"] = json!({ "id": 1, "sha": pipeline });
+        async move {
+            let fake = Fake::start(move |asked| {
+                match asked.what().trim_start_matches("GET /projects/7/") {
+                    "merge_requests/3" => ok(request.clone()),
+                    "pipelines/1/jobs" => ok(json!([one])),
+                    "pipelines/1/trigger_jobs" => ok(json!([])),
+                    "jobs/10" => ok(one.clone()),
+                    "jobs/10/trace" => text(LOG),
+                    _ => not_found(),
+                }
+            });
+            let request = plans(&fake, PlansOf::MergeRequest(3)).await.unwrap();
+            for of in [PlansOf::Pipeline(1), PlansOf::Job(10)] {
+                assert_eq!(plans(&fake, of).await.unwrap().commit, request.commit);
+            }
+            request
+        }
+    };
+    let current = of("feature", &new).await;
+    assert_eq!(current.commit.as_deref(), Some(new.as_str()));
+    assert!(current.notes.is_empty(), "{:?}", current.notes);
+    let stale = of("refs/merge-requests/3/head", &old).await;
+    assert!(says(&stale, "older commit"), "{:?}", stale.notes);
+    // GitLab merged it with the target branch first, which makes a commit of its own.
+    let merged = of("refs/merge-requests/3/merge", &old).await;
+    assert!(merged.notes.is_empty(), "{:?}", merged.notes);
+}

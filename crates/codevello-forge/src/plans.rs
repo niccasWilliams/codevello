@@ -46,6 +46,9 @@ pub enum PlansOf {
 pub struct PlanAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<u64>,
+    /// The commit it ran for. What came later is not in the plans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     /// The most dangerous first.
     pub plans: Vec<PipelinePlan>,
     /// Why a job that looks like a plan has none here, or only part of one.
@@ -96,6 +99,14 @@ struct Run {
     project: u64,
     path: Option<String>,
     id: u64,
+    commit: Option<String>,
+}
+
+/// What a pipeline and those it started have that can be a plan.
+struct Looked {
+    candidates: Vec<Candidate>,
+    notes: Vec<String>,
+    commit: Option<String>,
 }
 
 struct Candidate {
@@ -155,27 +166,49 @@ fn candidate(run: &Run, value: &Value) -> Option<Candidate> {
     })
 }
 
-/// Files of a job that can be a plan, the likely ones first. Their names come from the job, so
-/// one that leads out of its folder is not asked for.
-fn likely(files: &[Value]) -> Vec<String> {
+fn commit_of(job: &Value) -> Option<String> {
+    text(job, "/pipeline/sha").or_else(|| text(job, "/commit/id"))
+}
+
+/// Files of a job that can be a plan, the likely ones first, and how many more there are. Their
+/// names come from the job, so one that leads out of its folder is not asked for.
+fn likely(files: &[Value]) -> (Vec<String>, usize) {
+    let mut large = 0;
     let mut paths: Vec<String> = files
         .iter()
         .filter(|one| one["type"] == "file")
-        .filter(|one| number(one, "/size").is_none_or(|size| size <= MAX_PLAN_BYTES))
-        .filter_map(|one| text(one, "/path"))
-        .filter(|path| path.strip_suffix(".json").is_some())
-        .filter(|path| !path.split('/').any(|part| ["..", ".", ""].contains(&part)))
-        .filter(|path| {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            matches(&PLAN, path) || matches(&TERRAFORM, name)
+        .filter_map(|one| Some((text(one, "/path")?, number(one, "/size"))))
+        .map(|(path, size)| (path, size.is_some_and(|size| size > MAX_PLAN_BYTES)))
+        .filter(|(path, _)| can_be_plan(path))
+        .filter(|(_, is_large)| {
+            large += usize::from(*is_large);
+            !is_large
         })
+        .map(|(path, _)| path)
         .collect();
     paths.sort_by_key(|path| {
         let name = path.rsplit('/').next().unwrap_or(path);
         (!name.contains("plan"), path.matches('/').count())
     });
+    let more = large + paths.len().saturating_sub(MAX_OPENED);
     paths.truncate(MAX_OPENED);
-    paths
+    (paths, more)
+}
+
+fn can_be_plan(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.strip_suffix(".json").is_some()
+        && !path.split('/').any(|part| ["..", ".", ""].contains(&part))
+        && (matches(&PLAN, path) || matches(&TERRAFORM, name))
+}
+
+/// Whether the report of a job has more changes than the plans found in it. What is replaced
+/// counts as created and deleted there.
+fn is_more(report: &Counts, plans: &[PipelinePlan]) -> bool {
+    let sum = |of: fn(&Counts) -> usize| plans.iter().map(|plan| of(&plan.counts)).sum::<usize>();
+    report.create > sum(|one| one.create + one.replace)
+        || report.update > sum(|one| one.update)
+        || report.delete > sum(|one| one.delete + one.replace)
 }
 
 /// Names come from files anybody may have written, such as the key of a `for_each`.
@@ -227,7 +260,7 @@ impl Client {
     /// The plans of a pipeline and of those it started, of the newest pipeline of a merge
     /// request, or of one job.
     pub async fn plans(&self, project: u64, of: PlansOf) -> Result<PlanAnswer, ForgeError> {
-        let (pipeline, mut candidates, mut notes) = match of {
+        let (pipeline, looked) = match of {
             PlansOf::Job(id) => {
                 let url = self.at(project, &["jobs", &id.to_string()], &[]);
                 let job = self.get(url, LIVE).await?;
@@ -235,6 +268,7 @@ impl Client {
                     project,
                     path: None,
                     id: number(&job, "/pipeline/id").unwrap_or_default(),
+                    commit: commit_of(&job),
                 };
                 // Asked for by its number, so whatever its name says.
                 let mut named = job.as_ref().clone();
@@ -242,24 +276,37 @@ impl Client {
                     named["stage"] = Value::from("plan");
                 }
                 let candidates = candidate(&run, &named).into_iter().collect();
-                (Some(run.id).filter(|id| *id > 0), candidates, Vec::new())
+                let looked = Looked {
+                    candidates,
+                    notes: Vec::new(),
+                    commit: run.commit,
+                };
+                (Some(run.id).filter(|id| *id > 0), looked)
             }
             PlansOf::Pipeline(id) => {
                 let run = Run {
                     project,
                     path: None,
                     id,
+                    commit: None,
                 };
-                let (candidates, notes) = self.candidates(run).await?;
-                (Some(id), candidates, notes)
+                (Some(id), self.candidates(run).await?)
             }
             PlansOf::MergeRequest(id) => {
-                let run = self.head_pipeline(project, id).await?;
+                let (run, is_old) = self.head_pipeline(project, id).await?;
                 let id = run.id;
-                let (candidates, notes) = self.candidates(run).await?;
-                (Some(id), candidates, notes)
+                let mut looked = self.candidates(run).await?;
+                if is_old {
+                    looked.notes.insert(0, "The newest pipeline of this merge request is of an older commit. What was pushed since is not planned yet.".to_owned());
+                }
+                (Some(id), looked)
             }
         };
+        let Looked {
+            mut candidates,
+            mut notes,
+            commit,
+        } = looked;
         candidates.sort_by_key(|one| (!one.has_report, !one.is_named));
         if candidates.len() > MAX_LOOKED_AT {
             let more = candidates.len() - MAX_LOOKED_AT;
@@ -290,14 +337,20 @@ impl Client {
         if plans.is_empty() && notes.is_empty() {
             notes.push("No job here looks like it plans with Terraform.".to_owned());
         }
+        // Names of jobs and files are in them, which can hold a line break.
+        for note in &mut notes {
+            *note = note.replace(char::is_control, " ");
+        }
         Ok(PlanAnswer {
             pipeline,
+            commit,
             plans,
             notes,
         })
     }
 
-    async fn head_pipeline(&self, project: u64, request: u64) -> Result<Run, ForgeError> {
+    /// The newest pipeline of a merge request, and whether there are commits it did not run for.
+    async fn head_pipeline(&self, project: u64, request: u64) -> Result<(Run, bool), ForgeError> {
         let url = self.at(project, &["merge_requests", &request.to_string()], &[]);
         let request = self.get(url, LIVE).await?;
         let id = number(&request, "/head_pipeline/id").ok_or_else(|| {
@@ -306,16 +359,26 @@ impl Client {
         // That of a fork runs in the fork.
         let own = number(&request, "/head_pipeline/project_id").unwrap_or(project);
         let path = text(&request, "/head_pipeline/web_url").filter(|_| own != project);
-        Ok(Run {
+        let commit = text(&request, "/head_pipeline/sha");
+        // One for the result of the merge has a commit of its own, which nobody pushed.
+        let reference = text(&request, "/head_pipeline/ref").unwrap_or_default();
+        let is_merged =
+            reference.starts_with("refs/merge-requests/") && !reference.ends_with("/head");
+        let newest = text(&request, "/sha");
+        let is_old = !is_merged && commit.is_some() && newest.is_some() && commit != newest;
+        let run = Run {
             project: own,
             path: path.map(|url| project_of(&url, self.address.path())),
             id,
-        })
+            commit,
+        };
+        Ok((run, is_old))
     }
 
     /// The jobs that can have a plan, in this pipeline and all it started.
-    async fn candidates(&self, first: Run) -> Result<(Vec<Candidate>, Vec<String>), ForgeError> {
+    async fn candidates(&self, first: Run) -> Result<Looked, ForgeError> {
         let (own, own_path) = (first.project, first.path.clone());
+        let mut commit = first.commit.clone();
         let mut waiting = vec![first];
         let (mut candidates, mut notes) = (Vec::new(), Vec::new());
         let mut next = 0;
@@ -327,7 +390,14 @@ impl Client {
                 self.bridges(run.project, &id)
             );
             let jobs = match jobs {
-                Ok((jobs, _)) => jobs,
+                Ok((jobs, is_cut)) => {
+                    if is_cut {
+                        notes.push(format!(
+                            "A pipeline has more than {MAX_JOBS} jobs, and only so many were looked at."
+                        ));
+                    }
+                    jobs
+                }
                 Err(error) if next == 0 => return Err(error),
                 // Another project, which this user may not see.
                 Err(error) => {
@@ -336,6 +406,9 @@ impl Client {
                     Vec::new()
                 }
             };
+            if next == 0 && commit.is_none() {
+                commit = jobs.iter().find_map(commit_of);
+            }
             candidates.extend(jobs.iter().filter_map(|job| candidate(run, job)));
             let bridges = optional(bridges)?.unwrap_or_default();
             let mut started = Vec::new();
@@ -361,7 +434,12 @@ impl Client {
                 } else {
                     Some(path)
                 };
-                started.push(Run { project, path, id });
+                started.push(Run {
+                    project,
+                    path,
+                    id,
+                    commit: None,
+                });
             }
             waiting.extend(started);
             next += 1;
@@ -373,7 +451,11 @@ impl Client {
             }
         }
         notes.dedup();
-        Ok((candidates, notes))
+        Ok(Looked {
+            candidates,
+            notes,
+            commit,
+        })
     }
 
     async fn plans_of(&self, one: &Candidate) -> Found {
@@ -394,7 +476,7 @@ impl Client {
         }
         let mut counts = None;
         if one.has_archive {
-            match self.plans_in_files(one).await {
+            match self.plans_in_files(one, &mut found.notes).await {
                 Ok((plans, report)) => {
                     found.plans = plans;
                     counts = report;
@@ -423,6 +505,20 @@ impl Client {
         }
         if found.plans.is_empty() {
             found.plans.extend(counts);
+        } else if counts.is_some_and(|report| is_more(&report.counts, &found.plans)) {
+            for plan in &mut found.plans {
+                plan.complete = false;
+            }
+            found.notes.push(format!(
+                "The report of `{name}` counts more changes than the plans that were found, so one is missing."
+            ));
+        }
+        if !found.plans.is_empty() && matches!(one.job.state, RunState::Failed | RunState::Canceled)
+        {
+            let state = one.job.state.word();
+            found.notes.push(format!(
+                "`{name}` is {state}, so it may have planned less than it was meant to."
+            ));
         }
         if found.plans.is_empty() && one.has_report {
             found.notes.push(format!(
@@ -453,20 +549,43 @@ impl Client {
     async fn plans_in_files(
         &self,
         one: &Candidate,
+        notes: &mut Vec<String>,
     ) -> Result<(Vec<PipelinePlan>, Option<PipelinePlan>), ForgeError> {
         let id = one.job.id.to_string();
         let query = [("recursive", "true")];
         let url = self.at(one.project, &["jobs", &id, "artifacts", "tree"], &query);
         // Servers before 18.8 do not list the files.
         let listed = optional(self.pages(url, MAX_LISTED, LIVE).await)?;
+        let name = &one.job.name;
+        let is_listed = listed.is_some();
         let paths = match listed {
-            Some((files, _)) => likely(&files),
+            Some((files, is_cut)) => {
+                let (paths, more) = likely(&files);
+                if more > 0 {
+                    let files = if more == 1 { "file" } else { "files" };
+                    notes.push(format!(
+                        "`{name}` has {more} more {files} that can be a plan. They are too large or too many to open."
+                    ));
+                }
+                if is_cut {
+                    notes.push(format!(
+                        "`{name}` keeps more than {MAX_LISTED} files, and only so many were searched for a plan."
+                    ));
+                }
+                paths
+            }
             None => USUAL.map(str::to_owned).into(),
         };
         let (mut plans, mut report) = (Vec::new(), None);
         for path in paths {
             let bytes = self.artifact(one.project, one.job.id, &path, MAX_PLAN_BYTES);
-            let Some(bytes) = bytes.await? else { continue };
+            let Some(bytes) = bytes.await? else {
+                if is_listed {
+                    let path = clean(&self.redactor, &path);
+                    notes.push(format!("`{path}` of `{name}` cannot be read."));
+                }
+                continue;
+            };
             // Large ones take a moment.
             let read = tokio::task::spawn_blocking(move || parse_json(&bytes));
             match read.await.ok().flatten() {
@@ -512,6 +631,7 @@ mod tests {
             project: 7,
             path: None,
             id: 1,
+            commit: None,
         };
         for (name, stage, is_one) in [
             ("plan", "test", true),
@@ -544,6 +664,6 @@ mod tests {
             "infra/prod/plan.json",
             "infra/terraform.json",
         ];
-        assert_eq!(likely(&files), expected);
+        assert_eq!(likely(&files), (expected.map(str::to_owned).into(), 1));
     }
 }
