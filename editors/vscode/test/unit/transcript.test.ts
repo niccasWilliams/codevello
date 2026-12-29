@@ -658,3 +658,94 @@ test('a message the running turn read stands where it was taken, and the turn ke
   assert.deepEqual(listed.files.map((file) => file.label), ['guide.md', 'README.md'], 'what was changed before the message belongs to the same turn');
   assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'tool', 'user', 'assistant', 'tool', 'changes']);
 });
+
+test('a question of the model is shown once: as the question, with the answer, and never as a step too', () => {
+  const log = transcript();
+  log.user('set up storage', []);
+  // The program announces the call, then asks. Neither is a step.
+  assert.deepEqual(log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Ask: Which database?', name: 'ask_user', kind: 'other', status: 'in_progress' }), []);
+  log.questionAsked('c1.q1', { question: 'Which database?', options: [{ label: 'Postgres' }, { label: 'SQLite' }], choiceField: 'choice', textField: 'answer', call: 'call-1' });
+  log.questionResolved('c1.q1', 'SQLite');
+  assert.deepEqual(log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: { summary: 'SQLite' } }), []);
+
+  const shown = log.snapshot().filter((item) => item.kind !== 'user');
+  assert.deepEqual(shown.map((item) => item.kind), ['question']);
+  assert.deepEqual(shown[0]?.kind === 'question' && [shown[0].question, shown[0].answer], ['Which database?', 'SQLite']);
+
+  // One the user never got to answer, because the call ended first, says so.
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-2', title: 'Ask: And where?', name: 'ask_user', status: 'in_progress' });
+  log.questionAsked('c1.q2', { question: 'And where?', options: [], choiceField: undefined, textField: 'answer', call: 'call-2' });
+  log.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-2', status: 'failed', rawOutput: { summary: 'Declined' } });
+  const second = log.snapshot().at(-1);
+  assert.deepEqual(second?.kind === 'question' && [second.question, second.answer], ['And where?', null]);
+  assert.equal(log.snapshot().some((item) => item.kind === 'tool'), false);
+});
+
+test('a chat that is opened again shows what was asked and answered in full, or what an older program kept of it', () => {
+  const log = transcript();
+  const asked = { sessionUpdate: 'tool_call', name: 'ask_user', kind: 'other', content: [{ type: 'content', content: { type: 'text', text: 'Neither' } }], rawOutput: { summary: 'Neither' } };
+  log.update({ ...asked, toolCallId: 'call_3', title: 'Ask: Which database should the', status: 'completed', _meta: { 'codevello/question': { question: 'Which database should the project use?', answer: 'Neither of them, files will do.' } } });
+  log.update({ ...asked, toolCallId: 'call_5', title: 'Ask: Go on?', status: 'failed', rawOutput: { summary: 'Declined' }, _meta: { 'codevello/question': { question: 'Go on?', answer: null } } });
+  // Saved before the program kept the question: the beginning of each is all there is.
+  log.update({ ...asked, toolCallId: 'call_7', title: 'Ask: Which port?', status: 'completed', rawOutput: { summary: '8080' } });
+  log.update({ ...asked, toolCallId: 'call_9', title: 'Ask: And then?', status: 'failed', rawOutput: { summary: 'Declined' } });
+
+  assert.deepEqual(
+    log.snapshot().map((item) => (item.kind === 'question' ? [item.question, item.answer, item.requestId] : item.kind)),
+    [
+      ['Which database should the project use?', 'Neither of them, files will do.', ''],
+      ['Go on?', null, ''],
+      ['Which port?', '8080', ''],
+      ['And then?', null, ''],
+    ],
+  );
+  // Nothing of it waits.
+  assert.deepEqual(log.open(), { approvals: [], questions: [] });
+});
+
+test('an approval names the other chats that have to do with its file, also one that asks later', () => {
+  const log = transcript();
+  log.approvalRequested('c1.a1', APPROVAL, 'ask', [{ title: 'Update the docs', state: 'changed' }]);
+  assert.deepEqual(tool(log.snapshot()).approval?.others, [{ title: 'Update the docs', state: 'changed' }]);
+
+  // Another chat asks for the same file while this approval is open, and for another file.
+  assert.deepEqual(log.alsoAsked('/w/other.md', { title: 'Fix the build', state: 'waiting' }), []);
+  const changes = log.alsoAsked('/w/guide.md', { title: 'Fix the build', state: 'waiting' });
+  assert.equal(changes.length, 1);
+  log.alsoAsked('/w/guide.md', { title: 'Fix the build', state: 'waiting' });
+  assert.deepEqual(tool(log.snapshot()).approval?.others, [
+    { title: 'Update the docs', state: 'changed' },
+    { title: 'Fix the build', state: 'waiting' },
+  ]);
+  // Once it is answered there is nothing left to say it on.
+  log.approvalResolved('c1.a1', 'allowed');
+  assert.deepEqual(log.alsoAsked('/w/guide.md', { title: 'Third', state: 'waiting' }), []);
+
+  const plain = transcript();
+  plain.approvalRequested('c1.a1', APPROVAL);
+  assert.equal(tool(plain.snapshot()).approval?.others, undefined);
+});
+
+test('a message the program did not take is taken off again, and the files a chat changed are listed once each', () => {
+  const log = transcript();
+  log.user('first', []);
+  log.update(chunk('agent_message_chunk', 'Done.'));
+  assert.deepEqual(log.unsent(), [], 'only a message that stands last is one that was not sent');
+  log.user('second', []);
+  assert.equal(log.unsent()[0]?.type, 'remove');
+  assert.deepEqual(log.snapshot().map((item) => item.kind), ['user', 'assistant']);
+
+  const change = (call: string, path: string, status: string): unknown => ({
+    sessionUpdate: 'tool_call',
+    toolCallId: call,
+    title: `Change ${path}`,
+    kind: 'edit',
+    status,
+    content: [{ type: 'diff', path: `/w/${path}`, oldText: 'a\n', newText: 'b\n' }],
+  });
+  log.update(change('call-1', 'guide.md', 'completed'));
+  log.update(change('call-2', 'src/app.ts', 'completed'));
+  log.update(change('call-3', 'guide.md', 'completed'));
+  log.update(change('call-4', 'denied.md', 'failed'));
+  assert.deepEqual(log.changedFiles(), ['src/app.ts', 'guide.md']);
+});

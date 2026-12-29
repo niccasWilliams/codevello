@@ -10,7 +10,8 @@ export type ToView =
    * `now` is the clock of the extension host when this was sent. Times in items and in the
    * frame are of that clock, which need not be the one of the machine the view is drawn on.
    */
-  | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[]; readonly now?: number }
+  /** `draft` is what waits in the prompt of this chat: a page that shows another chat so far takes it over. */
+  | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[]; readonly now?: number; readonly draft?: string }
   | { readonly type: 'frame'; readonly frame: Frame; readonly now?: number }
   | { readonly type: 'changes'; readonly changes: readonly Change[] }
   | { readonly type: 'files'; readonly seq: number; readonly paths: readonly string[] }
@@ -38,6 +39,8 @@ export type ToView =
 
 export type FromView =
   | { readonly type: 'ready' }
+  /** What is written in the prompt and not sent, kept with its chat so it is there after a switch or a reload. */
+  | { readonly type: 'draft'; readonly text: string }
   | {
       readonly type: 'send';
       readonly text: string;
@@ -120,6 +123,9 @@ export const HOST_COMMANDS = [
   'previousChats',
   'addProjectProblems',
   'attach',
+  'openChats',
+  'toTab',
+  'toSide',
 ] as const;
 export type HostCommand = (typeof HOST_COMMANDS)[number];
 
@@ -147,6 +153,14 @@ function short(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_FIELD_CHARS;
 }
 
+/**
+ * The chat a message of a page is about, as the page was told in the frame. A page that
+ * shows no chat names none.
+ */
+export function chatOf(value: unknown): string | undefined {
+  return isRecord(value) && short(value['chat']) && value['chat'] !== '' ? value['chat'] : undefined;
+}
+
 /** The message, or `undefined` for anything that is not exactly one of the known shapes. */
 export function fromView(value: unknown): FromView | undefined {
   if (!isRecord(value) || typeof value['type'] !== 'string') {
@@ -162,6 +176,8 @@ export function fromView(value: unknown): FromView | undefined {
     case 'dropProblems':
     case 'unqueue':
       return { type: value['type'] };
+    case 'draft':
+      return typeof value['text'] === 'string' && value['text'].length <= MAX_PROMPT_CHARS ? { type: 'draft', text: value['text'] } : undefined;
     case 'retry':
       return { type: 'retry', ...(value['withoutImages'] === true ? { withoutImages: true } : {}) };
     case 'send': {

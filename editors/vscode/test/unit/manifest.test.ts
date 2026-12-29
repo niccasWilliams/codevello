@@ -41,8 +41,11 @@ test('it starts nothing in a workspace that is not trusted and keeps its path se
   assert.deepEqual(capabilities.untrustedWorkspaces.restrictedConfigurations, ['codevello.executablePath']);
   const contributes = manifest['contributes'] as { configuration: { properties: Record<string, { scope: string }> } };
   assert.equal(contributes.configuration.properties['codevello.executablePath']?.scope, 'machine');
-  const controller = SOURCES.find((source) => source.path === 'src/chat/controller.ts')?.text ?? '';
-  assert.ok(controller.indexOf('vscode.workspace.isTrusted') < controller.indexOf('new AgentProcess('));
+  // One module starts the program, for all chats of the window, and looks at the trust first.
+  const agent = SOURCES.find((source) => source.path === 'src/chat/agent.ts')?.text ?? '';
+  assert.ok(agent.includes('new AgentProcess('));
+  assert.ok(agent.indexOf('vscode.workspace.isTrusted') < agent.indexOf('new AgentProcess('));
+  assert.deepEqual(SOURCES.filter((source) => /new AgentProcess\(/.test(source.text)).map((source) => source.path), ['src/chat/agent.ts']);
 });
 
 test('only the two modules that talk to the program start a process, and none opens a connection or reports usage', () => {
@@ -107,7 +110,10 @@ test('the view never builds markup from text', () => {
 });
 
 test('the page allows this extension\u2019s script and style and nothing else', () => {
-  const view = SOURCES.find((source) => source.path === 'src/chat/view.ts')?.text ?? '';
+  // The side bar and a tab show the same page, which is built in one place.
+  const view = SOURCES.find((source) => source.path === 'src/chat/page.ts')?.text ?? '';
+  const pages = SOURCES.filter((source) => source.path.startsWith('src/chat/') && /webview\.html\s*=/.test(source.text));
+  assert.deepEqual(pages.map((source) => source.path), ['src/chat/page.ts']);
   assert.match(view, /default-src 'none'/);
   assert.match(view, /script-src 'nonce-\$\{nonce\}'/);
   assert.doesNotMatch(view, /unsafe-inline|unsafe-eval|https:|http:/);

@@ -3,7 +3,7 @@
 // is saved; never while typing. Switched off with `codevello.versionHints`.
 
 import * as vscode from 'vscode';
-import type { ChatController } from '../chat/controller';
+import type { Chats } from '../chat/chats';
 import type { VersionUse } from '../shared/workbench';
 import { samePath } from '../shared/paths';
 import { versionHints } from '../shared/versionHints';
@@ -20,7 +20,7 @@ export class VersionLenses implements vscode.CodeLensProvider, vscode.Disposable
   private readonly watch: vscode.Disposable[];
 
   constructor(
-    private readonly controller: ChatController,
+    private readonly controller: Chats,
     /** What answers: the program, or what stands in for it in a test. */
     private readonly program: () => Program,
   ) {

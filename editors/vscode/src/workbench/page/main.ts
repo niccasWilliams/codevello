@@ -61,6 +61,7 @@ class Workbench implements Shell {
   private readonly parts: Readonly<Record<WorkbenchPart, Part>>;
   private readonly head = h('header', { class: 'wb-head' });
   private readonly notes = h('div', { class: 'wb-notes' });
+  private readonly chats = h('div', { class: 'wb-chats' });
   private readonly tabs = h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': 'Parts of the workbench' });
   private readonly panel = h('main', { class: 'wb-panel', role: 'tabpanel', id: 'wb-panel', tabindex: '-1' });
   private readonly signin = new SignIn(
@@ -117,8 +118,8 @@ class Workbench implements Shell {
     post({ type: 'openUrl', url });
   }
 
-  askChat(about: string, text: string): void {
-    post({ type: 'askChat', about, log: text });
+  askChat(about: string, text: string, title?: string): void {
+    post({ type: 'askChat', about, log: text, ...(title === undefined ? {} : { title }) });
   }
 
   signIn(): void {
@@ -216,7 +217,7 @@ class Workbench implements Shell {
       return;
     }
     if (was?.usable !== true || was.path !== state.path) {
-      set(this.root, this.head, this.signin.element, this.notes, this.tabs, this.panel);
+      set(this.root, this.head, this.signin.element, this.chats, this.notes, this.tabs, this.panel);
       this.drawHead();
       this.drawTabs();
       const next = this.waiting;
@@ -234,6 +235,47 @@ class Workbench implements Shell {
           this.go(part, next.intent);
         }
       });
+    }
+    if (JSON.stringify(was?.chats ?? []) !== JSON.stringify(state.chats ?? []) || was?.usable !== true) {
+      this.drawChats();
+    }
+  }
+
+  /**
+   * The chats that are at work on this repository, each a press away. A change made from
+   * here meets what they do, so they are named before anything is asked for.
+   */
+  private drawChats(): void {
+    const chats = this.state?.chats ?? [];
+    if (chats.length === 0) {
+      this.chats.replaceChildren();
+      return;
+    }
+    const held = this.chats.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['chat'] : undefined;
+    const waiting = chats.filter((chat) => chat.state === 'waiting').length;
+    const said = chats.length === 1 ? 'A chat is at work on this repository' : `${chats.length} chats are at work on this repository`;
+    set(
+      this.chats,
+      h('p', { class: 'wb-chats-said' }, icon('chat'), h('span', {}, waiting === 0 ? said : `${said}, ${waiting === chats.length && waiting > 1 ? 'all' : waiting} of them ${waiting === 1 ? 'waits' : 'wait'} for you`)),
+      h(
+        'ul',
+        { class: 'wb-chat-list', 'aria-label': 'Chats at work on this repository' },
+        ...chats.map((chat) => {
+          const doing = chat.doing !== '' ? chat.doing : chat.commands > 0 ? `${plural(chat.commands, 'command')} in the background` : 'At work';
+          const row = button(
+            `Show the chat ${chat.title}: ${chat.state === 'waiting' ? 'waits for you, ' : ''}${doing}`,
+            { class: `wb-chat ${chat.state}`, 'data-chat': chat.key },
+            () => post({ type: 'showChat', key: chat.key }),
+            icon(chat.state === 'waiting' ? 'problem' : 'chat'),
+            h('span', { class: 'wb-chat-title' }, exact(chat.title)),
+            h('span', { class: 'wb-chat-doing' }, chat.state === 'waiting' && 'Waits for you: ', exact(doing)),
+          );
+          return h('li', {}, row);
+        }),
+      ),
+    );
+    if (held !== undefined) {
+      [...this.chats.querySelectorAll<HTMLElement>('button')].find((entry) => entry.dataset['chat'] === held)?.focus();
     }
   }
 

@@ -426,7 +426,7 @@ export class PipelinePart implements Part {
       h(
         'div',
         { class: 'form-actions log-ways' },
-        button('Ask Codevello', { class: 'secondary with-icon' }, () => this.shell.askChat(`The job \`${job.name}\` of pipeline #${this.run?.id ?? ''} on \`${this.run?.ref ?? ''}\` failed.${diagnosis === undefined ? '' : ` It looks like this: ${diagnosis.text}`}`, text), icon('chat'), 'Ask Codevello'),
+        button('Ask Codevello', { class: 'secondary with-icon' }, () => this.shell.askChat(`The job \`${job.name}\` of pipeline #${this.run?.id ?? ''} on \`${this.run?.ref ?? ''}\` failed.${diagnosis === undefined ? '' : ` It looks like this: ${diagnosis.text}`}`, text, `Failed job ${job.name}`), icon('chat'), 'Ask Codevello'),
         job.state === 'failed' && button('Run Again\u2026', { class: 'quiet' }, () => this.shell.change({ kind: 'gitlab.retryJob', job: job.id }, this.slot, () => this.poll(0))),
         job.url !== '' && button('Open in GitLab', { class: 'link with-icon' }, () => this.shell.openUrl(job.url), 'Open in GitLab', icon('external')),
       ),

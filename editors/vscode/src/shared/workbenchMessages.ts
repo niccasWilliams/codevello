@@ -56,8 +56,13 @@ export type FromWorkbench =
   | { readonly type: 'open'; readonly path: string; readonly line?: number }
   /** Opens an address the program named, in the browser. */
   | { readonly type: 'openUrl'; readonly url: string }
-  /** Puts a question with a piece of a log into the prompt of the chat. Nothing is sent. */
-  | { readonly type: 'askChat'; readonly about: string; readonly log: string }
+  /**
+   * Opens a chat with a question and a piece of a log in its prompt. Nothing is sent.
+   * `title` is what that chat is called until something was said in it.
+   */
+  | { readonly type: 'askChat'; readonly about: string; readonly log: string; readonly title?: string }
+  /** Brings one of the chats the host named to the front. */
+  | { readonly type: 'showChat'; readonly key: string }
   | { readonly type: 'command'; readonly name: WorkbenchCommand }
   /** The part in sight, so that the tab comes back to it. */
   | { readonly type: 'part'; readonly part: WorkbenchPart };
@@ -134,6 +139,20 @@ export interface WorkbenchState {
   readonly folder: string;
   /** Where it lies, so that a rule can be kept for it or for a folder around it. */
   readonly path?: string;
+  /** The chats that are at work on this repository right now, or wait for the user in it. */
+  readonly chats?: readonly WorkbenchChat[];
+}
+
+/** A chat that works on the repository the workbench shows. */
+export interface WorkbenchChat {
+  /** What the window calls the chat; the page hands it back to be led there. */
+  readonly key: string;
+  readonly title: string;
+  readonly state: 'waiting' | 'running';
+  /** What it does right now, in a line. */
+  readonly doing: string;
+  /** How many of its commands run in the background. */
+  readonly commands: number;
 }
 
 /** Something to open the workbench for: a form, or a change to show at once. */
@@ -171,6 +190,8 @@ export interface Strip {
 
 const MAX_PARAMS_CHARS = 100_000;
 const MAX_FIELD_CHARS = 4_096;
+/** How long the name of a chat may be that the page hands over. */
+const MAX_TITLE_CHARS = 120;
 /** What of a log goes to the chat at most; the model reads the rest itself if it needs to. */
 export const MAX_LOG_CHARS = 60_000;
 
@@ -232,9 +253,12 @@ export function fromWorkbench(value: unknown): FromWorkbench | undefined {
     case 'openUrl':
       return short(value['url']) && value['url'] !== '' ? { type: 'openUrl', url: value['url'] } : undefined;
     case 'askChat': {
-      const { about, log } = value;
-      return short(about) && short(log, MAX_LOG_CHARS) && log.trim() !== '' ? { type: 'askChat', about, log } : undefined;
+      const { about, log, title } = value;
+      const named = short(title, MAX_TITLE_CHARS) && title.trim() !== '' ? { title } : {};
+      return short(about) && short(log, MAX_LOG_CHARS) && log.trim() !== '' ? { type: 'askChat', about, log, ...named } : undefined;
     }
+    case 'showChat':
+      return short(value['key'], MAX_TITLE_CHARS) && value['key'] !== '' ? { type: 'showChat', key: value['key'] } : undefined;
     case 'command': {
       const name = WORKBENCH_COMMANDS.find((known) => known === value['name']);
       return name === undefined ? undefined : { type: 'command', name };
