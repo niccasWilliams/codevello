@@ -26,6 +26,9 @@ function kept(): Kept {
 /** The chat this page shows, as the host named it. */
 let chat = kept().chat;
 
+/** A prompt this page kept before the host kept prompts: one that belongs to no chat yet. */
+let unclaimed = chat === undefined ? (kept().draft ?? '') : '';
+
 /**
  * Sends what the user did, with the chat it was done in. The host shows one chat after
  * another in the same page, and an answer must never reach a chat it was not given in.
@@ -48,16 +51,18 @@ export function draft(): string {
 }
 
 /**
- * A prompt this page kept before the host kept prompts: one that belongs to no chat yet.
- * It is handed to the chat the page shows first, and is not lost to an update.
+ * The prompt that belongs to no chat yet, for the first one whose prompt the host names. The
+ * page may have been told which chat it shows before that. It is given out once.
  */
-export function unclaimedDraft(): string {
-  const state = kept();
-  return state.chat === undefined ? (state.draft ?? '') : '';
+export function claimDraft(): string {
+  const text = unclaimed;
+  unclaimed = '';
+  return text;
 }
 
 /** Keeps the prompt here for the first moment of a page that comes back, and in the host for good. */
 export function keepDraft(text: string): void {
+  unclaimed = chat === undefined ? text : '';
   api.setState({ ...(chat === undefined ? {} : { chat }), draft: text });
   send({ type: 'draft', text });
 }

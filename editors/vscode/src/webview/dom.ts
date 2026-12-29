@@ -55,7 +55,12 @@ function letGo(): void {
 
 function handOn(): void {
   while (!down && held.length > 0) {
-    held.shift()?.();
+    try {
+      held.shift()?.();
+    } catch (error) {
+      // One thing that cannot be drawn must not keep the others waiting, and with them all that comes later.
+      console.error(error);
+    }
   }
 }
 
