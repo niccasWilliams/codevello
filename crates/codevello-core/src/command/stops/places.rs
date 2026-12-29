@@ -316,6 +316,24 @@ impl State<'_> {
         })
     }
 
+    /// Stops if a path means something else in the folder of the project than in the current one.
+    pub(super) fn lies_the_same(&self, word: &Word) -> Outcome {
+        let root = self.policy.workspace_root().to_path_buf();
+        let from_root = self.absolute(&root, &word.text);
+        let same = self
+            .here
+            .iter()
+            .flatten()
+            .all(|dir| self.absolute(dir, &word.text) == from_root);
+        if self.here.is_some() && same {
+            return Ok(());
+        }
+        stop(format!(
+            "it depends on the current folder where `{}` is",
+            word.text
+        ))
+    }
+
     /// The same for a file named by an option, where `-` and `/dev/null` are none.
     pub(super) fn puts(&self, word: &Word, verb: &str) -> Outcome {
         let none = word.is_exact() && matches!(word.text.as_str(), "" | "-" | "/dev/null");

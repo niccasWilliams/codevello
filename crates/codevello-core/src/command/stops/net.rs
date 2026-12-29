@@ -5,6 +5,8 @@
 //! searched for or written down, and looks for the few words that name a stop in all the rest.
 //! It is wrong in both directions now and then, which is why it comes last and says little.
 
+use std::collections::HashMap;
+
 use super::languages::{is_python, INTERPRETERS};
 use super::options::{base_name, plain_name};
 use super::places::{Place, Spot};
@@ -448,7 +450,7 @@ impl State<'_> {
         // the project were listed in it.
         let (mut printed, mut lists_outside) = (String::new(), false);
         let mut reverses = false;
-        let mut files: Vec<(String, String)> = Vec::new();
+        let mut files: HashMap<String, Vec<String>> = HashMap::new();
         for piece in &pieces {
             let mut words = &piece.words[leads(piece)..];
             let assigns = self.syntax == Syntax::PowerShell
@@ -520,7 +522,8 @@ impl State<'_> {
                 .skip(1)
                 .filter(|word| takes && !word.text.starts_with('-'));
             for file in piece.writes.iter().chain(named.map(|word| &word.text)) {
-                files.push((base_name(file).to_lowercase(), printed.clone()));
+                let texts = files.entry(base_name(file).to_lowercase()).or_default();
+                texts.push(printed.clone());
                 self.spend(printed.len())?;
             }
             if !piece.pipes {
@@ -551,7 +554,7 @@ impl State<'_> {
             }
             skips = is_message;
             // The name of a test may be any sentence.
-            if word.quoted && word.text.contains(' ') && !tests {
+            if word.quoted && word.text.contains([' ', '(']) && !tests {
                 self.spend(word.text.len())?;
                 flat.extend(words_of(&word.text));
                 let judged = matches!(lead, "git" | "curl" | "wget" | "http" | "xh" | "grpcurl")
@@ -659,7 +662,12 @@ impl State<'_> {
     }
 
     /// Runs a file that was written a moment before.
-    fn runs_written(&mut self, lead: &str, words: &[Part], files: &[(String, String)]) -> Outcome {
+    fn runs_written(
+        &mut self,
+        lead: &str,
+        words: &[Part],
+        files: &HashMap<String, Vec<String>>,
+    ) -> Outcome {
         let runs = contains(SHELLS, lead)
             || is_python(lead)
             || contains(INTERPRETERS, lead)
@@ -669,14 +677,19 @@ impl State<'_> {
                 lead,
                 "." | "source" | "chmod" | "pwsh" | "powershell" | "cmd"
             );
-        for (file, text) in files {
-            let is_it = |word: &Part| base_name(&word.text).eq_ignore_ascii_case(file);
-            let named = words
-                .iter()
-                .take(if runs { words.len() } else { 1 })
-                .any(is_it);
-            // `chmod +x` alone starts nothing.
-            if named && lead != "chmod" && !file.is_empty() {
+        // `chmod +x` alone starts nothing.
+        if files.is_empty() || lead == "chmod" {
+            return Ok(());
+        }
+        for word in words.iter().take(if runs { words.len() } else { 1 }) {
+            self.spend(1 + word.text.len() / 8)?;
+            let name = base_name(&word.text).to_lowercase();
+            for text in files
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .filter(|_| !name.is_empty())
+            {
                 self.is_code(text)?;
             }
         }
@@ -684,7 +697,7 @@ impl State<'_> {
     }
 
     /// Whether a word is a path that leaves the project from wherever the line may stand.
-    fn leads_out(&self, word: &str) -> bool {
+    pub(super) fn leads_out(&self, word: &str) -> bool {
         let word = word.trim_matches(['"', '\'']);
         let home = ["$home", "${home}", "$env:userprofile", "$env:homepath"];
         let lower = word.to_lowercase();

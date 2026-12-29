@@ -9,7 +9,7 @@ use super::runners::{BUILDERS, SCRIPT_RUNNERS};
 use super::scan::scan;
 use super::shells::SHELLS;
 use super::wrappers::WRAPPERS;
-use super::{databases, git, machines, publish, stop, Halt, Outcome, Place, Spot, State};
+use super::{databases, git, machines, publish, requests, stop, Halt, Outcome, Place, Spot, State};
 use crate::command::rules::{is_option, DEV_TOOLS};
 use crate::command::Syntax;
 
@@ -99,6 +99,7 @@ pub(super) fn is_judged(name: &str) -> bool {
         || machines::rights(name).is_some()
         || publish::is_known(name)
         || databases::is_known(name)
+        || requests::is_known(name)
         || lists.iter().any(|list| list.contains(&name))
         || more.contains(&name)
 }
@@ -207,6 +208,9 @@ impl State<'_> {
         }
         // `sls` is a cmdlet in PowerShell and a tool for deployments elsewhere.
         let deploys = name == "sls" && self.syntax == Syntax::Posix;
+        if let Some(path) = requests::path_of(name, arguments) {
+            return Ok(Feed::Text(path));
+        }
         if TEXT.contains(&name) && !deploys {
             return self.prints(name, arguments, input);
         }
@@ -226,6 +230,7 @@ impl State<'_> {
         if let Some(Feed::Text(text)) = input.as_ref().filter(|_| !reads_code) {
             self.texts.push(text.clone());
         }
+        self.requests(name, arguments)?;
         self.databases(name, arguments, input.as_ref())?;
         steers_programs(name, arguments)?;
         if name == "lerna" {

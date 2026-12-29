@@ -2,7 +2,7 @@
 
 use super::line::{Feed, Known, Word};
 use super::options::{base_name, operands, read, texts, Shape};
-use super::{stop, Outcome, State};
+use super::{requests, stop, Outcome, State};
 
 type Names = &'static [&'static str];
 type Client = (Names, Names, Names, Shape);
@@ -131,6 +131,22 @@ impl State<'_> {
             }
         }
         self.frameworks(name, arguments, input)?;
+        let is_client =
+            CLIENTS.iter().any(|(names, ..)| names.contains(&name)) || MORE_CLIENTS.contains(&name);
+        let loaders = [
+            "pg_restore",
+            "createdb",
+            "createuser",
+            "mongorestore",
+            "mongoimport",
+            "mysqlimport",
+        ];
+        self.far_database = (is_client || loaders.contains(&name))
+            && !matches!(name, "sqlite3" | "duckdb" | "bq")
+            && requests::servers(arguments).iter().any(requests::is_away);
+        if self.far_database && loaders.contains(&name) {
+            return changes_far(name);
+        }
         if name == "pg_restore" {
             let shape = Shape {
                 letters: "dhpUnNtTIPSLjF",
@@ -170,8 +186,15 @@ impl State<'_> {
             {
                 return stop(format!("`{name}` deletes what a database holds"));
             }
+            let reads = |word: &String| REDIS_READS.contains(&word.as_str());
+            if self.far_database && words.first().is_some_and(|word| !reads(word)) {
+                return changes_far(name);
+            }
         }
         for statement in &statements {
+            if self.far_database && statement.known != Known::Exactly {
+                return changes_far(name);
+            }
             let begins = statement.text.trim_start();
             if statement.known != Known::Exactly && !begins.starts_with(char::is_alphabetic) {
                 return stop(format!("it cannot be told in advance what `{name}` runs"));
@@ -180,6 +203,9 @@ impl State<'_> {
         }
         self.is_fed(name, input)?;
         for file in given.values(files) {
+            if self.far_database {
+                return changes_far(name);
+            }
             self.mentioned.insert(base_name(&file.text).to_lowercase());
             self.fills_database = true;
         }
@@ -191,6 +217,9 @@ impl State<'_> {
     /// One statement, or a command of the client itself.
     fn states(&mut self, name: &str, statement: &str) -> Outcome {
         loses(statement).map_or(Ok(()), stop)?;
+        if self.far_database && writes(statement) {
+            return changes_far(name);
+        }
         let begins = statement.trim_start();
         if let Some(file) = begins
             .strip_prefix(".read ")
@@ -214,6 +243,7 @@ impl State<'_> {
                 .lines()
                 .chain([text.as_str()])
                 .try_for_each(|line| self.states(name, line)),
+            Some(_) if self.far_database => changes_far(name),
             Some(_) => {
                 self.fills_database = true;
                 Ok(())
@@ -227,6 +257,9 @@ impl State<'_> {
             self.states(name, &word.text)?;
             let option = word.text.to_lowercase();
             if matches!(option.as_str(), "-f" | "--file" | "-i" | "-inputfile") {
+                if self.far_database {
+                    return changes_far(name);
+                }
                 if let Some(file) = arguments.get(at + 1) {
                     self.mentioned.insert(base_name(&file.text).to_lowercase());
                     self.fills_database = true;
@@ -268,6 +301,66 @@ impl State<'_> {
         }
         Ok(())
     }
+}
+
+fn changes_far(name: &str) -> Outcome {
+    stop(format!("`{name}` may change a database on another machine"))
+}
+
+/// What only looks at a database of Redis.
+#[rustfmt::skip]
+const REDIS_READS: &[&str] = &[
+    "bitcount", "cluster", "command", "dbsize", "dump", "echo", "exists", "get", "getrange", "hexists", "hget",
+    "hgetall", "hkeys", "hlen", "hmget", "hscan", "hvals", "info", "keys", "lastsave", "latency", "lindex", "llen",
+    "lrange", "memory", "mget", "monitor", "object", "ping", "pttl", "randomkey", "role", "scan", "scard", "sismember",
+    "slowlog", "smembers", "sscan", "strlen", "subscribe", "time", "ttl", "type", "xinfo", "xlen", "xrange", "zcard",
+    "zcount", "zrange", "zrangebyscore", "zrank", "zscan", "zscore",
+];
+
+/// Whether a statement changes anything, for SQL and the calls of MongoDB.
+fn writes(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let dense: String = lower.split_whitespace().collect();
+    let calls = [
+        ".insert",
+        ".update",
+        ".delete",
+        ".replaceone(",
+        ".remove(",
+        ".drop",
+        ".bulkwrite(",
+        ".create",
+        ".rename",
+        ".findoneand",
+        ".findandmodify(",
+        ".save(",
+    ];
+    if calls
+        .iter()
+        .any(|call| dense.contains(call) && dense.contains('('))
+    {
+        return true;
+    }
+    let verbs = [
+        "alter", "call", "copy", "\\copy", "create", "delete", "do", "drop", "exec", "execute",
+        "grant", "import", "insert", "load", "merge", "refresh", "reindex", "replace", "revoke",
+        "truncate", "update", "upsert", "vacuum",
+    ];
+    let plain = without_remarks(&without_texts(&lower));
+    plain.split([';', '\n']).any(|part| {
+        let words: Vec<&str> = part
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let hidden = words.windows(2).any(|two| {
+            matches!(two[1], "insert" | "update" | "delete" | "into")
+                && !matches!(two[0], "for" | "no")
+        });
+        words.first().is_some_and(|word| {
+            verbs.contains(word)
+                || (hidden && matches!(*word, "with" | "explain" | "select" | "begin" | "if"))
+        })
+    })
 }
 
 fn resets(name: &str, arguments: &[Word]) -> Option<String> {
@@ -454,7 +547,9 @@ fn statement_loses(statement: &str, in_code: bool) -> Option<String> {
             "delete" => {
                 let far = if in_code { 1 } else { 3 };
                 let from = words[at + 1..].iter().take(far).any(|word| *word == "from");
-                (from || alters) && !limited(&words[at..])
+                // `DELETE dbo.Logs` of SQL Server.
+                let short = begins && !next.is_empty();
+                (from || alters || short) && !limited(&words[at..])
             }
             "update" => begins && words.contains(&"set") && !limited(&words[at..]),
             _ => false,
@@ -542,6 +637,8 @@ mod tests {
             "alter table a delete where 1",
             "delete from a where id is not null",
             "delete from a where id > 0",
+            "delete dbo.Logs",
+            "DELETE Orders",
             "do $$ begin execute 'drop table a'; end $$",
         ];
         for text in losing {
