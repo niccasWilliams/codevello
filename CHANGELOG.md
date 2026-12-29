@@ -22,6 +22,22 @@ Notable changes are listed here. The format follows
   of after the whole turn, with images and files, and can be taken back until then.
 - Calls that only read run side by side, up to six at a time.
 - Editors get the same through `_codevello/messages/…` and `_codevello/commands/…`.
+- In the VS Code chat:
+  - Finished steps between two sentences of the model fold into one line such as "Read 6 files, ran
+    2 commands". Failed steps and file changes stay in sight, and one line at the end says what runs
+    now and for how long, also when several steps run at once.
+  - Questions and approvals are short: one line on what happens, options as buttons with number
+    keys, the rest on demand. Every risk and the reason for asking stay visible.
+  - Images and files are pasted, dropped (from the Explorer while holding Shift) or chosen with a
+    button, shown before sending and scaled down to what the model takes. The chat says before
+    sending when the model sees no images. Images in the conversation open larger.
+  - The context window is always shown, its length is set where it is shown, and compacting is
+    recommended with one button before the program does it by itself.
+  - What the model suggests for the repository is a card whose button opens the usual preview.
+  - Commands in the background are one line above the prompt that opens to a list with the last
+    line of output, all of it on demand and a way to stop each.
+  - A message written while the agent works waits in sight, can be taken back into the prompt and
+    becomes part of the conversation where it was read. The prompt says what Enter does meanwhile.
 
 ### Changed
 
