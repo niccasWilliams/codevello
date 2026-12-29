@@ -824,6 +824,8 @@ export class ChatController {
     this.blocked = undefined;
     this.reset();
     if (kept !== undefined) {
+      // The chat stays, and with it the commands it has in the background.
+      void this.readCommands();
       this.host.warn(refused('opened', kept.why, kept.said));
     } else if (previous !== undefined && this.info?.canCloseSessions === true) {
       peer.request('session/close', { sessionId: previous }).catch(() => undefined);
@@ -1337,8 +1339,12 @@ export class ChatController {
     const peer = this.peer;
     const sessionId = this.sessionId;
     const attachments = sent ?? this.pending;
-    if (peer === undefined || sessionId === undefined || this.blocked !== undefined || (prompt.trim() === '' && attachments.length === 0)) {
+    if (prompt.trim() === '' && attachments.length === 0) {
       return;
+    }
+    if (peer === undefined || sessionId === undefined || this.blocked !== undefined) {
+      // Sent while a chat was being opened: the prompt is empty by now, so it gets its text back.
+      return prompt.trim() === '' ? undefined : this.host.returnToPrompt(prompt);
     }
     // Typed, the command does what its button does, and is no message of the conversation.
     if (prompt.trim() === '/compact' && this.commands.includes('compact') && !this.running) {

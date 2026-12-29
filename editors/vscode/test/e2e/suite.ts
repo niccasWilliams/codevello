@@ -787,6 +787,9 @@ async function aCommandInTheBackgroundIsListedAndStoppedFromTheChat(api: TestApi
   const listed = await until('the command in the list', () => commands().find((command) => command.state === 'running' && command.lastLine === 'watching'), 15_000);
   assert.equal(listed.command, WATCH);
   assert.equal(commands().length, 1);
+  // A chat that cannot be opened leaves this one on screen, with what runs in it.
+  await api.controller.openChat('no-such-chat');
+  await until('the command to be listed still', () => commands().some((command) => command.state === 'running'), 5_000);
 
   const line = (): Promise<string> => inView<string>("doc.querySelector('.background-head')?.textContent ?? ''");
   await until('the line above the prompt', async () => (await line()) === '1 command running');
@@ -1469,8 +1472,16 @@ async function theChatIsBackWhenTheExtensionStartsOver(api: TestApi): Promise<vo
 
 /** A second chat, the first among the recent ones, and the list of both. */
 async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Promise<string> {
-  await vscode.commands.executeCommand('codevello.newChat');
-  await until('a new chat', () => api.controller.chat !== first && api.controller.frame().blocked === undefined);
+  const opening = api.controller.newChat();
+  while (api.controller.chat === first) {
+    await Promise.resolve();
+  }
+  // Sent before the new chat is there: it goes back to the prompt and is not lost.
+  await api.controller.receive({ type: 'send', text: 'Too early.', withFile: false, withSelection: false });
+  await opening;
+  await until('a new chat', () => api.controller.chat !== undefined && api.controller.frame().blocked === undefined);
+  await until('the message back in the prompt', async () => (await prompt()) === 'Too early.', 5_000);
+  await type('');
   assert.deepEqual(api.controller.items(), []);
   assert.equal(api.controller.chatTitle, undefined);
   await until('the title to go', async () => (await chatTitle()) === '');
