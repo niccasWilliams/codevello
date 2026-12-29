@@ -18,6 +18,8 @@ const MAX_ROWS = 12;
 const MAX_LAYERS = 5;
 /** Room at the border, where an edge that is blocked ends. */
 const BORDER_GAP = 56;
+/** How much of the internet is drawn when nothing of it is used: enough for its name. */
+const BORDER_ROOM = 96;
 /** A map up to this size is shown whole; above it, groups begin folded. */
 export const FOLD_FROM = 48;
 /** Fewer than this never fold: a group of two is clearer as two. */
@@ -239,7 +241,8 @@ export function layout(map: RepoMap, options: LayoutOptions = {}): Layout {
     edges: routed.filter((edge): edge is Routed => edge !== undefined),
     left: 0,
     top,
-    width: Math.max(right, borderX + BORDER_GAP / 2),
+    // Beyond the border there is always room for its name, also when nothing stands there.
+    width: Math.max(right, borderX + BORDER_ROOM),
     height: bottom - top,
     borderX,
     groups: [...members.entries()]
