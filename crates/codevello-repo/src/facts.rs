@@ -138,7 +138,7 @@ impl Facts {
     }
 
     /// What to call it.
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         let folder = || {
             let name = self.root.file_name().unwrap_or(self.root.as_os_str());
             name.to_string_lossy().into_owned()

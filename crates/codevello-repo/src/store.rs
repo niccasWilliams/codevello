@@ -65,6 +65,33 @@ impl Private {
         self.document.get("folders")?.get(key)
     }
 
+    /// The folder as it really is, and the key it has in the file or will get.
+    pub(crate) fn entry_of(&self, folder: &Path) -> Result<(PathBuf, String), Error> {
+        if !folder.is_absolute() {
+            return Err(Error::Invalid(
+                "`folder` must be an absolute path.".to_owned(),
+            ));
+        }
+        let real = dunce::canonicalize(folder)
+            .ok()
+            .filter(|real| real.is_dir());
+        let Some(folder) = real else {
+            let folder = folder.display();
+            return Err(Error::Invalid(format!("There is no folder {folder}.")));
+        };
+        // An entry somebody wrote by hand may name the same folder in another way.
+        let same = |key: &&String| dunce::canonicalize(key).is_ok_and(|known| known == folder);
+        let known = self.folders().map(|(key, _)| key).find(same).cloned();
+        let key = known.unwrap_or_else(|| folder.to_string_lossy().into_owned());
+        Ok((folder, key))
+    }
+
+    /// What a save will do to a file that is damaged.
+    pub(crate) fn broken_warning(&self) -> Option<String> {
+        let path = self.path.display();
+        (self.trouble == Some(Trouble::Broken)).then(|| format!("{path} is damaged. A new file is started, and the damaged one is kept beside it with `.broken` in its name."))
+    }
+
     /// Why nothing can be saved, in words.
     pub fn blocked(&self) -> Option<String> {
         let path = self.path.display();

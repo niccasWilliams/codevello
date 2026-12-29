@@ -173,6 +173,7 @@ pub(super) async fn start_job(
         button: format!("{verb} job"),
         confirm: production.then(|| job.name.clone()),
         alternative: None,
+        tasks: Vec::new(),
     };
     let later = Later::new(server, root, project.id);
     Ok(prepared(preview, move || async move {
@@ -247,6 +248,7 @@ pub(super) async fn cancel_pipeline(
         button: "Cancel pipeline".into(),
         confirm: None,
         alternative: None,
+        tasks: Vec::new(),
     };
     let later = Later::new(server, root, project.id);
     Ok(prepared(preview, move || async move {
@@ -288,6 +290,7 @@ fn existing(project: &str, number: u64, url: String, to: &str) -> Prepared {
         button: format!("Open !{number}"),
         confirm: None,
         alternative: None,
+        tasks: Vec::new(),
     };
     prepared(preview, move || async move {
         Ok(json!({ "text": format!("!{number} is open already."), "url": url }))
@@ -376,6 +379,7 @@ pub(super) async fn create_merge_request(
         button: "Create merge request".into(),
         confirm: None,
         alternative: None,
+        tasks: Vec::new(),
     };
     let new = NewMergeRequest {
         from,

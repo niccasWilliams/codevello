@@ -58,6 +58,9 @@ pub(crate) struct Preview {
     /// A gentler way to the same end: what to ask `actions/preview` instead, with a `label`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternative: Option<Value>,
+    /// What agents will be asked, word for word.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<codevello_repo::Task>,
 }
 
 type Work = Box<dyn FnOnce() -> BoxFuture<'static, Result<Value, RpcError>> + Send>;
@@ -184,6 +187,7 @@ mod tests {
                 button: "Move tag".into(),
                 confirm: (care == Care::Danger).then(|| "1.4.0".into()),
                 alternative: None,
+                tasks: Vec::new(),
             },
             run: Box::new(|| Box::pin(async { Ok(json!({ "done": true })) })),
         }

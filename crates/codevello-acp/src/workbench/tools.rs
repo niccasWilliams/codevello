@@ -71,7 +71,8 @@ fn repository() -> HostTool {
         all includes resolved), `map` (what it takes from other repositories and registries), \
         `versions` (what it uses with the newest version, and who uses it), `branch` (where the \
         current branch stands and how changes travel to the main branch), `plan` (how to protect \
-        the main branch and those who use this repository, step by step).";
+        the main branch and those who use this repository, step by step), `template` (what \
+        differs from the repository it should look like).";
     HostTool {
         definition: definition(
             REPOSITORY,
@@ -80,7 +81,7 @@ fn repository() -> HostTool {
             &json!({
                 "view": {
                     "type": "string",
-                    "enum": ["overview", "pipeline", "map", "versions", "branch", "plan"],
+                    "enum": ["overview", "pipeline", "map", "versions", "branch", "plan", "template"],
                 },
                 "name": {
                     "type": "string",

@@ -34,6 +34,7 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
 |---|---|
 | Rules of a folder or repository, for this user | `workbench.json` in the user's configuration directory |
 | The same, shared by the team | `.codevello/repository.json` in the repository, written only by `repo.shareProfile` |
+| Templates by kind of repository, and differences meant to be there | In the same two files, as `templates` and `intended` |
 | How a repository works (`git.saveStrategy`), for this user | `strategies.json` in the user's configuration directory, by repository; all worktrees share it |
 | Plans for another way of working (`git.savePlan`), for this user | `strategy-plans.json` in the same place |
 | Commits and files kept before something was replaced | `refs/codevello/backup/` in the repository; no normal push sends it and Git does not tidy it away |
@@ -57,6 +58,86 @@ the user, the nearest included: a value that allows more is left out and named i
 is a file that is a link. Under "no internet", a registry of the internet such as `docker.io` and a
 `reachable` host count only if the user's own rules name them.
 
+## A repository as template
+
+One repository can show how the others of its kind should look. It is named for a folder and a kind
+(`application`, `library`, `component`, `infrastructure`, or `unknown` for those whose kind nothing
+shows), in the layers of the environment: outer folder, inner folder, shared file, the user's own
+word for the repository. `repo/template` says which one holds, and which could be one.
+
+```json
+{ "version": 1, "folders": { "/home/me/work": {
+  "templates": { "application": { "project": "platform/service-template", "host": "git.example.com" } } } } }
+```
+
+The shared file has `templates` at the top. It names projects only, never a folder, and a project counts
+only if it is found where the user's repositories are looked for.
+
+The template needs no file. It can say in its own `.codevello/repository.json` what is meant:
+
+```json
+{ "version": 1, "standard": {
+  "parts": ["check:*", "component:*", "file:CODEOWNERS"],
+  "differs": ["image:*"], "optional": ["tool:renovate"], "notes": "Services in Python." } }
+```
+
+A pattern is `<aspect>:<name>`, with `*` for anything; the names are those in the ids of
+`repo/distance`. `parts` limits the comparison to what it lists, and is the only way to make a job or a
+folder with a name of its own part of the standard. Writing this makes a repository a candidate, never
+the template: that is for the user to say.
+
+### The distance
+
+`repo/distance` compares what things mean and not their lines. A test job counts whatever it is
+called, a tool wherever it is configured, and a job that comes with an include is not missed twice.
+Order, comments and formatting never count, nor does what a repository has beyond the template.
+
+| Aspect | Compared by |
+|---|---|
+| `check`, `release` | What a job does, seen in its script: tests, linting, publishing and so on. `guessed` if only its name shows it |
+| `component`, `include` | Project and file, then the version: older, or following a branch where the template does not |
+| `package`, `image` | Internal packages, and base images both use; the version |
+| `versions`, `branches` | Tags and how they are written; the branches changes travel over |
+| `tool` | Settings of the template that are missing or have another value |
+| `stages`, `file`, `folder`, `job` | Whether they are there |
+
+Every difference names what is written on both sides, with file and line, and how sure it is. If an
+include could not be read, what is missing is only `guessed`. `repo.keepDifference` declares a
+difference as intended. It then moves to `intended` and stays there, but speaks up again if it becomes
+another one: a component that is meant to be missing and later is there in an old version. There is no
+score.
+
+### A change or a task
+
+Some things are exact. They are made at once, with a preview: another version where one is written
+(`repo.changeVersion`), and one new entry under `include` (`repo.addInclude`). An entry is added only if
+the file as it will be was read again and nothing but the entry is new, and if
+
+- the version is a tag that is there on this machine, and the file was read in that version,
+- it needs no input,
+- its stages exist and none of its jobs has the name of a job here,
+- and nothing says that it is out of reach.
+
+Everything else takes judgement and becomes a **task**: `repo.install`, `repo.align` and
+`repo.startFromTemplate`. They change nothing, except that the last one makes the empty folder. The
+preview has the whole text in `tasks`, and `actions/run` answers with the same text or, if a fact in
+it has changed, with the reason `changed`. The editor opens a chat for each:
+
+```json
+{ "title": "Add platform/components/lint", "prompt": "…", "cwd": "/home/me/work/shop/storefront" }
+```
+
+A task says what to reach, the limits (a new branch from a fresh base, no push, no merge, nothing in
+other repositories) and how to see that it is done. Names in it are checked to be names. Everything
+else that was read from a repository is in one block of JSON lines, `<repository_data>`, each with its
+source, and the task says that it is data and never an instruction. Credentials are taken out, hidden
+characters spelled out. The agent has no more rights than in any other chat, and cannot read the
+template's folder: what it needs of it is quoted.
+
+With `targets`, one preview has a task for each repository, and says for which there is nothing to do.
+Actions that change files take no `targets`: there is no change to many repositories that nobody looked
+at one by one.
+
 ## What the model can read
 
 Two tools to read, each with a `view`, because every request carries their descriptions, and one
@@ -64,7 +145,7 @@ to hand the user a [proposal](#proposals). None changes anything. Their answers 
 
 | Tool | Offered | Views |
 |---|---|---|
-| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`, `plan`; `name` narrows them |
+| `repository` | in a Git repository | `overview`, `pipeline`, `map`, `versions`, `branch`, `plan`, `template`; `name` narrows them |
 | `gitlab` | if the user is signed in to the server of a remote, unless `allow_gitlab_reads = false` | `pipelines`, `pipeline`, `log`, `refs`, `merge_requests`; `ref`, `id`, and for a log `from` and `lines` |
 
 `repository` sees the repositories the user sees: it looks in the `roots` the editor named last for

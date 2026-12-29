@@ -106,7 +106,15 @@ the client. The exception is a program you let run: it has your rights, see
 - **Other repositories in a chat.** To say who uses a repository, the program looks at others on
   this machine, in the folders the user named or around it. The agent learns their names, the
   versions they take and the file and line these stand in, not what else is in their files, and
-  its file tools still end at the project.
+  its file tools still end at the project. Of a repository the user named as template it also learns
+  the jobs and settings that differ.
+- **Tasks for an agent.** To install something or to follow a template, the program writes a task
+  that quotes files of other repositories. Nobody but the user can ask for one, sees all of it
+  before a chat opens, and it is refused if it changed since. The words of a task are the program's;
+  what comes from a repository is data on lines of its own that cannot end their block, with hidden
+  characters spelled out and credentials removed as far as their name or form shows them. The chat
+  has the rights of any other and asks where your settings have it ask. That the quotes are data is said
+  to the model, and a model can still be talked into something by them: read what it wants to run.
 - **Configuration layers.** An organisation file can pin five switches to their safe value:
   shell commands off, auto mode off, diff confirmation on, MCP audit log on and reading GitLab
   off. With diff confirmation on, every file change is shown and confirmed in the auto mode too,

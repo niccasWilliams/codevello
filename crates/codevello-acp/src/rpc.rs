@@ -75,6 +75,11 @@ impl RpcError {
         }
     }
 
+    /// The reason of [`Self::refused`].
+    pub(crate) fn reason(&self) -> Option<&str> {
+        self.data.as_ref()?.get("reason")?.as_str()
+    }
+
     /// The answer to a request the editor called off with `$/cancel_request`.
     pub(crate) fn cancelled() -> Self {
         Self {

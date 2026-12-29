@@ -4,15 +4,17 @@
     reason = "a failed setup step should fail the test"
 )]
 
+mod common;
+
 use codevello_repo::{
     change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
-    share_profile, versions, Error, Index, Look, NewVersion, RepoMap, Scope, Snapshot, To,
+    share_profile, versions, Also, Error, Index, Look, NewVersion, RepoMap, Scope, Snapshot, To,
     PRIVATE_FILE, SHARED_FILE,
 };
+use common::{git, repo, write};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 use tempfile::TempDir;
 
@@ -47,47 +49,6 @@ roll-out:
 struct World {
     dir: TempDir,
     index: Index,
-}
-
-fn git(folder: &Path, arguments: &[&str]) {
-    let nothing = folder.join("no-such-configuration");
-    let run = Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(["-c", "core.autocrlf=false", "-c", "init.templateDir="])
-        .args(arguments)
-        .env("GIT_CONFIG_GLOBAL", &nothing)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    let error = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{arguments:?}: {error}");
-}
-
-fn write(folder: &Path, path: &str, text: &str) {
-    let path = folder.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
-fn repo(work: &Path, project: &str, files: &[(&str, &str)], tags: &[&str]) -> PathBuf {
-    let folder = project
-        .split('/')
-        .fold(work.to_owned(), |to, part| to.join(part));
-    fs::create_dir_all(&folder).unwrap();
-    git(&folder, &["init", "--quiet", "--initial-branch=main"]);
-    let address = format!("git@git.example.com:{project}.git");
-    git(&folder, &["remote", "add", "origin", &address]);
-    for (path, text) in files {
-        write(&folder, path, text);
-    }
-    git(&folder, &["add", "."]);
-    git(&folder, &["commit", "--quiet", "-m", "First"]);
-    for tag in tags {
-        git(&folder, &["tag", tag]);
-    }
-    folder
 }
 
 impl World {
@@ -296,7 +257,7 @@ fn a_damaged_shared_file_does_not_count() {
     );
     assert_eq!(world.environment("shop/storefront")["rules"], json!({}));
     let rules = rules_from(&json!({ "internet": "no" })).unwrap();
-    let plan = share_profile(&world.at("shop/storefront"), &rules, None).unwrap();
+    let plan = share_profile(&world.at("shop/storefront"), &rules, Also::default()).unwrap();
     assert!(plan.blocked.is_some(), "it is not written over");
 }
 
@@ -312,7 +273,7 @@ fn links_are_neither_read_nor_written_through() {
     fs::write(outside.join("repository.json"), &rules).unwrap();
     let share = || {
         let rules = rules_from(&json!({ "internet": "no" })).unwrap();
-        share_profile(&folder, &rules, None).unwrap()
+        share_profile(&folder, &rules, Also::default()).unwrap()
     };
     // The folder is a link, then the file is, then one is planted between look and click.
     symlink(&outside, folder.join(".codevello")).unwrap();
@@ -353,15 +314,18 @@ fn sharing_shows_the_file_and_writes_exactly_that() {
         r#"{"version":1,"strategy":{"kind":"trunk"}}"#,
     );
     let rules = environment(&private_rules(&world.config()), &world.index.own(&folder)).rules;
-    let plan = share_profile(&folder, &rules, None).unwrap();
+    let plan = share_profile(&folder, &rules, Also::default()).unwrap();
     let shown = plan.steps[0].detail.clone().unwrap();
     assert!(shown.contains("trunk"), "what others wrote stays: {shown}");
     (plan.run)().unwrap();
     assert_eq!(read(folder.join(SHARED_FILE)), shown);
-    let again = share_profile(&folder, &rules, None).unwrap();
+    let again = share_profile(&folder, &rules, Also::default()).unwrap();
     assert!(again.blocked.is_some());
     // With another strategy only that part is another one.
-    let trunk = Some(json!({ "kind": "stages" }));
+    let trunk = Also {
+        strategy: Some(json!({ "kind": "stages" })),
+        ..Also::default()
+    };
     let plan = share_profile(&folder, &codevello_repo::Rules::default(), trunk).unwrap();
     assert_eq!(plan.blocked, None);
     let shown = plan.steps[0].detail.clone().unwrap();
