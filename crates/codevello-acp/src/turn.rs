@@ -574,6 +574,11 @@ impl<'a> Reporter<'a> {
         } else {
             None
         };
+        if let Some(OpenCall { at, .. }) = asked.call_id.as_ref().and_then(|c| self.open.get(c)) {
+            self.session.transcript.note(|record| {
+                transcript::question_answered(record, *at, &asked.question, answer.as_deref());
+            });
+        }
         let _ = asked.responder.send(answer);
     }
 

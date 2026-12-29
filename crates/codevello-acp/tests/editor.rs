@@ -1449,6 +1449,56 @@ async fn a_question_is_asked_as_a_form_and_the_answer_reaches_the_model() {
     }
 }
 
+/// The title and the outcome of the call hold only the beginning of each, so a chat that is
+/// opened again is told the question and the answer in full beside them.
+#[tokio::test]
+async fn a_chat_opened_again_shows_a_question_and_its_answer_in_full() {
+    let long = format!("Which database should the project use? {}", "x".repeat(80));
+    let own = format!("Neither of them. {}", "y".repeat(80));
+    // (the editor's reply, the answer that is kept)
+    let cases = [
+        (
+            json!({ "action": "accept", "content": { "answer": own } }),
+            json!(own),
+        ),
+        (json!({ "action": "decline" }), Value::Null),
+    ];
+    for (reply, kept) in cases {
+        let options = json!([{ "label": "Postgres" }, { "label": "SQLite" }]);
+        let asks = call("ask_user", json!({ "question": long, "options": options }));
+        let mut editor = Editor::greeted([asks]).await;
+        let session = editor.session().await;
+        let id = editor.prompt(&session, "set up storage").await;
+        let asked = loop {
+            let message = editor.read().await;
+            if message.get("id").is_some() {
+                break message;
+            }
+        };
+        let started = asked["params"]["toolCallId"].clone();
+        assert!(started.is_string(), "the form names its call: {asked}");
+        editor
+            .send(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": reply }))
+            .await;
+        editor.finish(id).await;
+        editor
+            .call("session/close", json!({ "sessionId": session }))
+            .await
+            .result();
+
+        let reopened = editor.reopen("session/load", &session).await;
+        let calls = reopened.updates("tool_call");
+        let call = calls
+            .iter()
+            .find(|call| call["name"] == "ask_user")
+            .expect("the question is replayed");
+        let told = &call["_meta"]["codevello/question"];
+        assert_eq!(told["question"], long);
+        assert_eq!(told["answer"], kept);
+        editor.hang_up().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn an_editor_without_forms_is_not_asked_and_one_without_notices_reads_them_as_text() {
     let cut_off = ChatResponse {

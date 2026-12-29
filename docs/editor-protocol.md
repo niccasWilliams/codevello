@@ -741,6 +741,26 @@ Calls that only read can run side by side: up to six `tool_call`s are then `in_p
 updates alternate. Go by `toolCallId`, not by the call that came last. Calls that change something,
 run a command or ask never overlap with another one.
 
+## Questions of the model
+
+A question to the user is a tool call named `ask_user` and, for an editor with `elicitation.form`, an
+`elicitation/create` that carries its `toolCallId`. Show the question once, as a question: the call
+beside it says nothing more. The form has the question as `message`, the options with their
+descriptions in `_meta`, and a field for an answer of the user's own.
+
+When the chat is loaded, no form is sent again. The call then carries what was asked and what was
+answered, in full; `answer` is `null` if the question was skipped:
+
+```json
+{ "sessionUpdate": "tool_call", "toolCallId": "call_4", "name": "ask_user", "status": "completed",
+  "title": "Ask: Which database should the tests run against?",
+  "_meta": { "codevello/question": {
+    "question": "Which database should the tests run against?", "answer": "SQLite" } } }
+```
+
+A question the turn ended on, and one of a chat saved before this was added, has only the `title`,
+which is cut after 60 characters. Both texts are redacted like everything a chat keeps.
+
 ## Modes and approvals
 
 These, too, use the protocol's own messages. The modes are `read-only`, `ask` and `auto`, in

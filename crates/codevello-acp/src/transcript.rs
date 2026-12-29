@@ -7,9 +7,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use codevello_agent::SavedHistory;
 use codevello_core::{
-    ChangeTexts, Image, PermissionMode, SavedChange, SavedMessage, SavedToolCall, SavedToolStatus,
-    SessionClaim, SessionError, SessionRecord, SessionStore, MAX_CHANGE_BYTES, ROLE_ASSISTANT,
-    ROLE_USER,
+    ChangeTexts, Image, PermissionMode, SavedChange, SavedMessage, SavedQuestion, SavedToolCall,
+    SavedToolStatus, SessionClaim, SessionError, SessionRecord, SessionStore, MAX_CHANGE_BYTES,
+    ROLE_ASSISTANT, ROLE_USER,
 };
 use codevello_llm::MessageRole;
 use serde_json::{json, Value};
@@ -218,12 +218,28 @@ pub(crate) fn tool_started(record: &mut SessionRecord, name: &str, title: &str) 
         status: SavedToolStatus::Running,
         duration_ms: None,
         change: None,
+        asked: None,
     };
     record.messages.push(SavedMessage {
         tool: Some(call),
         ..SavedMessage::new(ROLE_TOOL, "")
     });
     record.messages.len() - 1
+}
+
+/// Keeps what the call that stands `at` a place asked the user, and what was answered.
+pub(crate) fn question_answered(
+    record: &mut SessionRecord,
+    at: usize,
+    question: &str,
+    answer: Option<&str>,
+) {
+    if let Some(tool) = record.messages.get_mut(at).and_then(|m| m.tool.as_mut()) {
+        tool.asked = Some(SavedQuestion {
+            question: question.to_owned(),
+            answer: answer.map(str::to_owned),
+        });
+    }
 }
 
 /// Records how the call that stands `at` a place ended.
@@ -420,6 +436,11 @@ fn replayed_call(
         let mut change = change.clone();
         change.id = change.id.filter(|id| kept.contains(id));
         meta[format!("{META_PREFIX}change")] = change_meta(&change);
+    }
+    if let Some(asked) = &tool.asked {
+        // In full, so that an editor shows the question as it was asked, not as a call.
+        meta[format!("{META_PREFIX}question")] =
+            json!({ "question": asked.question, "answer": asked.answer });
     }
     json!({
         "toolCallId": format!("call_{index}"),
