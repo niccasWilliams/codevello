@@ -25,13 +25,46 @@ const PROTECTED_DIRS: &[&str] = &[".git", ".ssh", ".aws", ".gnupg"];
 /// What editors, shells and git run without being asked to, by the name of the file or of a
 /// folder above it. A change here can take effect without any command the user would see.
 const RUN_BY_OTHERS: &[&str] = &[
+    ".claude",
+    ".cursor",
     ".devcontainer",
+    ".devcontainer.json",
     ".envrc",
+    ".exrc",
+    ".githooks",
     ".husky",
     ".idea",
+    ".lefthook",
+    ".lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook-local.yml",
+    ".lefthook.toml",
+    ".lefthook.json",
+    ".mcp.json",
+    ".mise",
+    ".mise.toml",
+    ".mise.local.toml",
+    ".nvim.lua",
+    ".nvimrc",
+    ".pre-commit-config.yaml",
+    ".vimrc",
     ".vscode",
+    ".vs",
+    ".zed",
+    "lefthook-local.yml",
+    "lefthook.json",
+    "lefthook.toml",
+    "lefthook.yaml",
+    "lefthook.yml",
+    "mise.local.toml",
+    "mise.toml",
+    "opencode.json",
     brand::PROJECT_DIR,
 ];
+/// The same for files with any name, by their ending.
+const RUN_BY_ENDING: &[&str] = &[".code-workspace"];
+/// Examples of a file with credentials. They hold none and are there to be read and shared.
+const EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 /// First path segment under which the file tools reach the knowledge folder.
 pub const DOCS_ALIAS: &str = "@docs";
 
@@ -118,11 +151,13 @@ pub struct ToolAction {
 
 /// What everyone who switches [`PermissionMode::Auto`] on has to know.
 pub const AUTO_MODE_WARNING: &str = "File changes and commands now run without asking, also \
-    programs nobody checked. It stops for commits, pushes, publishing and deploying, for throwing \
-    work away, for deleting or overwriting outside the project, and for administrator rights. It \
-    recognises these by the text of a command and is no sandbox: what a script or program does \
-    inside, such as a script of the project that runs `git push`, is not seen. Use it only with \
-    code you trust and can restore. It ends with this session.";
+    programs nobody checked. Inside the project that includes deleting and overwriting, also work \
+    that is not committed yet. It stops for commits, pushes, publishing and deploying, for git \
+    commands that throw work away, for data deleted in a database, for changes outside the project \
+    or on other machines, and for administrator rights. It recognises these by the text of a \
+    command and is no sandbox: what a script or program does inside is not seen, and the agent may \
+    have written that script a moment before. Use it only with code you trust and can restore. It \
+    ends with this session.";
 
 /// The name of a mode that no longer exists, as it was written on a command line and in editors.
 pub const RETIRED_MODE: &str = "auto-edit";
@@ -363,7 +398,10 @@ impl PolicyEngine {
     pub(crate) fn runs_by_itself(&self, path: &Path) -> bool {
         let inside = path.strip_prefix(&self.workspace_root).unwrap_or(path);
         let mut parts = inside.iter().map(plain_name);
-        parts.any(|part| RUN_BY_OTHERS.contains(&part.as_str()))
+        parts.any(|part| {
+            RUN_BY_OTHERS.contains(&part.as_str())
+                || RUN_BY_ENDING.iter().any(|ending| part.ends_with(ending))
+        })
     }
 
     /// Whether the auto mode writes the resolved file without asking.
@@ -497,7 +535,7 @@ pub(crate) fn names_protected_file(relative: &Path) -> bool {
     let extension = Path::new(&name).extension().and_then(OsStr::to_str);
 
     name == ".env"
-        || name.starts_with(".env.")
+        || (name.starts_with(".env.") && !EXAMPLES.contains(&name.as_str()))
         || PROTECTED_NAMES.contains(&name.as_str())
         || extension.is_some_and(|extension| PROTECTED_EXTENSIONS.contains(&extension))
         || parts
@@ -713,6 +751,11 @@ mod tests {
             (".env", true),
             (".ENV", true),
             ("config/.env.production", true),
+            (".env.example", false),
+            ("web/.ENV.Sample", false),
+            (".env.template", false),
+            (".env.example.local", true),
+            (".git/.env.example", true),
             ("deploy/server.pem", true),
             ("deploy/SERVER.KEY", true),
             ("certs/client.p12", true),
@@ -883,6 +926,15 @@ mod tests {
             ("src/../src/new.rs", "allow"),
             (".vscode/tasks.json", "ask"),
             ("web/.husky/pre-commit", "ask"),
+            (".claude/settings.json", "ask"),
+            (".githooks/pre-commit", "ask"),
+            (".mcp.json", "ask"),
+            (".mise.toml", "ask"),
+            (".pre-commit-config.yaml", "ask"),
+            (".zed/tasks.json", "ask"),
+            ("web/lefthook.yml", "ask"),
+            ("app.code-workspace", "ask"),
+            (".env.example", "allow"),
             (".ENVRC", "ask"),
             ("src/../.idea/x.xml", "ask"),
             ("@docs/guide.md", "ask"),
@@ -954,6 +1006,18 @@ mod tests {
             ("rm notes.txt", "ask"),
             ("python x.py", "ask"),
             ("cargo fmt --all", "ask"),
+            ("npm run lint", "allow"),
+            ("cargo test -p core --release -j8", "allow"),
+            ("npm run lint:fix", "ask"),
+            ("npm run fix", "ask"),
+            ("npm run codegen", "ask"),
+            ("npx rubocop -a", "ask"),
+            ("rubocop -a", "ask"),
+            ("npx biome check --apply", "ask"),
+            ("ruff check --fix-only src", "ask"),
+            ("go build -o src/a.rs", "ask"),
+            ("pytest --junitxml=src/a.rs", "ask"),
+            ("git switch topic", "ask"),
             ("npx eslint --fix src", "ask"),
             ("npm run format", "ask"),
             ("git push", "ask"),

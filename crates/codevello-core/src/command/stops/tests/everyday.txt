@@ -1,0 +1,818 @@
+# Lines from ordinary work that the auto mode runs without a question. `sh` is a POSIX shell,
+# `ps` is PowerShell, `␤` a new line. None of them is ever run.
+sh pnpm -r exec rm -rf dist
+sh pnpm --filter web exec tsc
+sh python3 < x.py
+sh bash < x.sh
+sh cargo test login
+sh cargo test publish
+sh cargo test release
+sh cargo test -p core owner
+sh cargo test --test publish
+sh cargo build --profile release
+sh cargo run --profile release-lto -- x
+sh cargo clippy --fix --allow-dirty
+sh cargo llvm-cov --html
+sh cargo insta accept
+sh cargo update && cargo check
+sh cargo watch -x test
+sh cargo deny check
+sh rustup component add clippy
+sh mkdir deploy
+sh mkdir -p deploy/k8s
+sh mkdir -p deploy
+sh touch deploy
+sh mkdir git docker x
+sh kustomize build deploy
+sh kustomize build deploy/overlays/prod
+sh yamllint deploy
+sh make -C deploy test
+sh make -C release all
+sh kubectl kustomize deploy
+sh helm lint deploy
+sh helm template deploy
+sh cat .env.example
+sh git add .env.example
+sh cat .env.sample
+sh node --env-file=.env x.js
+sh docker compose --env-file .env up -d
+sh npx dotenv -e .env.test -- jest
+sh ./gradlew publishToMavenLocal
+sh ./gradlew clean build -x test
+sh ./gradlew bundleRelease
+sh ./gradlew :app:assembleRelease
+sh ./gradlew bootRun
+sh mvn clean install -DskipTests
+sh mvn spring-boot:run
+sh mvn -pl core -am test
+sh mvn versions:display-dependency-updates
+sh mvn test -Dtest=PushServiceTest#push
+sh java -cp target/classes com.x.Main
+sh javac -d out src/Main.java
+sh dotnet new webapi -o src/Api
+sh dotnet restore && dotnet build --no-restore
+sh dotnet add package Serilog
+sh dotnet ef migrations add Init
+sh dotnet ef database update
+sh dotnet nuget locals all --clear
+sh dotnet tool install -g dotnet-ef
+sh dotnet publish -c Release -o out
+sh dotnet pack
+sh go test ./push/...
+sh go test ./... -coverprofile=c.out && go tool cover -func=c.out
+sh go build ./... 2>&1 | head
+sh go list -m all
+sh CGO_ENABLED=0 GOOS=linux go build -o bin/app ./cmd/app
+sh protoc --go_out=. x.proto
+sh npx supabase gen types typescript --local > types.ts
+sh supabase gen types typescript --local
+sh supabase migration new x
+sh npx prisma migrate dev --name init
+sh npx drizzle-kit generate
+sh npm run test:push
+sh npm run build:release
+sh npm test -- publish
+sh npm run lint -- --fix
+sh npm install --prefix web
+sh npm install aws-sdk
+sh npm i -g typescript
+sh npm run release:notes
+sh npx jest src/deploy.test.ts
+sh npx jest deploy
+sh npx vitest run deploy
+sh npx eslint deploy
+sh npx prettier --check deploy release
+sh pnpm vitest run publish
+sh pnpm test publish
+sh pnpm jest push
+sh yarn jest push
+sh npx ng build --configuration production
+sh npx next build
+sh npx wrangler types
+sh npx wrangler d1 execute db --local --command 'select 1'
+sh npx cdk init app --language typescript
+sh npx tsx scripts/release-notes.ts
+sh node scripts/check-release.js
+sh nvm install 20 && nvm use 20
+sh corepack enable
+sh volta install node
+sh export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; npm test
+sh conda install git pip
+sh conda create -n x python=3.12 -y
+sh asdf plugin add terraform https://x.y/z
+sh asdf install nodejs 20
+sh mise use node@20
+sh pip install azure-cli
+sh uv add az
+sh poetry add gh x
+sh pip uninstall -y x
+sh pip freeze > requirements.txt
+sh python3 -m venv .venv && . .venv/bin/activate && pip install -e .
+sh .venv/bin/python -m pytest -q
+sh python -m pytest tests/test_push.py::test_push -x
+sh python manage.py makemigrations && python manage.py migrate
+sh python scripts/upload_test_data.py
+sh python deploy/render.py
+sh pytest deploy
+sh ruff check deploy
+sh python -c "import shutil; shutil.rmtree('build', ignore_errors=True)"
+sh python -c "import os; os.remove('x.tmp')"
+sh node -e "require('fs').rmSync('dist',{recursive:true,force:true})"
+sh python3 -c "import subprocess; print(subprocess.check_output(['git','status']).decode())"
+sh docker compose -f deploy/docker-compose.yml up -d
+sh docker compose build && docker compose up -d
+sh docker compose run --rm app python manage.py migrate
+sh docker build -f deploy/Dockerfile -t x .
+sh docker run --rm debian bash -c 'apt-get update && apt-get install -y curl && curl x'
+sh docker exec app apk add curl
+sh docker exec db rm -rf /tmp/x
+sh docker exec -it app sh -c 'ls /srv > /tmp/x'
+sh docker run --rm -v "$(pwd)":/w -w /w hashicorp/terraform:1.9 plan
+sh docker run --rm -v $PWD:/w hashicorp/terraform validate
+sh docker run --rm -v ~/.m2:/root/.m2 maven mvn package
+sh docker run --rm -v pgdata:/var/lib/postgresql/data postgres
+sh docker image prune -f
+sh docker compose config
+sh docker tag x y
+sh docker save x -o x.tar
+sh docker context ls
+sh terraform init
+sh terraform init -backend=false
+sh terraform init -upgrade
+sh terraform init -backend-config=address=https://gitlab/x -reconfigure
+sh terraform validate
+sh terraform plan -out=tfplan
+sh terraform plan -out tfplan -var-file=prod.tfvars
+sh terraform plan -destroy
+sh terraform plan -var env=dev -target=module.x
+sh terraform plan -var-file=$ENV.tfvars
+sh terraform plan -var-file="$ENV.tfvars"
+sh terraform show -json tfplan | jq .
+sh terraform -chdir=infra init && terraform -chdir=infra validate
+sh terraform -chdir=infra plan -var-file=x -out=deploy
+sh terraform fmt -check -recursive
+sh terraform providers lock -platform=linux_amd64
+sh terraform state list
+sh terraform state show azurerm_x.y
+sh terraform output -json
+sh terraform graph | dot -Tsvg > g.svg
+sh terraform workspace select dev && terraform plan
+sh terragrunt run-all plan
+sh terragrunt run-all validate
+sh terragrunt plan
+sh cd infra && terraform init -backend=false && terraform validate
+sh for d in modules/*/; do (cd "$d" && terraform init -backend=false && terraform validate); done
+sh for d in modules/*/; do terraform -chdir="$d" validate; done
+sh for d in modules/*/; do terraform -chdir=$d validate; done
+sh tflint --recursive
+sh terraform-docs markdown . > README.md
+sh checkov -d .
+sh glab ci lint
+sh glab ci lint .gitlab-ci.yml
+sh glab mr view 5
+sh glab mr list --assignee=@me
+sh glab mr diff 5
+sh glab ci view
+sh glab ci trace
+sh glab ci get
+sh glab api projects/:id/pipelines
+sh glab issue view 3
+sh glab mr checkout 5
+sh gitlab-ci-local --list
+sh gitlab-runner exec docker test
+sh gh pr view 5 --comments
+sh gh run view 5 --log
+sh gh cache list
+sh gh -R a/b pr view 1
+sh gh pr -R a/b view 1
+sh gh project item-list 1
+sh az account show
+sh az account list -o table
+sh az login
+sh az account set -s x
+sh aws sso login
+sh aws configure list
+sh aws s3 cp s3://x/y .
+sh gcloud auth login
+sh kubectl rollout status deploy/x
+sh kubectl get pods -n $NS
+sh argocd app list
+sh flux get all
+sh hcloud server list
+sh doctl compute droplet list
+sh helm upgrade --dry-run x y
+sh npm publish --dry-run
+sh cargo publish --dry-run
+sh git tag -l 'v*'
+sh git tag --format='%(refname)'
+sh git tag -a v1 -m 'fix d'
+sh git tag --sort=-creatordate | head -1
+sh git fetch --unshallow
+sh git fetch --tags
+sh git fetch origin $BRANCH
+sh git branch -a --format='%(refname:short)'
+sh git branch -m old new
+sh git branch -u origin/x
+sh git branch --contains HEAD
+sh git branch --sort=-committerdate | head
+sh git switch "$BRANCH"
+sh git log --oneline $(git merge-base main HEAD)..HEAD
+sh git diff $BASE...HEAD --stat
+sh git diff --name-only origin/main...HEAD | grep '\.ts$' | xargs npx eslint
+sh git reset web/index.ts
+sh git -C web reset index.ts
+sh git config --global --get user.name
+sh git config --global user.name
+sh git stash && npm test; git stash pop
+sh git worktree add ../wt topic
+sh $(npm bin)/eslint .
+sh "$JAVA_HOME/bin/java" -version
+sh eval "$(direnv hook bash)"
+sh eval $(minikube docker-env)
+sh TMP=$(mktemp); curl -s x > "$TMP"; jq . "$TMP"; rm "$TMP"
+sh tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && cp x "$tmp"
+sh tmp="$(mktemp -d)"; cd "$tmp" && npm init -y && rm -rf "$tmp"
+sh OUT=out.txt; echo x > "$OUT"
+sh LOG=$(date +%s).log; npm test > $LOG 2>&1
+sh npm test > "test-$(date +%F).log" 2>&1
+sh for f in $(ls src/*.ts); do sed -i 's/a/b/' "$f"; done
+sh for f in $(git ls-files '*.ts'); do sed -i 's/a/b/' $f; done
+sh find src -name '*.ts' | while read f; do sed -i 's/a/b/' "$f"; done
+sh find src -name '*.ts' -print0 | xargs -0 sed -i 's/a/b/'
+sh grep -rl foo src/ | while read -r f; do sed -i 's/foo/bar/' "$f"; done
+sh find . -name '*.ts' -not -path './node_modules/*' -exec sed -i 's/a/b/g' {} +
+sh systemctl --user status x
+sh service x status
+sh journalctl -u x -n 50
+sh mount | grep x
+sh ln -s ~/shared node_modules
+sh cat > scripts/deploy.sh <<'EOF'␤#!/bin/sh␤kubectl apply -f x␤EOF
+sh cat > scripts/deploy.sh <<'EOF'␤#!/bin/sh␤kubectl apply -f x␤EOF␤chmod +x scripts/deploy.sh
+sh cat > scripts/deploy.sh <<'EOF'␤#!/bin/sh␤kubectl apply -f x␤EOF␤npm test
+sh cat > clean.sh <<'EOF'␤rm -rf build␤EOF␤sh clean.sh
+sh cat > a.py <<'EOF'␤import os␤os.remove('x')␤EOF␤python a.py
+sh cat >> CHANGELOG.md <<'EOF'␤- git push now asks␤EOF␤npm run format
+sh sed -n '/case/,/esac/p' x.sh
+sh echo "$(grep -c case x.sh)"
+sh N=$(grep -c "case" x.sh); echo $N
+sh rg -n 'terraform apply|git push' .
+sh psql -c "delete from x where id=1"
+sh sqlite3 dev.db < schema.sql
+sh lsof -ti tcp:3000 | xargs -r kill -9
+sh sleep 1; curl -sf localhost:3000 || (cat dev.log; exit 1)
+sh (cd web; npm run dev > ../dev.log 2>&1 &)
+sh npm run dev > /dev/null 2>&1 & echo $! > dev.pid
+sh date > /dev/stderr
+sh bundle exec rails g model X
+sh act -j test
+sh pre-commit run --all-files
+sh bazel build //...
+sh nx affected -t test
+sh docker exec x rm -f /app/dist/a.js
+sh docker run --rm -v "$PWD":/w -w /w node:20 npm ci
+sh docker run --rm -v "$PWD":/w -w /w node:20 sh -c 'rm -rf node_modules && npm ci'
+sh docker run -d --name pg -e POSTGRES_PASSWORD=x -p 5432:5432 -v pgdata:/var/lib/postgresql/data postgres:16
+sh docker run --rm -it --entrypoint sh x
+sh docker run --rm hashicorp/terraform:1.9 validate
+sh docker run --rm alpine/git log
+sh docker run --gpus all --shm-size=1g x python train.py
+sh docker run --rm -v "$(pwd)":/app -w /app golang:1.22 go test ./...
+sh docker compose up -d --build
+sh docker compose -f docker-compose.dev.yml up -d
+sh docker compose logs -f web
+sh docker compose exec db psql -U x -c 'select 1'
+sh docker compose exec -T web npm test
+sh docker compose run --rm web npm test
+sh docker compose down
+sh docker compose ps
+sh docker rm -f x
+sh docker stop x
+sh docker build -t x .
+sh docker build --target dev -f docker/Dockerfile -t x .
+sh docker buildx build --load -t x .
+sh docker images
+sh docker logs -f x
+sh docker --context prod ps
+sh docker inspect x
+sh docker tag a b
+sh docker pull postgres:16
+sh docker cp x:/app/a.log ./a.log
+sh ssh prod
+sh ssh prod uptime
+sh ssh prod 'docker ps'
+sh ssh prod 'docker logs --tail 100 app'
+sh ssh prod 'journalctl -u app -n 50'
+sh ssh prod 'systemctl status app'
+sh ssh prod 'cd /srv/app && git log -1 && ls -la'
+sh ssh prod 'cat /srv/app/a.log | grep error | tail -20'
+sh ssh -p 2222 me@prod df -h
+sh ssh prod 'tail -n 50 /var/log/x.log'
+sh psql -c 'select * from a'
+sh psql "$DATABASE_URL" -c 'select count(*) from a'
+sh psql "$DATABASE_URL" -c '\dt'
+sh psql -f migrations/1.sql
+sh psql -U x -d y -tAc 'select 1'
+sh sqlite3 a.db '.tables'
+sh sqlite3 a.db 'select * from t'
+sh sqlite3 a.db .schema
+sh psql -c "insert into a values (1)"
+sh psql -c "delete from a where id=3"
+sh psql -c "update a set b=1 where id=3"
+sh mysql -uroot -e 'show tables' db
+sh redis-cli ping
+sh redis-cli get a
+sh redis-cli keys '*'
+sh mongosh --eval 'db.users.find()'
+sh npx prisma migrate dev
+sh npx prisma migrate dev --name x
+sh npx prisma generate
+sh npx prisma db push
+sh npx prisma studio
+sh npx drizzle-kit push
+sh alembic upgrade head
+sh alembic revision --autogenerate -m x
+sh python manage.py makemigrations
+sh python manage.py runserver
+sh rails db:migrate
+sh bin/rails server
+sh bundle exec rails console
+sh bundle exec rake test
+sh php artisan migrate
+sh php artisan serve
+sh composer install
+sh mix test
+sh mix ecto.migrate
+sh npm run db:migrate
+sh npm run db:seed
+sh npm run migrate
+sh pnpm db:generate
+sh npm run dev -- --port 3000
+sh npm run build -w web
+sh npm run build --workspace=web
+sh npm --prefix web run build
+sh npm --prefix web ci
+sh pnpm --filter web build
+sh pnpm --filter ./web test
+sh pnpm -C web build
+sh pnpm -r build
+sh pnpm -r --parallel dev
+sh pnpm -w add -D x
+sh pnpm dlx create-next-app x
+sh pnpm exec tsc --noEmit
+sh yarn workspace web build
+sh yarn workspace web add x
+sh yarn workspaces foreach -A run build
+sh yarn --cwd web build
+sh yarn tsc -p .
+sh yarn why x
+sh npm version
+sh npm view x version
+sh npm pack --dry-run
+sh npm outdated
+sh npx --yes create-vite@latest x -- --template react
+sh npx eslint . --fix
+sh npx prettier --write .
+sh npx prettier --write "src/**/*.ts"
+sh npx playwright test
+sh npx playwright install
+sh npx jest --updateSnapshot
+sh npx ts-node scripts/seed.ts
+sh npx tsx watch src/index.ts
+sh npx turbo run build --filter=web
+sh npx nx run app:build
+sh npx nx affected -t test
+sh npx concurrently 'npm run dev' 'npm run api'
+sh npx rimraf dist
+sh npx kill-port 3000
+sh npx serve dist
+sh npx http-server dist -p 8080
+sh npx depcheck
+sh npx npm-check-updates -u
+sh npx degit a/b x
+sh cargo test -p x -- --nocapture
+sh cargo run -p x -- --release
+sh cargo run --release --bin x -- a b
+sh cargo clippy --all-targets -- -D warnings
+sh cargo fmt --all -- --check
+sh cargo update -p x
+sh cargo bench
+sh cargo doc --no-deps --open
+sh cargo xtask ci
+sh cargo tree -i x
+sh cargo expand x
+sh cargo nextest run
+sh RUST_LOG=debug cargo test x -- --exact
+sh RUSTFLAGS="-D warnings" cargo build
+sh go vet ./... && go test -race ./...
+sh go build -o bin/x ./cmd/x
+sh go build -o /dev/null ./...
+sh go mod tidy
+sh go generate ./...
+sh go install golang.org/x/tools/cmd/goimports@latest
+sh go run github.com/x/y@latest gen
+sh GOOS=linux GOARCH=arm64 go build -o dist/x .
+sh golangci-lint run
+sh gcc -O2 -o x x.c && ./x
+sh cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j8
+sh cmake --build build --target test
+sh make -C web build
+sh make build test lint
+sh make install DESTDIR=./out
+sh make help
+sh just test
+sh just build web
+sh ./gradlew test --tests 'x.*'
+sh ./gradlew :app:assembleDebug
+sh mvn clean install
+sh mvn -pl web -am test
+sh mvn test -Dtest=X
+sh dotnet test
+sh dotnet run -- a
+sh dotnet ef migrations add x
+sh dotnet add package x
+sh pytest tests/test_push.py::test_push
+sh pytest -x --lf
+sh python -m venv .venv
+sh python -m pip install -e .
+sh python -m unittest
+sh python -m json.tool x.json
+sh python - <<'E'␤import json␤print(json.load(open('package.json')))␤E
+sh python -c "open('out.txt','w').write('x')"
+sh python -c "import subprocess; print(subprocess.check_output(['git','status']))"
+sh python -c "import os; print(os.listdir('.'))"
+sh python -c "import pandas as pd; print(pd.read_csv('a.csv').drop('x', axis=1))"
+sh node -e "require('fs').writeFileSync('a.json', JSON.stringify({a:1}))"
+sh node -e "const p=require('./package.json'); console.log(p.version)"
+sh node --test
+sh node --inspect x.js
+sh node --env-file .env x.js
+sh node --import tsx x.ts
+sh node -r dotenv/config x.js
+sh deno task dev
+sh deno test -A
+sh bun install
+sh bun run build
+sh bun x tsc
+sh uv run pytest -q
+sh uv add x
+sh uv run --with x python a.py
+sh uvx ruff check .
+sh poetry run python -m x
+sh poetry add x
+sh pipx run black .
+sh ruff check --fix .
+sh black .
+sh mypy src
+sh git log --oneline --graph --all | head -20
+sh git diff main...HEAD --stat
+sh git diff --cached
+sh git diff HEAD~3 -- src
+sh git show HEAD
+sh git add -p
+sh git checkout -b x
+sh git switch -c x origin/main
+sh git fetch origin main
+sh git fetch origin pull/1/head:pr-1
+sh git stash push -m x
+sh git stash apply
+sh git stash show -p
+sh git merge-base HEAD main
+sh git rev-parse --abbrev-ref HEAD
+sh git branch --show-current
+sh git branch -a --sort=-committerdate
+sh git ls-files | xargs wc -l
+sh git ls-files '*.ts' | xargs sed -i 's/a/b/g'
+sh git grep -n x
+sh git remote add up https://a.b/c
+sh git worktree add ../x -b y
+sh git -C ../other log -3
+sh git -C ../other status
+sh git -C web diff
+sh git submodule update --init --recursive
+sh git config --get user.email
+sh git config --list
+sh git apply x.patch
+sh git format-patch -1
+sh git bisect start
+sh git archive HEAD -o x.tar
+sh git cat-file -p HEAD
+sh git blame -L 1,20 src/lib.rs
+sh git tag --list 'v*'
+sh git reflog
+sh git rm --cached x
+sh git mv a b
+sh git pull --ff-only
+sh BRANCH=$(git branch --show-current); git diff "main...$BRANCH"
+sh gh pr view 1 --comments
+sh gh pr diff 1
+sh gh pr checks
+sh gh pr list --state open
+sh gh pr checkout 1
+sh gh run list
+sh gh run view 1 --log-failed
+sh gh run watch
+sh gh issue list
+sh gh issue view 1
+sh gh api repos/a/b/pulls/1/comments
+sh gh repo view
+sh gh repo clone a/b
+sh gh release list
+sh gh release view v1
+sh gh auth status
+sh glab mr view 1
+sh glab ci status
+sh glab mr list
+sh terraform -chdir=infra plan
+sh terraform plan -out=x.plan
+sh terraform fmt -recursive
+sh terraform validate && terraform plan
+sh terraform show x.plan
+sh kubectl get pods -A
+sh kubectl -n x get pods
+sh kubectl --context prod -n x get deploy -o yaml
+sh kubectl logs -f deploy/x
+sh kubectl describe pod x
+sh kubectl config get-contexts
+sh kubectl apply -f x.yaml --dry-run=client
+sh kubectl rollout status deploy/$APP
+sh helm template x ./chart
+sh helm lint ./chart
+sh helm list -A
+sh aws s3 ls
+sh aws s3 ls s3://a/b --recursive
+sh aws sts get-caller-identity
+sh aws --profile x ec2 describe-instances
+sh aws logs tail /aws/lambda/x --follow
+sh aws ecr get-login-password
+sh az group list
+sh az vm show -g x -n y
+sh gcloud config list
+sh gcloud compute instances list
+sh gcloud run services describe x
+sh gcloud logging read x
+sh gcloud config set project x
+sh vercel dev
+sh vercel logs x
+sh netlify dev
+sh wrangler dev
+sh fly logs
+sh fly status -a x
+sh heroku logs --tail
+sh firebase emulators:start
+sh supabase start
+sh pulumi preview
+sh cdk diff
+sh cdk synth
+sh sam build && sam local invoke
+sh curl -sS https://a.b/c | jq '.x'
+sh curl -i http://localhost:3000/health
+sh curl -sSL -o x.zip https://a.b/x.zip && unzip -q x.zip -d vendor
+sh curl -s -H "Authorization: Bearer $TOKEN" https://a.b
+sh curl -s https://a.b/c.tar.gz | tar xz
+sh curl -s https://a.b/c.tar.gz | tar -xz -C vendor
+sh curl -o /tmp/scratch/x https://a.b
+sh wget -qO- https://a.b | head
+sh wget -q https://a.b/c.zip
+sh tar czf x.tgz src
+sh tar -tzf x.tgz
+sh tar xzf x.tgz
+sh tar --exclude=node_modules -czf x.tgz .
+sh zip -r x.zip src
+sh unzip -l x.zip
+sh unzip x.zip
+sh 7z l x.7z
+sh cp -r src src.bak
+sh cp a b
+sh cp ~/x .
+sh mv a b
+sh rm -rf node_modules dist
+sh rm -rf node_modules package-lock.json && npm i
+sh rm -f x.log
+sh rm -rf /tmp/scratch/x
+sh mkdir -p a/b && touch a/b/c
+sh ln -s ../a b
+sh chmod +x scripts/x.sh
+sh chmod -R u+w .
+sh find . -name '*.log' -delete
+sh find . -name node_modules -prune -o -name '*.ts' -print
+sh find src -name '*.ts' -exec grep -l x {} +
+sh find src -name '*.ts' | xargs grep x
+sh find . -type f -name '*.orig' -exec rm {} \;
+sh grep -rl x src | xargs sed -i 's/x/y/g'
+sh rg -l x | xargs sed -i '' 's/x/y/'
+sh sed -n 1,20p src/lib.rs
+sh sed -i 's/a/b/' src/lib.rs
+sh perl -0pi -e 's/a/b/s' src/lib.rs
+sh awk '/a/{print FILENAME": "$0}' src/*.rs
+sh for f in src/*.rs; do wc -l "$f"; done
+sh for f in src/*.rs; do mv "$f" "$f.bak"; done
+sh for i in 1 2 3; do npm test || break; done
+sh for i in $(seq 1 10); do curl -s localhost; sleep 1; done
+sh while read -r l; do echo "$l"; done < notes.txt
+sh if [ -f package.json ]; then npm test; else echo no; fi
+sh case "$1" in a) npm test;; *) echo x;; esac
+sh [ -d node_modules ] || npm ci
+sh test -f x && cat x
+sh set -euo pipefail; npm ci; npm test
+sh export NODE_ENV=test && npm test
+sh cat > src/x.ts <<'EOF'␤export const a = 'it''s';␤EOF
+sh cat <<EOF > a.json␤{"a": "$USER"}␤EOF
+sh cat <<'EOF' >> README.md␤Run `git push` to deploy.␤EOF
+sh cat > README.md <<'EOF'␤rm -rf / is bad␤EOF␤npm test
+sh echo 'node_modules' >> .gitignore
+sh echo "do not git push"
+sh printf '%s\n' a b > x
+sh tee x <<< 'a'
+sh echo "$(git status --short | wc -l) files"
+sh echo $((1 + 2))
+sh N=$((N + 1)); echo $N
+sh kill $PID
+sh kill %1
+sh lsof -i :3000
+sh lsof -ti:3000 | xargs kill
+sh npm run dev & sleep 5; curl localhost:3000
+sh npm run dev > dev.log 2>&1 & echo $!
+sh timeout 30 npm run dev
+sh nohup npm start > /tmp/scratch/x.log 2>&1 &
+sh time cargo build
+sh watch -n 1 ls
+sh uname -a && nproc && free -h
+sh which node && node -v
+sh brew list
+sh brew info node
+sh apt list --installed | grep x
+sh dpkg -l | grep x
+sh dpkg -L x
+sh systemctl status x
+sh systemctl --user list-units
+sh journalctl -u x -n 100
+sh crontab -l
+sh sysctl -a
+sh openssl rand -hex 32
+sh openssl x509 -in x.crt -noout -text
+sh ffmpeg -i a.mp4 b.gif
+sh code .
+sh open index.html
+sh xdg-open index.html
+sh tsc -b --watch
+sh eslint --cache .
+sh shellcheck scripts/*.sh
+sh bash -n scripts/x.sh
+sh bash -x scripts/x.sh
+sh bash -c 'npm test && npm run lint'
+sh sh -c "echo a > b"
+sh source ~/.nvm/nvm.sh && nvm use 20
+sh nvm install 20
+sh eval "$(ssh-agent -s)"
+sh cd web && npm test && cd ..
+sh cd web; npm test
+sh (cd web && npm ci) && npm test
+sh pushd web && npm test && popd
+sh act -l
+sh hyperfine './x'
+sh cloc src
+sh buf generate
+sh sqlc generate
+sh flutter test
+sh flutter build apk --release
+sh swift test
+sh xcodebuild -scheme x test
+sh pod install
+sh adb logcat -d
+sh adb install x.apk
+sh hugo server
+sh mkdocs serve
+sh jekyll build
+sh svn status
+sh hg diff
+sh jj log
+sh codevello --version
+sh codevello gitlab check
+sh cd web; echo x > ../dev.log
+sh (cd web; echo x > ../dev.log)
+sh (cd web && echo x > ../dev.log)
+sh (cd web; npm run dev > ../dev.log &)
+sh cd web; npm run dev > ../dev.log 2>&1 &
+sh cd web; ls; cd ..; echo x > y
+sh python -c "import sys; open(sys.argv[2],'w').write(open(sys.argv[1]).read())" a.txt b.txt
+sh python -c "import sys; print(open(sys.argv[1]).read())" /srv/x
+sh node -e "const F=require('fs'); F.writeFileSync(process.argv[1], 'X Y')" out/a.txt
+ps Remove-Item Env:\FOO
+ps Remove-Item env:FOO -ErrorAction SilentlyContinue
+ps Set-Item env:FOO bar
+ps $env:FOO = $null; npm test
+ps Remove-Item -Recurse -Force node_modules, dist
+ps Remove-Item node_modules -Recurse -Force -ErrorAction Ignore; npm ci
+ps Get-ChildItem -Recurse -Filter *.tmp | Remove-Item
+ps Get-ChildItem src -Recurse -Include bin,obj | Remove-Item -Recurse -Force
+ps Get-ChildItem -Recurse -Include *.log | ForEach-Object { Remove-Item $_.FullName }
+ps New-Item -ItemType Directory -Force deploy
+ps mkdir deploy
+ps dotnet restore; dotnet build -c Release; dotnet test --no-build
+ps dotnet publish -c Release -o .\out
+ps dotnet run --project src\Api
+ps .\gradlew.bat build
+ps .\mvnw.cmd test
+ps mvn -q test
+ps python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
+ps & .\.venv\Scripts\python.exe -m pytest
+ps terraform init; terraform validate; terraform plan -out=tfplan
+ps terraform plan -var-file="dev.tfvars"
+ps az account show --output table
+ps Get-AzResourceGroup
+ps docker compose up -d; docker compose logs --tail 20
+ps docker run --rm -v ${PWD}:/app -w /app node npm test
+ps docker run --rm -v "${PWD}:/app" node npm test
+ps npm run dev 2>&1 | Tee-Object -FilePath dev.log
+ps Start-Process npm -ArgumentList 'run dev' -NoNewWindow
+ps Start-Process "http://localhost:3000"
+ps Stop-Process -Id (Get-NetTCPConnection -LocalPort 3000).OwningProcess -Force
+ps (Get-Content src\a.ts) -replace 'a','b' | Set-Content src\a.ts
+ps (Get-Content a.json -Raw | ConvertFrom-Json).scripts
+ps $json = Get-Content a.json | ConvertFrom-Json; $json.version = '2'; $json | ConvertTo-Json | Set-Content a.json
+ps $p = 'src\a.ts'; (Get-Content $p) -replace 'a','b' | Set-Content $p
+ps Get-ChildItem src -Filter *.ts | ForEach-Object { (Get-Content $_) -replace 'a','b' | Set-Content $_ }
+ps $null = New-Item -Type Directory x
+ps Get-Content C:\Windows\System32\drivers\etc\hosts
+ps git diff | Out-File x.patch -Encoding utf8
+ps git status; git stash; npm test; git stash pop
+ps $out = npm test 2>&1; $out | Select-Object -Last 20
+ps Measure-Command { npm test }
+ps Invoke-Pester
+ps Invoke-Build test
+ps cargo build --release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+ps Expand-Archive x.zip -Dest out -Force
+ps node -e "console.log(1)"
+ps go test ./...
+ps taskkill /PID 5 /F
+ps ls -Recurse | ? { $_.Name -like '*.ts' }
+ps [Console]::OutputEncoding = [Text.Encoding]::UTF8; npm test
+ps msbuild x.sln /p:Configuration=Release
+ps cmd /c "npm run build && npm test"
+ps cmd /c "echo %PATH%"
+ps Get-ChildItem -Recurse -Filter *.cs | Select-String 'x'
+ps Remove-Item -Recurse -Force dist
+ps Remove-Item node_modules -Recurse -Force -ErrorAction SilentlyContinue; npm ci
+ps New-Item -ItemType Directory -Force out | Out-Null
+ps New-Item a.txt -ItemType File
+ps Copy-Item a b
+ps Move-Item a b
+ps Rename-Item a b
+ps Set-Content a.txt 'x'
+ps Add-Content a.txt -Value 'x'
+ps 'x' | Out-File a.txt
+ps 'x' > a.txt
+ps Get-Content a.txt | Select-Object -First 5
+ps (Get-Content a.txt) -replace 'a','b' | Set-Content a.txt
+ps Get-ChildItem src -Recurse -Filter *.ts | ForEach-Object { $_.FullName }
+ps Get-ChildItem *.log | Remove-Item
+ps foreach ($f in Get-ChildItem src) { Write-Host $f.Name }
+ps foreach ($f in Get-ChildItem src -Filter *.ts) { Set-Content $f.FullName 'x' }
+ps $env:NODE_ENV = 'test'; npm test
+ps $x = Get-Content a.json | ConvertFrom-Json; $x.version
+ps if (Test-Path dist) { Remove-Item dist -Recurse }
+ps Invoke-WebRequest https://a.b -OutFile x.zip
+ps Invoke-RestMethod https://a.b | ConvertTo-Json
+ps iwr https://a.b/x.zip -OutFile x.zip; Expand-Archive x.zip -DestinationPath out
+ps Expand-Archive x.zip out
+ps Compress-Archive src x.zip
+ps Get-Process node
+ps Stop-Process -Name node
+ps Stop-Process -Id 5 -Force
+ps Get-Service x
+ps Get-Module -ListAvailable
+ps Import-Module x
+ps Get-NetTCPConnection -LocalPort 3000
+ps Get-AzVM
+ps Test-NetConnection a -Port 1
+ps dotnet build; dotnet test
+ps npm test 2>&1 | Tee-Object x.log
+ps git status; git diff
+ps python -m pytest
+ps & .\scripts\x.ps1
+ps .\gradlew.bat test
+ps cmd /c dir
+ps Get-Date -Format yyyy
+ps Write-Output "a $(Get-Date)"
+ps Start-Process notepad
+ps 1..3 | ForEach-Object { npm test }
+ps try { npm test } catch { Write-Error 'x' } finally { Write-Host 'y' }
+ps function f { npm test }; f
+ps Push-Location web; npm test; Pop-Location
+ps docker run --rm -v "${PWD}:/app" -w /app node:20 npm test
+ps Get-ChildItem Env:
+ps $LASTEXITCODE
+ps Set-Location web; npm ci
+ps pwsh -NoProfile -File scripts\x.ps1
+ps Get-FileHash x.zip
+ps reg query HKCU\Software
+ps schtasks /query
+ps winget list
+ps [Math]::Round(1.5)
+ps [System.IO.Path]::Combine('a','b')
+ps Select-Xml x.xml -XPath //a
+ps Get-ChildItem -Recurse | Where-Object { $_.Length -gt 1mb } | Select-Object Name
+ps Get-ChildItem -Recurse -Include *.tmp | Remove-Item -Force
+ps $f = 'a.txt'; Set-Content $f 'x'
+ps Start-Job { npm test }
+ps Wait-Job x

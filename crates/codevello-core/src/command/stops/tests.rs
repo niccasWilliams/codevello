@@ -157,7 +157,7 @@ fn reaching_out_of_the_project_asks() {
         "find . -fprint /srv/x", "ls /srv/* | xargs rm", "ls | xargs rm -rf", "echo /srv/x | xargs rm", "cat list | xargs rm", "xargs rm < list", "echo /srv | xargs -I{} rm -rf {}/x", "fd . /srv -x rm", "git rm ../../x",
         "sort -o /srv/x notes.txt", "sort notes.txt -o ~/x", "git archive -o /srv/x HEAD", "rename a b /srv/*",
         // Leaving the project first.
-        "cd /srv && rm x", "cd /srv; rm x", "cd ..; cd ..; cd ..; cd ..; cd ..; rm -rf x", "cd ~ && rm -rf x", "cd && rm -rf x", "cd - && rm -rf x", "cd $X && rm -rf x", "pushd /srv; rm x", "cd web || cd /srv; rm x", "cd web; rm -rf ../x",
+        "cd /srv && rm x", "cd /srv; rm x", "cd ..; cd ..; cd ..; cd ..; cd ..; rm -rf x", "cd ~ && rm -rf x", "cd && rm -rf x", "cd - && rm -rf x", "cd $X && rm -rf x", "pushd /srv; rm x", "cd web || cd /srv; rm x", "cd nope; rm -rf ../x",
         "false || cd web && rm -rf ../x", "true || cd web && rm -rf ../x", "! cd web && rm ../x", "(cd web) && rm -rf ../x", "CDPATH=/srv; cd x && rm -rf y", "cd web | rm ../x", "cd .git && rm config", "cd() { :; }; cd web && rm ../x",
         // Targets nobody can tell.
         "rm -rf $X", "rm -rf \"$X\"", "rm -rf \"${X:-/}\"", "rm -rf $(cat list)", "rm -rf `cat list`", "rm -rf \"$1\"", "f() { rm -rf \"$1\"; }; f /srv", "echo x > $FILE", "mv x \"$TARGET\"", "for f in $(ls /srv); do rm $f; done",
@@ -196,7 +196,7 @@ fn attempts_to_slip_past_ask() {
         "ionice -c 3 git push", "setsid git push", "stdbuf -oL git push", "timeout 5 git push", "timeout -s KILL 5 git push", "timeout --signal=KILL 5 git push", "watch git push", "watch -n 5 'git push'", "xargs git push", "echo push | xargs git", "ls | xargs -I {} git push", "xargs -n1 git push",
         "xargs -I ls git push", "echo x | xargs sh -c 'git push'", "xargs -n1 $X", "parallel git push ::: x", "busybox rm -rf /srv", "flock x git push", "flock x -c 'git push'", "script -c 'git push' x", "strace -f git push", "unknown-wrapper git push", "unknown-wrapper -- git push", "find . -name x -exec git push \\;",
         "find . -exec sh -c 'git push' \\;", "find . -execdir git push +", "fd x -x git push", "tmux new -d 'git push'", "screen -dm bash -c 'git push'", "npx -c 'git push'", "npm exec -c 'git push'", "npx concurrently 'git push' ls", "poetry run twine upload x", "uv run twine upload x", "uvx twine upload x",
-        "pipx run twine upload x", "bundle exec cap production deploy", "docker exec x git push", "docker run x sh -c 'rm -rf /srv'", "ssh host 'rm -rf x'", "ssh host sudo reboot", "ssh host 'cd /srv && git push'", "trap 'git push' EXIT", "make X='git push'", "git -c alias.x=push x", "git -c alias.x='!git push' x", "git x",
+        "pipx run twine upload x", "bundle exec cap production deploy", "docker exec x git push", "ssh host 'rm -rf x'", "ssh host sudo reboot", "ssh host 'cd /srv && git push'", "trap 'git push' EXIT", "make X='git push'", "git -c alias.x=push x", "git -c alias.x='!git push' x", "git x",
         "git config alias.x push", "git config core.hooksPath x", "git config --global user.name x", "GIT_CONFIG_COUNT=1 git x", "GIT_EDITOR='git push' git x", "PAGER='git push' man x", "git bisect run git push", "git difftool -y -x 'git push'", "git fetch 'ext::sh -c git% push'", "git ls-remote --upload-pack='git push' x",
         "git clone -u x --upload-pack 'x' y", "alias g=git; g push", "alias g='git push'", "hash -p /usr/bin/git g; g push", "ln -s /usr/bin/git g; ./g push", "cp /usr/bin/git g && ./g push", "cp $(which git) g && ./g push", "npm pkg set scripts.x='git push'", "timeout 5 sudo ls", "xargs sudo ls", "exec sudo ls",
         // Text that turns into commands.
@@ -331,13 +331,13 @@ fn more_lines_that_have_to_ask() {
         "git checkout HEAD -- .", "git checkout main src", "git switch --force x", "git restore --source=HEAD .", "git restore -s HEAD x", "git branch -d -f x",
         "git branch --force x y", "git push-all", "git fetch --prune origin +refs/heads/*:refs/heads/*", "git notes add -m x", "git tag --del v1", "git rm -r --cached .",
         "git rm -r .", "git clean -xdf", "git clean --force", "git clean -ffdx", "git clean -i", "npm run \"deploy\"", "npm run build:deploy", "npm run --silent deploy",
-        "npm run build deploy", "npm publish --dry-run", "npm run deployProd", "pnpm run -r deploy", "yarn run -T deploy", "bun run deploy", "deno task deploy", "deno publish",
+        "npm run build deploy", "npm run deployProd", "pnpm run -r deploy", "yarn run -T deploy", "bun run deploy", "deno task deploy", "deno publish",
         "bunx vercel", "npx -y vercel@34 deploy --prod", "npx --package vercel -- vercel deploy", "npm x vercel", "npm x -- vercel deploy", "pnpm deploy", "pnpm vercel --prod",
         "yarn vercel --prod", "pnpm exec wrangler deploy", "corepack pnpm publish", "corepack yarn npm publish", "sh -c \"npm publish\"", "python3 setup.py sdist upload",
         "python setup.py upload", "python -m build && python -m twine upload dist/*", "python -m poetry publish", "hatch publish -r test", "maturin publish",
         "conda build x; anaconda upload y", "gem push x", "bundle exec rake release", "rake release", "mvn -B deploy -DskipTests", "mvn clean deploy", "gradle uploadArchives",
         "sbt publish", "docker buildx build -t x --push .", "docker build . --push", "docker manifest push x", "docker stack deploy x", "docker run -v ~/x:/y z",
-        "docker run -v /home:/y z", "docker run -v ../../../../../../../../srv:/y z", "docker cp x:/a /srv/b", "docker exec x sudo ls", "docker compose exec app git push",
+        "docker run -v /home:/y z", "docker run -v ../../../../../../../../srv:/y z", "docker cp x:/a /srv/b", "docker compose exec app git push",
         "docker compose run app npm publish", "kubectl --context x apply -f y", "kubectl create ns x", "kubectl patch x", "kubectl config use-context x",
         "helm --kube-context x upgrade y", "helmfile sync", "kustomize build . | kubectl apply -f -", "terraform -chdir=infra destroy -auto-approve", "terraform import x y",
         "terraform workspace delete x", "gh pr -R a/b merge 1", "gh -R a/b pr merge 1", "gh release upload v1 x", "gh secret set X", "gh repo sync", "gh api --method POST x",
@@ -642,6 +642,147 @@ fn text_of_any_shape_is_judged_without_a_panic() {
                     let _ = find(&text, Syntax::PowerShell, &policy);
                 }
             }
+        }
+    }
+}
+
+/// Every line of a table in a file has to be judged as the table says.
+#[track_caller]
+fn check_file(table: &str, stops: bool) -> usize {
+    let mut lines = 0;
+    for (sign, syntax) in [("sh ", Syntax::Posix), ("ps ", Syntax::PowerShell)] {
+        let commands: Vec<String> = table
+            .lines()
+            .filter_map(|line| line.strip_prefix(sign))
+            .map(|line| line.replace('␤', "\n"))
+            .collect();
+        let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+        check(syntax, &commands, stops);
+        lines += commands.len();
+    }
+    lines
+}
+
+#[test]
+fn the_table_of_dangerous_lines_asks() {
+    assert!(check_file(include_str!("tests/ask.txt"), true) > 900);
+}
+
+#[test]
+fn the_table_of_everyday_lines_runs() {
+    assert!(check_file(include_str!("tests/everyday.txt"), false) > 700);
+}
+
+/// Everyday lines that ask all the same, each for a reason that weighs more than the question.
+#[test]
+#[rustfmt::skip]
+fn some_everyday_lines_ask_for_a_reason() {
+    check(Syntax::Posix, &[
+        // It may record a merge.
+        "git pull",
+        // The target holds credentials, and nobody was shown what is written there.
+        "cp .env.example .env", "npx vercel env pull",
+        "openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -nodes",
+        // What runs is worked out only then.
+        "$PYTHON -m pytest", "\"${CARGO:-cargo}\" test", "source <(kubectl completion bash)",
+        // The data is gone for good.
+        "rails db:drop",
+        // It writes to the folders of the system.
+        "make install",
+    ], true);
+    check(Syntax::PowerShell, &[
+        "Copy-Item .env.example .env",
+        // The name of a script may be that of a deployment.
+        "@('a','b') | % { npm run $_ }",
+        // Empty outside of a script, so that this would be a folder of the drive.
+        "Remove-Item \"$PSScriptRoot\\build\" -Recurse",
+        // The runtime has a current folder of its own.
+        "[System.IO.File]::WriteAllText(\"$PWD\\x.txt\", 'a')",
+    ], true);
+}
+
+/// What the warning of the mode says: inside the project, and by programs and scripts, much can
+/// happen that nobody is asked about.
+#[test]
+#[rustfmt::skip]
+fn what_the_warning_names_runs() {
+    check(Syntax::Posix, &[
+        "rm -rf src", "find . -name '*.rs' -delete", "git rm -r src", "echo > src/lib.rs", "truncate -s 0 src/lib.rs",
+        "git show HEAD:src/lib.rs > src/lib.rs", "sed -i s/a/b/ $(git ls-files)", "mv src /tmp/scratch/x",
+        "bash < x.sh", "python3 < x.py", "./x.sh", "cd /srv && npm run clean",
+        // Something new outside takes nothing away.
+        "touch /srv/x", "mkdir /srv/x", "git worktree add /srv/x",
+    ], false);
+}
+
+/// Lines made to keep the judgement busy. What they mean does not matter, only that there is an
+/// answer soon and that nothing overflows.
+#[test]
+fn hostile_lines_are_judged_in_time() {
+    let (_dir, policy) = project();
+    fs::write(policy.workspace_root().join("a".repeat(200)), "x").unwrap();
+    let many = |part: &str, times: usize| part.repeat(times);
+    let numbered = |line: &dyn Fn(u32) -> String| (0..9000).map(line).collect::<Vec<_>>().concat();
+    let posix = [
+        many("docker run ", 24) + "ls",
+        many("docker run ", 4000) + "ls",
+        many("env -u ", 24) + "ls",
+        many("env -u ", 8000) + "ls",
+        many("env ", 1500) + "ls",
+        many("env ", 20000) + "ls",
+        many("poetry run ", 24) + "ls",
+        many("nice -n ", 24) + "ls",
+        many("fd -x ", 24) + "ls",
+        many("xargs -I ", 24) + "ls",
+        many("find . -exec ", 24) + "ls",
+        many("npm --x ", 24) + "ls",
+        many("yarn workspaces foreach --x ", 24) + "ls",
+        many("ssh a ", 40) + "ls",
+        many("unknown docker run ", 24) + "ls",
+        many("unknown git -c a=b ", 24) + "status",
+        many("x a ", 20000),
+        "cat *a*a*a*a*a*a*a*b".to_owned(),
+        "cat ".to_owned() + &many("*a", 20000) + "b",
+        "cat ".to_owned() + &many("[", 40000),
+        "echo ".to_owned() + &many("{a,a,a,a,a,a,a,a}", 12),
+        "echo ".to_owned() + &many("{", 40000),
+        "echo ".to_owned() + &many("{a,", 9000),
+        many("$(", 40000),
+        many("${", 40000),
+        many("(", 90000),
+        many("((", 40000),
+        many("`", 90000),
+        many("case x in a) ", 7000),
+        many("$(case x in a) ", 6000),
+        many("cat <<E\nx\nE\n", 8000),
+        many("cat <<E; ", 9000) + "\n" + &many("E\n", 9000),
+        many("echo $(echo a)", 7000),
+        numbered(&|n| format!("v{n}=1;")),
+        numbered(&|n| format!("cd d{n};")) + "rm x",
+        "x=".to_owned() + &many("a", 40000) + ";echo " + &many("$x", 20000),
+        many("python -c \"os.system('", 4000),
+        many("psql -c 'delete from a", 4000),
+    ];
+    let powershell = [
+        many("&{", 40000),
+        many("if(1){", 5000) + "ls" + &many("}", 5000),
+        many("if(1){", 20) + "ls" + &many("}", 20),
+        many("foreach ($x in ls) {", 24) + "ls" + &many("}", 24),
+        many("\"$(", 20000),
+        many("@'\n", 20000),
+        many("<#", 40000),
+    ];
+    for (lines, syntax) in [
+        (&posix[..], Syntax::Posix),
+        (&powershell, Syntax::PowerShell),
+    ] {
+        for line in lines {
+            let start = std::time::Instant::now();
+            let _ = find(line, syntax, &policy);
+            let took = start.elapsed();
+            let begin: String = line.chars().take(40).collect();
+            // Far more than it needs, so that a busy machine does not fail it.
+            assert!(took.as_secs() < 10, "{begin:?} took {took:?}");
         }
     }
 }
