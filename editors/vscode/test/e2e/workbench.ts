@@ -96,6 +96,33 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: tools.project, encoding: 'utf8' }).trim(), named.trim(), 'the branch is the one that was shown');
   await until('the page to show the new branch', async () => (await text('.path-name')) === named.trim());
   await shot('workbench-real-branches-dark', SIZE);
+
+  // A plan for another way of working, made by the real program. Looking changes nothing;
+  // the plan is kept and forgotten through the same preview as every other change.
+  const chosen = (way: string): Promise<boolean> => read<boolean>(`doc.querySelector(${quoted(`.plan [data-option="${way}"]`)})?.getAttribute('aria-checked') === 'true'`);
+  await press('Plan Another Way\u2026');
+  await until('the plan of the real program', async () => (await count('.plan .plan-option')) >= 2, 30_000);
+  assert.ok((await count('.plan-now li')) >= 1, 'what holds today is said');
+  assert.equal(await count('.plan [data-option="asIs"]'), 1, 'changing nothing is one of the ways');
+  assert.ok((await count('.plan-question')) <= 3, 'few questions');
+  assert.equal(await count('.plan button.primary'), 0, 'nothing on the plan pushes');
+  await shot('workbench-real-plan-dark', SIZE);
+  await click('.plan [data-option="asIs"]');
+  await until('changing nothing to be chosen', async () => (await chosen('asIs')) && (await count('.plan-path li')) === 0);
+  await press('Keep This Plan');
+  await until('the preview of keeping it', async () => (await count('.plan .change .change-steps li')) > 0);
+  await click('.plan .change button.primary');
+  await until('the plan to be kept', async () => (await count('.plan-kept')) === 1, 30_000);
+  await press('Back to Branches');
+  await until('the branches again', async () => /You kept a plan/.test(await text('.plan-entry')));
+  await press('Go On With the Plan');
+  await until('the kept plan', async () => (await count('.plan-kept')) === 1 && (await chosen('asIs')));
+  await press('Forget the Plan');
+  await until('the preview of forgetting it', async () => (await count('.plan .change .change-steps li')) > 0);
+  await click('.plan .change button.primary');
+  await until('the plan to be forgotten', async () => (await count('.plan-kept')) === 0 && (await count('.plan .plan-option')) >= 2, 30_000);
+  await press('Back to Branches');
+  await until('the branches once more', async () => (await count('.rows .row')) >= 4);
   await tab('Versions');
   await until('the versions of the real program', async () => (await count('.use')) >= 4);
   await shot('workbench-real-versions-dark', SIZE);
@@ -142,6 +169,11 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await press('Look at What It Would Do');
   await until('the dangerous preview', async () => (await count('.change[data-care="danger"]')) === 1);
   assert.equal(await read<string>(`doc.activeElement?.className ?? ''`), 'change-typed');
+  // What cannot be taken back is decided with every step in sight, and the gentler way beside it.
+  assert.equal(await read<boolean>(`doc.querySelector('.change .change-steps').hidden`), false, 'the steps are open');
+  assert.ok((await count('.change .change-steps li')) >= 4);
+  assert.equal(await count('.change .change-all'), 0, 'there is nothing to unfold');
+  assert.equal(await text('.change .change-other'), 'Publish 2.8.1 Instead');
   assert.equal(await read<boolean>(`doc.querySelector('.change .danger-go').disabled`), true);
   await typeInto('.change-typed', '2.8');
   assert.equal(await read<boolean>(`doc.querySelector('.change .danger-go').disabled`), true);
@@ -150,6 +182,31 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await pause(300);
   assert.equal(standin.calls.filter((call) => call.method === 'actions/run').length, 1, 'Enter with the wrong name does nothing');
   await press('Cancel', '.change');
+
+  // An action somebody else proposes, as a card in the chat does: the workbench shows the
+  // usual preview at the part it belongs to, and nothing happens before its button.
+  const runs = standin.calls.filter((call) => call.method === 'actions/run').length;
+  assert.equal(await vscode.commands.executeCommand('codevello.previewAction', { kind: 'rm -rf', label: 'Go' }), false, 'what is no action of the workbench is not shown');
+  assert.equal(await vscode.commands.executeCommand('codevello.previewAction', { kind: 'git.newTag', name: '2.8.1', label: 'Publish 2.8.1' }), true);
+  await until('the proposed change in Branches', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Branches') && /2\.8\.1/.test(await text('.change h3')));
+  assert.equal(standin.calls.filter((call) => call.method === 'actions/run').length, runs, 'showing a proposal runs nothing');
+  assert.deepEqual(Object.keys(standin.calls.filter((call) => call.method === 'actions/preview').pop()?.params ?? {}).sort(), ['cwd', 'kind', 'name'], 'the words of the button are no part of what is asked');
+  await shot('workbench-proposed-dark', SIZE);
+  await press('Cancel', '.change');
+
+  // What one leaves is called off: the program is told, and the part asks again when one comes back.
+  const asked = (): number => standin.calls.filter((call) => call.method === 'repo/versions').length;
+  const before = asked();
+  standin.set({ delay: 2500 });
+  await click('.wb-side .icon-btn');
+  await click('#wb-tab-versions');
+  await until('the versions to be asked for', () => asked() > before);
+  await click('#wb-tab-map');
+  await until('the question to be called off', () => standin.calledOff.includes('repo/versions'), 10_000);
+  standin.set({ delay: 0 });
+  assert.equal(await count('.notice'), 0, 'being called off is said nowhere');
+  await tab('Versions');
+  await until('the versions after coming back', async () => (await count('.use')) === 6);
 
   // A pipeline is followed while the tab is in sight: the run fails without a press.
   await tab('Pipeline');

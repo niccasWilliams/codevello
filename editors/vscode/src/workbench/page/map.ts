@@ -24,6 +24,8 @@ const FAR_SCALE = 0.42;
 const READABLE = 0.72;
 /** How much is shown beyond the border where a map starts: its name, and the edge of what stands there. */
 const BEYOND = 132;
+/** A map never starts smaller than this, whatever would then be in sight. */
+const SMALLEST_START = 0.6;
 /** More connections than this are drawn faint until one asks for some of them. */
 const DENSE_FROM = 60;
 /** A spring for what moves by itself: firm, and at rest without swinging. */
@@ -501,15 +503,18 @@ export class MapPart implements Part {
       return whole;
     }
     // Too large to read whole. What the map is about is what crosses the border to the
-    // internet, so that end of it is where one starts; the button shows everything.
+    // internet, so that end of it is where one starts; the button shows everything. Where a
+    // little less size brings the repository one stands in into the same view, it is taken.
     const home = laid.nodes.find((node) => node.id === this.home()?.id);
-    const [w, hgt] = [this.size.width / READABLE, this.size.height / READABLE];
+    const reach = laid.borderX + BEYOND - (home?.x ?? laid.left) + 24;
+    const k = Math.max(SMALLEST_START, Math.min(READABLE, this.size.width / reach));
+    const [w, hgt] = [this.size.width / k, this.size.height / k];
     const tall = Math.max(laid.height, NODE_HEIGHT);
-    const [padTop, padBottom] = [60 / READABLE, 28 / READABLE];
+    const [padTop, padBottom] = [60 / k, 28 / k];
     const middle = home === undefined ? laid.top + laid.height / 2 : home.y + NODE_HEIGHT / 2;
     return this.bounded({
-      k: READABLE,
-      x: Math.max(laid.left - 24 / READABLE, laid.borderX + BEYOND - w),
+      k,
+      x: Math.max(laid.left - 24 / k, laid.borderX + BEYOND - w),
       // A map that is flat enough stands in the middle; a tall one starts at the height of this repository.
       y: tall + padTop + padBottom <= hgt ? laid.top - padTop - (hgt - tall - padTop - padBottom) / 2 : Math.max(laid.top - padTop, Math.min(laid.top + tall + padBottom - hgt, middle - hgt / 2)),
     });
