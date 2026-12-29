@@ -11,7 +11,7 @@ import type { Failure } from '../../shared/workbenchMessages';
 import { repoMap } from '../../shared/workbenchRead';
 import { CERTAINTY_WORDS, plural } from '../../shared/workbenchWords';
 import { button, exact, h, icon, iconButton, set } from '../../webview/dom';
-import { segmented } from '../../webview/parts';
+import { segmented, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { certaintyMark, findingRow, KIND_SIGN, KIND_WORD, nothing, type Part, partHead, placeLink, reading, type Shell, unread } from './shell';
 
@@ -26,6 +26,8 @@ const READABLE = 0.72;
 const BEYOND = 132;
 /** A map never starts smaller than this, whatever would then be in sight. */
 const SMALLEST_START = 0.6;
+/** Up to this many boxes, everything that depends on a picked thing is lit: it still reads well. */
+const SMALL_MAP = 16;
 /** More connections than this are drawn faint until one asks for some of them. */
 const DENSE_FROM = 60;
 /** A spring for what moves by itself: firm, and at rest without swinging. */
@@ -131,6 +133,8 @@ export class MapPart implements Part {
   /** The window the layers were chosen for. */
   private shape: { width: number; height: number } | undefined;
   private pointed: string | undefined;
+  /** Whether what depends on the picked thing through others is lit like what uses it itself. */
+  private everything = false;
   private fittedOnce = false;
   private readonly watcher = new ResizeObserver(() => this.resized());
 
@@ -801,7 +805,11 @@ export class MapPart implements Part {
       return;
     }
     const selected = this.selected;
-    const lit = selected === undefined ? new Set<string>() : this.web.dependents(selected);
+    const all = selected === undefined ? new Set<string>() : this.web.dependents(selected);
+    // On a map of some size, everything that depends on a thing through others is most of
+    // the map. Lit are those that use it themselves; the rest is a pale hint, until asked for.
+    const near = selected === undefined || this.showsAll() ? all : this.web.users(selected);
+    const lit = near;
     const used = selected === undefined ? new Set<string>() : this.web.uses(selected);
     const hits = new Set(this.hits());
     // A folded group counts as found when something in it is.
@@ -824,6 +832,7 @@ export class MapPart implements Part {
       }
       element.classList.toggle('sel', placed.id === selected);
       element.classList.toggle('lit', lit.has(placed.id));
+      element.classList.toggle('via', all.has(placed.id) && !lit.has(placed.id));
       element.classList.toggle('used', used.has(placed.id));
       element.classList.toggle('hit', hits.has(placed.id));
       // The light spreads from what was picked: further away, a moment later.
@@ -837,11 +846,19 @@ export class MapPart implements Part {
       if (element === undefined) {
         continue;
       }
-      element.classList.toggle('lit', selected !== undefined && lit.has(edge.from) && (lit.has(edge.to) || edge.to === selected));
+      const depends = selected !== undefined && all.has(edge.from) && (all.has(edge.to) || edge.to === selected);
+      const strong = depends && lit.has(edge.from) && (lit.has(edge.to) || edge.to === selected) && (near === all || edge.to === selected);
+      element.classList.toggle('lit', strong);
+      element.classList.toggle('via', depends && !strong);
       element.classList.toggle('used', edge.from === selected);
     }
     const count = this.hits().length;
     this.found.textContent = this.query === '' ? '' : count === 0 ? 'Nothing found' : `${count} found`;
+  }
+
+  /** Whether all that depends on what is picked is lit alike: on a small map, and where asked for. */
+  private showsAll(): boolean {
+    return this.everything || (this.laid?.nodes.length ?? 0) <= SMALL_MAP;
   }
 
   // ----- the words beside the picture -----
@@ -875,6 +892,12 @@ export class MapPart implements Part {
         ...edge.places.slice(0, 3).map((at) => placeLink(this.shell, at)),
       );
     const rest = all.size - Math.min(direct.length, 40);
+    // In the picture, what depends on it through others is only hinted at where that is much.
+    const drawn = this.selected === node.id && this.mode === 'picture' && (this.laid?.nodes.length ?? 0) > SMALL_MAP ? this.web.dependents(node.id).size - this.web.users(node.id).size : 0;
+    const everything = toggle(this.everything, 'Show everything that depends on it', (on) => {
+      this.everything = on;
+      this.mark();
+    });
     return [
       h('header', { class: 'readout-head' }, icon(KIND_SIGN[node.kind]), h('h3', {}, exact(node.label))),
       h('p', { class: 'readout-facts' }, h('span', {}, node.kind === 'repository' && node.repositoryKind !== undefined && node.repositoryKind !== 'unknown' ? `Repository, ${node.repositoryKind}` : KIND_WORD[node.kind]), node.version !== undefined && h('code', {}, exact(node.version)), certaintyMark(node.certainty)),
@@ -887,7 +910,8 @@ export class MapPart implements Part {
         : [
             h('h4', {}, `${plural(all.size, 'entry depends', 'entries depend')} on it`),
             h('ul', { class: 'readout-edges' }, ...direct.slice(0, 40).map((edge) => edgeRow(edge, edge.from, 'used by'))),
-            ...(rest > 0 ? [h('p', { class: 'muted' }, `${rest} more, directly or through others. They are lit in the picture.`)] : []),
+            ...(rest > 0 ? [h('p', { class: 'muted' }, drawn > 0 ? `${rest} more, directly or through others.` : `${rest} more, directly or through others. They are lit in the picture.`)] : []),
+            ...(drawn > 0 ? [h('label', { class: 'map-all' }, everything, h('span', {}, 'Show everything that depends on it'), h('span', { class: 'muted' }, 'Otherwise only what uses it itself is lit, and the rest stays pale.'))] : []),
           ]),
     ];
   }

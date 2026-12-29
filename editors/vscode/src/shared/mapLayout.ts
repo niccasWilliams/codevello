@@ -12,6 +12,8 @@ export const NODE_HEIGHT = 40;
 const GAP_X = 60;
 const GAP_Y = 16;
 const PITCH = NODE_HEIGHT + GAP_Y;
+/** Room beside a bow at the edge of the picture, for the width of its line and its arrow. */
+const BOW_ROOM = 10;
 /** How far from a box an edge passes that goes above or below a whole layer. */
 const CLEAR = 14;
 const COLUMN_GAP = 16;
@@ -188,7 +190,7 @@ export function layout(map: RepoMap, options: LayoutOptions = {}): Layout {
   const cells = new Map<string, { band: Band; col: number }>();
   let x = 0;
   let borderX = 0;
-  let [top, bottom] = [0, 0];
+  let [top, bottom, left] = [0, 0, 0];
   columns.forEach((column, layer) => {
     const outside = column.some((entry) => entry.outside);
     if (outside) {
@@ -241,6 +243,12 @@ export function layout(map: RepoMap, options: LayoutOptions = {}): Layout {
       top = Math.min(top, (path[index] ?? 0) - GAP_Y / 2);
       bottom = Math.max(bottom, (path[index] ?? 0) + GAP_Y / 2);
     }
+    // What bows out to the left of the first column belongs to the picture as well: the
+    // middle of a bend is where it reaches furthest.
+    for (let index = 0; index + 7 < path.length; index += 6) {
+      const middle = ((path[index] ?? 0) + 3 * (path[index + 2] ?? 0) + 3 * (path[index + 4] ?? 0) + (path[index + 6] ?? 0)) / 8;
+      left = Math.min(left, middle - BOW_ROOM);
+    }
     return {
       id: link.id,
       from: link.from,
@@ -257,10 +265,10 @@ export function layout(map: RepoMap, options: LayoutOptions = {}): Layout {
   return {
     nodes: [...placed.values()],
     edges: routed.filter((edge): edge is Routed => edge !== undefined),
-    left: 0,
+    left,
     top,
     // Beyond the border there is always room for its name, also when nothing stands there.
-    width: Math.max(right, borderX + BORDER_ROOM),
+    width: Math.max(right, borderX + BORDER_ROOM) - left,
     height: bottom - top,
     borderX,
     groups: [...members.entries()]
@@ -526,6 +534,8 @@ export interface Reach {
   dependents(id: string): Set<string>;
   /** What `id` itself uses, one step away. */
   uses(id: string): Set<string>;
+  /** What uses `id` itself, one step away. */
+  users(id: string): Set<string>;
 }
 
 export function reach(edges: readonly Pick<MapEdge, 'from' | 'to'>[]): Reach {
@@ -549,5 +559,6 @@ export function reach(edges: readonly Pick<MapEdge, 'from' | 'to'>[]): Reach {
       return seen;
     },
     uses: (id) => new Set(used.get(id) ?? []),
+    users: (id) => new Set(users.get(id) ?? []),
   };
 }

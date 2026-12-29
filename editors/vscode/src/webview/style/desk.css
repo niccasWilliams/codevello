@@ -1278,8 +1278,13 @@ button.busy {
   stroke: var(--fg);
 }
 
-.has-focus .node:not(.sel, .lit, .used) {
+.has-focus .node:not(.sel, .lit, .used, .via) {
   opacity: 0.32;
+}
+
+/* What depends on the picked thing through others: readable, and no more than that. */
+.has-focus .node.via {
+  opacity: 0.72;
 }
 
 .has-query .node:not(.hit) {
@@ -1362,8 +1367,18 @@ button.busy {
   vector-effect: non-scaling-stroke;
 }
 
-.has-focus .edge:not(.lit, .used) {
+.has-focus .edge:not(.lit, .used, .via) {
   opacity: 0.14;
+}
+
+.has-focus .edge.via {
+  opacity: 0.5;
+}
+
+.edge.via:not(.blocked) .edge-line {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: none;
 }
 
 /* Many connections are a carpet. Those of folded groups, and all of them on a crowded map,
@@ -1380,8 +1395,8 @@ button.busy {
   stroke-dasharray: none;
 }
 
-.has-focus .edge.bundle:not(.blocked, .lit, .used, .near),
-.has-focus.dense .edge:not(.blocked, .lit, .used, .near) {
+.has-focus .edge.bundle:not(.blocked, .lit, .used, .near, .via),
+.has-focus.dense .edge:not(.blocked, .lit, .used, .near, .via) {
   opacity: 0.12;
 }
 
@@ -1587,6 +1602,19 @@ button.busy {
 
 .readout-foot {
   font-size: var(--small);
+}
+
+.map-all {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 var(--s4);
+  font-size: var(--small);
+  cursor: pointer;
+}
+
+.map-all .muted {
+  grid-column: 2;
 }
 
 .map-list {
