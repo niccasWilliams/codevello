@@ -53,6 +53,11 @@ pub enum ToolError {
          is needed, write two or three sentences of it in your reply before the call"
     )]
     WordyQuestion { question: usize, option: usize },
+    #[error(
+        "the command only prints a message, and the user does not read command output. Nothing was \
+         run. Write the message in your reply instead"
+    )]
+    MessageAsCommand,
     #[error("invalid search pattern: {0}. Escape characters meant literally, such as \\( or \\[")]
     Pattern(#[from] regex::Error),
 }

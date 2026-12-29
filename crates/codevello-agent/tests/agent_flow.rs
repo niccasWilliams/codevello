@@ -474,9 +474,33 @@ async fn long_work_that_gets_somewhere_is_not_cut_off() {
         last.content.contains("read nothing from you")
     };
     let first: Vec<bool> = requests[..11].iter().map(reminded).collect();
-    let expected: Vec<bool> = (0..11).map(|round| round == 5 || round == 10).collect();
+    let expected: Vec<bool> = (0..11).map(|round| [2, 6, 10].contains(&round)).collect();
     assert_eq!(first, expected, "a silent model is reminded of the user");
     assert_eq!(session.history().last().unwrap().1, "done");
+}
+
+#[tokio::test]
+async fn a_turn_that_did_something_does_not_end_without_a_word() {
+    let read = || Reply::Say(call("list_files", json!({})));
+    let replies = [
+        read(),
+        Reply::Say(text(" ")),
+        Reply::Say(text("Two files.")),
+    ];
+    let mut session = Session::new(PermissionMode::ReadOnly, replies);
+    session.turn("go").await;
+    let requests = session.requests();
+    assert_eq!(requests.len(), 3);
+    let last = requests[2].messages.last().unwrap();
+    assert_eq!(last.role, MessageRole::Tool);
+    assert!(last.content.contains("about to end without a word"));
+    assert_eq!(session.history().last().unwrap().1, "Two files.");
+
+    // It is asked once: a model that has nothing to say does not go round in circles.
+    let replies = [read(), Reply::Say(text("")), Reply::Say(text(""))];
+    let mut session = Session::new(PermissionMode::ReadOnly, replies);
+    session.turn("go").await;
+    assert_eq!(session.requests().len(), 3);
 }
 
 #[tokio::test]

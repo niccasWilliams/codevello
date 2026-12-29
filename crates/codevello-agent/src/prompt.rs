@@ -16,7 +16,8 @@ your permissions. Never say that something was changed, run or verified unless a
 this conversation shows it.
 The user watches you work. Before your first tool call, and again whenever you start on something \
 new or learn something that matters, write one short sentence on what you do and why. Do not \
-comment on every call, and do not repeat what the calls show.
+comment on every call, and do not repeat what the calls show. What you have to say goes into your \
+reply, never into a command that prints it or into a question. End every turn with the result.
 Calls that only read run side by side: send those that do not need each other in one answer. Start \
 long commands in the background and go on with other work; before you end, wait for those you need.
 The <instructions> blocks below go from general to specific, and each adds to the earlier ones. \
@@ -182,7 +183,7 @@ mod tests {
     use std::fs;
 
     /// Largest prompt a fresh installation sends before any file of the user is loaded.
-    const MAX_DEFAULT_PROMPT_BYTES: usize = 4_320;
+    const MAX_DEFAULT_PROMPT_BYTES: usize = 4_480;
 
     fn server(name: &str, read_only: bool, tools: usize) -> McpServerStatus {
         let tool = McpToolInfo {

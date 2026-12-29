@@ -6,6 +6,15 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+### Fixed
+
+- The agent worked for a long time without saying a word, and could end without an answer. It is
+  reminded of the user sooner, and a turn that did something ends with a report.
+- Some models told the user things with a command that only prints them, which then had to be
+  approved. Such a command is sent back, and the text goes into the reply.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
