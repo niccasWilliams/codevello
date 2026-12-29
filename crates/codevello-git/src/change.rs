@@ -264,6 +264,30 @@ impl Desk {
             .ok_or_else(|| GitError::Blocked("There is no commit yet.".into()))
     }
 
+    /// How many commits up to the current one no branch or tag holds.
+    async fn loose(&self) -> Result<usize, GitError> {
+        match (&self.stand.branch, &self.stand.head) {
+            (None, Some(head)) => {
+                let others = [head, "--not", "--branches", "--remotes", "--tags"];
+                self.repo.count(&others).await
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Blocks leaving commits that would be hard to find again.
+    async fn needs_a_branch(&self, preview: &mut Preview) -> Result<(), GitError> {
+        let loose = self.loose().await?;
+        if loose > 0 {
+            preview.block(format!(
+                "You have {} that belong to no branch and would be hard to find again. Create a \
+                 branch here first.",
+                crate::words::count(loose, "commit")
+            ));
+        }
+        Ok(())
+    }
+
     /// Why going from the current commit to `to` with the files as they are would fail or lose
     /// something. `set_aside` are uncommitted changes stored away before.
     async fn obstacle(&self, to: &str, set_aside: bool) -> Result<Option<String>, GitError> {

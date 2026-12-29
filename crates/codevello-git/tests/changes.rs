@@ -102,6 +102,27 @@ async fn an_ignored_file_is_not_replaced_without_a_word() {
 }
 
 #[tokio::test]
+async fn a_rebase_does_not_delete_a_file_that_is_no_longer_tracked() {
+    let world = World::new();
+    world.colleague_pushes("main", "local.env", "template\n");
+    let me = &world.me;
+    me.git(&["pull", "-q"]);
+    me.git(&["switch", "-q", "-c", "x"]);
+    me.git(&["rm", "-q", "--cached", "local.env"]);
+    me.commit(".gitignore", "local.env\n", "Track no settings");
+    me.write("local.env", "my key\n");
+    world.colleague_pushes("main", "a.txt", "a\n");
+    me.git(&["fetch", "-q"]);
+    let why = world
+        .blocked("updateBranch", json!({ "how": "rebase" }))
+        .await;
+    assert!(why.contains("local.env"), "{why}");
+    let merge = json!({ "how": "merge" });
+    world.run("updateBranch", merge).await.unwrap();
+    assert_eq!(me.read("local.env"), "my key\n");
+}
+
+#[tokio::test]
 async fn a_name_somebody_took_meanwhile_is_left_to_them() {
     let world = World::new();
     let plan = world
@@ -136,6 +157,38 @@ async fn commits_left_behind_are_mentioned() {
         .await
         .unwrap();
     assert_eq!(world.me.head(), mine);
+}
+
+#[tokio::test]
+async fn commits_of_no_branch_are_not_left_behind() {
+    let world = World::new();
+    let me = &world.me;
+    me.git(&["switch", "-q", "--detach"]);
+    let mine = me.commit("a.txt", "a\n", "Mine");
+    let why = world.blocked("newBranch", json!({ "text": "x" })).await;
+    assert!(why.contains("1 commit"), "{why}");
+    let here = json!({ "text": "x", "from": "HEAD" });
+    world.run("newBranch", here).await.unwrap();
+    assert_eq!(me.head(), mine);
+}
+
+#[tokio::test]
+async fn what_was_settled_in_a_commit_is_kept_when_a_rebase_is_given_up() {
+    let world = World::new();
+    let me = &world.me;
+    me.git(&["switch", "-q", "-c", "x"]);
+    let before = me.commit("base.txt", "mine\n", "Mine");
+    world.colleague_pushes("main", "base.txt", "theirs\n");
+    me.git(&["fetch", "-q"]);
+    let rebase = json!({ "how": "rebase" });
+    world.run("updateBranch", rebase).await.unwrap();
+    me.commit("base.txt", "settled with care\n", "Settle");
+
+    let done = world.run("abort", json!({})).await.unwrap();
+    assert_eq!(me.head(), before);
+    let kept = named(&done.text, "refs/codevello/");
+    let settled = me.git(&["show", &format!("{kept}:base.txt")]);
+    assert_eq!(settled, "settled with care");
 }
 
 #[tokio::test]
@@ -616,6 +669,9 @@ async fn a_fetch_reports_moved_tags_and_keeps_yours() {
     me.git(&["config", "remote.origin.tagOpt", "--tags"]);
     me.git(&["config", "fetch.prune", "true"]);
     me.git(&["config", "fetch.pruneTags", "true"]);
+    me.git(&["config", "remote.origin.pruneTags", "true"]);
+    let tags = "+refs/tags/*:refs/tags/*";
+    me.git(&["config", "--add", "remote.origin.fetch", tags]);
     me.git(&["tag", "only-mine"]);
     world.colleague_pushes("gone", "a.txt", "a\n");
     world.colleague.git(&["tag", "1.0.0"]);

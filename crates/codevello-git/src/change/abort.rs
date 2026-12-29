@@ -19,6 +19,11 @@ fn arguments(underway: Underway) -> &'static [&'static str] {
     }
 }
 
+/// A conflict settled in a commit of its own is given up like one that is only in the files.
+async fn has_work(desk: &Desk) -> Result<bool, GitError> {
+    Ok(!desk.stand.entries.is_empty() || desk.loose().await? > 0)
+}
+
 impl Change for Abort {
     type Found = Option<Underway>;
 
@@ -28,7 +33,7 @@ impl Change for Abort {
         if let Some(underway) = underway {
             let what = underway.words();
             preview.title = format!("Go back to before the {what}");
-            if desk.stand.head.is_some() && !desk.stand.entries.is_empty() {
+            if desk.stand.head.is_some() && has_work(desk).await? {
                 preview.step("Keep a copy of all files as they are now.", None);
                 preview.warn("Conflicts you already settled are undone. The copy still has them.");
             }
@@ -60,7 +65,7 @@ impl Change for Abort {
             return Err(GitError::Blocked("Nothing is underway.".into()));
         };
         let mut text = format!("You are back to before the {}.", underway.words());
-        if let (Some(head), false) = (&desk.stand.head, desk.stand.entries.is_empty()) {
+        if let (Some(head), true) = (&desk.stand.head, has_work(&desk).await?) {
             let copy = desk.repo.snapshot(head).await?;
             let name = desk.repo.keep("files", &copy).await?;
             let _ = write!(
