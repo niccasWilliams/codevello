@@ -22,8 +22,10 @@ fn project() -> (TempDir, PolicyEngine) {
     }
     let mut policy = PolicyEngine::new(dir.path().into(), PermissionMode::AskOnWrite, true, true);
     // The project of a test lies in the real one, where nothing would be outside.
-    // With links followed, as the policy does it: `/tmp` is one on macOS.
-    let tmp = dunce::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+    // As the policy names it: with links followed, `/tmp` is one on macOS, and with a drive.
+    let top = policy.workspace_root().ancestors().last().unwrap();
+    let tmp = top.join("tmp");
+    let tmp = dunce::canonicalize(&tmp).unwrap_or(tmp);
     policy.set_temporary_dirs(vec![tmp.join("scratch")]);
     (dir, policy)
 }

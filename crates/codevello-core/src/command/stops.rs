@@ -40,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Longer lines are not taken apart; here documents make long ones an everyday thing.
 const MAX_CHARS: usize = 100_000;
@@ -48,6 +49,9 @@ const MAX_DEPTH: usize = 32;
 /// How much may be looked at for one line, about the number of characters read. What a line says
 /// can stand for far more than it has characters, and some of it is judged more than once.
 const MAX_WORK: usize = 1_000_000;
+/// Longer than this nobody waits for the answer. The work is counted, but what a file system or a
+/// scanner makes of each look at a path is not.
+const MAX_TIME: Duration = Duration::from_secs(3);
 /// In how many folders a line may leave the shell before nobody can say where it is.
 const MAX_PLACES: usize = 32;
 
@@ -135,6 +139,7 @@ struct State<'a> {
     depth: usize,
     /// What is left of [`MAX_WORK`], for all states of a line together.
     work: Rc<Cell<usize>>,
+    started: Instant,
     place: Place,
     /// The directories a command may run in. `None` where nobody can say.
     here: Option<Vec<PathBuf>>,
@@ -194,6 +199,7 @@ impl<'a> State<'a> {
             source: source.into(),
             depth: 0,
             work: Rc::new(Cell::new(MAX_WORK)),
+            started: Instant::now(),
             place: Place::Here,
             here: dirs.clone(),
             been: dirs,
@@ -226,11 +232,11 @@ impl<'a> State<'a> {
     /// must not keep the program busy.
     fn spend(&self, work: usize) -> Outcome {
         match self.work.get().checked_sub(work) {
-            Some(left) => {
+            Some(left) if self.started.elapsed() < MAX_TIME => {
                 self.work.set(left);
                 Ok(())
             }
-            None => stop("it is too involved to be checked"),
+            _ => stop("it is too involved to be checked"),
         }
     }
 

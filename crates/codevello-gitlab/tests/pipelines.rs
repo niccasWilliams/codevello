@@ -3,7 +3,9 @@
 mod support;
 
 use codevello_gitlab::check::{check, Severity};
-use support::{commit, git, repo, write, World, STOREFRONT};
+#[cfg(unix)]
+use support::commit;
+use support::{git, repo, write, World, STOREFRONT};
 
 const ENTRY: &str = "shop/storefront/.gitlab-ci.yml";
 
