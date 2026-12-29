@@ -131,7 +131,7 @@ fn from_check(workspace: &Workspace, finding: check::Finding) -> Finding {
 }
 
 /// `None` for what was read from a commit: the file on disk may differ from it.
-fn place(workspace: &Workspace, span: Span) -> Option<Place> {
+pub(crate) fn place(workspace: &Workspace, span: Span) -> Option<Place> {
     let source = workspace.files.try_get(span.file)?;
     let source::Place::Disk(path) = &source.place else {
         return None;

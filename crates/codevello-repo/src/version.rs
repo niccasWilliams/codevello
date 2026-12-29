@@ -224,6 +224,15 @@ fn admits_one(clause: &str, version: &Version) -> Option<bool> {
 }
 
 impl Version {
+    /// Compares two versions without what their tags look like: `v1.2` and `1.2.0` are the same.
+    pub fn numbers_first(&self, other: &Self) -> Ordering {
+        if self.numbers_equal(other) && self.pre == other.pre {
+            Ordering::Equal
+        } else {
+            self.cmp(other)
+        }
+    }
+
     fn numbers_equal(&self, other: &Self) -> bool {
         let length = self.numbers.len().max(other.numbers.len());
         (0..length).all(|at| self.number(at) == other.number(at))

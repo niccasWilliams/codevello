@@ -41,6 +41,7 @@ pub struct Index {
 }
 
 /// All that is known at one moment. Answers made from the same one agree with each other.
+#[derive(Clone)]
 pub struct Snapshot {
     pub(crate) own: Arc<Facts>,
     /// One checkout of every project, the own one among them.
@@ -271,14 +272,42 @@ impl Snapshot {
             return (found.root != from.root).then_some(&**found);
         }
         let (host, path) = raw.target.project()?;
+        self.project(host, path).map(|facts| &**facts)
+    }
+
+    /// The checkout of a project.
+    pub(crate) fn project(&self, host: Option<&str>, path: &str) -> Option<&Arc<Facts>> {
         let places = self.by_project.get(&path.to_ascii_lowercase())?;
-        let found = places.iter().map(|&place| &*self.all[place]);
-        let on_host = |facts: &&Facts| {
+        let found = places.iter().map(|&place| &self.all[place]);
+        let on_host = |facts: &&Arc<Facts>| {
             let projects = facts.repo.iter().flat_map(|repo| &repo.projects);
             let mut projects = projects.filter(|known| known.path.eq_ignore_ascii_case(path));
             host.is_none() || projects.any(|known| Some(known.host.as_str()) == host)
         };
         found.clone().find(on_host).or_else(|| found.clone().next())
+    }
+
+    /// The repository that publishes a package.
+    pub(crate) fn publisher(&self, ecosystem: Ecosystem, key: &str) -> Option<&Arc<Facts>> {
+        let place = self.by_package.get(&(ecosystem, key.to_owned()))?;
+        self.all.get(*place)
+    }
+
+    /// The repository in exactly this folder.
+    pub(crate) fn at(&self, folder: &Path) -> Option<Arc<Facts>> {
+        let folder = dunce::canonicalize(folder).ok()?;
+        let mut all = self.all.iter().filter(|facts| facts.repo.is_some());
+        all.find(|facts| dunce::canonicalize(&facts.root).is_ok_and(|root| root == folder))
+            .cloned()
+    }
+
+    /// The same as seen from another of the repositories.
+    pub fn seen_from(&self, folder: &Path) -> Option<Self> {
+        let own = self.at(folder)?;
+        Some(Self {
+            own,
+            ..self.clone()
+        })
     }
 
     /// The tags local pipelines and Dockerfiles use of an image.

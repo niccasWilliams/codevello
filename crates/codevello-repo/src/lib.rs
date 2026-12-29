@@ -5,34 +5,54 @@
 //! Everything else here is an answer made from one [`Snapshot`] of it.
 
 mod change;
+mod distance;
 mod environment;
 mod facts;
 mod files;
 mod index;
+mod jobs;
 mod map;
 mod model;
+mod module;
 mod overview;
 mod packages;
+mod parts;
 mod pipeline;
 mod plan;
+mod quote;
 mod store;
+mod task;
+mod template;
+mod tools;
 mod uses;
 mod version;
 mod when;
 
 pub use change::{change_version, NewVersion, To};
+pub use distance::{distance, Alike, Difference, Distance, Evidence, Kept, Standing, Use, Ways};
 pub use environment::{
-    environment, private_rules, rules_from, save_rules, share_profile, Environment, Internet,
+    environment, private_rules, rules_from, save_rules, share_profile, Also, Environment, Internet,
     Layer, Origin, PrivateRules, Rules, SHARED_FILE,
 };
 pub use facts::Facts;
 pub use index::{Index, Look, Snapshot};
 pub use map::{map, EdgeKind, NodeKind, RepoMap, Scope};
 pub use model::{Certainty, Finding, Place, RepositoryKind, Severity};
+pub use module::{
+    add_include, module, Lacking, ModuleAnswer, ModuleInput, ModuleKind, ModuleUser, Reach,
+    Reached, Wanted,
+};
 pub use overview::{overview, Overview};
+pub use parts::{Aspect, Way};
 pub use pipeline::{pipeline, WrittenPipeline};
 pub use plan::{Plan, Step};
 pub use store::{Private, Trouble, PRIVATE_FILE};
+pub use task::{align, install, make_folder, new_folder, start, Task};
+pub use template::{
+    intended_to_share, keep_difference, kind_from, private_templates, save_template, template,
+    templates_to_share, Candidate, NamedTemplate, PrivateTemplates, Standard, TemplateAnswer,
+    TemplateLayer, TemplateName,
+};
 pub use uses::{
     consumers, versions, Consumer, Pin, State, Takes, UseKind, User, VersionUse, Versions,
 };

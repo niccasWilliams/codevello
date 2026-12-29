@@ -7,6 +7,10 @@
 use crate::model::{tidy, Finding, Place, Severity};
 use crate::plan::{is_inside, replace, unchanged, Plan, Step};
 use crate::store::{self, Private, Trouble, FORM, PRIVATE_FILE};
+use crate::template::{
+    read_intended, read_standard, read_templates, Intended, Standard, Templates, INTENDED,
+    STANDARD, TEMPLATES,
+};
 use crate::Error;
 use codevello_gitlab::images::{is_allowed, registry, DOCKER_HUB};
 use codevello_gitlab::source::read_text;
@@ -218,7 +222,7 @@ impl Rules {
     }
 
     /// Whether a job gets to `host` in spite of what is said about the internet.
-    fn reaches(&self, host: &str) -> bool {
+    pub(crate) fn reaches(&self, host: &str) -> bool {
         let hosts = self.reachable.iter().flatten();
         let mut hosts = hosts.map(String::as_str);
         hosts.any(|known| lies_under(host, known))
@@ -358,6 +362,10 @@ impl PrivateRules {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shared {
     pub rules: Rules,
+    pub templates: Templates,
+    pub intended: Vec<Intended>,
+    /// What the repository says it stands for, if it is a template.
+    pub standard: Option<Standard>,
     /// Why the file does not count.
     pub trouble: Option<String>,
 }
@@ -368,8 +376,8 @@ pub(crate) fn read_shared(root: &Path) -> Shared {
         return Shared::default();
     };
     let ignored = |why: &str| Shared {
-        rules: Rules::default(),
         trouble: Some(format!("{SHARED_FILE} {why}, so it does not count.")),
+        ..Shared::default()
     };
     if !about.is_file() || !is_real_folder(&root.join(".codevello")) || !is_inside(root, &path) {
         return ignored("is a link or leads out of the repository");
@@ -381,6 +389,9 @@ pub(crate) fn read_shared(root: &Path) -> Shared {
         (_, Some(Trouble::Broken)) => ignored("is damaged"),
         (document, _) => Shared {
             rules: Rules::read(document.get(ENVIRONMENT)),
+            templates: read_templates(document.get(TEMPLATES), false),
+            intended: read_intended(document.get(INTENDED)),
+            standard: read_standard(document.get(STANDARD)),
             trouble: None,
         },
     }
@@ -555,23 +566,8 @@ pub fn environment(private: &PrivateRules, facts: &crate::Facts) -> Environment 
 
 /// Prepares the rules of `folder` for the user to look at. Empty rules take away what is there.
 pub fn save_rules(config_dir: &Path, folder: &Path, rules: Rules) -> Result<Plan, Error> {
-    if !folder.is_absolute() {
-        return Err(Error::Invalid(
-            "`folder` must be an absolute path.".to_owned(),
-        ));
-    }
-    let real = dunce::canonicalize(folder)
-        .ok()
-        .filter(|real| real.is_dir());
-    let Some(folder) = real else {
-        let folder = folder.display();
-        return Err(Error::Invalid(format!("There is no folder {folder}.")));
-    };
     let private = Private::read(config_dir);
-    // An entry somebody wrote by hand may name the same folder in another way.
-    let same = |key: &&String| dunce::canonicalize(key).is_ok_and(|known| known == folder);
-    let known = private.folders().map(|(key, _)| key).find(same).cloned();
-    let key = known.unwrap_or_else(|| folder.to_string_lossy().into_owned());
+    let (folder, key) = private.entry_of(folder)?;
     let before = private
         .folder(&key)
         .and_then(|entry| entry.get(ENVIRONMENT));
@@ -606,9 +602,7 @@ pub fn save_rules(config_dir: &Path, folder: &Path, rules: Rules) -> Result<Plan
     if folder.parent().is_none() {
         warnings.push("This is the root of the disk: the rules would hold for everything.".into());
     }
-    if private.trouble == Some(Trouble::Broken) {
-        warnings.push(format!("{} is damaged. A new file is started, and the damaged one is kept beside it with `.broken` in its name.", private.path.display()));
-    }
+    warnings.extend(private.broken_warning());
     if rules.internet == Some(Internet::Yes) && rules.registries.is_none() {
         warnings
             .push("With internet and without a list of registries, images are not checked.".into());
@@ -673,10 +667,33 @@ fn sharing_warnings(rules: &Rules) -> Vec<String> {
     std::iter::once(public.to_owned()).chain(notes).collect()
 }
 
+/// What the shared file can say besides the rules. `None` leaves what it says, `null` takes it out.
+#[derive(Debug, Clone, Default)]
+pub struct Also {
+    /// How changes travel.
+    pub strategy: Option<Value>,
+    pub templates: Option<Value>,
+    pub intended: Option<Value>,
+}
+
+impl Also {
+    fn entries(self) -> Vec<(&'static str, Value)> {
+        let all = [
+            (STRATEGY, self.strategy),
+            (TEMPLATES, self.templates),
+            (INTENDED, self.intended),
+        ];
+        let said = all.into_iter();
+        said.filter_map(|(key, value)| Some((key, value?)))
+            .collect()
+    }
+}
+
 /// Prepares the file that shares `rules` with everybody who works on the repository at `root`, and
-/// with `strategy` how changes travel there. Without one, what the file says about that stays.
+/// what is in `also`.
 /// The user sees all of it before it is written; committing it stays with them.
-pub fn share_profile(root: &Path, rules: &Rules, strategy: Option<Value>) -> Result<Plan, Error> {
+pub fn share_profile(root: &Path, rules: &Rules, also: Also) -> Result<Plan, Error> {
+    let also = also.entries();
     let folder = root.join(".codevello");
     let path = crate::model::join(root, SHARED_FILE);
     let is_there = |path: &Path| fs::symlink_metadata(path).is_ok();
@@ -708,29 +725,31 @@ pub fn share_profile(root: &Path, rules: &Rules, strategy: Option<Value>) -> Res
         }
         None => {}
     }
-    if rules.is_empty() && strategy.is_none() {
+    if rules.is_empty() && also.is_empty() {
         blocked = Some("There are no rules to share yet. Save some for this repository or a folder above it first.".to_owned());
     }
     if !rules.is_empty() {
         write_rules(&mut document, rules);
     }
-    let title = match strategy {
-        Some(_) => "Share how this repository works with your team",
-        None => "Share the rules with your team",
+    let title = if also.is_empty() {
+        "Share the rules with your team"
+    } else {
+        "Share how this repository works with your team"
     };
-    if let Some(strategy) = strategy {
-        document.insert(STRATEGY.to_owned(), strategy);
+    for (key, value) in also {
+        if value.is_null() {
+            document.remove(key);
+        } else {
+            document.insert(key.to_owned(), value);
+        }
     }
     let text = store::text_of(document);
     if before.as_deref() == Some(&text) {
         blocked.get_or_insert_with(|| format!("{SHARED_FILE} says exactly this already."));
     }
-    let is_new = before.is_none();
-    let verb = if is_new { "Create" } else { "Replace" };
-    let undo = if is_new {
-        format!("Delete {SHARED_FILE}.")
-    } else {
-        "Take the change back in Git.".to_owned()
+    let (verb, undo) = match before {
+        None => ("Create", format!("Delete {SHARED_FILE}.")),
+        Some(_) => ("Replace", "Take the change back in Git.".to_owned()),
     };
     let root = root.to_owned();
     Ok(Plan {

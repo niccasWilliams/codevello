@@ -30,7 +30,7 @@ pub enum To {
 }
 
 /// Whether `text` can stand in a file as it is: nothing in it ends a value or starts another.
-fn check(text: &str, kind: UseKind) -> Result<(), Error> {
+pub(crate) fn check(text: &str, kind: UseKind) -> Result<(), Error> {
     let more = if kind == UseKind::Image {
         "._+-/:@"
     } else {
@@ -54,7 +54,7 @@ fn check(text: &str, kind: UseKind) -> Result<(), Error> {
 
 /// Whether YAML would take the text for a number or a word of its own when it has no quotes:
 /// `1.10` would become `1.1`.
-fn needs_quotes(text: &str) -> bool {
+pub(crate) fn needs_quotes(text: &str) -> bool {
     let words = [
         "true", "false", "yes", "no", "on", "off", "null", "~", "y", "n",
     ];

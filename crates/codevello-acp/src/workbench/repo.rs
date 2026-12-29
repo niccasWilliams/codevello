@@ -8,7 +8,7 @@ use crate::server::{Host, Server};
 use codevello_git::{guide, Strategy};
 use codevello_repo::{
     change_version, consumers, environment, map, overview, pipeline, private_rules, rules_from,
-    save_rules, share_profile, versions, Certainty, Consumer, Environment, Error, Index, Layer,
+    save_rules, share_profile, versions, Also, Certainty, Consumer, Environment, Error, Index, Layer,
     Look, NewVersion, Origin, Plan, PrivateRules, RepositoryKind, Scope, Snapshot, Takes, To,
 };
 use serde::Deserialize;
@@ -316,7 +316,11 @@ pub(super) async fn prepare(
                     Some(rules) => rules_from(&rules).map_err(refused)?,
                     None => environment(&private_rules(&config), &facts).rules,
                 };
-                share_profile(&facts.root, &rules, strategy).map_err(refused)
+                let also = Also {
+                    strategy,
+                    ..Also::default()
+                };
+                share_profile(&facts.root, &rules, also).map_err(refused)
             }
             "changeVersion" => {
                 let Asked { roots, .. } = params(request.clone())?;
