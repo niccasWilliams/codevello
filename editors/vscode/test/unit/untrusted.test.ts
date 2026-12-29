@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hasHidden, segments, visible } from '../../src/shared/untrusted';
+import { hasHidden, segments, unlinked, visible } from '../../src/shared/untrusted';
 
 test('characters that hide or reorder text are spelled out', () => {
   // (text, as shown)
@@ -19,6 +19,16 @@ test('characters that hide or reorder text are spelled out', () => {
     assert.equal(visible(text), shown, JSON.stringify(text));
     assert.equal(hasHidden(text), text !== shown, JSON.stringify(text));
   }
+});
+
+test('nothing in a notification becomes a link that runs a command', () => {
+  // What the editor reads as a link in the text of a notification.
+  const link = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^)\s]+)(?: (["'])(.+?)(\3))?\)/i;
+  for (const text of ['Run `[Details](command:workbench.action.quit)`', 'echo [a](https://example.com "b")[c](file:///d)']) {
+    assert.match(text, link);
+    assert.doesNotMatch(unlinked(text), link);
+  }
+  assert.equal(unlinked('[ -f a ] && (b)'), '[ -f a ] && (b)');
 });
 
 test('a joiner is kept only where it shapes a script', () => {

@@ -10,6 +10,8 @@ test('a request fills an empty prompt and goes below what is written in a full o
     ['Rename the parser to', 'Fix this problem.', 'Rename the parser to\n\nFix this problem.'],
     ['Rename the parser to\n', 'Fix this problem.', 'Rename the parser to\n\nFix this problem.'],
     ['Keep me', '', 'Keep me'],
+    // A message that comes back is not taken for the end of what is written there.
+    ['Please run the tests', 'tests', 'Please run the tests\n\ntests'],
   ];
   for (const [draft, request, expected] of cases) {
     assert.equal(withRequest(draft, request), expected, JSON.stringify(draft));

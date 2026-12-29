@@ -4,7 +4,7 @@
 /** `draft` with `request` below it. An empty draft becomes the request; a repeat adds nothing. */
 export function withRequest(draft: string, request: string): string {
   const written = draft.trimEnd();
-  if (request === '' || written.endsWith(request)) {
+  if (request === '' || written === request || written.endsWith(`\n\n${request}`)) {
     return draft;
   }
   return written === '' ? request : `${written}\n\n${request}`;

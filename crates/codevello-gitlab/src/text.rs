@@ -252,21 +252,35 @@ pub fn gap(gap: &Gap) -> String {
             "This template is part of GitLab. Jobs and variables from it are not known here.".to_owned()
         }
         Gap::NoProject { project } => format!(
-            "No local copy of `{project}` was found, so its jobs and variables are not known here. If you have one, add the folder it is in to `codevello.gitlab.roots`."
+            "No local copy of {} was found, so its jobs and variables are not known here. If you have one, add the folder it is in to `codevello.gitlab.roots`.",
+            code(project)
         ),
-        Gap::NoFile { path, own: true, .. } => format!("This repository has no file `{path}`."),
+        Gap::NoFile { path, own: true, .. } => format!("This repository has no file {}.", code(path)),
         Gap::NoFile { path, repo, certain: true, .. } => {
-            format!("`{repo}` has no file `{path}` in the state that is included, as far as your local copy knows.")
+            format!(
+                "{} has no file {} in the state that is included, as far as your local copy knows.",
+                code(repo),
+                code(path)
+            )
         }
         Gap::NoFile { path, repo, .. } => format!(
-            "`{path}` was not found in your local copy of `{repo}`, which is not in the state that is included. A `git fetch` there may help."
+            "{} was not found in your local copy of {}, which is not in the state that is included. A `git fetch` there may help.",
+            code(path),
+            code(repo)
         ),
         Gap::Variable(name) => format!(
-            "Which file this is depends on `${name}`, whose value only GitLab knows. You can enter it in `codevello.gitlab.variables`."
+            "Which file this is depends on {}, whose value only GitLab knows. You can enter it in `codevello.gitlab.variables`.",
+            code(&format!("${name}"))
         ),
-        Gap::Outside(path) => format!("`{path}` leads out of the repository, which GitLab does not allow."),
+        Gap::Outside(path) => format!(
+            "{} leads out of the repository, which GitLab does not allow.",
+            code(path)
+        ),
         Gap::Unclear => "This include does not name a file yet.".to_owned(),
-        Gap::Circle(path) => format!("`{path}` includes itself, directly or through other files."),
+        Gap::Circle(path) => format!(
+            "{} includes itself, directly or through other files.",
+            code(path)
+        ),
         Gap::TooMany => "There are more included files than GitLab accepts.".to_owned(),
     }
 }

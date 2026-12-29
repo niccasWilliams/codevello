@@ -21,6 +21,8 @@ export class OverviewStrip implements vscode.Disposable {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private reading = false;
   private again = false;
+  /** The program, the turn and the project as they were at the last look. */
+  private state = '';
   private readonly watch: vscode.Disposable[];
 
   constructor(
@@ -34,7 +36,15 @@ export class OverviewStrip implements vscode.Disposable {
     this.shown = memory.get<boolean>(SHOWN, false);
     void vscode.commands.executeCommand('setContext', SHOWN, this.shown);
     this.watch = [
-      controller.onDidChange(() => this.soon()),
+      controller.onDidChange(() => {
+        // Of all that changes in the chat, only this can say something else about the repository:
+        // the cursor that moved or a piece of an answer is no reason to ask a server.
+        const state = `${controller.greeted} ${controller.frame().running} ${controller.project?.uri.toString() ?? ''}`;
+        if (state !== this.state) {
+          this.state = state;
+          this.soon();
+        }
+      }),
       view.onDidChangeVisibility((visible) => {
         if (visible) {
           this.soon();
