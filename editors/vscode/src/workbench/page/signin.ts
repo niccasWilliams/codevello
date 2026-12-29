@@ -10,6 +10,8 @@ import { field, segmented, status } from '../../webview/parts';
 import { failureOf, post, signIn, signOut } from './host';
 
 export class SignIn {
+  /** Whether the explanations of the rights are open; kept while the choice above changes. */
+  private explained = false;
   readonly element = h('section', { class: 'signin', 'aria-label': 'GitLab', tabindex: '-1', hidden: true });
   private scope: TokenScope = 'read_api';
   private again = false;
@@ -66,9 +68,11 @@ export class SignIn {
   }
 
   private rights(gitlab: GitlabStatus, scope: TokenScope | undefined): HTMLElement {
-    return h(
+    // The names say what a token allows; why each is asked for is shown when wanted, and
+    // is there for a screen reader all the time.
+    const list = h(
       'ul',
-      { class: 'rights' },
+      { class: this.explained ? 'rights explained' : 'rights' },
       ...gitlab.features.map((feature) => {
         // With a scope chosen: what that token would allow. Without: what the token there is does.
         const has = scope === undefined ? feature.available : scope === 'api' || feature.scope === 'read_api';
@@ -76,11 +80,18 @@ export class SignIn {
           'li',
           { class: has ? 'has' : 'lacks' },
           icon(has ? 'check' : 'minus'),
-          h('div', {}, h('strong', {}, exact(feature.name)), h('span', { class: 'visually-hidden' }, has ? ': included. ' : ': not included. '), h('span', { class: 'muted' }, ...worded(feature.why))),
+          h('div', {}, h('strong', {}, exact(feature.name)), h('span', { class: 'visually-hidden' }, has ? ': included. ' : ': not included. '), h('span', { class: 'muted right-why' }, ...worded(feature.why))),
           h('code', { class: 'right-scope' }, feature.scope),
         );
       }),
     );
+    const more = button(this.explained ? 'Hide the explanations' : 'What each one is for', { class: 'link small', 'aria-expanded': String(this.explained) }, () => {
+      this.explained = !this.explained;
+      list.classList.toggle('explained', this.explained);
+      more.setAttribute('aria-expanded', String(this.explained));
+      more.textContent = this.explained ? 'Hide the explanations' : 'What each one is for';
+    });
+    return h('div', { class: 'rights-box' }, list, more);
   }
 
   private form(gitlab: GitlabStatus, host: string): HTMLElement[] {

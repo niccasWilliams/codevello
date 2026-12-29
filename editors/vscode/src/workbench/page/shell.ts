@@ -89,9 +89,10 @@ const SEVERITY: Readonly<Record<Finding['severity'], readonly [IconName, string,
 };
 
 /** Something that needs attention: what it is, where, and the change that settles it. */
-export function findingRow(shell: Shell, finding: Finding, slot: () => HTMLElement): HTMLElement {
+export function findingRow(shell: Shell, finding: Finding, slot: () => HTMLElement, alsoAt: readonly Place[] = []): HTMLElement {
   const [sign, tone, word] = SEVERITY[finding.severity];
   const fix = finding.fix;
+  const first = finding.place;
   return h(
     'li',
     { class: `finding ${tone}` },
@@ -104,7 +105,9 @@ export function findingRow(shell: Shell, finding: Finding, slot: () => HTMLEleme
       h(
         'span',
         { class: 'finding-ways' },
-        finding.place !== undefined && placeLink(shell, finding.place),
+        first !== undefined && placeLink(shell, first),
+        // The same thing in other places is said once, with every place to go to.
+        ...alsoAt.map((place) => placeLink(shell, place, first !== undefined && place.path === first.path && place.line !== undefined ? `line ${String(place.line)}` : undefined)),
         fix !== undefined && button(fix.label, { class: 'link' }, () => shell.change(fix, slot())),
       ),
     ),
@@ -116,7 +119,17 @@ export function findings(shell: Shell, all: readonly Finding[]): HTMLElement | f
     return false;
   }
   const slot = h('div', { class: 'change-slot' });
-  return h('div', { class: 'findings' }, h('ul', {}, ...all.map((finding) => findingRow(shell, finding, () => slot))), slot);
+  // What reads the same and offers no change of its own is one row with all of its places.
+  const rows: { finding: Finding; alsoAt: Place[] }[] = [];
+  for (const finding of all) {
+    const same = finding.fix === undefined ? rows.find((row) => row.finding.fix === undefined && row.finding.severity === finding.severity && row.finding.text === finding.text) : undefined;
+    if (same !== undefined && finding.place !== undefined) {
+      same.alsoAt.push(finding.place);
+    } else if (same === undefined) {
+      rows.push({ finding, alsoAt: [] });
+    }
+  }
+  return h('div', { class: 'findings' }, h('ul', {}, ...rows.map((row) => findingRow(shell, row.finding, () => slot, row.alsoAt))), slot);
 }
 
 /** A part that is being read. Said only once it takes long enough to be noticed. */

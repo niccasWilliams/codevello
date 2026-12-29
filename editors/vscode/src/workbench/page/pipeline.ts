@@ -284,6 +284,7 @@ export class PipelinePart implements Part {
           { class: 'pipe-stage', 'aria-label': `Stage ${name}` },
           h('header', {}, h('span', { class: 'pipe-step' }, String(index + 1)), h('h3', {}, exact(name)), run !== undefined && ran.length > 0 && h('span', { class: 'muted' }, `${passed} of ${ran.length} passed`)),
           h('ul', {}, ...written.map((job) => this.job(job, ran.find((candidate) => candidate.name === job.name), run !== undefined)), ...extra.map((job) => this.job(undefined, job, true))),
+          written.length + extra.length === 0 && h('p', { class: 'muted pipe-none' }, shown.written.incomplete ? 'No job known here: they may come from a file that could not be read.' : 'No job in this stage.'),
         );
       }),
     );

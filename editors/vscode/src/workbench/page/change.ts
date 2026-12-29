@@ -9,6 +9,9 @@ import { button, exact, h, icon, type IconName, worded, set } from '../../webvie
 import { status } from '../../webview/parts';
 import { failureOf, preview as askPreview, run as askRun } from './host';
 
+/** How many steps a preview shows without being asked. */
+const FEW_STEPS = 3;
+
 export interface ChangeHost {
   /** Shows where to sign in, when that is what stands in the way. */
   signIn(): void;
@@ -140,7 +143,20 @@ export class Change {
       { class: 'change-steps' },
       ...preview.steps.map((step) => h('li', {}, h('span', {}, ...worded(step.text)), step.detail !== null && h('pre', { class: 'change-detail', hidden: true }, exact(step.detail)))),
     );
-    const more = details ? button('Show the commands', { class: 'link small change-more', 'aria-expanded': 'false' }, () => undefined) : undefined;
+    // More than a few steps are one line until asked for: the title already says what happens.
+    const folded = preview.steps.length > FEW_STEPS;
+    steps.hidden = folded;
+    const all = folded ? button(`Show the ${String(preview.steps.length)} steps`, { class: 'link small change-all', 'aria-expanded': 'false' }, () => undefined) : undefined;
+    const more = details ? button('Show the commands', { class: 'link small change-more', 'aria-expanded': 'false', hidden: folded }, () => undefined) : undefined;
+    all?.addEventListener('click', () => {
+      const shown = all.getAttribute('aria-expanded') === 'true';
+      steps.hidden = shown;
+      if (more !== undefined) {
+        more.hidden = shown;
+      }
+      all.setAttribute('aria-expanded', String(!shown));
+      all.textContent = shown ? `Show the ${String(preview.steps.length)} steps` : 'Hide the steps';
+    });
     more?.addEventListener('click', () => {
       const shown = more.getAttribute('aria-expanded') === 'true';
       for (const detail of steps.querySelectorAll<HTMLElement>('.change-detail')) {
@@ -170,6 +186,7 @@ export class Change {
       this.head(preview.title),
       h('p', { class: `change-care ${preview.care}` }, icon(sign), h('span', {}, care)),
       note !== undefined && status('info', note),
+      all,
       steps,
       more,
       preview.warnings.length > 0 && h('ul', { class: 'change-warnings' }, ...preview.warnings.map((warning) => h('li', {}, icon('problem'), h('span', {}, ...worded(warning))))),
@@ -210,7 +227,7 @@ export class Change {
     return h(
       'p',
       { class: 'muted change-age' },
-      'Shown from what was last fetched; the server is asked when it runs. ',
+      'As of the last fetch. ',
       button('Fetch first', { class: 'link' }, () => {
         const after = (): void => {
           open = new Change(request, slot, host, done, from, 'Fetched. This is how it is now.');

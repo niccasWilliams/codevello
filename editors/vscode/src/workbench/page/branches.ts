@@ -34,6 +34,14 @@ export function lockWords(branch: ProtectedRefs['branches'][number]): string {
   return ['Protected.', push, merge, branch.forcePush ? '' : 'Its history cannot be rewritten.'].filter((part) => part !== '').join(' ');
 }
 
+/** The same at a glance: the one rule that decides how work gets onto the branch. */
+export function lockShort(branch: ProtectedRefs['branches'][number]): string {
+  if (branch.push === undefined) {
+    return 'Protected';
+  }
+  return /^no ?(one|body)$/i.test(branch.push) ? 'Protected: by merge request only' : `Protected: ${branch.push} push`;
+}
+
 /** The version after `latest`, one step up in the place asked for. Empty where that cannot be told. */
 export function nextVersion(latest: string | undefined, step: 'patch' | 'minor' | 'major'): string {
   if (latest === undefined || latest === '') {
@@ -170,7 +178,13 @@ export class BranchesPart implements Part {
   }
 
   private change(request: ActionRequest): void {
-    this.shell.change(request, this.slot);
+    // The form a change was asked from has done its part once the change is made.
+    this.shell.change(request, this.slot, () => {
+      if (this.form !== undefined) {
+        this.form = undefined;
+        set(this.forms);
+      }
+    });
   }
 
   // ----- where the branch stands -----
@@ -212,7 +226,8 @@ export class BranchesPart implements Part {
           { class: 'path-text' },
           h('span', { class: 'station-name' }, h('code', {}, exact(stage.branch)), stage.branch === status.defaultBranch && tag('default')),
           h('span', { class: 'muted' }, said),
-          lock !== undefined && h('span', { class: 'lock-words' }, icon('lock'), h('span', {}, lockWords(lock))),
+          // The whole rule is a pointer away, and is read out in full.
+          lock !== undefined && h('span', { class: 'lock-words', title: lockWords(lock) }, icon('lock'), h('span', { 'aria-hidden': 'true' }, lockShort(lock)), h('span', { class: 'visually-hidden' }, lockWords(lock))),
         ),
       );
     });
