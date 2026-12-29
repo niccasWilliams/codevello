@@ -14,6 +14,7 @@ import type * as vscode from 'vscode';
 import { Chats, type Surfaces } from '../../src/chat/chats';
 import type { ChatController } from '../../src/chat/controller';
 import type { DiffDocuments } from '../../src/chat/diffs';
+import { ChatList } from '../../src/chat/list';
 import { ChatPage } from '../../src/chat/page';
 import { ChatTabs, TAB_TYPE } from '../../src/chat/tabs';
 import { MAX_PROMPT_CHARS, type ToView } from '../../src/shared/messages';
@@ -487,6 +488,32 @@ test('the editor gives a chat the focus only if its page could not take it, and 
   await window.chats.toList();
   window.chats.arrived(last, false);
   assert.deepEqual(raised, [chat], 'a list was opened since');
+});
+
+test('the list of the chats is drawn anew once the page has the focus, since the editor would give it back to the list', async (context) => {
+  const window = open(context);
+  const first = await ready(window);
+  send(first, 'Go on.');
+  await window.chats.newChat();
+  assert.notEqual(window.chats.current, first);
+  const list = new ChatList(window.chats);
+  context.after(() => list.dispose());
+  await window.chats.settled();
+  await until('both chats', () => window.chats.current.chat !== undefined);
+  await pause(50);
+  let draws = 0;
+  list.onDidChangeTreeData(() => (draws += 1));
+  let ask = 0;
+  const reveal = (_: ChatController, message: ToView): Promise<void> => Promise.resolve(void (ask = message.type === 'focus' ? (message.ask ?? 0) : 0));
+  window.chats.use({ side: () => undefined, tab: () => undefined, reveal, raise: () => undefined, inSight: () => true, inFront: () => Promise.resolve(true) });
+  await window.chats.show(first);
+  assert.equal(window.chats.current, first);
+  await pause(50);
+  assert.equal(draws, 0, 'the page has yet to take the focus');
+  window.chats.arrived(ask, true);
+  await pause(50);
+  assert.equal(draws, 0, 'the window around the page may not know yet');
+  await until('the list to say which chat is in front', () => draws === 1);
 });
 
 test('a chat that took its time to open leaves the focus to the list that was opened meanwhile', async (context) => {

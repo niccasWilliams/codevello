@@ -41,6 +41,8 @@ export class ChatList implements vscode.TreeDataProvider<string>, vscode.Disposa
   private marked: string | undefined;
   private several = false;
   private drawn = '';
+  private held = false;
+  private gone = false;
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
   private readonly watch: vscode.Disposable;
@@ -55,6 +57,7 @@ export class ChatList implements vscode.TreeDataProvider<string>, vscode.Disposa
   }
 
   dispose(): void {
+    this.gone = true;
     this.watch.dispose();
     this.view.dispose();
     this.changed.dispose();
@@ -77,7 +80,30 @@ export class ChatList implements vscode.TreeDataProvider<string>, vscode.Disposa
     return undefined;
   }
 
+  /**
+   * A list that had the focus takes it again when the editor has drawn it anew, even if a page
+   * took it meanwhile and the window does not know yet. Going to a chat changes the rows, so
+   * they are drawn once its page has the focus.
+   */
   private sync(): void {
+    if (this.chats.underWay) {
+      this.hold();
+    } else if (!this.gone) {
+      this.draw();
+    }
+  }
+
+  private hold(): void {
+    if (!this.held) {
+      this.held = true;
+      void this.chats.settled().then(() => {
+        this.held = false;
+        this.sync();
+      });
+    }
+  }
+
+  private draw(): void {
     const rows = this.chats.list();
     const several = this.chats.severalProjects;
     const drawn = JSON.stringify([rows.map((row) => [row.key, row.title, row.state, row.doing, row.commands, row.place, row.current, row.project, row.changed.length]), several]);
