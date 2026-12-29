@@ -1,7 +1,7 @@
 // The chats of a window with a program behind them: what happens when things come at a
 // moment nobody chose. The editor and the program are stand-ins; everything between is real.
 
-import { editor, folder, type Folder, type Panel } from '../standin/editor';
+import { editor, folder, type Folder, Panel } from '../standin/editor';
 import { type Call, type Order, programIn } from '../standin/program';
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
@@ -14,6 +14,7 @@ import type * as vscode from 'vscode';
 import { Chats, type Surfaces } from '../../src/chat/chats';
 import type { ChatController } from '../../src/chat/controller';
 import type { DiffDocuments } from '../../src/chat/diffs';
+import { ChatPage } from '../../src/chat/page';
 import { ChatTabs, TAB_TYPE } from '../../src/chat/tabs';
 import type { ToView } from '../../src/shared/messages';
 import type { KeptChats } from '../../src/shared/openChats';
@@ -269,16 +270,105 @@ test('a long prompt comes back whole when its page does', async (context) => {
   const window = open(context);
   const chat = await ready(window);
   const long = 'x'.repeat(150_000);
-  await chat.receive({ type: 'draft', text: long });
+  await chat.receive({ type: 'draft', text: long, at: 1 });
   const told = window.page(chat);
   await chat.receive({ type: 'ready' });
   const drawn = told.findLast((message) => message.type === 'reset');
   assert.equal(drawn?.type === 'reset' ? drawn.draft?.length : undefined, long.length);
 });
 
+/** A page of the side bar, which shows one chat after another. */
+function sideBar(window: Window, chat: ChatController) {
+  const panel = new Panel('side', '');
+  const page = new ChatPage(panel.webview as unknown as vscode.Webview, window.shop.uri as unknown as vscode.Uri, window.chats, () => undefined);
+  page.show(chat);
+  panel.said.fire({ type: 'ready' });
+  const drawn = (): ToView[] => (panel.posted as ToView[]).filter((message) => message.type === 'reset');
+  return { page, panel, drawn, says: (message: Record<string, unknown>): void => panel.said.fire(message) };
+}
+
+const kept = (key: string, more: Partial<KeptChats['chats'][number]> = {}) => (at: Folder): KeptChats['chats'][number] => ({ key, folder: at.uri.toString(), place: 'side', session: `s-${key}`, ...more });
+
+test('a page is never told of another chat without what waits in its prompt', async (context) => {
+  const window = open(context, (at) => ({ chats: [kept('c1', { draft: 'One' })(at), kept('c2', { draft: 'Two' })(at)], shown: 'c1' }));
+  const [one, two] = [window.chats.byKey('c1'), window.chats.byKey('c2')] as [ChatController, ChatController];
+  const side = sideBar(window, one);
+  await until('the first chat', () => one.chat !== undefined);
+  // It is asleep, so it is opened in the program as soon as it is shown.
+  side.page.show(two);
+  await until('the second chat', () => two.chat !== undefined);
+  const drafts = side.drawn().map((message) => (message.type === 'reset' ? [message.frame.chat, message.draft] : []));
+  assert.ok(drafts.length > 2);
+  for (const [chat, draft] of drafts) {
+    assert.equal(draft, chat === 'c1' ? 'One' : 'Two');
+  }
+});
+
+test('an earlier word of a page that comes late does not replace a later one', async (context) => {
+  const window = open(context);
+  const chat = window.chats.current;
+  await chat.receive({ type: 'draft', text: 'Whole', at: 9 });
+  await chat.receive({ type: 'draft', text: 'Wh', at: 8 });
+  assert.equal(chat.draft, 'Whole');
+  window.close();
+  assert.deepEqual([window.inMemory().chats[0]?.draft, window.inMemory().chats[0]?.draftAt], ['Whole', 9]);
+});
+
+test('a letter on its way when a new chat takes the place of the old one gets there', async (context) => {
+  const window = open(context);
+  const { key } = window.chats.current;
+  const side = sideBar(window, window.chats.current);
+  side.says({ type: 'draft', text: 'Half a questio', at: 1, chat: key });
+  await window.chats.newChat();
+  side.says({ type: 'draft', text: 'Half a question', at: 2, chat: key });
+  assert.equal(window.chats.current.draft, 'Half a question');
+});
+
+test('a letter on its way when a chat moves to a tab is in the tab', async (context) => {
+  const window = open(context);
+  const chat = await ready(window);
+  const side = sideBar(window, chat);
+  side.page.show(undefined);
+  const told = window.page(chat);
+  side.says({ type: 'draft', text: 'Half a question', at: 3, chat: chat.key });
+  const drawn = told.findLast((message) => message.type === 'reset');
+  assert.deepEqual(drawn?.type === 'reset' ? [drawn.draft, drawn.heard] : [], ['Half a question', 3]);
+});
+
+test('what is written while a message waits is still there when that message is sent', async (context) => {
+  // A program that takes no message while it answers: the next one waits in the window.
+  const window = open(context, undefined, undefined, []);
+  const chat = await ready(window);
+  send(chat, 'Go on.');
+  await chat.receive({ type: 'draft', text: '', at: 1 });
+  send(chat, 'And then this.');
+  await chat.receive({ type: 'draft', text: 'The next thought', at: 2 });
+  assert.equal(chat.frame().queued, 'And then this.');
+  await window.order({ method: 'test/end', params: {} });
+  await until('the message to be sent', () => chat.frame().queued === undefined);
+  assert.equal(chat.draft, 'The next thought');
+});
+
+test('a message sent just as the page got another chat waits in the prompt it came from', (context) => {
+  const window = open(context, (at) => ({ chats: [kept('c1')(at), kept('c2')(at)], shown: 'c1' }));
+  const [one, two] = [window.chats.byKey('c1'), window.chats.byKey('c2')] as [ChatController, ChatController];
+  const side = sideBar(window, one);
+  side.page.show(two);
+  side.says({ type: 'draft', text: '', at: 2, chat: 'c1' });
+  side.says({ type: 'send', text: 'Raise the timeout.', withFile: false, withSelection: false, chat: 'c1' });
+  assert.deepEqual([one.draft, two.draft], ['Raise the timeout.', '']);
+  // Nor do words that were written before it came back push it out again.
+  side.says({ type: 'draft', text: 'And', at: 3, chat: 'c1' });
+  assert.equal(one.draft, 'And\n\nRaise the timeout.');
+  // A page that wrote something the window has not heard yet is told what came back as well.
+  side.page.show(one);
+  const drawn = side.drawn().at(-1);
+  assert.deepEqual(drawn?.type === 'reset' ? drawn.returned : [], ['Raise the timeout.']);
+});
+
 test('a new chat asked for before the program is there takes along what was written', async (context) => {
   const window = open(context);
-  await window.chats.current.receive({ type: 'draft', text: 'Half a question' });
+  await window.chats.current.receive({ type: 'draft', text: 'Half a question', at: 1 });
   await window.chats.newChat();
   assert.equal(window.chats.count, 1);
   assert.equal(window.chats.current.draft, 'Half a question');
@@ -375,7 +465,7 @@ test('a chat that took its time to open leaves the focus to the list that was op
 
 // ----- a window that closes while the program still owes it an answer -----
 
-const OFFERED = ['commands', 'fileSearch', 'modelRefresh', 'modelDiscovery', 'context', 'connectionEditing', 'retry'];
+const OFFERED = ['messages', 'commands', 'fileSearch', 'modelRefresh', 'modelDiscovery', 'context', 'connectionEditing', 'retry'];
 const OPTIONS = [{ id: 'model', type: 'select', category: 'model', currentValue: 'a', options: [{ value: 'a' }, { value: 'b' }] }];
 const CHANGED = { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Change guide.md', kind: 'edit', status: 'completed', _meta: { 'codevello/change': { path: 'guide.md', additions: 1, deletions: 1, id: 'c1', undone: false } } };
 

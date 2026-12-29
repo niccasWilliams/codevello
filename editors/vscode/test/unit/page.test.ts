@@ -27,7 +27,7 @@ test('a prompt of an older version waits for the chat that names its own, and is
   assert.equal(claimDraft(), '');
   keepDraft('Of this chat');
   assert.equal(claimDraft(), '', 'what is written in a chat belongs to it');
-  assert.deepEqual(sent, [{ type: 'draft', text: 'Of this chat', chat: 'c1' }]);
+  assert.deepEqual(sent.map((message) => ({ ...(message as object), at: 1 })), [{ type: 'draft', text: 'Of this chat', at: 1, chat: 'c1' }]);
 });
 
 test('what waits for the pointer is done in its order, and one failure holds nothing up', async (context) => {

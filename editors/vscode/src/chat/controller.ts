@@ -59,6 +59,9 @@ const STOP_TIMEOUT_MS = 5_000;
 /** The program lists 50 chats at a time and keeps 200. */
 const MAX_LIST_PAGES = 4;
 
+/** Hands a page a message. `false` says that there is no page yet, or no more, to hear it. */
+type Post = (message: ToView) => boolean | undefined;
+
 interface Asked {
   readonly kind: 'approval' | 'question';
   resolve(result: unknown): void;
@@ -164,7 +167,7 @@ export interface Going {
 }
 
 export class ChatController {
-  private post: ((message: ToView) => void) | undefined;
+  private post: Post | undefined;
   private sessionId: string | undefined;
   /** What the program calls the chat, once something was said in it. */
   private title: string | undefined;
@@ -182,6 +185,10 @@ export class ChatController {
   private closed = false;
   /** What is written in its prompt and not sent, as the page last said. */
   private written = '';
+  /** Which word of a page that was. An earlier one that comes later changes nothing. */
+  private heard = 0;
+  /** What came back into the prompt while no page was there to hear it: the last words of one do not have it. */
+  private returned: string[] = [];
   /** Where it is shown. */
   place: Place = 'side';
   private transcript = this.emptyTranscript();
@@ -236,12 +243,13 @@ export class ChatController {
     private readonly diffs: DiffDocuments,
     /** The folder it works in. Without one there is no chat, and the view says so. */
     readonly folder: vscode.WorkspaceFolder | undefined,
-    kept: { readonly session?: string; readonly title?: string; readonly name?: string; readonly draft?: string; readonly place?: Place } = {},
+    kept: { readonly session?: string; readonly title?: string; readonly name?: string; readonly draft?: string; readonly draftAt?: number; readonly place?: Place } = {},
   ) {
     this.saved = kept.session;
     this.title = kept.title;
     this.name = kept.name;
     this.written = kept.draft ?? '';
+    this.heard = kept.draftAt ?? 0;
     this.place = kept.place ?? 'side';
   }
 
@@ -267,14 +275,14 @@ export class ChatController {
    * A view shows this chat from here on. The program starts with the first one, not with
    * the window, and a chat is opened in it when somebody looks at it.
    */
-  attach(post: (message: ToView) => void): void {
+  attach(post: Post): void {
     this.post = post;
     this.host.wanted();
     void this.wake();
   }
 
   /** The view that showed this chat lets go of it. A view it is no longer shown in changes nothing. */
-  detach(post?: (message: ToView) => void): void {
+  detach(post?: Post): void {
     if (post === undefined || post === this.post) {
       this.post = undefined;
     }
@@ -285,10 +293,12 @@ export class ChatController {
     return this.post !== undefined;
   }
 
-  private send(message: ToView): void {
-    this.post?.(message);
+  /** Says whether a page was there to hear it. */
+  private send(message: ToView): boolean {
+    const heard = this.post !== undefined && this.post(message) !== false;
     this.changed.fire();
     this.host.changed(this);
+    return heard;
   }
 
   private apply(changes: Change[]): void {
@@ -361,9 +371,16 @@ export class ChatController {
     this.send({ type: 'frame', frame: this.frame(), now: Date.now() });
   }
 
-  /** `withDraft` hands the page what waits in the prompt: a page that comes anew, or showed another chat. */
-  private reset(withDraft = false): void {
-    this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot(), now: Date.now(), ...(withDraft ? { draft: this.written } : {}) });
+  /**
+   * Has the page draw the chat anew. What waits in the prompt goes along every time: the page
+   * may have shown another chat until now, whose prompt would be taken for the one of this.
+   */
+  private reset(): void {
+    const { returned } = this;
+    const heard = this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot(), now: Date.now(), draft: this.written, heard: this.heard, ...(returned.length === 0 ? {} : { returned }) });
+    if (heard) {
+      this.returned = [];
+    }
   }
 
   private autoContext(): AutoContext {
@@ -462,6 +479,11 @@ export class ChatController {
     return this.written;
   }
 
+  /** Which word of its page about the prompt that is; 0 before the first. */
+  get draftAt(): number {
+    return this.heard;
+  }
+
   /** Whether the program tells or has told `session` to this chat. */
   owns(session: string): boolean {
     return session === this.sessionId || session === this.loading?.id;
@@ -546,7 +568,12 @@ export class ChatController {
   }
 
   /** What the page of this chat wrote into its prompt. */
-  private keepDraft(written: string): void {
+  private keepDraft(text: string, at: number): void {
+    if (at < this.heard) {
+      return;
+    }
+    this.heard = at;
+    const written = this.returned.reduce(withRequest, text);
     if (written !== this.written) {
       this.written = written;
       this.host.changed(this);
@@ -556,8 +583,9 @@ export class ChatController {
   /** Puts text back into the prompt, for the user to send or not. It waits there while no page shows the chat. */
   toPrompt(request: string): void {
     this.written = withRequest(this.written, request);
-    this.post?.({ type: 'compose', request });
-    this.host.changed(this);
+    if (!this.send({ type: 'compose', request })) {
+      this.returned.push(request);
+    }
   }
 
   /**
@@ -1130,12 +1158,12 @@ export class ChatController {
     switch (message.type) {
       case 'ready':
         this.context = this.editorContext();
-        return this.reset(true);
+        return this.reset();
       case 'arrived':
         // The page keeps this for the window, which decides who has the focus.
         return;
       case 'draft':
-        return this.keepDraft(message.text);
+        return this.keepDraft(message.text, message.at);
       case 'send':
         return this.prompt(message.text, message.withFile, message.withSelection, message.withoutImages === true);
       case 'attach':
@@ -1262,8 +1290,11 @@ export class ChatController {
       return this.compact();
     }
     const attachments = sent ?? this.attached.take();
-    // The page empties its prompt when it sends, and says so a moment later.
-    this.written = '';
+    // The page has emptied its prompt when it sends. What was written since stays, as it does
+    // when a message that waited is sent later.
+    if (this.written.trim() === prompt.trim()) {
+      this.written = '';
+    }
     if (this.running && this.agent.offers('messages')) {
       // Its answer comes when the program has read it, which nobody here waits for.
       void this.add(peer, sessionId, prompt, withFile, withSelection, withoutImages, attachments);
@@ -1877,7 +1908,7 @@ export class ChatController {
   private async tellContext(seq: number): Promise<void> {
     const session = this.sessionId;
     if (this.peer === undefined || session === undefined || !this.frame().canShowContext) {
-      return this.send({ type: 'context', seq, answer: { error: 'This version of the codevello program does not say what the context holds.' } });
+      return void this.send({ type: 'context', seq, answer: { error: 'This version of the codevello program does not say what the context holds.' } });
     }
     try {
       const report = contextReport(await this.peer.request(`${EXTENSION_PREFIX}context/get`, { sessionId: session }));
@@ -1897,7 +1928,7 @@ export class ChatController {
     const session = this.sessionId;
     const name = this.contextConnection;
     if (this.peer === undefined || session === undefined || name === undefined || this.frame().canSetWindow !== true) {
-      return this.send({ type: 'windowSet', seq, error: 'The length cannot be set from here. Open the connection in the settings.' });
+      return void this.send({ type: 'windowSet', seq, error: 'The length cannot be set from here. Open the connection in the settings.' });
     }
     try {
       await this.peer.request(`${EXTENSION_PREFIX}connections/save`, { sessionId: session, activate: false, connection: { name, contextWindow: tokens } });

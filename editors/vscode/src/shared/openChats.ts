@@ -120,6 +120,8 @@ export interface KeptChat {
   readonly folder: string;
   readonly place: Place;
   readonly draft?: string;
+  /** Which word of its page about the prompt that is, so that the page knows whether it has a later one. */
+  readonly draftAt?: number;
 }
 
 export interface KeptChats {
@@ -160,6 +162,7 @@ export function keptChats(value: unknown): KeptChats {
         ...(title === undefined ? {} : { title }),
         ...(name === undefined ? {} : { name }),
         ...(draft === undefined ? {} : { draft: draft.slice(0, MAX_KEPT_DRAFT_CHARS) }),
+        ...(Number.isSafeInteger(chat['draftAt']) ? { draftAt: chat['draftAt'] as number } : {}),
       },
     ];
   });

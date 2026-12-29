@@ -2121,6 +2121,12 @@ async function several(api: TestApi): Promise<void> {
   await vscode.commands.executeCommand('codevello.showChat', second);
   await until('the chat with the question', async () => api.controller.chat === asking && (await inView<number>("doc.querySelectorAll('.item.question.done').length")) === 1);
   await type('Use the port 5433.');
+  // Drawn by a window that had not heard the last letters yet: they stay, and it is told.
+  const late = JSON.stringify({ type: 'reset', frame: api.controller.frame(), items: api.controller.items(), draft: 'Use the port 54', heard: 1 });
+  assert.equal(
+    await inView<string>(`(async () => { const heard = new Promise((done) => win.addEventListener('message', () => done(), { once: true })); win.postMessage(${late}, '*'); await heard; return doc.querySelector('textarea').value; })()`),
+    'Use the port 5433.',
+  );
   await vscode.commands.executeCommand('codevello.showChat', first);
   await until('the chat that changes', () => api.controller.chat === changing);
   await until('what was written to reach the window', () => api.controller.byKey(second)?.draft === 'Use the port 5433.');
