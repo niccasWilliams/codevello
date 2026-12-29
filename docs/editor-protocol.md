@@ -133,6 +133,9 @@ told to read the file again. A whole file is not replaced if it is no longer wha
 it, nor if the chat has not read all of it, in any mode: the call ends as `failed`, and the model is
 told which lines are missing. `changes/undo` leaves such a file alone.
 
+The model sees `[REDACTED]` in the place of a credential. A change that would write this into a file
+that does not say so itself is refused the same way, in any mode.
+
 If another open chat has to do with the file, the approval says so in `toolCall._meta`, and so does the
 question about [unsaved text](#unsaved-files):
 

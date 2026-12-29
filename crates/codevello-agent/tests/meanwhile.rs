@@ -724,3 +724,63 @@ async fn a_line_too_long_to_be_shown_is_not_lost_with_the_file() {
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 }
+
+#[tokio::test]
+async fn a_hidden_value_is_never_overwritten_with_what_stands_for_it() {
+    // In two parts, so that no scanner takes it for a real one.
+    let key = ["sk-", "invented0123456789abcd"].concat();
+    let text = format!("# [REDACTED] is what a log shows\napi_key = \"{key}\"\ntimeout = 30\n");
+    let shown = text.replace(&key, "[REDACTED]");
+    let write = |content: &str| {
+        let write = json!({ "path": "app.conf", "content": content });
+        ("write", "write_file", write)
+    };
+    let edit = |old: &str, new: &str| {
+        let edit = json!({ "path": "app.conf", "old_text": old, "new_text": new });
+        ("edit", "edit_file", edit)
+    };
+    let fresh = json!({ "path": "new.conf", "content": "api_key = \"[REDACTED]\"\n" });
+    for mode in [PermissionMode::AskOnWrite, PermissionMode::Auto] {
+        let mut chat = Chat::new([
+            calls(&[("read", "read_file", json!({ "path": "app.conf" }))]),
+            calls(&[write(&shown.replace("30", "60"))]),
+            // As many as before, but not in the same place.
+            calls(&[write("api_key = \"[REDACTED]\"\ntimeout = 60\n")]),
+            calls(&[edit("timeout = 30", "timeout = 60\nold = \"[REDACTED]\"")]),
+            calls(&[edit(
+                "api_key = \"[REDACTED]\"\ntimeout = 30",
+                "timeout = 60",
+            )]),
+            calls(&[("new", "write_file", fresh.clone())]),
+            calls(&[edit("# [REDACTED] is what", "# So [REDACTED] is what")]),
+            calls(&[edit("timeout = 30", "timeout = 60")]),
+        ]);
+        {
+            let mut policy = chat.policy.write().await;
+            policy.set_allow_auto_mode(true);
+            policy.set_mode(mode).unwrap();
+        }
+        let file = chat.dir.path().join("app.conf");
+        fs::write(&file, &text).unwrap();
+        chat.whole("go").await;
+        let results = chat.results();
+        assert!(
+            results[0].contains("api_key = \"[REDACTED]"),
+            "{}",
+            results[0]
+        );
+        for told in &results[1..=5] {
+            assert!(
+                told.contains("a hidden value looks like"),
+                "{mode:?}: {told}"
+            );
+        }
+        for told in &results[1..=4] {
+            assert!(told.contains("around"), "{told}");
+        }
+        assert!(!chat.dir.path().join("new.conf").exists());
+        // The words themselves were there already, and may be written about.
+        let expected = text.replace("# [", "# So [").replace("30", "60");
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+}
