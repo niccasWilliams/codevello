@@ -448,6 +448,12 @@ export class Change {
       ),
       tasks.length > 0 && taskList(tasks, how, this.host),
     );
+    // The button that was pressed is gone with the look it belonged to. The keys stay with
+    // the change, where what became of it is said, instead of with nothing. Only while the
+    // page has them: somebody who went on to write elsewhere keeps writing there.
+    if (document.hasFocus() && (document.activeElement === document.body || document.activeElement === null)) {
+      this.element.focus({ preventScroll: true });
+    }
     this.host.moved();
     this.done(result);
   }
