@@ -45,7 +45,16 @@ export interface Approval {
   readonly choices: readonly ApprovalChoice[];
   /** The file whose unsaved changes have to be saved first. It is not the change that is allowed. */
   readonly unsaved?: string;
+  /** Other chats that changed the same file or wait to change it, said before the answer is given. */
+  readonly others?: readonly SameFile[];
   readonly outcome?: ApprovalOutcome;
+}
+
+/** Another chat that has to do with the file of an approval, as it is named to the user. */
+export interface SameFile {
+  /** Its title, with nothing hidden in it. */
+  readonly title: string;
+  readonly state: 'changed' | 'waiting';
 }
 
 /** A suggestion of the model that the user can look at before anything holds. */
@@ -164,6 +173,8 @@ export type Blocked =
   | { readonly kind: 'starting' }
   /** A saved chat is being read. */
   | { readonly kind: 'opening' }
+  /** No chat is shown here: those that are open are in tabs or windows of their own. */
+  | { readonly kind: 'elsewhere'; readonly chats: number }
   | {
       readonly kind: 'failed';
       readonly title: string;
@@ -171,6 +182,8 @@ export type Blocked =
       readonly log: readonly string[];
       /** The cause lies in a setting the user can change. */
       readonly settings: boolean;
+      /** This chat could not be opened; the program runs, and so do the other chats. */
+      readonly chatOnly?: boolean;
     };
 
 export interface EditorContext {
@@ -192,6 +205,15 @@ export type AutoContext = 'fileAndSelection' | 'selection' | 'never';
 /** Everything around the transcript. */
 export interface Frame {
   readonly blocked?: Blocked;
+  /**
+   * What the extension host calls the chat this frame is of. The page sends it back with
+   * everything the user does, so that nothing meant for one chat reaches another.
+   */
+  readonly chat?: string;
+  /** The chat is shown in a tab of the editor, not in the side bar. */
+  readonly inTab?: boolean;
+  /** How many chats are open in this window, this one included. */
+  readonly openChats?: number;
   readonly agent: string;
   readonly folder: string;
   readonly folders: number;

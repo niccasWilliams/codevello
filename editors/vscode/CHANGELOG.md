@@ -4,6 +4,26 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## Unreleased
+
+- **Several chats at the same time.** **New Chat** opens a chat beside the others and stops
+  nothing: answers are written on, commands in the background go on and approvals wait. Up to
+  12 chats can be open and 4 can answer at once.
+- **Open Chats**, above the chat once there is more than one, says in a line what each chat
+  does right now and which one waits for you. `Ctrl+Alt+O` (`Cmd+Alt+O`) leads to any of them.
+- A chat moves into a tab of the editor, from there into a window of its own, and back into
+  the side bar. Closing a chat asks first if something still runs in it.
+- The status bar and the notification name the chat that waits, and the icon counts the chats
+  that do. An answer can only reach the chat it was asked in.
+- If two chats change the same file, the approval says so before you answer, and no change is
+  written over another one.
+- After a reload the open chats are back, each with what waited in its prompt.
+- The workbench names the chats that are at work on the repository, and **Ask Codevello**
+  opens a chat named after the matter.
+- A question of the agent is shown once, with your answer set apart from it, also in a chat
+  that is opened again.
+- In a tab or a window of its own, a chat keeps to a width that reads well.
+
 ## 0.3.1
 
 - The agent tells you sooner what it is doing, and no longer ends its work without an answer.

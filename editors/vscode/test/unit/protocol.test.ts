@@ -8,7 +8,9 @@ import {
   filePaths,
   permissionOptions,
   questionForm,
+  reason,
   refusal,
+  sameFile,
   selectOptions,
   sessionPage,
   toolContent,
@@ -37,6 +39,45 @@ test('what the program says about itself is read, and what it leaves out is abse
     assert.equal(bare.canOpenSessions, false);
     assert.equal(bare.canDeleteSessions, false);
   }
+});
+
+test('how many chats a program runs at once is read only where it says that it runs several', () => {
+  const capabilities = (extensions: Record<string, unknown>, chats: unknown): unknown => ({
+    agentCapabilities: { _meta: { 'codevello/extensions': extensions, 'codevello/chats': chats } },
+  });
+  assert.deepEqual(agentInfo(capabilities({ chats: 1 }, { maxOpen: 12, maxRunning: 4 })).chats, { maxOpen: 12, maxRunning: 4 });
+  // Numbers without the extension mean nothing, and neither do numbers that are none.
+  assert.equal(agentInfo(capabilities({}, { maxOpen: 12, maxRunning: 4 })).chats, undefined);
+  for (const said of [undefined, {}, { maxOpen: 12 }, { maxOpen: 0, maxRunning: 4 }, { maxOpen: '12', maxRunning: 4 }]) {
+    assert.equal(agentInfo(capabilities({ chats: 1 }, said)).chats, undefined, JSON.stringify(said));
+  }
+});
+
+test('a refusal says by its reason what it is about, and an approval which other chats touch the same file', () => {
+  assert.equal(reason({ code: -32602, message: 'Four chats are answering.', data: { reason: 'too_many_running' } }), 'too_many_running');
+  for (const error of [undefined, new Error('x'), { data: 'too_many_chats' }, { data: { reason: 7 } }]) {
+    assert.equal(reason(error), undefined);
+  }
+  const call = {
+    _meta: {
+      'codevello/sameFile': {
+        path: 'src/app.ts',
+        chats: [
+          { sessionId: 's1', title: 'Fix the build', state: 'changed' },
+          { sessionId: 's2', state: 'waiting' },
+          // Without a name to find it by, or in a state nobody knows.
+          { title: 'Nobody', state: 'changed' },
+          { sessionId: 's3', state: 'reading' },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(sameFile(call), [
+    { sessionId: 's1', title: 'Fix the build', state: 'changed' },
+    { sessionId: 's2', title: undefined, state: 'waiting' },
+  ]);
+  assert.deepEqual(sameFile({}), []);
+  assert.deepEqual(sameFile({ _meta: { 'codevello/sameFile': { chats: 'all' } } }), []);
 });
 
 test('chats are kept only by a program that both lists and loads them', () => {
@@ -191,6 +232,8 @@ test('a question form yields its options with their descriptions', () => {
     _meta: { 'codevello/question': { options: [{ label: 'Yes', description: ' ' }] } },
   });
   assert.deepEqual(single?.options, [{ label: 'Yes' }]);
+  // The call that asked is named, so that the question is shown once and not as a step too.
+  assert.equal(questionForm({ mode: 'form', message: 'Go on?', toolCallId: 'call-7', requestedSchema: { properties: { choice: plain } } })?.call, 'call-7');
   assert.equal(questionForm({ mode: 'url', url: 'https://example.com' }), undefined);
   assert.equal(questionForm({ mode: 'form', requestedSchema: { properties: { n: { type: 'number' } } } }), undefined);
 });

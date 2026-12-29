@@ -17,6 +17,7 @@
 
 mod attach;
 mod changes;
+mod chats;
 mod commands;
 mod connections;
 mod context;

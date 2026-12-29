@@ -1,5 +1,6 @@
 //! One conversation: its workspace, its policy, its engine and the turn that may be running.
 
+use crate::chats::Files;
 use crate::context::Usage;
 use crate::discovery::with_listed;
 use crate::hub::McpHub;
@@ -41,6 +42,8 @@ pub(crate) struct Session {
     pub desk: Arc<Desk>,
     /// What runs in the background. It ends with the session.
     pub commands: BackgroundCommands,
+    /// The files it has changed or asks about, for the other chats.
+    pub files: Files,
     /// What the next request carries, as far as it was counted last.
     pub usage: Mutex<Usage>,
     /// The files the system prompt was made from.
@@ -146,6 +149,7 @@ impl Session {
         host: &Host,
         channel: Channel,
         request: NewSession,
+        commands: BackgroundCommands,
     ) -> Result<Self, RpcError> {
         let root = workspace_root(&request.cwd)?;
         let config = load_config(host, &root)?;
@@ -160,7 +164,10 @@ impl Session {
         };
         let servers = &request.mcp_servers;
         let session = Self::assemble(host, channel, root, config, servers, record, None);
-        Ok(session.await)
+        let mut session = session.await;
+        session.engine.lock().await.set_background(commands.clone());
+        session.commands = commands;
+        Ok(session)
     }
 
     /// Goes on with a saved conversation, under the policy a new session in `root` would
@@ -172,7 +179,7 @@ impl Session {
         root: PathBuf,
         mcp_servers: &[Value],
         saved: Saved,
-        commands: Option<BackgroundCommands>,
+        commands: BackgroundCommands,
     ) -> Result<(Self, bool), RpcError> {
         let mut config = load_config(host, &root)?;
         let Saved {
@@ -200,11 +207,8 @@ impl Session {
         )
         .await;
         let mut engine = session.engine.lock().await;
-        if let Some(commands) = commands {
-            engine.set_background(commands);
-        }
+        engine.set_background(commands.clone());
         engine.restore(history);
-        let commands = engine.background();
         drop(engine);
         session.commands = commands;
         Ok((session, connected))
@@ -276,6 +280,7 @@ impl Session {
             policy,
             transcript: Transcript::new(host.sessions(), record, claim),
             mcp,
+            files: Files::default(),
             usage: Mutex::default(),
             context_files: Mutex::new(context_files),
             settings: Mutex::new(Settings {
@@ -430,10 +435,11 @@ impl Session {
         self.desk.cancel();
     }
 
-    /// Ends the session: its turn and everything it left running.
+    /// Ends the session: its turn, its MCP servers and everything it left running.
     pub(crate) fn close(&self) {
         self.cancel();
         self.commands.close();
+        self.mcp.close();
     }
 }
 

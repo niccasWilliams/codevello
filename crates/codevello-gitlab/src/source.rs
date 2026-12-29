@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// GitLab itself refuses configuration files above one megabyte by default.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -112,6 +112,19 @@ impl Source {
     }
 }
 
+/// Clocks of file systems move in steps of some milliseconds.
+const CLOCK_STEP: Duration = Duration::from_millis(50);
+
+/// Whether a time of change tells a later change apart. Two changes within one step of the clock
+/// have the same time, so what has only just changed has to be looked at again.
+pub fn is_settled(modified: Option<SystemTime>) -> bool {
+    modified.is_none_or(|modified| match modified.elapsed() {
+        Ok(age) => age >= CLOCK_STEP,
+        // The clock of a server that is ahead: waiting for it would mean to read for ever.
+        Err(ahead) => ahead.duration() >= CLOCK_STEP,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     modified: Option<SystemTime>,
@@ -120,7 +133,8 @@ struct Stamp {
 
 struct Kept {
     source: Arc<Source>,
-    /// `None` for text that cannot change: what the editor holds, or a commit.
+    /// `None` for text that cannot change, what the editor holds or a commit, and for a file that
+    /// changed so recently that it is read again.
     stamp: Option<Stamp>,
 }
 
@@ -206,8 +220,9 @@ impl FileStore {
                 return Some(id);
             }
         }
+        let is_settled = is_settled(about.modified().ok());
         let text = read_text(path, MAX_FILE_BYTES)?;
-        Some(self.put(place, text, stamp))
+        Some(self.put(place, text, stamp.filter(|_| is_settled)))
     }
 }
 

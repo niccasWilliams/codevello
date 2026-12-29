@@ -169,6 +169,22 @@ export class Composer {
     this.input.focus();
   }
 
+  /**
+   * What waits in the prompt of the chat that is shown from here on, as the host kept it.
+   * `tell` reports it back, for a prompt only this page knew.
+   */
+  write(text: string, tell = false): void {
+    if (this.input.value !== text) {
+      this.input.value = text;
+      this.grow();
+      this.closeSuggestions();
+      this.enableSubmit();
+    }
+    if (tell) {
+      keepDraft(text);
+    }
+  }
+
   /** Nothing is written in the prompt. */
   get idle(): boolean {
     return this.input.value.trim() === '';

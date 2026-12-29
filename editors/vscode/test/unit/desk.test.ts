@@ -175,6 +175,25 @@ test('only places and addresses the program named are opened', async () => {
   assert.match(logQuestion('unit', 'not ok 14'), /unit[^]*not ok 14/);
 });
 
+test('a question for the chat opens a chat with a name, and only a chat the host knows is shown', async () => {
+  const asked: string[] = [];
+  const { desk: made } = desk({}, { compose: (request, title) => void asked.push(`${title ?? 'no name'}: ${request.split('\n')[0] ?? ''}`), showChat: (key) => void asked.push(`show ${key}`) });
+  const send = async (message: Record<string, unknown>): Promise<void> => {
+    const checked = fromWorkbench(message);
+    assert.ok(checked !== undefined);
+    await made.receive(checked);
+  };
+  // A name is text of the page: nothing in it stays hidden.
+  await send({ type: 'askChat', about: 'The job `unit` failed.', log: 'not ok 14', title: ' Failed job unit\u202e ' });
+  await send({ type: 'askChat', about: 'The job `unit` failed.', log: 'not ok 14' });
+  await send({ type: 'showChat', key: 'c2' });
+  assert.equal(asked.length, 3);
+  assert.match(asked[0] ?? '', /^Failed job unit\S*: The job `unit` failed\. Explain what went wrong and what to change\.$/);
+  assert.doesNotMatch(asked[0] ?? '', /\u202e/);
+  assert.equal(asked[1], 'no name: The job `unit` failed. Explain what went wrong and what to change.');
+  assert.equal(asked[2], 'show c2');
+});
+
 test('a program that knows no repositories yet is answered for calmly', async () => {
   const { ask } = desk({ missing: ['repo', 'git', 'gitlab', 'actions'] });
   assert.equal((await ask({ type: 'read', method: 'repo/overview', params: {} })).failure?.reason, 'unsupported');

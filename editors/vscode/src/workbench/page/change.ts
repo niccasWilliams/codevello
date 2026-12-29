@@ -17,7 +17,7 @@ export interface ChangeHost {
   signIn(): void;
   openUrl(url: string): void;
   /** Hands a question to the chat, for the user to send. */
-  askChat(about: string, text: string): void;
+  askChat(about: string, text: string, title?: string): void;
   /** Shows another change in the same place, as the step that follows one that was made. */
   follow(request: ActionRequest, slot: HTMLElement, folder?: string): void;
   /** Something was changed, wholly or in part: what is shown elsewhere may be old now. */
@@ -216,7 +216,7 @@ export class Change {
           ? go
           : button('Look Again', { class: 'secondary' }, () => void this.look()),
         preview.care !== 'danger' && gentler,
-        blocked !== null && button('Ask Codevello', { class: 'quiet' }, () => this.host.askChat(`I wanted to: ${preview.title}. It is not possible right now.`, blocked)),
+        blocked !== null && button('Ask Codevello', { class: 'quiet' }, () => this.host.askChat(`I wanted to: ${preview.title}. It is not possible right now.`, blocked, `Not possible: ${preview.title}`)),
         button(blocked === null ? 'Cancel' : 'Close', { class: 'quiet' }, () => this.close()),
       ),
     );

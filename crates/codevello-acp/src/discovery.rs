@@ -5,13 +5,14 @@ use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
 use crate::session::{config_error, Session};
+use codevello_agent::Connection;
 use codevello_core::{
     Answer, AppConfig, ConfigError, ListStatus, ModelCatalog, ModelProfile, ProviderKind,
 };
 use codevello_llm::{LlmProvider, ModelInfo};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -108,16 +109,19 @@ impl Server {
     /// Has a look, without anybody waiting, whether the models of the connection `session` uses
     /// should be asked for again, and shows what other windows found out.
     pub(crate) fn look_for_models(self: &Arc<Self>, session: &Arc<Session>) {
-        let (server, session) = (self.clone(), session.clone());
+        // Not held while the endpoint takes its time: closed meanwhile, the chat has to be gone.
+        let (server, session) = (self.clone(), Arc::downgrade(session));
         self.aside(async move {
-            if let Err(error) = server.discover(&session).await {
+            if let Err(error) = server.discover(session).await {
                 tracing::debug!("models not looked up: {}", error.message);
             }
         });
     }
 
-    async fn discover(&self, session: &Session) -> Result<(), RpcError> {
-        let config = session.config();
+    async fn discover(&self, session: Weak<Session>) -> Result<(), RpcError> {
+        let Some(config) = session.upgrade().map(|session| session.config()) else {
+            return Ok(());
+        };
         let (name, profile) = config.active_model_profile();
         let (name, profile) = (name.to_owned(), profile.clone());
         // The one has nothing to tell and the other tells the wrong names.
@@ -137,7 +141,16 @@ impl Server {
         let (catalog, is_due) = claimed.await?;
         self.show_models(&catalog).await;
         if is_due {
-            let answer = match self.ask(session, &name, &profile).await {
+            let Some(open) = session.upgrade() else {
+                return Ok(());
+            };
+            let connection = self.connection_to(&open, &name, &profile).await;
+            drop(open);
+            let served = match connection {
+                Ok(connection) => served_models(connection.provider.as_ref()).await,
+                Err(why) => Err(why),
+            };
+            let answer = match served {
                 Ok(served) => answer_of(served.as_deref()),
                 Err(why) => {
                     tracing::debug!("no model list: {}", self.host.redactor.redact(&why));
@@ -149,12 +162,13 @@ impl Server {
         Ok(())
     }
 
-    async fn ask(
+    /// What to ask for the models of the connection `name`, if `session` still uses it.
+    async fn connection_to(
         &self,
         session: &Session,
         name: &str,
         profile: &ModelProfile,
-    ) -> Result<Option<Vec<ModelInfo>>, String> {
+    ) -> Result<Connection, String> {
         let connection = session.connection(&self.host).await;
         let connection = connection.map_err(|error| error.to_string())?;
         // The answer is written down under this name.
@@ -163,7 +177,7 @@ impl Server {
         if now != name || in_use.base_url != profile.base_url {
             return Err("another connection was chosen meanwhile".to_owned());
         }
-        served_models(connection.provider.as_ref()).await
+        Ok(connection)
     }
 
     pub(crate) async fn record_models(
@@ -195,7 +209,10 @@ impl Server {
         let (name, profile) = config.active_model_profile();
         let (name, profile) = (name.to_owned(), profile.clone());
         if profile.provider != ProviderKind::Demo {
-            let served = self.ask(session, &name, &profile).await;
+            let served = match self.connection_to(session, &name, &profile).await {
+                Ok(connection) => served_models(connection.provider.as_ref()).await,
+                Err(why) => Err(why),
+            };
             let answer = served
                 .as_ref()
                 .map_or(Answer::Failed, |served| answer_of(served.as_deref()));

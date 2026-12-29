@@ -1,16 +1,13 @@
-// One chat: the program behind it, the session in it and the view in front of it.
+// One chat: the session of it in the program and what the view in front of it shows.
 //
 // The controller draws nothing and decides nothing. It passes what the program reports to
 // the view and the user's answers back; whether something may happen is the program's call.
+// The program itself, which all chats of a window share, is in `agent.ts`, and what is
+// there besides this chat in `chats.ts`.
 
-import { mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { program } from '../agent/program';
-import { AgentProcess, ensureExecutable, type ExitInfo } from '../agent/process';
 import {
-  type AgentInfo,
-  agentInfo,
   type BackgroundCommand,
   backgroundCommands,
   commandNames,
@@ -19,12 +16,13 @@ import {
   type FileDiff,
   filePaths,
   meta,
-  PROTOCOL_VERSION,
   type QuestionForm,
   questionForm,
+  reason,
   record,
   type Refusal,
   refusal,
+  sameFile,
   type SelectOption,
   selectOptions,
   sessionPage,
@@ -33,30 +31,30 @@ import {
   type UsageReport,
   usageReport,
 } from '../agent/protocol';
-import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
-import { attachmentUri, decodedBytes, imageRefusal, imageType, type Pending, SNIFF_BYTES } from '../shared/attachments';
+import { ConnectionClosed, ErrorCode, RpcError } from '../agent/rpc';
+import type { Pending } from '../shared/attachments';
 import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
+import { withRequest } from '../shared/draft';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
-import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, SettingsSection, WaitingMessage } from '../shared/model';
+import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, SameFile, Select, SettingsSection, WaitingMessage } from '../shared/model';
+import { type ChatState, type ChatSummary, MAX_KEPT_DRAFT_CHARS, type Place } from '../shared/openChats';
 import { type Attached, attached, block, label, type Problem, summary } from '../shared/problems';
 import { kept, undoDetail } from '../shared/undo';
 import { visible } from '../shared/untrusted';
 import type { ActionRequest } from '../shared/workbench';
 import type { WorkbenchPart } from '../shared/workbenchMessages';
 import { insertInTerminal } from '../terminal';
+import type { Agent } from './agent';
+import { Attachments, blocks, fileUri, type Held, waiting } from './attachments';
 import type { DiffDocuments } from './diffs';
 import * as editorContext from './editorContext';
 import { readOpenFile, unsaved } from './openFiles';
 import { problems } from './problems';
 import { Transcript } from './transcript';
 
-/** How long the program gets to answer `initialize`. */
-const START_TIMEOUT_MS = 20_000;
 const DEMO_CONNECTION = 'demo::';
 /** How long a stopped answer gets to end before its chat is left anyway. */
 const STOP_TIMEOUT_MS = 5_000;
-/** A program that ends again this soon after it was started again is not started a third time. */
-const REVIVE_PAUSE_MS = 60_000;
 /** The program lists 50 chats at a time and keeps 200. */
 const MAX_LIST_PAGES = 4;
 
@@ -70,20 +68,10 @@ interface Asked {
   readonly unsaved?: string;
 }
 
+/** What a chat needs of the window around it. */
 export interface Host {
-  readonly extensionDir: string;
-  readonly storageDir: string;
-  readonly version: string;
   log(line: string): void;
   showLog(): void;
-  /** Puts text back into the prompt, for the user to send or not. */
-  returnToPrompt(text: string): void;
-  /**
-   * The chat a folder was last in, kept with the window's own state so it is there after
-   * a reload. Only its id is kept, never what was said.
-   */
-  recall(folder: string): string | undefined;
-  remember(folder: string, chat: string | undefined): void;
   /** Asks before something is given up, and says whether the user went on. */
   confirm(message: string, detail: string, action: string): Promise<boolean>;
   /** Says that something asked for outside the chat did not happen. */
@@ -99,12 +87,24 @@ export interface Host {
   preview(action: ActionRequest): boolean;
   /** What the strip above the chat asks for: the workbench, the step it offers, or to be put away. */
   workbench(part: WorkbenchPart | undefined, act: 'next' | 'close' | undefined): void;
-}
-
-/** What the program said outside a chat, for whoever shows its settings. */
-export interface Told {
-  readonly method: string;
-  readonly params: unknown;
+  /** Another chat beside this one, in the folder named or in this one's. */
+  newChat(folder?: vscode.WorkspaceFolder): void;
+  /** Shows a saved chat: the open one it is, or opened for it. */
+  openChat(id: string): void;
+  /** Starts the program again, for all chats. */
+  restart(): void;
+  /** The program is asked for by a chat that is in sight. */
+  wanted(): void;
+  /** Shows the open chats to choose from, or moves this one into a tab or back into the side bar. */
+  arrange(what: 'openChats' | 'toTab' | 'toSide', chat: ChatController): void;
+  /** Something of this chat changed that is shown outside of it or kept by the window. */
+  changed(chat: ChatController): void;
+  /** How many chats are open in the window. */
+  count(): number;
+  /** What an open chat is called, by its session, for naming it in another one. */
+  titleOf(session: string): string | undefined;
+  /** The commands the program named for a session before the answer that opened it was read. */
+  early(session: string): string[] | undefined;
 }
 
 /** A saved chat while the program tells it again, before it is the chat on screen. */
@@ -130,16 +130,6 @@ interface Queued {
   readonly withoutImages: boolean;
 }
 
-/** Something the user attached, with what is sent for it. */
-type Held = Pending &
-  (
-    | { readonly kind: 'image'; readonly mimeType: string; readonly data: string }
-    /** A file with a path: the program reads it. */
-    | { readonly kind: 'file'; readonly uri: string }
-    | { readonly kind: 'file'; readonly text: string }
-    | { readonly kind: 'file'; readonly blob: string }
-  );
-
 /** A message sent while a turn ran, until the program says what became of it. */
 interface Sent {
   readonly id: string;
@@ -161,27 +151,39 @@ interface Turn {
   over: boolean;
 }
 
-/** Files the user chooses at once are read up to this size to see whether they are images. */
-const MAX_IMAGE_FILE_BYTES = 40 * 1024 * 1024;
 /** The errors of a prompt that failed for its images. */
 const IMAGE_REASONS = ['images_unsupported', 'image_refused'];
 
 const AUTO_CONTEXT: readonly AutoContext[] = ['fileAndSelection', 'selection', 'never'];
 
+/** What a chat that is about to be closed still has going on. */
+export interface Going {
+  readonly state: ChatState;
+  readonly commands: number;
+}
+
 export class ChatController {
   private post: ((message: ToView) => void) | undefined;
-  private process: AgentProcess | undefined;
-  private peer: RpcPeer | undefined;
-  private info: AgentInfo | undefined;
   private sessionId: string | undefined;
   /** What the program calls the chat, once something was said in it. */
   private title: string | undefined;
+  /** The name a task gave this chat. It stands in front of the title the program makes from the first message. */
+  private name: string | undefined;
   private loading: Loading | undefined;
   private recent: readonly ChatEntry[] = [];
-  private revivedAt = 0;
-  private folder: vscode.WorkspaceFolder | undefined;
+  /** The saved chat to come back to, once something was said in it. */
+  private saved: string | undefined;
+  /** Why the program was started again while this chat was open, to be said in it. */
+  private revivedBy: string | undefined;
+  /** The opening that is under way, which a second one waits for. */
+  private waking: Promise<void> | undefined;
+  /** What is written in its prompt and not sent, as the page last said. */
+  private written = '';
+  /** Where it is shown. */
+  place: Place = 'side';
   private transcript = this.emptyTranscript();
-  private blocked: Blocked | undefined = { kind: 'starting' };
+  /** What stands in the way of this chat alone. */
+  private own: Blocked | undefined = { kind: 'starting' };
   private running = false;
   /** When the answer that runs was asked for. */
   private runningSince = 0;
@@ -190,15 +192,8 @@ export class ChatController {
   /** The commands the session offers, such as `compact`. */
   private commands: string[] = [];
   private compacting = false;
-  /** The commands of a session that were named before its opening was taken up here. */
-  private early: { readonly session: string; readonly commands: string[] } | undefined;
-  private readonly told = new vscode.EventEmitter<Told>();
-  /** Fires for what the program says about its settings: a server that changed, a sign-in that ended. */
-  readonly onDidTell = this.told.event;
   private readonly asked = new Map<string, Asked>();
   private nextAsk = 1;
-  /** Raised on every start, so answers of a program that was replaced are dropped. */
-  private generation = 0;
   private context = editorContext.current();
   /** Problems to go with the next prompt, until it is sent or the user takes them out. */
   private handed: Attached | undefined;
@@ -212,42 +207,84 @@ export class ChatController {
   /** Commands the model left running in this chat, as the program last listed them. */
   private background: readonly BackgroundCommand[] = [];
   /** Images and files that go with the next prompt. They stay while the view is hidden. */
-  private pending: Held[] = [];
-  private attachNote: string | undefined;
+  private readonly attached: Attachments = new Attachments({
+    limits: () => this.agent.info?.attach,
+    shown: (file) => this.shown(file),
+    project: () => this.folder?.uri,
+    changed: () => this.refresh(),
+    scale: (images) => this.send({ type: 'scale', images }),
+  });
   /** The chats in which the recommendation to compact was put away. */
   private readonly compactLater = new Set<string>();
   /** The connection the account of the context was last about. */
   private contextConnection: string | undefined;
-  private nextAttachment = 1;
   /** Counts prompts and new chats, so the end of an answer that was left behind changes nothing. */
   private turn = 0;
-  private started = false;
   private readonly changed = new vscode.EventEmitter<void>();
   /** Fires after every change of state; tests wait on it. */
   readonly onDidChange = this.changed.event;
 
   constructor(
+    /** What the extension host calls this chat. The page sends it back with all the user does. */
+    readonly key: string,
+    private readonly agent: Agent,
     private readonly host: Host,
     private readonly diffs: DiffDocuments,
-  ) {}
+    /** The folder it works in. Without one there is no chat, and the view says so. */
+    readonly folder: vscode.WorkspaceFolder | undefined,
+    kept: { readonly session?: string; readonly title?: string; readonly name?: string; readonly draft?: string; readonly place?: Place } = {},
+  ) {
+    this.saved = kept.session;
+    this.title = kept.title;
+    this.name = kept.name;
+    this.written = kept.draft ?? '';
+    this.place = kept.place ?? 'side';
+  }
+
+  /** The program while it runs and said what it is; nothing is asked of it before. */
+  private get peer(): Agent | undefined {
+    return this.agent.greeted ? this.agent : undefined;
+  }
+
+  /** Why there is no conversation to show: what holds for the whole window comes first. */
+  private get blocked(): Blocked | undefined {
+    if (!vscode.workspace.isTrusted) {
+      return { kind: 'untrusted' };
+    }
+    if (this.folder === undefined) {
+      return { kind: 'noFolder' };
+    }
+    return this.agent.blocked ?? this.own;
+  }
 
   // ----- the view -----
 
-  /** The view is there. The program starts with the first one, not with the window. */
+  /**
+   * A view shows this chat from here on. The program starts with the first one, not with
+   * the window, and a chat is opened in it when somebody looks at it.
+   */
   attach(post: (message: ToView) => void): void {
     this.post = post;
-    if (!this.started) {
-      void this.start();
+    this.host.wanted();
+    void this.wake();
+  }
+
+  /** The view that showed this chat lets go of it. A view it is no longer shown in changes nothing. */
+  detach(post?: (message: ToView) => void): void {
+    if (post === undefined || post === this.post) {
+      this.post = undefined;
     }
   }
 
-  detach(): void {
-    this.post = undefined;
+  /** A view shows it, whether that view is in sight or not. */
+  get attachedToView(): boolean {
+    return this.post !== undefined;
   }
 
   private send(message: ToView): void {
     this.post?.(message);
     this.changed.fire();
+    this.host.changed(this);
   }
 
   private apply(changes: Change[]): void {
@@ -261,30 +298,25 @@ export class ChatController {
     return option === undefined || option.groups.length === 0 ? undefined : { current: option.current, groups: option.groups };
   }
 
-  /** Whether the program offers a group of its own methods. */
-  offers(extension: string): boolean {
-    return this.info?.extensions[extension] !== undefined;
-  }
-
-  /** What the program said of itself, for the page about it. */
-  get about(): { name: string; version: string; extensions: readonly string[] } | undefined {
-    return this.info === undefined ? undefined : { name: this.info.name, version: this.info.version, extensions: Object.keys(this.info.extensions) };
-  }
-
   frame(): Frame {
     const mode = this.select('mode');
     const model = this.select('model');
     const thought = this.select('thought_level');
-    const extensions = this.info?.extensions ?? {};
+    const extensions = this.agent.info?.extensions ?? {};
     const live = this.sessionId !== undefined && this.blocked === undefined;
+    const info = this.agent.info;
+    const blocked = this.blocked;
     return {
-      ...(this.blocked === undefined ? {} : { blocked: this.blocked }),
-      agent: this.info === undefined ? 'Codevello' : `${this.info.name} ${this.info.version}`.trim(),
+      ...(blocked === undefined ? {} : { blocked }),
+      chat: this.key,
+      ...(this.place === 'tab' ? { inTab: true } : {}),
+      openChats: this.host.count(),
+      agent: info === undefined ? 'Codevello' : `${info.name} ${info.version}`.trim(),
       folder: this.folder?.name ?? '',
       folders: vscode.workspace.workspaceFolders?.length ?? 0,
       running: this.running,
       ...(this.running && this.runningSince > 0 ? { runningSince: this.runningSince } : {}),
-      ...(this.title === undefined ? {} : { title: shownTitle(this.title) }),
+      ...(this.name === undefined && this.title === undefined ? {} : { title: shownTitle(this.name ?? this.title) }),
       ...(this.compacting ? { compacting: true } : {}),
       ...(mode === undefined ? {} : { mode }),
       ...(model === undefined ? {} : { model }),
@@ -300,9 +332,9 @@ export class ChatController {
       ...(extensions['messages'] === undefined ? {} : { canAdd: true }),
       ...(this.waitingMessages().length === 0 ? {} : { waiting: this.waitingMessages() }),
       ...(this.background.length === 0 ? {} : { background: this.background }),
-      ...(this.info?.attach === undefined ? {} : { attach: this.info.attach }),
-      ...(this.pending.length === 0 ? {} : { attachments: this.pending.map(waiting) }),
-      ...(this.attachNote === undefined ? {} : { attachNote: this.attachNote }),
+      ...(info?.attach === undefined ? {} : { attach: info.attach }),
+      ...(this.attached.pending.length === 0 ? {} : { attachments: this.attached.pending.map(waiting) }),
+      ...(this.attached.note === undefined ? {} : { attachNote: this.attached.note }),
       canSetUp: extensions['connections'] !== undefined,
       canSearchFiles: extensions['fileSearch'] !== undefined,
       canRefreshModels: live && extensions['modelRefresh'] !== undefined,
@@ -320,12 +352,14 @@ export class ChatController {
     return this.transcript.snapshot();
   }
 
-  private refresh(): void {
+  /** Draws what is around the conversation again: something outside this chat changed that it shows. */
+  refresh(): void {
     this.send({ type: 'frame', frame: this.frame(), now: Date.now() });
   }
 
-  private reset(): void {
-    this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot(), now: Date.now() });
+  /** `withDraft` hands the page what waits in the prompt: a page that comes anew, or showed another chat. */
+  private reset(withDraft = false): void {
+    this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot(), now: Date.now(), ...(withDraft ? { draft: this.written } : {}) });
   }
 
   private autoContext(): AutoContext {
@@ -358,29 +392,19 @@ export class ChatController {
     }
   }
 
-  /** Whether the program was asked for in this window; before that, nothing is restarted. */
-  get wasStarted(): boolean {
-    return this.started;
-  }
-
-  /** The folder this chat works in, or would. */
+  /** The folder this chat works in. */
   get project(): vscode.WorkspaceFolder | undefined {
-    return this.folder ?? this.chooseFolder();
+    return this.folder;
   }
 
   /** Whether a chat can be had here at all; if not, the view says what is missing. */
   get usable(): boolean {
-    return vscode.workspace.isTrusted && this.project !== undefined;
+    return vscode.workspace.isTrusted && this.folder !== undefined;
   }
 
   /** Whether `session` is still the chat on screen, after something was waited for. */
   private isChat(session: string): boolean {
     return this.peer !== undefined && this.sessionId === session;
-  }
-
-  /** The program runs and said what it is: what needs no chat can be asked of it. */
-  get greeted(): boolean {
-    return this.peer !== undefined && this.info !== undefined;
   }
 
   /** The program runs and a chat is open, so its own methods can be called. */
@@ -396,14 +420,9 @@ export class ChatController {
       .filter((file) => !path.isAbsolute(file));
   }
 
-  /** The system's number of the program's process, for a test that ends it from outside. */
-  get programId(): number | undefined {
-    return this.process?.id;
-  }
-
   /** Whether the program keeps chats. An older one has a single chat per start. */
   get canOpenChats(): boolean {
-    return this.info?.canOpenSessions === true;
+    return this.agent.info?.canOpenSessions === true;
   }
 
   /** The chat on screen, as the program knows it. */
@@ -416,9 +435,84 @@ export class ChatController {
     return this.title;
   }
 
+  /** The name a task gave it, if one did. */
+  get givenName(): string | undefined {
+    return this.name;
+  }
+
+  /** A task names the chat it begins. */
+  call(name: string | undefined): void {
+    if (this.name !== name) {
+      this.name = name;
+      this.host.changed(this);
+    }
+  }
+
+  /** The saved chat this one comes back to after a reload, once something was said in it. */
+  get savedChat(): string | undefined {
+    return this.saved;
+  }
+
+  /** What waits in its prompt. */
+  get draft(): string {
+    return this.written;
+  }
+
+  /** Whether the program tells or has told `session` to this chat. */
+  owns(session: string): boolean {
+    return session === this.sessionId || session === this.loading?.id;
+  }
+
+  /** Nothing was said or written in it, and nothing goes on: a chat that can stand in for a new one. */
+  get blank(): boolean {
+    return this.saved === undefined && this.transcript.snapshot().length === 0 && !this.running && this.written.trim() === '' && this.attached.pending.length === 0 && this.waking === undefined;
+  }
+
   /** How many approvals and questions wait for the user. */
   get waiting(): number {
     return this.asked.size;
+  }
+
+  /** What it does right now, in one line: the step that runs, or that an answer is written. */
+  private get doing(): string {
+    if (this.compacting) {
+      return 'Compacting the conversation';
+    }
+    const items = this.transcript.snapshot();
+    const steps = items.filter((item) => item.kind === 'tool' && item.status === 'running');
+    const last = steps.at(-1);
+    if (last?.kind !== 'tool') {
+      // The words of the line the chat itself shows while it works.
+      const newest = items.at(-1)?.kind;
+      return newest === 'thought' ? 'Thinking' : newest === 'assistant' ? 'Writing an answer' : 'Waiting for the model';
+    }
+    const line = Array.from(visible(last.title).replace(/\s+/g, ' ').trim());
+    const what = line.length > 80 ? `${line.slice(0, 80).join('')}\u2026` : line.join('');
+    return steps.length > 1 ? `${what} and ${steps.length - 1} more` : what;
+  }
+
+  /** What still goes on in it, for whoever is about to close it. */
+  get going(): Going {
+    const state: ChatState = this.asked.size > 0 ? 'waiting' : this.running ? 'running' : this.waking !== undefined && this.own?.kind === 'opening' ? 'opening' : 'idle';
+    return { state, commands: this.background.filter((command) => command.state === 'running').length };
+  }
+
+  /** The chat in a few facts, for the list of open chats and for what points to one that waits. */
+  summary(current: boolean): ChatSummary {
+    const { state, commands } = this.going;
+    const said = this.name !== undefined || this.title !== undefined || this.saved !== undefined || this.transcript.snapshot().length > 0;
+    return {
+      key: this.key,
+      title: said ? shownTitle(this.name ?? this.title) : 'New chat',
+      project: this.folder?.name ?? '',
+      folder: this.folder?.uri.toString() ?? '',
+      state,
+      doing: state === 'waiting' ? this.waitingFor : state === 'running' ? this.doing : '',
+      commands,
+      place: this.place,
+      current,
+      changed: this.transcript.changedFiles(),
+    };
   }
 
   /** What the newest of them asks, as a line for a notification. It is not the user's text. */
@@ -437,6 +531,22 @@ export class ChatController {
   waitsFor(itemId: string): boolean {
     const item = this.transcript.snapshot().find((candidate) => candidate.id === itemId);
     return item?.kind === 'tool' && item.approval !== undefined && item.approval.outcome === undefined && this.asked.has(item.approval.requestId);
+  }
+
+  /** What the page of this chat wrote into its prompt. */
+  private keepDraft(written: string): void {
+    const draft = written.slice(0, MAX_KEPT_DRAFT_CHARS);
+    if (draft !== this.written) {
+      this.written = draft;
+      this.host.changed(this);
+    }
+  }
+
+  /** Puts text back into the prompt, for the user to send or not. It waits there while no page shows the chat. */
+  toPrompt(request: string): void {
+    this.written = withRequest(this.written, request);
+    this.post?.({ type: 'compose', request });
+    this.host.changed(this);
   }
 
   /**
@@ -492,129 +602,47 @@ export class ChatController {
   }
 
   private block(blocked: Blocked): void {
-    this.blocked = blocked;
+    this.own = blocked;
     this.running = false;
     this.reset();
   }
 
-  private fail(title: string, detail: string, log: readonly string[] = [], settings = false): void {
-    this.block({ kind: 'failed', title, detail, log, settings });
+  private fail(title: string, detail: string): void {
+    this.block({ kind: 'failed', title, detail, log: [], settings: false, chatOnly: true });
   }
 
-  private chooseFolder(): vscode.WorkspaceFolder | undefined {
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter(
-      (folder) => folder.uri.scheme === 'file',
-    );
-    const active = vscode.window.activeTextEditor?.document.uri;
-    const ofEditor = active === undefined ? undefined : vscode.workspace.getWorkspaceFolder(active);
-    return folders.find((folder) => folder === ofEditor) ?? folders[0];
+  /**
+   * Opens the chat in the program, unless it is open there: the saved one, told again, or
+   * a new one. Nothing happens while the program is not there; it comes back to this when
+   * it is.
+   */
+  wake(): Promise<void> {
+    if (this.sessionId !== undefined || this.folder === undefined || this.peer === undefined) {
+      return Promise.resolve();
+    }
+    this.waking ??= this.open().finally(() => {
+      this.waking = undefined;
+      this.host.changed(this);
+    });
+    return this.waking;
   }
 
-  /** Starts the program and a session, unless something the user has to change is missing. */
-  async start(folder?: vscode.WorkspaceFolder, revived?: string): Promise<void> {
-    this.started = true;
-    this.shutDown();
-    const generation = ++this.generation;
+  private async open(): Promise<void> {
+    const revived = this.revivedBy;
+    this.revivedBy = undefined;
     this.transcript = this.emptyTranscript();
     this.options = [];
     this.usage = undefined;
     this.commands = [];
     this.compacting = false;
-    this.info = undefined;
-    this.sessionId = undefined;
-    this.title = undefined;
     this.recent = [];
-    if (!vscode.workspace.isTrusted) {
-      this.block({ kind: 'untrusted' });
-      return;
-    }
-    this.folder = folder ?? this.chooseFolder();
-    if (this.folder === undefined) {
-      this.block({ kind: 'noFolder' });
-      return;
-    }
-    this.block({ kind: 'starting' });
-    const located = program(this.host.extensionDir);
-    if (located.kind === 'missing') {
-      this.fail('The codevello program was not found', located.reason, [], true);
-      return;
-    }
-    if (located.source === 'bundled') {
-      ensureExecutable(located.path);
-    }
-    mkdirSync(this.host.storageDir, { recursive: true });
-    this.host.log(`starting ${located.path} acp`);
-    const child = new AgentProcess(
-      { executable: located.path, cwd: this.host.storageDir, env: process.env },
-      {
-        frame: (frame) => {
-          if (generation !== this.generation) {
-            return;
-          }
-          if (frame.kind === 'line') {
-            this.peer?.receive(frame.text);
-          } else {
-            this.host.log('dropped a message of the agent that was over the size limit');
-          }
-        },
-        log: (line) => this.host.log(line),
-        exit: (info) => {
-          if (generation === this.generation) {
-            this.exited(info, located.source === 'setting');
-          }
-        },
-      },
-    );
-    this.process = child;
-    this.peer = new RpcPeer((line) => child.write(line), {
-      request: (method, params) => this.agentAsks(method, params),
-      notification: (method, params) => this.agentTells(method, params),
-      malformed: (reason) => this.host.log(`ignored ${reason}`),
-    });
+    this.block({ kind: this.saved !== undefined && this.canOpenChats ? 'opening' : 'starting' });
     try {
-      await this.greet(this.peer);
-      if (generation === this.generation) {
-        await this.openLast(revived);
-      }
+      await this.openLast(revived);
     } catch (error) {
-      if (generation === this.generation && !(error instanceof ConnectionClosed)) {
-        this.fail('Codevello could not start', describe(error), [], located.source === 'setting');
-        this.shutDown();
+      if (!(error instanceof ConnectionClosed)) {
+        this.fail('The chat could not be opened', describe(error));
       }
-    }
-  }
-
-  private async greet(peer: RpcPeer): Promise<void> {
-    const greeting = peer.request('initialize', {
-      protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: {
-        session: { notices: {}, compaction: {} },
-        elicitation: { form: {} },
-        // Reading shows the program what is not saved yet. It writes to the disk by itself.
-        fs: { readTextFile: true, writeTextFile: false },
-        // The settings show the MCP servers and the chat the commands in the background, so
-        // the program reports when one of them changes.
-        _meta: { 'codevello/extensions': { mcp: 1, commands: 1 } },
-      },
-      clientInfo: { name: 'codevello-vscode', title: 'Codevello for VS Code', version: this.host.version },
-    });
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error('The program did not answer. See the log for what it wrote.')),
-        START_TIMEOUT_MS,
-      );
-    });
-    try {
-      this.info = agentInfo(await Promise.race([greeting, late]));
-    } finally {
-      clearTimeout(timer);
-    }
-    if (this.info.protocolVersion !== PROTOCOL_VERSION) {
-      throw new Error(
-        `The program speaks version ${this.info.protocolVersion ?? 'unknown'} of the editor ` +
-          `protocol and this extension version ${PROTOCOL_VERSION}. Update whichever is older.`,
-      );
     }
   }
 
@@ -630,26 +658,21 @@ export class ChatController {
       throw new Error('The program opened no session.');
     }
     this.sessionId = sessionId;
+    this.title = undefined;
     void this.readCommands();
     this.options = selectOptions(opened['configOptions']);
-    if (this.early?.session === sessionId) {
-      this.commands = this.early.commands;
-    }
-    this.early = undefined;
-    this.blocked = undefined;
+    this.commands = this.host.early(sessionId) ?? this.commands;
+    this.own = undefined;
     this.reset();
     void this.findRecent();
   }
 
   // ----- saved chats -----
 
-  private remembered(): string | undefined {
-    return this.folder === undefined ? undefined : this.host.recall(this.folder.uri.toString());
-  }
-
   private remember(chat: string | undefined): void {
-    if (this.folder !== undefined && this.remembered() !== chat) {
-      this.host.remember(this.folder.uri.toString(), chat);
+    if (this.saved !== chat) {
+      this.saved = chat;
+      this.host.changed(this);
     }
   }
 
@@ -659,13 +682,13 @@ export class ChatController {
    * new chat, which works as any other.
    */
   private async openLast(revived?: string): Promise<void> {
-    const last = this.canOpenChats ? this.remembered() : undefined;
+    const last = this.canOpenChats ? this.saved : undefined;
     const kept = last === undefined ? undefined : await this.load(last);
     if (last !== undefined && kept === undefined) {
       if (revived !== undefined) {
         this.transcript.notice('warning', 'Codevello restarted', `${revived} The chat was opened again. An answer that was being written is not finished.`);
       }
-      this.blocked = undefined;
+      this.own = undefined;
       return this.reset();
     }
     if (kept !== undefined && kept.why !== 'in_use') {
@@ -695,8 +718,9 @@ export class ChatController {
     const loading: Loading = { id, transcript: this.emptyTranscript(), title: undefined, usage: undefined, commands: [] };
     this.loading = loading;
     try {
+      const life = this.agent.life;
       const opened = record(await peer.request('session/load', { sessionId: id, cwd: folder.uri.fsPath, mcpServers: [] }));
-      if (peer !== this.peer) {
+      if (life !== this.agent.life) {
         throw new ConnectionClosed('The agent was stopped.');
       }
       // Nothing of a chat that is told again still runs or waits, whatever its file says.
@@ -705,6 +729,8 @@ export class ChatController {
       this.sessionId = id;
       void this.readCommands();
       this.title = loading.title;
+      // A name was given to the chat it stood for, not to another one that is opened in its place.
+      this.name = id === this.saved ? this.name : undefined;
       this.usage = loading.usage;
       this.commands = loading.commands;
       this.options = selectOptions(opened['configOptions']);
@@ -741,6 +767,16 @@ export class ChatController {
       }
     }
     return found;
+  }
+
+  /** Looks up the newest other chats again: one of them is gone. */
+  lookForRecent(): Promise<void> {
+    return this.findRecent();
+  }
+
+  /** Whether the chat is being opened in the program right now. */
+  get opening(): boolean {
+    return this.waking !== undefined;
   }
 
   /** Looks up the newest other chats, which the empty chat offers. */
@@ -786,158 +822,112 @@ export class ChatController {
     if (!this.running && this.asked.size === 0) {
       return true;
     }
-    const peer = this.peer;
+    const life = this.agent.life;
     const sure = await this.host.confirm(
       this.asked.size > 0 ? 'This chat waits for your answer. Stop it and leave?' : 'An answer is still being written. Stop it and leave?',
       'What was said so far is kept, and the chat can be opened again.',
       'Stop and Leave',
     );
-    if (!sure || peer !== this.peer) {
+    if (!sure || life !== this.agent.life) {
       return false;
     }
-    this.stop();
-    await this.settled();
-    return peer === this.peer;
+    await this.halt();
+    return life === this.agent.life;
   }
 
-  /** Opens a saved chat in place of the one on screen, which is kept. */
-  async openChat(id: string): Promise<void> {
-    if (!this.canOpenChats || id === this.sessionId || !(await this.leave())) {
-      return;
+  /** Stops the answer that runs and waits until it has ended, or for as long as that may take. */
+  async halt(): Promise<void> {
+    this.stop();
+    await this.settled();
+  }
+
+  /**
+   * Opens a saved chat in place of the one this is, which is kept. Says whether this is
+   * that chat now; if the program refused, it is the one it was, and the user is told why.
+   */
+  async become(id: string): Promise<boolean> {
+    if (id === this.sessionId) {
+      return true;
+    }
+    if (!this.canOpenChats || this.waking !== undefined || !(await this.leave())) {
+      return false;
     }
     const peer = this.peer;
     const previous = this.sessionId;
-    if (peer === undefined || this.blocked !== undefined) {
-      return;
+    const blocked = this.blocked;
+    // A chat that was never opened in the program has nothing to leave.
+    if (peer === undefined || (blocked !== undefined && !(previous === undefined && blocked.kind === 'starting'))) {
+      return false;
     }
     this.turn += 1;
     this.leaveTurns();
     this.unqueue();
     this.block({ kind: 'opening' });
     let kept: Kept | undefined;
+    const opening = this.load(id);
+    this.waking = opening.then(
+      () => undefined,
+      () => undefined,
+    );
     try {
-      kept = await this.load(id);
+      kept = await opening;
     } catch {
       // The program is gone, and what ended it says what comes next.
-      return;
+      return false;
+    } finally {
+      this.waking = undefined;
     }
-    this.blocked = undefined;
+    this.own = previous === undefined && kept !== undefined ? { kind: 'starting' } : undefined;
     this.reset();
     if (kept !== undefined) {
       // The chat stays, and with it the commands it has in the background.
       void this.readCommands();
       this.host.warn(refused('opened', kept.why, kept.said));
-    } else if (previous !== undefined && this.info?.canCloseSessions === true) {
+      return false;
+    }
+    if (previous !== undefined && this.agent.info?.canCloseSessions === true) {
       peer.request('session/close', { sessionId: previous }).catch(() => undefined);
-    }
-  }
-
-  /**
-   * Deletes a saved chat for good, after asking. Says whether it is gone. In place of the
-   * chat on screen a new one is opened.
-   */
-  async deleteChat(chat: Pick<ChatEntry, 'id' | 'title'>): Promise<boolean> {
-    const peer = this.peer;
-    if (peer === undefined || this.info?.canDeleteSessions !== true) {
-      return false;
-    }
-    const sure = await this.host.confirm(
-      `Delete the chat "${shownTitle(chat.title)}"?`,
-      'It is removed from this machine for good, for the terminal agent too.',
-      'Delete',
-    );
-    if (!sure || peer !== this.peer) {
-      return false;
-    }
-    const shown = chat.id === this.sessionId;
-    if (shown) {
-      this.stop();
-      await this.settled();
-    }
-    try {
-      await peer.request('session/delete', { sessionId: chat.id });
-    } catch (error) {
-      const why = refusal(error);
-      if (error instanceof ConnectionClosed) {
-        return false;
-      }
-      if (why !== 'unknown') {
-        this.host.warn(refused('deleted', why, describe(error)));
-        return false;
-      }
-    }
-    if (shown && peer === this.peer) {
-      // The program closed it with the deletion.
-      await this.fresh(false);
-    } else {
-      void this.findRecent();
     }
     return true;
   }
 
-  private exited(info: ExitInfo, configured: boolean): void {
-    this.peer?.close('The agent ended.');
-    this.peer = undefined;
-    this.process = undefined;
-    this.sessionId = undefined;
-    this.leaveTurns();
-    this.abandonAsked();
-    this.apply(this.transcript.settle());
-    if (info.expected) {
-      return;
-    }
-    const log = info.lastLog;
-    if (info.spawnError !== undefined) {
-      this.fail('The codevello program could not be started', info.spawnError, log, configured);
-      return;
-    }
-    const how = info.signal === null ? `exit code ${info.code ?? 'unknown'}` : `signal ${info.signal}`;
-    if (this.info === undefined) {
-      const old = log.some((line) => /unrecognized subcommand|unexpected argument/i.test(line));
-      this.fail(
-        'The codevello program ended while starting',
-        old
-          ? 'This version of the program has no editor mode yet. Update it, or clear ' +
-              '"codevello.executablePath" to use the one that comes with the extension.'
-          : `It ended with ${how} before it answered.`,
-        log,
-        configured,
-      );
-      return;
-    }
-    if (!this.info.canOpenSessions) {
-      this.fail('Codevello stopped unexpectedly', `The program ended with ${how}. The conversation is lost; restart to begin a new one.`, log);
-      return;
-    }
-    // The chat is saved, so the program is started again and tells it again. Once: one
-    // that keeps ending is shown as what it is.
-    if (Date.now() - this.revivedAt > REVIVE_PAUSE_MS) {
-      this.revivedAt = Date.now();
-      this.host.log(`the program ended unexpectedly (${how}); starting it again`);
-      void this.start(this.folder, `The program ended unexpectedly (${how}).`);
-      return;
-    }
-    const next = this.remembered() === undefined ? 'Restart to begin a new chat.' : 'Restart to open the chat again.';
-    this.fail('Codevello stopped unexpectedly', `The program ended with ${how}, for the second time in a minute. ${next}`, log);
-  }
-
-  private shutDown(): void {
-    this.generation += 1;
-    this.peer?.close('The agent was stopped.');
-    this.peer = undefined;
-    this.process?.stop();
-    this.process = undefined;
+  /**
+   * The program is gone, asked to or not. Nothing of this chat runs or waits in it any
+   * more; what nobody read goes back to the prompt. Says whether the chat was open in it.
+   */
+  programGone(): boolean {
+    const was = this.sessionId !== undefined;
     this.sessionId = undefined;
     this.running = false;
     this.leaveTurns();
     this.abandonAsked();
     this.unqueue();
+    this.own = { kind: 'starting' };
+    this.apply(this.transcript.settle());
+    return was;
+  }
+
+  /** Has it said, when it is opened again, why the program was started again meanwhile. */
+  revived(why: string): void {
+    this.revivedBy = why;
+  }
+
+  /** Ends the chat in the program, with its answer, its commands and what waits in it. It stays saved. */
+  end(): void {
+    const session = this.sessionId;
+    this.stop();
+    this.turn += 1;
+    this.leaveTurns();
+    this.queued = undefined;
+    this.sessionId = undefined;
+    this.post = undefined;
+    if (session !== undefined && this.agent.info?.canCloseSessions === true) {
+      this.peer?.request('session/close', { sessionId: session }).catch(() => undefined);
+    }
   }
 
   dispose(): void {
-    this.shutDown();
     this.changed.dispose();
-    this.told.dispose();
   }
 
   // ----- what the program asks and tells -----
@@ -949,9 +939,22 @@ export class ChatController {
     }
   }
 
-  private agentAsks(method: string, params: unknown): Promise<unknown> {
-    // Only the chat on screen can ask. One that is being told again asks nothing: what it
-    // once asked is over, and nothing in it can be answered.
+  /** Another chat asks to change `path`: an approval that waits here for that file says so. */
+  alsoAsked(path: string, other: SameFile): void {
+    this.apply(this.transcript.alsoAsked(path, other));
+  }
+
+  /** Whoever keeps the chats names the others to the user as they are called here. */
+  private others(call: Record<string, unknown>): SameFile[] {
+    return sameFile(call).map((other) => ({ title: this.host.titleOf(other.sessionId) ?? shownTitle(other.title), state: other.state }));
+  }
+
+  /**
+   * What the program asks of this chat. One that is being told again asks nothing: what it
+   * once asked is over, and nothing in it can be answered. The names the questions go by
+   * carry the name of the chat, so an answer meant for another chat fits none here.
+   */
+  asks(method: string, params: unknown): Promise<unknown> {
     const session = text(record(params)['sessionId']);
     const forThisSession = session !== undefined && session === this.sessionId;
     if (method === 'fs/read_text_file' && forThisSession) {
@@ -962,8 +965,8 @@ export class ChatController {
       }
     }
     if (method === 'session/request_permission' && forThisSession) {
-      const requestId = `a${this.nextAsk++}`;
-      const changes = this.transcript.approvalRequested(requestId, params, this.select('mode')?.current);
+      const requestId = `${this.key}.a${this.nextAsk++}`;
+      const changes = this.transcript.approvalRequested(requestId, params, this.select('mode')?.current, this.others(record(record(params)['toolCall'])));
       const shown = this.transcript
         .snapshot()
         .find((item) => item.kind === 'tool' && item.approval?.requestId === requestId);
@@ -983,7 +986,7 @@ export class ChatController {
       if (form === undefined) {
         return Promise.resolve({ action: 'decline' });
       }
-      const requestId = `q${this.nextAsk++}`;
+      const requestId = `${this.key}.q${this.nextAsk++}`;
       return new Promise((resolve) => {
         this.asked.set(requestId, { kind: 'question', resolve, form });
         this.apply(this.transcript.questionAsked(requestId, form));
@@ -1028,7 +1031,8 @@ export class ChatController {
     }
   }
 
-  private agentTells(method: string, params: unknown): void {
+  /** What the program says about this chat: its session, or the saved one it tells again. */
+  tells(method: string, params: unknown): void {
     const message = record(params);
     const session = text(message['sessionId']);
     if (method === `${EXTENSION_PREFIX}messages/changed`) {
@@ -1041,20 +1045,10 @@ export class ChatController {
       }
       return;
     }
-    if (method.startsWith(EXTENSION_PREFIX)) {
-      this.told.fire({ method: method.slice(EXTENSION_PREFIX.length), params });
-      return;
-    }
     if (method !== 'session/update' || session === undefined) {
       return;
     }
     const update = record(message['update']);
-    if (session !== this.sessionId && session !== this.loading?.id && update['sessionUpdate'] === 'available_commands_update') {
-      // The program names the commands of a session right behind the answer that opened
-      // it. Both may arrive together, and then this is read before the answer is taken up.
-      this.early = { session, commands: commandNames(update) };
-      return;
-    }
     if (session === this.loading?.id) {
       return this.retold(this.loading, update);
     }
@@ -1085,7 +1079,7 @@ export class ChatController {
       case 'config_option_update':
         this.options = selectOptions(update['configOptions']);
         this.refresh();
-        this.told.fire({ method: 'options/changed', params: {} });
+        this.agent.tell('options/changed', {});
         return;
       case 'current_mode_update':
         // The options that come with the answer or the next update carry the same news.
@@ -1101,28 +1095,28 @@ export class ChatController {
   async receive(message: FromView): Promise<void> {
     switch (message.type) {
       case 'ready':
-        this.context = editorContext.current();
-        return this.reset();
+        this.context = this.editorContext();
+        return this.reset(true);
+      case 'draft':
+        return this.keepDraft(message.text);
       case 'send':
         return this.prompt(message.text, message.withFile, message.withSelection, message.withoutImages === true);
       case 'attach':
-        return this.attachImage(message);
+        return this.attached.image(message);
       case 'attachFile':
-        return this.attachContent(message.name, message.text, message.data);
+        return this.attached.content(message.name, message.text, message.data);
       case 'attachPaths':
-        return this.attachFiles(message.uris.flatMap((uri) => fileUri(uri) ?? []));
+        return this.attached.files(message.uris.flatMap((uri) => fileUri(uri) ?? []));
       case 'detach':
-        this.pending = this.pending.filter((entry) => entry.id !== message.id);
-        this.attachNote = undefined;
-        return this.refresh();
+        return this.attached.drop(message.id);
       case 'getPicture':
         return this.tellPicture(message.id);
       case 'stop':
         return this.stop();
       case 'newChat':
-        return this.newChat();
+        return this.host.newChat();
       case 'openChat':
-        return this.openChat(message.id);
+        return this.host.openChat(message.id);
       case 'approve':
         return this.approve(message.requestId, message.choice);
       case 'answer':
@@ -1193,9 +1187,9 @@ export class ChatController {
     const queued = this.queued;
     if (queued !== undefined) {
       this.queued = undefined;
-      this.pending = [...queued.attachments, ...this.pending];
+      this.attached.giveBack(queued.attachments);
       if (queued.text.trim() !== '') {
-        this.host.returnToPrompt(queued.text);
+        this.toPrompt(queued.text);
       }
       this.refresh();
     }
@@ -1203,131 +1197,12 @@ export class ChatController {
 
   // ----- images and files of a message -----
 
-  /** Says why something was not attached, where the user looks: at the prompt. */
-  private notAttached(why: string): void {
-    this.attachNote = why;
-    this.refresh();
-  }
-
-  private hold(entry: Held): void {
-    this.pending.push(entry);
-    this.attachNote = undefined;
-    this.refresh();
-  }
-
-  /** An image the view scaled down. What a message may carry is checked here once more. */
-  private attachImage(image: Extract<FromView, { type: 'attach' }>): void {
-    const limits = this.info?.attach?.images;
-    if (limits === undefined || this.pending.some((entry) => entry.id === image.id)) {
-      return;
-    }
-    const bytes = decodedBytes(image.data);
-    const start = Buffer.from(image.data.slice(0, 24), 'base64');
-    const type = imageType(start);
-    if (type !== image.mimeType || !limits.mimeTypes.includes(type)) {
-      return this.notAttached(`${image.name} is not an image the program takes.`);
-    }
-    const refused = imageRefusal(limits, this.pending, bytes);
-    if (refused !== undefined) {
-      return this.notAttached(refused);
-    }
-    this.hold({ id: image.id, kind: 'image', name: image.name, bytes, width: image.width, height: image.height, mimeType: type, data: image.data });
-  }
-
-  /** Something without a path: a file dropped from another program, as its text or its bytes. */
-  private attachContent(name: string, text: string | undefined, data: string | undefined): void {
-    if (this.info?.attach?.files === undefined) {
-      return;
-    }
-    const id = `f${this.nextAttachment++}`;
-    if (text !== undefined) {
-      return this.hold({ id, kind: 'file', name, bytes: Buffer.byteLength(text), text });
-    }
-    if (data !== undefined) {
-      this.hold({ id, kind: 'file', name, bytes: decodedBytes(data), blob: data });
-    }
-  }
-
-  /**
-   * Files the user chose or dropped, by their place. An image among them goes to the view,
-   * which scales it down and attaches it like one that was pasted. Anything else is named
-   * to the program, which reads it when the message is sent.
-   */
-  private async attachFiles(uris: readonly vscode.Uri[]): Promise<void> {
-    const limits = this.info?.attach;
-    if (limits === undefined) {
-      return;
-    }
-    const images: { name: string; data: string }[] = [];
-    let refused: string | undefined;
-    for (const uri of uris) {
-      const name = path.basename(uri.fsPath);
-      try {
-        const stat = await vscode.workspace.fs.stat(uri);
-        if ((stat.type & vscode.FileType.File) === 0) {
-          refused = `${name} is a folder. Name it with @ instead.`;
-          continue;
-        }
-        const content = stat.size <= MAX_IMAGE_FILE_BYTES ? await vscode.workspace.fs.readFile(uri) : new Uint8Array();
-        if (imageType(content.subarray(0, SNIFF_BYTES)) !== undefined) {
-          images.push({ name, data: Buffer.from(content).toString('base64') });
-        } else if (limits.files === undefined) {
-          refused = `${name} is not an image, and this program takes no other files.`;
-        } else if (this.pending.some((entry) => 'uri' in entry && entry.uri === uri.toString())) {
-          continue;
-        } else {
-          this.pending.push({ id: `f${this.nextAttachment++}`, kind: 'file', name, bytes: stat.size, where: this.shown(uri.fsPath), uri: uri.toString() });
-        }
-      } catch {
-        refused = `${name} could not be read.`;
-      }
-    }
-    this.attachNote = refused;
-    this.refresh();
-    if (images.length > 0) {
-      this.send({ type: 'scale', images });
-    }
-  }
-
-  /** Lets the user choose files and images to go with the next message. */
-  private async chooseFiles(): Promise<void> {
-    if (this.info?.attach === undefined) {
-      return;
-    }
-    const chosen = await vscode.window.showOpenDialog({
-      canSelectMany: true,
-      canSelectFiles: true,
-      canSelectFolders: false,
-      openLabel: 'Attach',
-      title: 'Attach to the message',
-      ...(this.project === undefined ? {} : { defaultUri: this.project.uri }),
-      ...(this.info.attach.files === undefined ? { filters: { Images: ['png', 'jpg', 'jpeg', 'webp', 'gif'] } } : {}),
-    });
-    if (chosen !== undefined && chosen.length > 0) {
-      await this.attachFiles(chosen);
-    }
-  }
-
   /** The content of a picture the view shows: one that waits at the prompt, or one of the chat. */
   private tellPicture(id: string): void {
     const sent = [...this.sent.values()].flatMap((message) => message.attachments);
-    const waits = [...this.pending, ...(this.queued?.attachments ?? []), ...sent].find((entry) => entry.id === id);
+    const waits = [...this.attached.pending, ...(this.queued?.attachments ?? []), ...sent].find((entry) => entry.id === id);
     const found = waits !== undefined && 'data' in waits ? waits : this.transcript.pictures.get(id);
     this.send(found === undefined ? { type: 'picture', id } : { type: 'picture', id, mimeType: found.mimeType, data: found.data });
-  }
-
-  /** What was attached, as the blocks of a prompt. Only these carry the mark of the user's own hand. */
-  private attachedBlocks(attachments: readonly Held[]): Record<string, unknown>[] {
-    return attachments.map((entry) => {
-      if ('data' in entry) {
-        return { type: 'image', mimeType: entry.mimeType, data: entry.data, uri: attachmentUri(entry.name) };
-      }
-      if ('uri' in entry) {
-        return { type: 'resource_link', uri: entry.uri, name: entry.name, _meta: { 'codevello/byHand': true } };
-      }
-      const resource = 'text' in entry ? { text: entry.text } : { blob: entry.blob };
-      return { type: 'resource', resource: { uri: attachmentUri(entry.name), ...resource } };
-    });
   }
 
   /**
@@ -1338,23 +1213,21 @@ export class ChatController {
   private async prompt(prompt: string, withFile: boolean, withSelection: boolean, withoutImages = false, sent?: readonly Held[]): Promise<void> {
     const peer = this.peer;
     const sessionId = this.sessionId;
-    const attachments = sent ?? this.pending;
-    if (prompt.trim() === '' && attachments.length === 0) {
+    if (prompt.trim() === '' && (sent ?? this.attached.pending).length === 0) {
       return;
     }
     if (peer === undefined || sessionId === undefined || this.blocked !== undefined) {
       // Sent while a chat was being opened: the prompt is empty by now, so it gets its text back.
-      return prompt.trim() === '' ? undefined : this.host.returnToPrompt(prompt);
+      return prompt.trim() === '' ? undefined : this.toPrompt(prompt);
     }
     // Typed, the command does what its button does, and is no message of the conversation.
     if (prompt.trim() === '/compact' && this.commands.includes('compact') && !this.running) {
       return this.compact();
     }
-    if (sent === undefined) {
-      this.pending = [];
-      this.attachNote = undefined;
-    }
-    if (this.running && this.offers('messages')) {
+    const attachments = sent ?? this.attached.take();
+    // The page empties its prompt when it sends, and says so a moment later.
+    this.written = '';
+    if (this.running && this.agent.offers('messages')) {
       // Its answer comes when the program has read it, which nobody here waits for.
       void this.add(peer, sessionId, prompt, withFile, withSelection, withoutImages, attachments);
       return;
@@ -1368,7 +1241,7 @@ export class ChatController {
     this.remember(sessionId);
     const { labels, blocks } = this.composed(prompt, withFile, withSelection, attachments);
     this.apply(this.transcript.user(prompt, labels, this.pictured(attachments)));
-    await this.converse(peer, { sessionId, prompt: blocks, ...(withoutImages ? { _meta: { 'codevello/withoutImages': true } } : {}) });
+    await this.converse(peer, { sessionId, prompt: blocks, ...(withoutImages ? { _meta: { 'codevello/withoutImages': true } } : {}) }, { text: prompt, attachments });
   }
 
   /** A message as it is sent: its blocks, and what the conversation says went with it. */
@@ -1381,7 +1254,7 @@ export class ChatController {
     const written = prompt.trim() === '' ? [] : [{ type: 'text', text: prompt }];
     return {
       labels: [...files, ...context.labels, ...(handed === undefined ? [] : [label(handed)])],
-      blocks: [...written, ...this.attachedBlocks(attachments), ...told, ...context.blocks],
+      blocks: [...written, ...blocks(attachments), ...told, ...context.blocks],
     };
   }
 
@@ -1414,10 +1287,10 @@ export class ChatController {
   }
 
   /** Gives a message that nobody read back to the prompt, with what was attached to it. */
-  private giveBack(message: Sent): void {
-    this.pending = [...message.attachments, ...this.pending];
+  private giveBack(message: Pick<Sent, 'text' | 'attachments'>): void {
+    this.attached.giveBack(message.attachments);
     if (message.text.trim() !== '') {
-      this.host.returnToPrompt(message.text);
+      this.toPrompt(message.text);
     }
   }
 
@@ -1438,7 +1311,7 @@ export class ChatController {
    * turn, or begins the next turn with it; until it says which, the message waits in sight
    * and can be taken back. It is a request of its own, answered exactly once.
    */
-  private async add(peer: RpcPeer, sessionId: string, prompt: string, withFile: boolean, withSelection: boolean, withoutImages: boolean, attachments: readonly Held[]): Promise<void> {
+  private async add(peer: Agent, sessionId: string, prompt: string, withFile: boolean, withSelection: boolean, withoutImages: boolean, attachments: readonly Held[]): Promise<void> {
     const { labels, blocks } = this.composed(prompt, withFile, withSelection, attachments);
     const message: Sent = { id: `m${this.nextMessage++}`, text: prompt, attachments, labels, shown: false };
     this.sent.set(message.id, message);
@@ -1547,7 +1420,7 @@ export class ChatController {
       // A request that is wrong in itself, or too large to be sent, fails the same way again.
       const hopeless = error instanceof RpcError && error.code === (ErrorCode.InvalidRequest as number);
       const images = error instanceof RpcError && IMAGE_REASONS.includes(text(record(error.data)['reason']) ?? '');
-      this.apply(this.transcript.failed(describe(error), this.offers('retry') && (!hopeless || images), images));
+      this.apply(this.transcript.failed(describe(error), this.agent.offers('retry') && (!hopeless || images), images));
       return false;
     }
     if (result?.['stopReason'] === 'cancelled') {
@@ -1562,7 +1435,7 @@ export class ChatController {
   /** Reads the commands of the chat that was just opened: the program tells of them only when they change. */
   private async readCommands(): Promise<void> {
     const session = this.sessionId;
-    if (this.peer === undefined || session === undefined || !this.offers('commands')) {
+    if (this.peer === undefined || session === undefined || !this.agent.offers('commands')) {
       return;
     }
     try {
@@ -1615,8 +1488,12 @@ export class ChatController {
     await this.converse(this.peer, { sessionId: this.sessionId, prompt: [], _meta: { 'codevello/retry': true, ...(withoutImages ? { 'codevello/withoutImages': true } : {}) } });
   }
 
-  /** One request of the conversation and the answer to it, up to its end. */
-  private async converse(peer: RpcPeer, request: Record<string, unknown>): Promise<void> {
+  /**
+   * One request of the conversation and the answer to it, up to its end. `back` is the
+   * message it carries: where the program takes no further answer right now, nothing was
+   * said, and the message goes back to the prompt.
+   */
+  private async converse(peer: Agent, request: Record<string, unknown>, back?: Pick<Sent, 'text' | 'attachments'>): Promise<void> {
     let done = false;
     const turn = ++this.turn;
     const mine: Turn = { over: false };
@@ -1624,21 +1501,26 @@ export class ChatController {
     this.running = true;
     this.runningSince = Date.now();
     this.refresh();
-    const generation = this.generation;
+    const generation = this.agent.life;
     try {
       const result = record(await peer.request('session/prompt', request));
-      if (generation !== this.generation || turn !== this.turn) {
+      if (generation !== this.agent.life || turn !== this.turn) {
         return;
       }
       // Where a message began the next turn already, the end of this one was seen to then.
       done = mine.over || this.turnEnded(result, undefined);
     } catch (error) {
-      if (generation !== this.generation || turn !== this.turn || error instanceof ConnectionClosed) {
+      if (generation !== this.agent.life || turn !== this.turn || error instanceof ConnectionClosed) {
         return;
       }
-      this.turnEnded(undefined, error);
+      if (back !== undefined && reason(error) === 'too_many_running') {
+        this.apply([...this.transcript.unsent(), ...this.transcript.notice('warning', 'Not sent yet', describe(error))]);
+        this.giveBack(back);
+      } else {
+        this.turnEnded(undefined, error);
+      }
     } finally {
-      if (generation === this.generation && turn === this.turn) {
+      if (generation === this.agent.life && turn === this.turn) {
         if (this.holder === mine) {
           this.holder = undefined;
         }
@@ -1667,7 +1549,7 @@ export class ChatController {
       return;
     }
     const turn = ++this.turn;
-    const generation = this.generation;
+    const generation = this.agent.life;
     const mine: Turn = { over: false };
     this.holder = mine;
     this.running = true;
@@ -1677,11 +1559,11 @@ export class ChatController {
     try {
       await peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/compact' }] });
     } catch (error) {
-      if (generation === this.generation && turn === this.turn && !(error instanceof ConnectionClosed)) {
+      if (generation === this.agent.life && turn === this.turn && !(error instanceof ConnectionClosed)) {
         this.apply(this.transcript.notice('error', 'The conversation was not compacted', describe(error)));
       }
     } finally {
-      if (generation === this.generation && turn === this.turn) {
+      if (generation === this.agent.life && turn === this.turn) {
         if (this.holder === mine) {
           this.holder = undefined;
         }
@@ -1707,22 +1589,18 @@ export class ChatController {
     this.abandonAsked();
   }
 
-  /** A new chat in place of the one on screen, which is kept. It stays new after a reload. */
-  async newChat(): Promise<void> {
-    if (this.blocked?.kind === 'opening') {
-      return;
-    }
-    if (this.blocked !== undefined || this.peer === undefined) {
-      this.remember(undefined);
-      return this.start(this.folder);
-    }
-    if (await this.leave()) {
+  /**
+   * A new chat in place of this one, which is kept: for a program that holds one chat at a
+   * time. One that is working is stopped first, which the user has to want.
+   */
+  async startOver(): Promise<void> {
+    if (this.blocked?.kind !== 'opening' && this.waking === undefined && (await this.leave())) {
       await this.fresh(true);
     }
   }
 
   /** Puts a new chat on screen. `close` tells the program to let go of the one before. */
-  private async fresh(close: boolean): Promise<void> {
+  async fresh(close: boolean): Promise<void> {
     const peer = this.peer;
     if (peer === undefined) {
       return;
@@ -1734,13 +1612,14 @@ export class ChatController {
     const previous = this.sessionId;
     this.sessionId = undefined;
     this.title = undefined;
+    this.name = undefined;
     this.running = false;
     this.transcript = this.emptyTranscript();
     this.usage = undefined;
     this.commands = [];
     this.compacting = false;
     this.remember(undefined);
-    if (close && previous !== undefined && this.info?.canCloseSessions === true) {
+    if (close && previous !== undefined && this.agent.info?.canCloseSessions === true) {
       peer.request('session/close', { sessionId: previous }).catch(() => undefined);
     }
     try {
@@ -1860,7 +1739,11 @@ export class ChatController {
     const diff = this.transcript.diff(itemId);
     const item = this.transcript.snapshot().find((candidate) => candidate.id === itemId);
     if (diff !== undefined && item?.kind === 'tool') {
-      await this.diffs.open(diff, item.diff?.label ?? diff.path, this.waitsFor(itemId) ? itemId : undefined);
+      // Named with its chat: the answer given at the diff goes to this chat and no other.
+      const label = item.diff?.label ?? diff.path;
+      const waits = this.waitsFor(itemId);
+      // With several chats the tab says whose change it is, where the answer is given.
+      await this.diffs.open(diff, waits && this.host.count() > 1 ? `${label} \u00b7 ${this.summary(false).title}` : label, waits ? `${this.key}/${itemId}` : undefined);
     }
   }
 
@@ -1939,7 +1822,7 @@ export class ChatController {
 
   /** The user saw which models are new, so they are new no longer, in any chat. */
   private async modelsSeen(values: readonly string[]): Promise<void> {
-    if (this.peer === undefined || !this.offers('modelDiscovery')) {
+    if (this.peer === undefined || !this.agent.offers('modelDiscovery')) {
       return;
     }
     try {
@@ -1983,26 +1866,21 @@ export class ChatController {
     }
   }
 
-  // ----- the program's own methods, for the settings -----
-
-  /**
-   * Calls one of the program's own methods and returns its answer. Where the method is
-   * about a chat, it is about the one on screen.
-   */
-  async call(method: string, params: Record<string, unknown>, withSession = true, calledOff?: AbortSignal): Promise<unknown> {
-    if (this.peer === undefined) {
-      throw new ConnectionClosed('The codevello program is not running.');
-    }
-    const scope = withSession && this.sessionId !== undefined ? { sessionId: this.sessionId } : {};
-    return this.peer.request(`${EXTENSION_PREFIX}${method}`, { ...params, ...scope }, calledOff);
-  }
-
   // ----- commands of the view that only the editor can carry out -----
 
   private async command(name: HostCommand): Promise<void> {
     switch (name) {
       case 'restart':
-        return this.start(this.folder);
+        // What failed is this chat, not the program: the others go on, and only this one is tried again.
+        if (this.agent.blocked === undefined && this.own?.kind === 'failed' && this.sessionId === undefined) {
+          this.own = undefined;
+          return this.wake();
+        }
+        return this.host.restart();
+      case 'openChats':
+      case 'toTab':
+      case 'toSide':
+        return this.host.arrange(name, this);
       case 'addFileProblems': {
         const editor = vscode.window.activeTextEditor;
         return this.hand(editor === undefined ? [] : this.problemsOf(editor.document.uri, vscode.languages.getDiagnostics(editor.document.uri)));
@@ -2023,39 +1901,16 @@ export class ChatController {
       case 'previousChats':
         return this.host.previousChats();
       case 'attach':
-        return this.chooseFiles();
+        return this.attached.choose();
       case 'pickFolder': {
         const picked = await vscode.window.showWorkspaceFolderPick({
           placeHolder: 'Folder for a new chat',
         });
         if (picked !== undefined && picked.uri.scheme === 'file' && picked !== this.folder) {
-          await this.start(picked);
+          this.host.newChat(picked);
         }
       }
     }
-  }
-}
-
-/** What the view is told of something that waits at the prompt: all but its content. */
-function waiting(entry: Held): Pending {
-  return {
-    id: entry.id,
-    kind: entry.kind,
-    name: entry.name,
-    ...(entry.bytes === undefined ? {} : { bytes: entry.bytes }),
-    ...(entry.width === undefined ? {} : { width: entry.width }),
-    ...(entry.height === undefined ? {} : { height: entry.height }),
-    ...(entry.where === undefined ? {} : { where: entry.where }),
-  };
-}
-
-/** The place of a file the view named, or nothing for any other address. */
-function fileUri(address: string): vscode.Uri | undefined {
-  try {
-    const uri = vscode.Uri.parse(address, true);
-    return uri.scheme === 'file' ? uri : undefined;
-  } catch {
-    return undefined;
   }
 }
 

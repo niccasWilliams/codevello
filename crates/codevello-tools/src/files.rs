@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use tempfile::NamedTempFile;
 
 const MAX_WALK_DEPTH: usize = 12;
@@ -30,6 +31,10 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SNIPPET_CHARS: usize = 180;
 /// Characters shown before a match that is too far to the right to be seen otherwise.
 const SNIPPET_LEAD_CHARS: usize = 60;
+
+/// Held from the last look at a file until it is written. Several chats of one program may be
+/// allowed to change the same file in the same moment, and each has to see what the other wrote.
+static WRITING: Mutex<()> = Mutex::new(());
 
 /// Result of a side-effect-free tool: `content` goes to the model, `summary` to the UI.
 #[derive(Debug, Clone)]
@@ -80,7 +85,8 @@ impl PendingFileWrite {
     /// Refuses when the file no longer is what the diff was shown against: the user approved
     /// that diff, and writing anyway would silently discard whatever changed in between.
     pub fn commit(&self) -> Result<(), ToolError> {
-        if on_disk(&self.absolute_path) != self.original {
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        if !still_holds(&self.absolute_path, self.original.as_deref()) {
             return Err(ToolError::Stale(self.display_path.clone()));
         }
         self.write_atomically().map_err(|source| ToolError::Write {
@@ -128,7 +134,7 @@ pub fn prepare_undo(
     after: String,
 ) -> Result<PendingUndo, ToolError> {
     let absolute_path = resolve(policy, raw_path)?;
-    if on_disk(&absolute_path).as_ref() != Some(&after) {
+    if !still_holds(&absolute_path, Some(&after)) {
         return Err(ToolError::Stale(raw_path.to_owned()));
     }
     Ok(match before {
@@ -151,7 +157,8 @@ impl PendingUndo {
                 absolute_path,
                 content,
             } => {
-                if on_disk(absolute_path).as_ref() != Some(content) {
+                let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+                if !still_holds(absolute_path, Some(content)) {
                     return Err(ToolError::Stale(path.clone()));
                 }
                 fs::remove_file(absolute_path).map_err(|source| ToolError::Write {
@@ -177,9 +184,13 @@ fn new_temp_file(dir: &Path) -> io::Result<NamedTempFile> {
     NamedTempFile::new_in(dir)
 }
 
-/// The current text of a file, or `None` when there is none to read.
-fn on_disk(path: &Path) -> Option<String> {
-    load(path).ok()
+/// Whether a file holds exactly `text`, or does not exist where that is `None`. One that is there
+/// and cannot be read is neither: whatever it holds, nobody has seen it.
+fn still_holds(path: &Path, text: Option<&str>) -> bool {
+    match load(path) {
+        Ok(current) => text == Some(&*current),
+        Err(error) => error.kind() == io::ErrorKind::NotFound && text.is_none(),
+    }
 }
 
 /// The text of a file as it is saved, under the limits of the tools. The caller has asked the
@@ -615,6 +626,37 @@ mod tests {
         let create = prepare_write(&policy, "new.md", "mine\n").unwrap();
         fs::write(dir.path().join("new.md"), "theirs\n").unwrap();
         assert!(matches!(create.commit(), Err(ToolError::Stale(_))));
+    }
+
+    #[test]
+    fn a_new_file_never_replaces_one_that_cannot_be_read() {
+        let (dir, policy) = workspace(&[]);
+        let create = prepare_write(&policy, "icon.bin", "text\n").unwrap();
+        let theirs = [0xff, 0xfe, 0x00];
+        fs::write(dir.path().join("icon.bin"), theirs).unwrap();
+        assert!(matches!(create.commit(), Err(ToolError::Stale(_))));
+        assert_eq!(fs::read(dir.path().join("icon.bin")).unwrap(), theirs);
+    }
+
+    #[test]
+    fn of_two_changes_at_the_same_moment_only_one_is_written() {
+        let (dir, policy) = workspace(&[]);
+        for round in 0..200 {
+            let name = format!("{round}.txt");
+            fs::write(dir.path().join(&name), "a\nb\n").unwrap();
+            let changes = [("a", "one"), ("b", "two")]
+                .map(|(old, new)| prepare_edit(&policy, &name, old, new).unwrap());
+            let start = std::sync::Barrier::new(changes.len());
+            let run = |change: &PendingFileWrite| {
+                start.wait();
+                change.commit().is_ok()
+            };
+            let written = std::thread::scope(|scope| {
+                let threads = changes.each_ref().map(|change| scope.spawn(|| run(change)));
+                threads.map(|thread| thread.join().unwrap())
+            });
+            assert_eq!(written.iter().filter(|ok| **ok).count(), 1, "{round}");
+        }
     }
 
     #[test]

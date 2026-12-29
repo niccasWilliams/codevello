@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { RpcError } from '../agent/rpc';
-import type { ChatController } from '../chat/controller';
+import type { Chats } from '../chat/chats';
 import type { SettingsSection } from '../shared/model';
 import { isRecord, list, record, text } from '../shared/read';
 import { type CallError, fromSettings, type FromSettings, type SettingsFile, type SettingsMethod, type SettingsState, type ToSettings } from '../shared/settingsMessages';
@@ -44,7 +44,7 @@ export class SettingsPanel implements vscode.Disposable {
 
   constructor(
     private readonly extensionUri: vscode.Uri,
-    private readonly controller: ChatController,
+    private readonly controller: Chats,
     private readonly host: SettingsHost,
   ) {
     this.watch = [

@@ -45,6 +45,8 @@ struct State {
 
 struct RunningTurn {
     request: Id,
+    /// It answers a message. Taking changes back also holds the turn, but asks no model.
+    answers: bool,
     stop: Arc<Notify>,
     /// Somebody wanted it to stop, even if it ended by itself before it noticed.
     stopped: bool,
@@ -75,10 +77,11 @@ pub(crate) struct Next {
 }
 
 impl State {
-    fn begin(&mut self, request: Id) -> Stop {
+    fn begin(&mut self, request: Id, answers: bool) -> Stop {
         let stop = Stop::default();
         self.turn = Some(RunningTurn {
             request,
+            answers,
             stop: stop.clone(),
             stopped: false,
         });
@@ -105,18 +108,18 @@ impl Desk {
         })
     }
 
-    /// Begins a turn that answers `request` and returns what stops it; `None` while another
-    /// one is running.
+    /// Holds the turn for `request`, which is not a message, and returns what stops it; `None`
+    /// while another one is running.
     pub(crate) fn begin(&self, request: Id) -> Option<Stop> {
         let mut state = locked(&self.state);
-        state.turn.is_none().then(|| state.begin(request))
+        state.turn.is_none().then(|| state.begin(request, false))
     }
 
     /// Begins a turn with `message`, or has it wait for the running one if it has a name.
     pub(crate) fn submit(&self, message: Message) -> Result<Submitted, RpcError> {
         let mut state = locked(&self.state);
         if state.turn.is_none() {
-            let stop = state.begin(message.request.clone());
+            let stop = state.begin(message.request.clone(), true);
             return Ok(Submitted::Begins(message, stop));
         }
         if message.name.is_none() {
@@ -150,7 +153,7 @@ impl Desk {
             };
         }
         let begins = state.waiting.pop_front().map(|message| {
-            let stop = state.begin(message.request.clone());
+            let stop = state.begin(message.request.clone(), true);
             (message, stop)
         });
         Next {
@@ -161,6 +164,13 @@ impl Desk {
 
     pub(crate) fn is_busy(&self) -> bool {
         locked(&self.state).turn.is_some()
+    }
+
+    /// Whether a message is being answered, or will be as soon as the turn is free.
+    pub(crate) fn is_answering(&self) -> bool {
+        let state = locked(&self.state);
+        let turn = state.turn.as_ref();
+        turn.is_some_and(|turn| turn.answers || !state.waiting.is_empty())
     }
 
     /// Stops the running turn, if there is one. A turn that has not got as far as listening

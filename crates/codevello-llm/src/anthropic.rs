@@ -52,9 +52,12 @@ impl AnthropicProvider {
         redactor: SecretRedactor,
         memory: ModelMemory,
     ) -> Result<Self, LlmError> {
+        let pauses = memory.pauses.clone();
         let recall = Recall::new(memory, &profile);
+        let mut http = Http::new(profile, api_key, redactor)?;
+        http.pauses = pauses;
         Ok(Self {
-            http: Http::new(profile, api_key, redactor)?,
+            http,
             temperature: AtomicBool::new(true),
             caching: AtomicBool::new(true),
             recall,

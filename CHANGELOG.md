@@ -8,6 +8,15 @@ Notable changes are listed here. The format follows
 
 ### Added
 
+- Several chats at the same time over one connection: up to 12 open and 4 answering. An editor is told
+  the limits, and a refusal says what to do.
+- The approval of a file change names the other open chats that have changed the same file or ask to.
+  [docs/editor-protocol.md](docs/editor-protocol.md#several-chats-at-the-same-time) has the details.
+- VS Code: several chats side by side. **New Chat** stops nothing, a list of the open chats says what
+  each does and which one waits, and a chat moves into a tab, a window of its own and back. The open
+  chats are back after a reload, each with what waited in its prompt.
+- VS Code: the workbench names the chats at work on the repository, and **Ask Codevello** opens a chat
+  named after the matter.
 - **A repository as template**, for you or for the team. The program says how far a repository is from
   it, by meaning and not line by line: checks, components and their versions, tools, files and more,
   each with file and line on both sides. What differs on purpose can be declared and stays quiet.
@@ -27,8 +36,25 @@ Notable changes are listed here. The format follows
   - The agent can read the Terraform of the repository and the plan of a pipeline, without values and
     with what is incomplete or of another commit said first.
 
+### Changed
+
+- At most 24 commands run in the background in all chats of an editor together, still 8 in each.
+- When an endpoint asks for a short pause, all chats that use the same model there keep to it.
+
 ### Fixed
 
+- A file that came or changed within a few milliseconds of another one could be missing from the
+  workbench until something else changed.
+- A question of the model is shown once in VS Code, with the answer set apart from it, and is kept in
+  full with the chat: a chat that is loaded says what was asked and answered in
+  `_meta["codevello/question"]` of the call.
+- A file the model writes as a whole no longer replaces what somebody else, such as another chat, has
+  written since the model saw it. The model is told to read it again.
+- Two changes to one file that are approved in the same moment no longer overwrite each other, and a
+  new file never replaces one that has appeared meanwhile and cannot be read as text.
+- Saving a connection no longer gives every open chat the same model and reasoning effort.
+- The MCP servers of a chat end as soon as it is closed, and a chat can be opened again at once, even
+  while an endpoint is still being asked for its models.
 - `npm install -g codevello` right after a release could bring a package without its program. The main
   package now appears only once the files of all platform packages can be fetched.
 

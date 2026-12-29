@@ -13,6 +13,7 @@ use codevello_mcp::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, RwLock};
@@ -27,7 +28,8 @@ const STARTUP_PATIENCE: Duration = Duration::from_secs(8);
 pub(crate) struct McpHub {
     shared: Arc<Shared>,
     /// Connections being made, by server. Dropping one ends it with the process it started.
-    connecting: Mutex<HashMap<String, Connecting>>,
+    /// `None` once the session has ended.
+    connecting: Mutex<Option<HashMap<String, Connecting>>>,
     /// One change to the servers at a time, so that the later one is the one that stays.
     changing: tokio::sync::Mutex<()>,
 }
@@ -48,6 +50,8 @@ struct Shared {
     manager: Arc<RwLock<McpManager>>,
     policy: Arc<RwLock<PolicyEngine>>,
     servers: Mutex<BTreeMap<String, Known>>,
+    /// The session has ended. Its id may name another one by now, so nothing is told any more.
+    closed: AtomicBool,
     /// Counts what happened to the servers, for whoever waits for one.
     changes: watch::Sender<u64>,
 }
@@ -111,15 +115,39 @@ impl McpHub {
                 manager: Arc::new(RwLock::new(manager)),
                 policy,
                 servers: Mutex::default(),
+                closed: AtomicBool::new(false),
                 changes: watch::Sender::new(0),
             }),
-            connecting: Mutex::default(),
+            connecting: Mutex::new(Some(HashMap::new())),
             changing: tokio::sync::Mutex::default(),
         };
         for (name, (config, from_editor)) in servers {
             hub.connect(&name, config, from_editor).await;
         }
         hub
+    }
+
+    /// Ends every server and every attempt to reach one. Said out loud and not left to the last
+    /// reference: work that still looks at the session for a moment would keep them running.
+    pub(crate) fn close(&self) {
+        self.shared.closed.store(true, Ordering::SeqCst);
+        drop(locked(&self.connecting).take());
+        locked(&self.shared.servers).clear();
+        let manager = self.shared.manager.clone();
+        tokio::spawn(async move {
+            let mut manager = manager.write().await;
+            let names = manager.statuses().iter().map(|status| status.name.clone());
+            for name in names.collect::<Vec<_>>() {
+                manager.forget(&name);
+            }
+        });
+    }
+
+    /// Ends an attempt that is still running, and the program it may have started. Returns
+    /// whether the session is still there.
+    fn give_up(&self, name: &str) -> bool {
+        let mut connecting = locked(&self.connecting);
+        connecting.as_mut().map(|it| it.remove(name)).is_some()
     }
 
     pub(crate) fn manager(&self) -> Arc<RwLock<McpManager>> {
@@ -143,7 +171,7 @@ impl McpHub {
         if let Some(config) = config {
             return self.connect(name, config, false).await;
         }
-        locked(&self.connecting).remove(name);
+        self.give_up(name);
         locked(&self.shared.servers).remove(name);
         self.shared.manager.write().await.forget(name);
         self.shared.changed(name).await;
@@ -159,8 +187,9 @@ impl McpHub {
     }
 
     async fn connect(&self, name: &str, config: McpServerConfig, from_editor: bool) {
-        // Ends an attempt that is still running, and the program it may have started.
-        locked(&self.connecting).remove(name);
+        if !self.give_up(name) {
+            return;
+        }
         let attempt = {
             let mut servers = locked(&self.shared.servers);
             let attempt = servers.get(name).map_or(0, |known| known.attempt) + 1;
@@ -192,7 +221,11 @@ impl McpHub {
             drop(manager);
             shared.changed(&server).await;
         });
-        locked(&self.connecting).insert(name.to_owned(), Connecting(task.abort_handle()));
+        let attempt = Connecting(task.abort_handle());
+        // Closed meanwhile, it is dropped, which ends it.
+        if let Some(connecting) = locked(&self.connecting).as_mut() {
+            connecting.insert(name.to_owned(), attempt);
+        }
     }
 
     /// Waits for servers that were started only just now, so that the model gets to know their
@@ -296,6 +329,9 @@ impl Shared {
             None => Value::Null,
         };
         let params = json!({ "sessionId": self.session, "name": name, "server": server });
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let method = format!("{EXTENSION_PREFIX}mcp/changed");
         self.channel.out.notify(&method, params).await;
     }

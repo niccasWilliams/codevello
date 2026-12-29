@@ -16,6 +16,12 @@ test('the workbench page may read what it shows and can name nothing that change
   assert.deepEqual(fromWorkbench({ type: 'run', id: 2, preview: 'p1', typed: '2.8.0', confirm: true }), { type: 'run', id: 2, preview: 'p1', typed: '2.8.0' });
   assert.deepEqual(fromWorkbench({ type: 'tokenPage', scope: 'read_api' }), { type: 'tokenPage', scope: 'read_api' });
   assert.deepEqual(fromWorkbench({ type: 'part', part: 'versions' }), { type: 'part', part: 'versions' });
+  // A question for the chat may name the chat it opens, and a chat the host named can be shown.
+  assert.deepEqual(fromWorkbench({ type: 'askChat', about: 'The job failed.', log: 'not ok 14', title: 'Failed job unit', send: true }), { type: 'askChat', about: 'The job failed.', log: 'not ok 14', title: 'Failed job unit' });
+  assert.deepEqual(fromWorkbench({ type: 'askChat', about: 'The job failed.', log: 'not ok 14', title: 'x'.repeat(200) }), { type: 'askChat', about: 'The job failed.', log: 'not ok 14' });
+  assert.deepEqual(fromWorkbench({ type: 'showChat', key: 'c2', place: 'tab' }), { type: 'showChat', key: 'c2' });
+  assert.equal(fromWorkbench({ type: 'showChat', key: '' }), undefined);
+  assert.equal(fromWorkbench({ type: 'showChat', key: 7 }), undefined);
 
   const refused: unknown[] = [
     undefined,

@@ -8,6 +8,7 @@ Only the editor's own surface should call these methods, on behalf of the user. 
 way to reach them, and no file of a project changes what they do.
 
 - [Conventions](#conventions)
+- [Several chats at the same time](#several-chats-at-the-same-time)
 - [Connections and models](#connections-and-models)
 - [Options and usage of a session](#options-and-usage-of-a-session)
 - [Images and files in a message](#images-and-files-in-a-message)
@@ -32,8 +33,8 @@ way an editor has to know about.
 
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
-  "changes": 1, "commands": 1, "connections": 1, "connectionEditing": 1, "context": 1, "fileSearch": 1,
-  "images": 1, "mcp": 1, "mcpImport": 1, "messages": 1,
+  "changes": 1, "chats": 1, "commands": 1, "connections": 1, "connectionEditing": 1, "context": 1,
+  "fileSearch": 1, "images": 1, "mcp": 1, "mcpImport": 1, "messages": 1,
   "modelDiscovery": 1, "modelRefresh": 1, "retry": 1, "settings": 1
 } } } }
 ```
@@ -73,6 +74,7 @@ know in an answer.
 | `invalid_json`, `unsupported` | About an import; `invalid_json` may have `line` and `column`. |
 | `folder_not_found`, `file` | About a path. |
 | `too_many_messages`, `unknown_command` | About a [waiting message](#messages-while-a-turn-runs) or a [command in the background](#commands-in-the-background). |
+| `too_many_chats`, `too_many_running` | There is no room for [another chat or answer](#several-chats-at-the-same-time). |
 | `images_unsupported`, `image_refused` | A prompt failed because of its [images](#a-model-that-sees-no-images). |
 
 An error without a `reason` is one of the protocol, such as an unknown session (`-32002`), or about
@@ -80,6 +82,70 @@ a field of a connection (`-32602`), where the message says which.
 
 **Credentials** go in once and never come out, in no answer, error or log. An answer says that a
 value is stored, not what it is.
+
+## Several chats at the same time
+
+`"chats": 1` in the capabilities. One program serves several sessions over one connection, also of
+different projects, and several of them can answer at the same time. How many is said beside it:
+
+```json
+{ "agentCapabilities": { "_meta": { "codevello/chats": { "maxOpen": 12, "maxRunning": 4 } } } }
+```
+
+Go by `sessionId` in every notification and every request of the program. Those of several chats
+alternate, and several can wait for an approval at once.
+
+`session/new`, `session/load` and `session/resume` are refused while `maxOpen` sessions are open. One
+that is open already can be loaded again and needs no second place. `session/close` makes room:
+
+```json
+{ "code": -32602, "message": "12 chats are open, which is the limit. Close one to open another.",
+  "data": { "reason": "too_many_chats" } }
+```
+
+`session/prompt` is refused while `maxRunning` other sessions are answering. Nothing is added to the
+conversation, a failed request can still be [tried again](#trying-a-failed-request-again), and the
+session is free. `/compact` counts as an answer, `changes/undo` does not. A message for a session that
+is answering already is not refused for this, nor does it lose its turn:
+
+```json
+{ "code": -32602,
+  "message": "4 chats are answering already, which is the limit. Wait for one to finish, or stop one.",
+  "data": { "reason": "too_many_running" } }
+```
+
+**Each chat has its own** mode, approvals "for the session", chosen model, waiting messages, commands
+in the background and MCP servers. The servers are started once per open chat and end with it, so
+open a chat only when it is shown. `session/close` stops what belongs to that chat and nothing else.
+
+**All chats share** the connections with their keys and lists of models, the settings, and the
+sign-ins. A change is told to each open chat under its own `sessionId`. When an endpoint asks one chat
+to wait, for up to 20 seconds, the others wait as well before they ask the same model.
+
+### Two chats, one file
+
+A change is written only if the file still holds what the shown difference began with. If another chat
+or anybody else changed it while the question was open, the call ends as `failed`, and the model is
+told to read the file again. A whole file is not replaced if it is no longer what the chat has seen of
+it, nor, where nobody is asked, if the chat has never read it. `changes/undo` leaves such a file alone.
+
+If another open chat has to do with the file, the approval says so in `toolCall._meta`, and so does the
+question about [unsaved text](#unsaved-files):
+
+```json
+{ "codevello/reason": "…",
+  "codevello/sameFile": { "path": "src/app.ts", "chats": [
+    { "sessionId": "sess_2", "title": "Fix the build", "state": "changed" }] } }
+```
+
+- `state` is `changed` if that chat has changed the file since it was opened in this program, and
+  `waiting` if it asks for an approval to change it right now. `title` is `null` before its first
+  message.
+- `path` is what the asking chat calls the file. Files are compared by their real place, so chats of
+  overlapping projects find each other.
+- It says how things were when the question was asked. An open question is not updated: when a chat
+  asks later, only its own question names the other one.
+- What a command or a tool of an MCP server changed is not known here. It is still never written over.
 
 ## Connections and models
 
@@ -247,6 +313,9 @@ scheme, host and port. If `baseUrl` leads elsewhere, `save` and `test` send noth
 `apiKey: true` needs a typed `apiKey` or `"removeKey": true`. Each of `names` needs a value in
 `extraHeaders` or has to be left out of it. Another path on the same host needs neither.
 
+The model and the effort a chat has chosen on the connection stay as they are. A new one from the form
+holds for the chats that had the one the form showed, and for all of them at another address.
+
 The key goes to the credential store. The answer is that of `connections/list`, as it is for the
 next three methods, and every open chat is told its options with `config_option_update`.
 
@@ -278,8 +347,8 @@ Removes the connection and its key. A chat that used it goes on with the one now
 
 ### `_codevello/connections/activate`
 
-Makes it the one in use, in all open chats and for new ones. To change a single chat, set its
-`model` option.
+Makes it the one in use, in all open chats and for new ones; `activate` of `connections/save` does
+the same. To change a single chat, set its `model` option.
 
 ```json
 { "name": "team" }
@@ -624,7 +693,8 @@ An editor that shows them says so, and only then gets `_codevello/commands/chang
   started.
 - `lastLine` is the last line that is not blank, without colours, at most 200 characters, or `null`.
 - `id` is unique in the session. `command` can have several lines.
-- Up to 8 run at a time. The last 16 that have ended stay in the list.
+- Up to 8 run at a time in a chat, and up to 24 in all open chats together. A command beyond that is
+  not started, and the model is told why. The last 16 that have ended stay in the list.
 
 ### `_codevello/commands/list`
 
@@ -670,6 +740,26 @@ Known secrets are removed from all output, as in the output of any command.
 Calls that only read can run side by side: up to six `tool_call`s are then `in_progress`, and their
 updates alternate. Go by `toolCallId`, not by the call that came last. Calls that change something,
 run a command or ask never overlap with another one.
+
+## Questions of the model
+
+A question to the user is a tool call named `ask_user` and, for an editor with `elicitation.form`, an
+`elicitation/create` that carries its `toolCallId`. Show the question once, as a question: the call
+beside it says nothing more. The form has the question as `message`, the options with their
+descriptions in `_meta`, and a field for an answer of the user's own.
+
+When the chat is loaded, no form is sent again. The call then carries what was asked and what was
+answered, in full; `answer` is `null` if the question was skipped:
+
+```json
+{ "sessionUpdate": "tool_call", "toolCallId": "call_4", "name": "ask_user", "status": "completed",
+  "title": "Ask: Which database should the tests run against?",
+  "_meta": { "codevello/question": {
+    "question": "Which database should the tests run against?", "answer": "SQLite" } } }
+```
+
+A question the turn ended on, and one of a chat saved before this was added, has only the `title`,
+which is cut after 60 characters. Both texts are redacted like everything a chat keeps.
 
 ## Modes and approvals
 

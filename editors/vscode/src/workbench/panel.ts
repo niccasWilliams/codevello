@@ -4,10 +4,10 @@
 
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { ChatController } from '../chat/controller';
+import type { Chats } from '../chat/chats';
 import { samePath } from '../shared/paths';
 import { unlinked } from '../shared/untrusted';
-import { fromWorkbench, type Intent, type ToWorkbench, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
+import { fromWorkbench, type Intent, type ToWorkbench, type WorkbenchChat, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
 import { actionRequest } from '../shared/workbenchRead';
 import { Desk, type Program } from './desk';
 
@@ -15,8 +15,10 @@ export interface WorkbenchHost {
   confirm(message: string, detail: string, action: string): Promise<boolean>;
   command(name: WorkbenchCommand): void;
   log(line: string): void;
-  /** Puts a request into the prompt of the chat and brings the chat to the front. */
-  compose(request: string): void;
+  /** Opens a chat with a task in its prompt and brings it to the front. Nothing is sent. */
+  ask(task: { readonly title?: string; readonly prompt: string }): void;
+  /** Brings one of the open chats to the front. */
+  showChat(key: string): void;
   /** Something was changed from the workbench. */
   changed(): void;
 }
@@ -47,7 +49,7 @@ export class WorkbenchPanel implements vscode.Disposable {
 
   constructor(
     private readonly extensionUri: vscode.Uri,
-    private readonly controller: ChatController,
+    private readonly controller: Chats,
     private readonly host: WorkbenchHost,
   ) {
     this.program = { call: (method, params, calledOff) => controller.call(method, params, false, calledOff) };
@@ -132,7 +134,8 @@ export class WorkbenchPanel implements vscode.Disposable {
         cwd: () => this.cwd(),
         open: (path, line) => void this.open(path, line),
         openUrl: (url) => void this.openUrl(url),
-        compose: (request) => this.host.compose(request),
+        compose: (request, title) => this.host.ask({ prompt: request, ...(title === undefined || title === '' ? {} : { title }) }),
+        showChat: (key) => this.host.showChat(key),
         confirm: (message, detail, action) => this.host.confirm(message, detail, action),
         command: (name) => this.host.command(name),
         log: (line) => this.host.log(`workbench: ${line}`),
@@ -236,7 +239,13 @@ export class WorkbenchPanel implements vscode.Disposable {
             : blocked?.kind === 'failed'
               ? { why: `${blocked.title}. ${blocked.detail}`, whyAction: 'restart' }
               : { why: 'Codevello is starting\u2026' };
-    return { usable: running && path !== undefined, ...why, folder: frame.folder, ...(path === undefined ? {} : { path }) };
+    // The chats that work on this repository: whoever changes it from here should know of them.
+    const here = this.controller.project?.uri.toString();
+    const chats = this.controller
+      .list()
+      .filter((chat) => chat.folder === here && (chat.state === 'waiting' || chat.state === 'running' || chat.commands > 0))
+      .map((chat): WorkbenchChat => ({ key: chat.key, title: chat.title, state: chat.state === 'waiting' ? 'waiting' : 'running', doing: chat.doing, commands: chat.commands }));
+    return { usable: running && path !== undefined, ...why, folder: frame.folder, ...(path === undefined ? {} : { path }), ...(chats.length === 0 ? {} : { chats }) };
   }
 
   private tellState(): void {

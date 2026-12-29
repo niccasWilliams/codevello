@@ -3,7 +3,7 @@
 
 import type { ToView } from '../shared/messages';
 import type { Frame } from '../shared/model';
-import { send } from './api';
+import { send, showing, unclaimedDraft } from './api';
 import { keepOnly, pictureTold } from './attach';
 import { closePicture } from './lightbox';
 import { Composer } from './composer';
@@ -127,9 +127,12 @@ function showBefore(frameChanged = false): void {
   // The chat is named above it once something was said; before that the greeting stands there.
   const named = kind === 'none' && frame.title !== undefined && frame.title !== '';
   title.hidden = !named;
-  if (named && title.textContent !== frame.title) {
-    title.textContent = frame.title ?? '';
-    title.title = frame.title ?? '';
+  const where = frame.folders > 1 ? frame.folder : '';
+  const head = JSON.stringify([frame.title, where]);
+  if (named && title.dataset['shown'] !== head) {
+    title.dataset['shown'] = head;
+    title.replaceChildren(h('span', { class: 'chat-title-name' }, frame.title ?? ''), where === '' ? '' : h('span', { class: 'chat-title-where' }, where));
+    title.title = where === '' ? (frame.title ?? '') : `${frame.title ?? ''} \u00b7 ${where}`;
   }
   if (!frameChanged && kind === beforeDrawn) {
     return;
@@ -156,16 +159,24 @@ function showBefore(frameChanged = false): void {
 /** Messages come from the extension host only; anything without a known type is dropped. */
 function receive(message: ToView): void {
   switch (message.type) {
-    case 'reset':
+    case 'reset': {
+      // A prompt the page kept before the host kept prompts is not lost to an empty one.
+      const before = message.frame.chat === undefined || message.draft !== '' ? '' : unclaimedDraft();
+      showing(message.frame.chat);
       frame = message.frame;
       ahead = message.now === undefined ? ahead : message.now - Date.now();
+      if (message.draft !== undefined) {
+        composer.write(message.draft === '' ? before : message.draft, before !== '');
+      }
       closePicture();
       keepOnly(new Set([...message.items.flatMap((item) => (item.kind === 'user' ? (item.pictures ?? []) : [])), ...(message.frame.attachments ?? [])].map((picture) => picture.id)));
       transcript.reset(message.items);
       layout();
       // Only now is everything in sight that the end is measured by.
       return transcript.toEnd();
+    }
     case 'frame':
+      showing(message.frame.chat);
       frame = message.frame;
       ahead = message.now === undefined ? ahead : message.now - Date.now();
       return layout();

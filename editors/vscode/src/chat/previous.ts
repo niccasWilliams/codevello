@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { type ChatEntry, listed } from '../shared/chats';
-import type { ChatController } from './controller';
+import type { Chats } from './chats';
 
 interface Row extends vscode.QuickPickItem {
   readonly chat: ChatEntry;
@@ -14,10 +14,10 @@ interface Row extends vscode.QuickPickItem {
 const DELETE: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('trash'), tooltip: 'Delete This Chat' };
 
 /**
- * Shows the list. Choosing a chat opens it in the view; the button of a row deletes that
+ * Shows the list. Choosing a chat opens it beside those that are open; the button of a row deletes that
  * chat, after a question, and leaves the list open.
  */
-export async function pickChat(controller: ChatController, show: () => Promise<void>): Promise<void> {
+export async function pickChat(controller: Chats): Promise<void> {
   if (!controller.canOpenChats) {
     void vscode.window.showInformationMessage('This version of the codevello program keeps no chats.');
     return;
@@ -57,7 +57,7 @@ export async function pickChat(controller: ChatController, show: () => Promise<v
       return;
     }
     picker.hide();
-    void controller.openChat(chosen.chat.id).then(show);
+    void controller.openChat(chosen.chat.id).then(() => controller.focus());
   });
   picker.onDidTriggerItemButton(({ item }) => void remove(item.chat));
   picker.onDidHide(() => picker.dispose());

@@ -549,6 +549,34 @@ async fn waits_as_long_as_the_server_asks_before_a_retry() {
 }
 
 #[tokio::test]
+async fn a_pause_the_server_asks_of_one_chat_holds_for_the_others() {
+    let busy = rejection(429, "Slow down").header("retry-after-ms", "500");
+    let server = MockServer::start([busy, greeting(), greeting(), greeting()]).await;
+    let memory = ModelMemory::default();
+    let provider = || {
+        let (profile, key) = (profile(&server.url), Some(KEY.to_owned()));
+        let (redactor, memory) = (SecretRedactor::new(), memory.clone());
+        OpenAiCompatibleProvider::with_memory(profile, key, redactor, memory).unwrap()
+    };
+    let (first, second) = (provider(), provider());
+    let started = std::time::Instant::now();
+    let later = async {
+        while server.received().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Another model has a limit of its own.
+        chat(&second, request("gpt-4.1-mini")).await.0.unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        chat(&second, request("gpt-4.1")).await.0.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(500));
+    };
+    let (answered, ()) = tokio::join!(chat(&first, request("gpt-4.1")), later);
+    answered.0.unwrap();
+    assert_eq!(server.received().len(), 4, "nobody was refused twice");
+}
+
+#[tokio::test]
 async fn shows_thinking_written_into_the_answer_apart_from_it() {
     let chunks = ["<thi", "nk>Hm", "m</th", "ink>\n\nHel", "lo"];
     let chunks: Vec<Value> = chunks
