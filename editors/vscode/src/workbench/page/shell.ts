@@ -162,7 +162,7 @@ export function unread(shell: Shell, failure: Failure, again: () => void, what: 
       return h(
         'div',
         { class: 'notice' },
-        status('info', 'This folder is not a Git repository, so there are no branches to show.'),
+        status('info', `This folder is not a Git repository, so there is nothing to read about ${what}.`),
         h('p', { class: 'muted' }, 'Run ', h('code', {}, 'git init'), ' in a terminal to make it one, or open a folder that is one.'),
         way('Open Folder', () => post({ type: 'command', name: 'openFolder' }), false),
       );

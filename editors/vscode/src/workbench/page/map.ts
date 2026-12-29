@@ -117,6 +117,8 @@ export class MapPart implements Part {
   private readonly blockedLayer = svg('g', { class: 'map-edges map-blocked' });
   private readonly nodeLayer = svg('g', { class: 'map-nodes' });
   private readonly readout = h('aside', { class: 'map-readout', 'aria-live': 'polite' });
+  /** One line below the picture: what the pointer rests on or what is picked, in full. */
+  private readonly caption = h('div', { class: 'map-caption' });
   private readonly listing = h('div', { class: 'map-list' });
   private readonly found = h('span', { class: 'muted map-found', 'aria-live': 'polite' });
   private readonly search = h('input', { type: 'search', class: 'map-search', placeholder: 'Find a repository, image, component\u2026', 'aria-label': 'Find in the map', spellcheck: 'false' });
@@ -136,6 +138,8 @@ export class MapPart implements Part {
   /** Whether what depends on the picked thing through others is lit like what uses it itself. */
   private everything = false;
   private fittedOnce = false;
+  /** A map that was just read comes into sight from this repository outwards, once. */
+  private entering = false;
   private readonly watcher = new ResizeObserver(() => this.resized());
 
   private readonly asks = new Asks();
@@ -158,6 +162,13 @@ export class MapPart implements Part {
       this.point(event.target instanceof Element ? event.target.closest<SVGGElement>('.node')?.dataset['id'] : undefined);
     });
     this.nodeLayer.addEventListener('pointerleave', () => this.point(undefined));
+    // What has come into sight is like everything else again: put back later, it does not come in twice.
+    this.canvas.addEventListener('animationend', (event) => {
+      if (event.target instanceof SVGGElement) {
+        event.target.classList.remove('enter');
+        event.target.style.animationDelay = '';
+      }
+    });
     this.stage.append(this.canvas);
     this.watcher.observe(this.stage);
     this.search.addEventListener('input', () => {
@@ -209,7 +220,7 @@ export class MapPart implements Part {
   }
 
   private head(): HTMLElement {
-    return partHead('Map', 'What this repository takes from where: other repositories, components, packages and images. Pick something to see what depends on it.');
+    return partHead('Map', 'What this repository takes from where: other repositories, components, packages and images.');
   }
 
   private async load(): Promise<void> {
@@ -253,6 +264,7 @@ export class MapPart implements Part {
     if (!this.loaded) {
       this.fittedOnce = false;
     }
+    this.entering = !this.fittedOnce && !still();
     this.loaded = true;
     this.relay();
     this.frameIn();
@@ -329,7 +341,7 @@ export class MapPart implements Part {
       h('li', {}, h('span', { class: 'legend-line moving' }), 'moves without a change here'),
       h('li', {}, h('span', { class: 'legend-line blocked' }), 'blocked: stops at the border'),
     );
-    set(this.body, this.mode === 'picture' ? h('div', { class: 'map-picture' }, this.stage, legend) : this.listing, this.readout);
+    set(this.body, this.mode === 'picture' ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame' }, this.stage, this.caption), legend) : this.listing, this.readout);
     this.body.dataset['mode'] = this.mode;
     set(this.element, 
       this.head(),
@@ -339,7 +351,36 @@ export class MapPart implements Part {
     );
     this.drawList();
     this.drawReadout();
+    this.drawCaption();
     this.mark();
+  }
+
+  /**
+   * Says in full what the pointer rests on, or else what is picked: a box holds only the end
+   * of a long name, and what is told about a picked thing may stand below the window.
+   */
+  private drawCaption(): void {
+    const id = this.pointed ?? this.selected;
+    const placed = id === undefined ? undefined : this.laid?.nodes.find((entry) => entry.id === id);
+    if (id === undefined || placed === undefined) {
+      set(this.caption, h('span', { class: 'muted caption-rest' }, 'Point at a box to read it in full. Pick it to see what depends on it.'));
+      return;
+    }
+    const { node, group } = placed;
+    const ofRepositories = group?.key.startsWith('repository') === true;
+    const [users, uses] = [this.web.users(id).size, this.web.uses(id).size];
+    const facts =
+      group !== undefined
+        ? [plural(group.count, ofRepositories ? 'repository' : 'entry', ofRepositories ? 'repositories' : 'entries'), 'pick it to unfold']
+        : [[KIND_WORD[node?.kind ?? 'repository'], node?.version ?? ''].filter((part) => part !== '').join(' '), users > 0 ? `used by ${users}` : '', uses > 0 ? `takes from ${uses}` : ''];
+    const picked = id === this.selected;
+    set(
+      this.caption,
+      icon(KIND_SIGN[node?.kind ?? 'group']),
+      h('strong', { class: 'caption-name' }, exact(node?.label ?? group?.label ?? '')),
+      h('span', { class: 'muted caption-facts' }, facts.filter((fact) => fact !== '').join(' \u00b7 ')),
+      picked && button('Details', { class: 'link caption-more', title: 'Show what is told about it' }, () => this.readout.scrollIntoView({ behavior: still() ? 'auto' : 'smooth', block: 'nearest' })),
+    );
   }
 
   // ----- the picture -----
@@ -395,6 +436,10 @@ export class MapPart implements Part {
     } else if (guessed) {
       element.append(svg('text', { class: 'node-guess', x: NODE_WIDTH - 16, y: 25, 'text-anchor': 'middle' }, '?'));
     }
+    if (this.entering) {
+      element.classList.add('enter');
+      element.style.animationDelay = `${this.distance(placed.layer) * 55}ms`;
+    }
     this.nodeEls.set(placed.id, element);
     return element;
   }
@@ -420,8 +465,20 @@ export class MapPart implements Part {
     if (stop !== undefined) {
       element.append(svg('line', { class: 'edge-stop', x1: stop.x, y1: stop.y - 7, x2: stop.x, y2: stop.y + 7 }));
     }
+    if (this.entering) {
+      // A line follows the boxes it joins.
+      const layers = (laid?.nodes ?? []).filter((placed) => placed.id === edge.from || placed.id === edge.to).map((placed) => this.distance(placed.layer));
+      element.classList.add('enter');
+      element.style.animationDelay = `${Math.max(0, ...layers) * 55 + 90}ms`;
+    }
     this.edgeEls.set(edge.id, element);
     return element;
+  }
+
+  /** How many layers something stands from the repository one is in, where the picture begins. */
+  private distance(layer: number): number {
+    const home = this.laid?.nodes.find((placed) => placed.id === this.home()?.id);
+    return Math.abs(layer - (home?.layer ?? 0));
   }
 
   /** Draws what the window touches, and takes away what it no longer does. */
@@ -458,6 +515,7 @@ export class MapPart implements Part {
     const nodes = sync(seen.nodes, this.drawnNodes, () => this.nodeLayer, this.nodeEls, (node) => this.nodeEl(node));
     if (edges || nodes) {
       this.mark();
+      this.entering = false;
     }
   }
 
@@ -541,6 +599,7 @@ export class MapPart implements Part {
       }
       element.classList.toggle('near', near);
     }
+    this.drawCaption();
   }
 
   private fit(atOnce = false): void {
@@ -783,6 +842,7 @@ export class MapPart implements Part {
     }
     this.mark();
     this.drawReadout();
+    this.drawCaption();
     this.drawList();
     if (id !== undefined && centre) {
       this.centreOn(id);

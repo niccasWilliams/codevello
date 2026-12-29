@@ -199,6 +199,29 @@ span.glance-chip {
   color: var(--accent);
 }
 
+/* The way into the workbench, by name: at the end of the facts, or on a line of its own
+   where a narrow side bar leaves no room beside them. */
+.glance-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 20px;
+  margin-left: auto;
+  padding: 0 var(--s2);
+  border-radius: var(--radius);
+  color: var(--vscode-textLink-foreground);
+  white-space: nowrap;
+}
+
+.glance-open:hover {
+  background: var(--tint);
+}
+
+.glance-open .icon {
+  width: 10px;
+  height: 10px;
+}
+
 .dot-wait {
   width: 7px;
   height: 7px;

@@ -75,8 +75,7 @@ export class OverviewStrip {
         run,
         strip.version !== undefined && button(`Version ${strip.version}. Open the versions`, { class: 'glance-chip' }, () => open('versions'), icon('tag'), h('span', {}, exact(strip.version))),
         strip.problems > 0 && button(`${strip.problems} to look at. Open the workbench`, { class: 'glance-chip state warn' }, () => open(), icon('problem'), h('span', {}, String(strip.problems))),
-        h('span', { class: 'spacer' }),
-        button('Open the workbench', { class: 'icon-btn', title: 'Open the workbench' }, () => open(), icon('external')),
+        button('Open the workbench', { class: 'glance-open', title: 'Open the workbench: map, pipeline, branches, versions' }, () => open(), h('span', {}, 'Workbench'), icon('chevron')),
       ),
       next !== undefined && h('div', { class: 'glance-row glance-next' }, button(next.label, { class: 'secondary small', title: next.why }, () => send({ type: 'workbench', act: 'next' })), h('span', { class: 'muted glance-why' }, exact(next.why))),
     );

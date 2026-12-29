@@ -941,6 +941,11 @@ button.background-head:hover {
   white-space: nowrap;
 }
 
+/* With the output open, its last line is already on screen right below. */
+.command:has(.command-output) .command-last {
+  display: none;
+}
+
 .command-last {
   margin-left: 20px;
   overflow: hidden;

@@ -153,8 +153,13 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await tools.key('ArrowRight');
   await until('something picked on the map', async () => (await count('.node.sel')) === 1);
   assert.notEqual(await text('.map-readout h3'), 'This repository');
+  // What is picked is named in full right below the picture, with the way to what is told about it.
+  assert.equal(await text('.map-caption .caption-name'), await text('.map-readout h3'));
+  assert.equal(await count('.map-caption .caption-more'), 1);
+  await shot('workbench-map-picked-dark', SIZE);
   await tools.key('Escape');
   await until('nothing picked any more', async () => (await count('.node.sel')) === 0);
+  assert.equal(await count('.map-caption .caption-rest'), 1, 'at rest the line says what the picture answers to');
 
   await tab('Versions');
   await until('the invented versions', async () => (await count('.use')) === 6);
@@ -266,6 +271,9 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the strip', () => tools.readChat<string>(`doc.querySelector('.glance-name')?.textContent ?? ''`).then((name) => name.includes('retry-payments'), () => false));
   assert.equal(await tools.readChat<number>(`doc.querySelectorAll('.glance-path li').length`), 3);
   assert.equal(await tools.readChat<string>(`doc.querySelector('.glance-next button')?.textContent ?? ''`), 'Update from dev');
+  // The workbench is named where the repository is shown, and offered in an empty chat.
+  assert.equal(await tools.readChat<string>(`doc.querySelector('.glance-open')?.textContent ?? ''`), 'Workbench');
+  assert.equal(await tools.readChat<number>(`doc.querySelectorAll('.welcome .tour-entry').length`), 1);
   assert.equal(await tools.readChat<boolean>(`doc.documentElement.scrollWidth <= win.innerWidth`), true, 'the strip does not make the view scroll sideways');
   await shot('workbench-strip-dark', { ...SIZE, sideBar: 300 });
   // What only concerns the chat, such as a cursor that moves, asks no server.
