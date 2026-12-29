@@ -214,8 +214,8 @@ async function locate(port: number, selector: string, place: Place): Promise<{ w
 /** How long the pointer stays down, as a hand does: an element replaced meanwhile gets no click. */
 const HOLD_MS = 80;
 
-/** Presses the pointer on an element of a page of the extension, the way a hand does. */
-async function click(port: number, selector: string, place: Place = 'chat'): Promise<void> {
+/** Where an element of a page of the extension has come to rest, with the window to press in. */
+async function atRest(port: number, selector: string, place: Place): Promise<{ window: Session; at: Point }> {
   let { window, at } = await locate(port, selector, place);
   // A window that was just given another size still moves what is in it.
   for (let tries = 0; tries < 20; tries += 1) {
@@ -227,12 +227,50 @@ async function click(port: number, selector: string, place: Place = 'chat'): Pro
       break;
     }
   }
+  return { window, at };
+}
+
+/** Presses the pointer on an element of a page of the extension, the way a hand does. */
+async function click(port: number, selector: string, place: Place = 'chat'): Promise<void> {
+  const { window, at } = await atRest(port, selector, place);
   try {
     const pointer = { ...at, button: 'left', clickCount: 1 };
     await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
     await window.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pointer });
     await pause(HOLD_MS);
     await window.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pointer });
+  } finally {
+    window.close();
+  }
+}
+
+/** Where the pointer was put down and not yet let go. */
+let heldAt: Point | undefined;
+
+/**
+ * Puts the pointer down on an element and leaves it there: a press takes its time, and what
+ * the page does meanwhile must not cost the click. `release` lets it go at the same spot.
+ */
+async function hold(port: number, selector: string, place: Place): Promise<void> {
+  const { window, at } = await atRest(port, selector, place);
+  try {
+    await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await window.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 });
+    heldAt = at;
+  } finally {
+    window.close();
+  }
+}
+
+async function release(port: number): Promise<void> {
+  const at = heldAt;
+  heldAt = undefined;
+  if (at === undefined) {
+    throw new Error('the pointer is not down');
+  }
+  const window = await theWindow(port);
+  try {
+    await window.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 });
   } finally {
     window.close();
   }
@@ -303,6 +341,10 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return click(port, asked, 'workbench').then(() => null);
       case 'readWorkbench':
         return read(port, asked, 'workbench');
+      case 'holdWorkbench':
+        return hold(port, asked, 'workbench').then(() => null);
+      case 'release':
+        return release(port).then(() => null);
       case 'press':
         return press(port, asked).then(() => null);
       case 'write':
@@ -317,7 +359,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|clickSettings|clickWorkbench|press|write|read|readSettings|readWorkbench|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|clickSettings|clickWorkbench|holdWorkbench|release|press|write|read|readSettings|readWorkbench|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }

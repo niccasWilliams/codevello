@@ -41,7 +41,7 @@ let down = false;
 let watching = false;
 let longest: ReturnType<typeof setTimeout> | undefined;
 /** A press that lasts longer than this is a drag or a rest, and no longer waited for. */
-const LONGEST_PRESS_MS = 1500;
+const LONGEST_PRESS_MS = 3000;
 
 function letGo(): void {
   if (!down) {
