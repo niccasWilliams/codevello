@@ -90,8 +90,14 @@ async fn a_launcher_of_a_version_manager_starts_with_the_programs_beside_it() {
     let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"node":"beside"}}"#;
     let node = format!("#!/bin/sh\nread -r request\necho '{answer}'\nread -r request\n");
     for (name, source) in [("npx", "#!/usr/bin/env node\n"), ("node", node.as_str())] {
-        fs::write(bin.join(name), source).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        let draft = root.path().join(name);
+        fs::write(&draft, source).unwrap();
+        fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
+        // By another process: one that a test beside this starts in the moment of writing holds
+        // the file open too, and what is open for writing cannot be run.
+        let mut copy = std::process::Command::new("cp");
+        let copied = copy.arg("-p").arg(&draft).arg(&bin).status().unwrap();
+        assert!(copied.success());
     }
     let home = root.path().to_str().unwrap().to_owned();
     let env = BTreeMap::from([
@@ -183,4 +189,33 @@ async fn a_connection_cut_off_inside_a_message_is_not_used_again() {
         let second = client.request("second", json!({}), &[]).await.unwrap_err();
         assert!(second.to_string().contains("broke off"), "{second}");
     }
+}
+
+/// Most servers are started by a launcher such as `npx`, and are its child.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_launcher_started_ends_with_the_client() {
+    let source = r#"sleep 60 <&- >&- 2>&- &
+read -r _
+printf '{"jsonrpc":"2.0","id":1,"result":%s}\n' "$!"
+wait
+"#;
+    let (_root, client) = script(source, RESPONSE_TIMEOUT);
+    let child = client.request("ping", json!({}), &[]).await.unwrap();
+    let alive = || {
+        let child = child.to_string();
+        let mut look = std::process::Command::new("ps");
+        let state = look.args(["-o", "stat=", "-p", &child]).output().unwrap();
+        let state = String::from_utf8(state.stdout).unwrap();
+        !state.trim().is_empty() && !state.starts_with('Z')
+    };
+    assert!(alive());
+    drop(client);
+    let ended = async {
+        while alive() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the server outlived the client");
 }

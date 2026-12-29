@@ -844,6 +844,17 @@ async fn the_model_reads_a_plan_with_what_speaks_against_trusting_it() {
         assert!(!text.contains("invented-secret"), "{text}");
         assert!(text.starts_with("<server_text"), "{text}");
     }
+    // Numbers in quotes, as models write them. The plan of something else would be taken for it.
+    for (asked, answered) in [
+        (json!({ "merge_request": "4" }), "does not find this"),
+        (json!({ "merge_request": "!3" }), "`merge_request`"),
+        (json!({ "id": 40.5 }), "`id`"),
+    ] {
+        let mut asked = asked;
+        asked["view"] = json!("terraform_plan");
+        let text = chat.call("gitlab", asked.clone()).await;
+        assert!(text.contains(answered), "{asked}: {text}");
+    }
     let asked = json!({ "view": "terraform_plan", "name": "subnet" });
     let text = chat.call("gitlab", asked).await;
     assert!(

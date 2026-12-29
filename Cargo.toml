@@ -4,6 +4,7 @@ members = [
     "crates/codevello-core",
     "crates/codevello-auth",
     "crates/codevello-llm",
+    "crates/codevello-process",
     "crates/codevello-mcp",
     "crates/codevello-tools",
     "crates/codevello-gitlab",
@@ -96,6 +97,7 @@ codevello-terraform = { path = "crates/codevello-terraform" }
 codevello-repo = { path = "crates/codevello-repo" }
 codevello-git = { path = "crates/codevello-git" }
 codevello-forge = { path = "crates/codevello-forge" }
+codevello-process = { path = "crates/codevello-process" }
 codevello-tools = { path = "crates/codevello-tools" }
 codevello-agent = { path = "crates/codevello-agent" }
 codevello-acp = { path = "crates/codevello-acp" }
