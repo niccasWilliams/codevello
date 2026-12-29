@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
+import { inView, page, pause, type, until } from './asking';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
 import { handOver } from './handOver';
@@ -26,60 +27,13 @@ const ASKED = process.env['CODEVELLO_E2E_ASKED'] ?? '';
 const PACKED = process.env['CODEVELLO_E2E_PACKED'] === 'yes';
 /** The Node.js that runs the launcher, for a small program of the run's own. */
 const NODE = process.env['CODEVELLO_E2E_NODE'] ?? 'node';
-const WAIT_MS = 60_000;
 
-const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
-
-/** Waits until `probe` returns something, and says what was missing if it never does. */
-async function until<T>(
-  what: string,
-  probe: () => T | undefined | false | Promise<T | undefined | false>,
-  timeout = WAIT_MS,
-): Promise<T> {
-  const end = Date.now() + timeout;
-  for (;;) {
-    const found = await probe();
-    if (found !== undefined && found !== false) {
-      return found;
-    }
-    if (Date.now() > end) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await pause(50);
-  }
-}
-
-let asks = 0;
-
-/**
- * Asks the launcher to do something to the editor's window that only a hand or an eye can:
- * press the pointer or a key in the chat view, or read what the view shows.
- */
-async function page<T = null>(kind: 'picture' | 'click' | 'clickSettings' | 'clickWorkbench' | 'holdWorkbench' | 'release' | 'press' | 'write' | 'read' | 'readSettings' | 'readWorkbench' | 'look', what: string, name = `ask-${++asks}`): Promise<T> {
-  const done = join(ASKED, `${name}.done`);
-  // In the next editor of a scenario the count starts again, and an answer of before is not this one.
-  rmSync(done, { force: true });
-  handOver(join(ASKED, `${name}.${kind}`), what);
-  await until(`the launcher to ${kind} ${what.slice(0, 60)}`, () => existsSync(done), 20_000);
-  const answer = JSON.parse(readFileSync(done, 'utf8')) as { value?: T; error?: string };
-  assert.equal(answer.error, undefined, `${kind} ${what.slice(0, 60)}`);
-  return answer.value as T;
-}
-
-/** What an expression yields in the chat view, where `doc` is its page and `win` its window. */
-const inView = <T>(expression: string): Promise<T> => page<T>('read', expression);
 /** What an expression yields in the editor's window around the view. */
 const inWindow = <T>(expression: string): Promise<T> => page<T>('look', expression);
 const press = (selector: string): Promise<null> => page('click', selector);
 /** The same in the settings, which are a page of their own in a tab. */
 const inSettings = <T>(expression: string): Promise<T> => page<T>('readSettings', expression);
 const prompt = (): Promise<string> => inView<string>("doc.querySelector('textarea').value");
-
-/** Writes into the prompt the way typing does. */
-const type = (text: string): Promise<string> =>
-  inView<string>(
-    `(() => { const input = doc.querySelector('textarea'); input.value = ${JSON.stringify(text)}; input.dispatchEvent(new win.Event('input')); return input.value; })()`,
-  );
 
 /** Asks the launcher for a picture of the window; a run without pictures skips this. */
 async function shot(name: string, size?: { width: number; height: number; scale: number; withoutTitle?: boolean; sideBar?: number }): Promise<void> {
@@ -1048,6 +1002,8 @@ async function aMissingProgramExplainsItselfAndComesBack(api: TestApi): Promise<
   });
   assert.equal(failed.title, 'The codevello program was not found');
   assert.equal(failed.settings, true);
+  // The view said that it starts before that, and must not stay at it.
+  await until('the explanation in the view', async () => (await inView<string>("doc.querySelector('.before').textContent")).includes(failed.title), 10_000);
   await theme('Default High Contrast');
   await shot('contrast-missing');
 
@@ -2012,7 +1968,7 @@ async function several(api: TestApi): Promise<void> {
   await page('clickWorkbench', '.wb-chats .wb-chat');
   await until('the chat the workbench named', () => api.controller.chat === working);
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-  const task = await api.controller.openWith({ title: 'Failed job unit', prompt: 'The job `unit` failed. Explain what went wrong and what to change.' });
+  const task = (await api.controller.openWith({ title: 'Failed job unit', prompt: 'The job `unit` failed. Explain what went wrong and what to change.' }))?.key;
   assert.ok(task !== undefined);
   assert.deepEqual(openChats(api).at(-1), ['Failed job unit', 'idle']);
   assert.deepEqual(api.controller.items(), [], 'nothing is sent');

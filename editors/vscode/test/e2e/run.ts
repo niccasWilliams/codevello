@@ -6,7 +6,7 @@
 
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +16,7 @@ import { serve } from './shots';
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
 /** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
-const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'untrusted', 'noFolder', 'gitlab', 'workbench'] as const;
+const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'reload'] as const;
 /** How many editors one scenario may start, one after the other, on the same folder. */
 const MAX_STARTS = 2;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
@@ -134,6 +134,14 @@ async function launch(editor: string, args: string[], env: Record<string, string
   }
 }
 
+/** Puts the steps that outlive a reload into an extension of their own; see reload.ts. */
+function driver(folder: string): string {
+  mkdirSync(folder, { recursive: true });
+  copyFileSync(join(__dirname, 'reload.js'), join(folder, 'reload.js'));
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: 'reload-steps', publisher: 'example', version: '0.0.0', engines: { vscode: '^1.90.0' }, activationEvents: ['onStartupFinished'], main: './reload.js' }));
+  return folder;
+}
+
 async function scenario(name: string, baseUrl: string, editor: string, executable: string | undefined): Promise<void> {
   // The path as the system spells it: on macOS the temporary folder is reached through a
   // link, and on Windows its name may be given in the short 8.3 form.
@@ -184,7 +192,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
           `--user-data-dir=${at('user')}`,
           `--extensions-dir=${at('extensions')}`,
           `--extensionDevelopmentPath=${EXTENSION}`,
-          `--extensionTestsPath=${join(__dirname, 'suite.js')}`,
+          ...(name === 'reload' ? [`--extensionDevelopmentPath=${driver(at('driver'))}`] : [`--extensionTestsPath=${join(__dirname, 'suite.js')}`]),
           // The untrusted scenario needs a window that really is restricted.
           ...(name === 'untrusted' ? [] : ['--disable-workspace-trust']),
           '--no-sandbox',
