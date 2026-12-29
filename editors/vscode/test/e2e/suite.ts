@@ -3,10 +3,11 @@
 // a click does; the view itself is opened too, and has to load and report in.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
@@ -2540,6 +2541,11 @@ async function aProgramOfAVersionManagerIsFoundByItsName(api: TestApi): Promise<
   mkdirSync(programs, { recursive: true });
   if (windows) {
     copyFileSync(NODE, program);
+    // The first start of a program Windows has never seen can be held back for about a minute,
+    // most likely by its virus scanner. That is measured here, apart from what is tested.
+    const begun = Date.now();
+    await promisify(execFile)(program, ['--version'], { timeout: 180_000 });
+    console.log(`  --  the first start of a new program took ${String(Date.now() - begun)} ms`);
   } else {
     symlinkSync(NODE, program);
   }
