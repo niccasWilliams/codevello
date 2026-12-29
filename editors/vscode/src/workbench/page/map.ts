@@ -22,6 +22,10 @@ const MAX_SCALE = 2.2;
 const FAR_SCALE = 0.42;
 /** Below this a name in the picture is too small to read. */
 const READABLE = 0.72;
+/** How much is shown beyond the border where a map starts: its name, and the edge of what stands there. */
+const BEYOND = 132;
+/** More connections than this are drawn faint until one asks for some of them. */
+const DENSE_FROM = 60;
 /** A spring for what moves by itself: firm, and at rest without swinging. */
 const SPRING = { stiffness: 100, damping: 18 };
 
@@ -105,6 +109,8 @@ export class MapPart implements Part {
   private readonly canvas = svg('svg', { class: 'map-svg' });
   private readonly back = svg('g', { class: 'map-back' });
   private readonly edgeLayer = svg('g', { class: 'map-edges' });
+  /** What is blocked lies above the other lines: it is what one came to see. */
+  private readonly blockedLayer = svg('g', { class: 'map-edges map-blocked' });
   private readonly nodeLayer = svg('g', { class: 'map-nodes' });
   private readonly readout = h('aside', { class: 'map-readout', 'aria-live': 'polite' });
   private readonly listing = h('div', { class: 'map-list' });
@@ -120,6 +126,9 @@ export class MapPart implements Part {
   private frame = 0;
   private last = 0;
   private size = { width: 0, height: 0 };
+  /** The window the layers were chosen for. */
+  private shape: { width: number; height: number } | undefined;
+  private pointed: string | undefined;
   private fittedOnce = false;
   private readonly watcher = new ResizeObserver(() => this.resized());
 
@@ -135,8 +144,14 @@ export class MapPart implements Part {
       ),
       this.back,
       this.edgeLayer,
+      this.blockedLayer,
       this.nodeLayer,
     );
+    // What the pointer rests on shows its own connections strongly, as what is picked does.
+    this.nodeLayer.addEventListener('pointerover', (event) => {
+      this.point(event.target instanceof Element ? event.target.closest<SVGGElement>('.node')?.dataset['id'] : undefined);
+    });
+    this.nodeLayer.addEventListener('pointerleave', () => this.point(undefined));
     this.stage.append(this.canvas);
     this.watcher.observe(this.stage);
     this.search.addEventListener('input', () => {
@@ -251,7 +266,10 @@ export class MapPart implements Part {
       return;
     }
     const stay = new Set<string>([this.home()?.id, this.selected].filter((id): id is string => id !== undefined && this.byId.has(id)));
-    this.laid = layOut(this.data, { folded: this.folded, keep: stay });
+    this.laid = layOut(this.data, { folded: this.folded, keep: stay, ...(this.shape === undefined ? {} : { window: this.shape }) });
+    this.pointed = undefined;
+    // Past this many, the lines are a carpet: they step back until something is picked or pointed at.
+    this.canvas.classList.toggle('dense', this.laid.edges.length > DENSE_FROM);
     this.web = reach(this.laid.edges);
     this.nodeEls.clear();
     this.edgeEls.clear();
@@ -259,6 +277,7 @@ export class MapPart implements Part {
     this.drawnEdges.clear();
     this.nodeLayer.replaceChildren();
     this.edgeLayer.replaceChildren();
+    this.blockedLayer.replaceChildren();
     this.drawBack();
   }
 
@@ -380,9 +399,9 @@ export class MapPart implements Part {
       return known;
     }
     const laid = this.laid;
-    const [x1, y1, c1x, c1y, c2x, c2y, x2, y2] = edge.path;
-    const d = `M${x1} ${y1}C${c1x} ${c1y} ${c2x} ${c2y} ${x2} ${y2}`;
-    const element = svg('g', { class: `edge${edge.certainty === 'guessed' ? ' guessed' : ''}${edge.blocked ? ' blocked' : ''}${edge.moving ? ' moving' : ''}`, 'data-id': edge.id });
+    const d = `M${edge.path.slice(0, 2).join(' ')}C${edge.path.slice(2).join(' ')}`;
+    const ofGroup = edge.from.startsWith('group:') || edge.to.startsWith('group:');
+    const element = svg('g', { class: `edge${edge.certainty === 'guessed' ? ' guessed' : ''}${edge.blocked ? ' blocked' : ''}${edge.moving ? ' moving' : ''}${ofGroup ? ' bundle' : ''}`, 'data-id': edge.id });
     const stop = edge.stop;
     if (stop !== undefined && laid !== undefined && stop.x === laid.borderX) {
       // Beyond the border only a trace is left of it: where it wanted to go, and did not get.
@@ -409,7 +428,7 @@ export class MapPart implements Part {
     this.canvas.setAttribute('viewBox', `${x} ${y} ${this.size.width / k} ${this.size.height / k}`);
     this.canvas.classList.toggle('far', k < FAR_SCALE);
     const seen = touching(laid, { x, y, width: this.size.width / k, height: this.size.height / k });
-    const sync = <T extends { readonly id: string }>(wanted: readonly T[], drawn: Set<string>, layer: SVGGElement, els: Map<string, SVGGElement>, make: (entry: T) => SVGGElement): boolean => {
+    const sync = <T extends { readonly id: string }>(wanted: readonly T[], drawn: Set<string>, layer: (entry: T) => SVGGElement, els: Map<string, SVGGElement>, make: (entry: T) => SVGGElement): boolean => {
       let changed = false;
       const ids = new Set(wanted.map((entry) => entry.id));
       for (const id of drawn) {
@@ -421,7 +440,7 @@ export class MapPart implements Part {
       for (const entry of wanted) {
         if (!drawn.has(entry.id)) {
           const made = make(entry);
-          layer.appendChild(made);
+          layer(entry).appendChild(made);
           fitLabels(made);
           drawn.add(entry.id);
           changed = true;
@@ -429,8 +448,8 @@ export class MapPart implements Part {
       }
       return changed;
     };
-    const edges = sync(seen.edges, this.drawnEdges, this.edgeLayer, this.edgeEls, (edge) => this.edgeEl(edge));
-    const nodes = sync(seen.nodes, this.drawnNodes, this.nodeLayer, this.nodeEls, (node) => this.nodeEl(node));
+    const edges = sync(seen.edges, this.drawnEdges, (edge) => (edge.blocked ? this.blockedLayer : this.edgeLayer), this.edgeEls, (edge) => this.edgeEl(edge));
+    const nodes = sync(seen.nodes, this.drawnNodes, () => this.nodeLayer, this.nodeEls, (node) => this.nodeEl(node));
     if (edges || nodes) {
       this.mark();
     }
@@ -447,6 +466,12 @@ export class MapPart implements Part {
     this.size = { width: box.width, height: box.height };
     if (!this.fittedOnce) {
       this.fittedOnce = true;
+      // The layers suit the window the map is first seen through. Later it keeps its shape:
+      // a picture that rearranged itself while its frame is dragged could not be followed.
+      if (this.shape?.width !== box.width || this.shape.height !== box.height) {
+        this.shape = { width: box.width, height: box.height };
+        this.relay();
+      }
       this.moveTo(this.startView(), true);
     } else {
       this.drawVisible();
@@ -475,10 +500,38 @@ export class MapPart implements Part {
     if (laid === undefined || whole.k >= READABLE) {
       return whole;
     }
+    // Too large to read whole. What the map is about is what crosses the border to the
+    // internet, so that end of it is where one starts; the button shows everything.
     const home = laid.nodes.find((node) => node.id === this.home()?.id);
-    const hgt = this.size.height / READABLE;
+    const [w, hgt] = [this.size.width / READABLE, this.size.height / READABLE];
+    const tall = Math.max(laid.height, NODE_HEIGHT);
+    const [padTop, padBottom] = [60 / READABLE, 28 / READABLE];
     const middle = home === undefined ? laid.top + laid.height / 2 : home.y + NODE_HEIGHT / 2;
-    return this.bounded({ k: READABLE, x: (home?.x ?? laid.left) - 24 / READABLE, y: middle - hgt / 2 });
+    return this.bounded({
+      k: READABLE,
+      x: Math.max(laid.left - 24 / READABLE, laid.borderX + BEYOND - w),
+      // A map that is flat enough stands in the middle; a tall one starts at the height of this repository.
+      y: tall + padTop + padBottom <= hgt ? laid.top - padTop - (hgt - tall - padTop - padBottom) / 2 : Math.max(laid.top - padTop, Math.min(laid.top + tall + padBottom - hgt, middle - hgt / 2)),
+    });
+  }
+
+  /** Marks the connections of what the pointer rests on, and lifts them above the others. */
+  private point(id: string | undefined): void {
+    if (id === this.pointed) {
+      return;
+    }
+    this.pointed = id;
+    for (const edge of this.laid?.edges ?? []) {
+      const element = this.edgeEls.get(edge.id);
+      if (element === undefined || !this.drawnEdges.has(edge.id)) {
+        continue;
+      }
+      const near = id !== undefined && (edge.from === id || edge.to === id);
+      if (near && !element.classList.contains('near')) {
+        element.parentNode?.appendChild(element);
+      }
+      element.classList.toggle('near', near);
+    }
   }
 
   private fit(atOnce = false): void {
