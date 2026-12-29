@@ -1349,7 +1349,9 @@ export class ChatController {
       this.attachNote = undefined;
     }
     if (this.running && this.offers('messages')) {
-      return this.add(peer, sessionId, prompt, withFile, withSelection, withoutImages, attachments);
+      // Its answer comes when the program has read it, which nobody here waits for.
+      void this.add(peer, sessionId, prompt, withFile, withSelection, withoutImages, attachments);
+      return;
     }
     if (this.running) {
       const text = this.queued === undefined || this.queued.text === '' ? prompt : prompt === '' ? this.queued.text : `${this.queued.text}\n\n${prompt}`;

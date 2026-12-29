@@ -24,10 +24,9 @@ const PLACEHOLDER = 'Ask for a change, or @ a file';
 const ENDED_SHOWN_MS = 20_000;
 const FAILED_SHOWN_MS = 10 * 60_000;
 
-/** Whether the focus is inside a part of `root` that `selector` names: what is read there must not be drawn anew. */
-function focusedInside(root: HTMLElement, selector: string): boolean {
-  const active = document.activeElement;
-  return active !== null && root.contains(active) && active.closest(selector) !== null;
+/** The last line a command printed, or that there is none. */
+function lastLine(command: BackgroundCommand): string {
+  return command.lastLine ?? (command.state === 'running' ? 'Nothing printed yet' : 'Printed nothing');
 }
 
 /** How a command in the background ended, in a word or two; nothing while it runs. */
@@ -85,7 +84,10 @@ export class Composer {
   private readonly queued = h('div', { class: 'queued' });
   /** The commands the model left running: one quiet line that opens to the list of them. */
   private readonly background = h('div', { class: 'background' });
+  private usageButton: HTMLButtonElement | undefined;
   private backgroundOpen = false;
+  /** What the list was last drawn from, without what changes by the second. */
+  private backgroundShape = '';
   /** The output of commands that was asked for, by their id. `null` while it is read. */
   private readonly outputs = new Map<string, string | null>();
   private readonly stopping = new Set<string>();
@@ -317,11 +319,11 @@ export class Composer {
         this.drawBackground();
       });
     const last = h('div', { class: 'command-last' });
-    last.appendChild(exact(command.lastLine ?? (running ? 'Nothing printed yet' : 'Printed nothing')));
+    last.appendChild(exact(lastLine(command)));
     const error = this.commandErrors.get(command.id);
     const row = h(
       'li',
-      { class: `command ${running ? 'running' : end.failed ? 'failed' : 'ended'}` },
+      { class: `command ${running ? 'running' : end.failed ? 'failed' : 'ended'}`, 'data-id': command.id },
       h(
         'div',
         { class: 'command-line' },
@@ -348,13 +350,33 @@ export class Composer {
   /**
    * One line while commands run in the background or have just ended, and behind it the
    * list: what runs, since when, what it printed last, all of it on demand, and the way to
-   * stop each. It is drawn again by the second only while it is open, where times count.
+   * stop each. While only times and last lines change, they are written into the rows that
+   * are there: a button replaced between press and release would get no click.
    */
   private drawBackground(): void {
     clearTimeout(this.backgroundTimer);
     const now = Date.now();
     const commands = this.shownCommands(now);
     const known = new Set(commands.map((command) => command.id));
+    const shape = JSON.stringify([
+      this.backgroundOpen,
+      commands.map((command) => [command.id, command.state, command.exitCode, this.outputs.get(command.id), this.outputs.has(command.id), this.stopping.has(command.id), this.commandErrors.get(command.id)]),
+    ]);
+    if (shape === this.backgroundShape && commands.length > 0) {
+      for (const command of commands) {
+        const row = this.background.querySelector<HTMLElement>(`.command[data-id="${CSS.escape(command.id)}"]`);
+        const last = row?.querySelector('.command-last');
+        const time = row?.querySelector('.command-time');
+        if (last !== null && last !== undefined && last.textContent !== lastLine(command)) {
+          set(last, exact(lastLine(command)));
+        }
+        if (time !== null && time !== undefined && command.state === 'running' && command.startedAt !== undefined) {
+          time.textContent = elapsed(now - command.startedAt);
+        }
+      }
+      return this.drawBackgroundLater(commands, now);
+    }
+    this.backgroundShape = shape;
     for (const id of [...this.stopping].filter((id) => commands.find((command) => command.id === id)?.state !== 'running')) {
       this.stopping.delete(id);
     }
@@ -364,13 +386,13 @@ export class Composer {
     this.background.hidden = commands.length === 0;
     if (commands.length === 0) {
       this.backgroundOpen = false;
+      this.backgroundShape = '';
       this.background.replaceChildren();
       return;
     }
     const running = commands.filter((command) => command.state === 'running').length;
     const failed = commands.filter((command) => ending(command)?.failed === true).length;
     const ended = commands.length - running - failed;
-    // What failed is the one part of the line that asks to be looked at.
     // What failed is the one part of the line that asks to be looked at. Those that ended
     // well are counted only when nothing else is to be said.
     const counted = (count: number, what: string): HTMLElement => h('span', {}, String(count), h('span', { class: 'background-word' }, count === 1 ? ' command' : ' commands'), ` ${what}`);
@@ -407,13 +429,16 @@ export class Composer {
     if (focused !== undefined) {
       (this.background.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]:not(:disabled)`) ?? head).focus();
     }
-    // Drawn again when the next of the ended ones has been in sight long enough, and by
-    // the second while times are read.
+    this.drawBackgroundLater(commands, now);
+  }
+
+  /** Looks again when the next of the ended ones has been in sight long enough, and by the second while times are read. */
+  private drawBackgroundLater(commands: readonly BackgroundCommand[], now: number): void {
     const expiry = commands.flatMap((command) => {
       const end = ending(command);
       return end === undefined || command.endedAt === undefined ? [] : [command.endedAt + (end.failed ? FAILED_SHOWN_MS : ENDED_SHOWN_MS) - now];
     });
-    const next = Math.min(...expiry, ...(this.backgroundOpen && running > 0 && !focusedInside(this.background, '.command-output') ? [1000] : []));
+    const next = Math.min(...expiry, ...(this.backgroundOpen && commands.some((command) => command.state === 'running') ? [950] : []));
     if (Number.isFinite(next)) {
       this.backgroundTimer = setTimeout(() => this.drawBackground(), Math.max(250, next + 50));
     }
@@ -795,7 +820,9 @@ export class Composer {
     };
     const context = this.context;
     const field = context.body.querySelector<HTMLInputElement>('.window-field input');
-    const typed = field === null ? undefined : { value: field.value, focused: document.activeElement === field };
+    // Only what somebody typed is kept: a length that was read is replaced by the one read now.
+    const typed = field === null || field.value === field.defaultValue ? undefined : { value: field.value };
+    const inside = context.body.contains(document.activeElement);
     const setWindow = (tokens: number | null): void => {
       context.saving = true;
       context.error = undefined;
@@ -807,9 +834,11 @@ export class Composer {
     if (again !== null && typed !== undefined && !context.saving) {
       // What is being typed outlives a frame that arrives meanwhile.
       again.value = typed.value;
-      if (typed.focused) {
-        again.focus();
-      }
+      again.dispatchEvent(new Event('input'));
+    }
+    if (inside && !context.body.contains(document.activeElement)) {
+      // What had the focus was drawn anew. It stays in the box, where Escape closes it.
+      (again ?? context.body.querySelector<HTMLElement>('button'))?.focus();
     }
     context.place();
   }
@@ -862,13 +891,16 @@ export class Composer {
     {
       // Always there, so the window and its length are found before anything was sent.
       const shown = frame.usage === undefined ? { text: '', title: 'Nothing in the context window yet', part: 0, level: 'calm' } : usageShown(frame.usage);
-      const usage = h(
-        'button',
-        { type: 'button', class: `usage ${shown.level}`, title: `${shown.title}. Press to see what takes the room.`, 'aria-label': shown.title, 'aria-haspopup': 'dialog', 'aria-expanded': 'false' },
-        ring(shown.part),
-        h('span', { class: 'usage-text' }, shown.text),
-      );
-      usage.addEventListener('click', () => (usage.getAttribute('aria-expanded') === 'true' ? closeFloating() : this.openContext(usage)));
+      // The button stays the same one: what is open hangs on it and gives the focus back to it.
+      const usage = this.usageButton ?? h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' });
+      if (this.usageButton === undefined) {
+        usage.addEventListener('click', () => (usage.getAttribute('aria-expanded') === 'true' ? closeFloating() : this.openContext(usage)));
+        this.usageButton = usage;
+      }
+      usage.className = `usage ${shown.level}`;
+      usage.title = `${shown.title}. Press to see what takes the room.`;
+      usage.setAttribute('aria-label', shown.title);
+      set(usage, ring(shown.part), h('span', { class: 'usage-text' }, shown.text));
       nodes.push(usage);
     }
     if (frame.running && frame.canAdd === true) {

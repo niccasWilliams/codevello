@@ -13,7 +13,7 @@ import type { Item } from '../../src/shared/model';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
 import { handOver } from './handOver';
-import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, SAMPLE, STATUS, STREAM_OPENING } from './model';
+import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -221,26 +221,31 @@ async function anAnswerThatWasNotOfferedIsIgnored(api: TestApi): Promise<void> {
 }
 
 /**
- * A message sent while an answer runs waits its turn, in sight. It answers nothing the
- * program asks meanwhile, whatever it says, and it can be taken back.
+ * A message sent while an answer runs waits in sight until the turn reads it. It answers
+ * nothing the program asks meanwhile, whatever it says, and it can be taken back.
  */
 async function aMessageSentMeanwhileIsNotAnAnswer(api: TestApi): Promise<void> {
   const edit = await waitingEdit(api, 1);
   const sent = api.controller.items().length;
   await api.controller.receive({ type: 'send', text: 'allow-once', withFile: false, withSelection: false });
   await api.controller.receive({ type: 'send', text: 'Yes, go ahead.', withFile: false, withSelection: false });
-  await until('both to wait as one message', () => api.controller.frame().queued === 'allow-once\n\nYes, go ahead.');
+  const waiting = (): string[] => (api.controller.frame().waiting ?? []).map((message) => message.text);
+  await until('both to wait', () => JSON.stringify(waiting()) === JSON.stringify(['allow-once', 'Yes, go ahead.']));
   await pause(500);
   assert.equal(api.controller.items().length, sent, 'it is not part of the conversation yet');
   assert.equal(tools(api)[1]?.approval?.outcome, undefined, 'the approval still waits');
   assert.equal(guide().includes(BEFORE), true);
   assert.equal(edit.status, 'waiting');
-  await until('the message that waits', async () => (await inView<string>("doc.querySelector('.queued-text').textContent")) === 'allow-once\n\nYes, go ahead.');
+  const rows = (): Promise<string[]> => inView<string[]>("[...doc.querySelectorAll('.queued-text')].map((row) => row.textContent)");
+  await until('the messages that wait', async () => JSON.stringify(await rows()) === JSON.stringify(['allow-once', 'Yes, go ahead.']));
   await shot('dark-queued');
 
-  await press('.queued button');
-  await until('the message to leave the queue', () => api.controller.frame().queued === undefined);
-  await until('its text back in the prompt', async () => (await prompt()) === 'allow-once\n\nYes, go ahead.');
+  await press('.queued-row button');
+  await until('the first to be taken back', () => JSON.stringify(waiting()) === JSON.stringify(['Yes, go ahead.']));
+  await until('one message left above the prompt', async () => (await rows()).length === 1);
+  await press('.queued-row button');
+  await until('nothing to wait', () => waiting().length === 0);
+  await until('their texts back in the prompt', async () => (await prompt()) === 'allow-once\n\nYes, go ahead.');
   await type('');
   assert.equal(api.controller.frame().running, true);
   assert.equal(guide().includes(BEFORE), true);
@@ -412,7 +417,7 @@ async function theModeAutoAsksBeforeItIsSwitchedOn(api: TestApi): Promise<void> 
   // By pointer: the list names every mode with what it means, and the last one is auto.
   await press('[data-picker="mode"]');
   const rows = await until('the list of modes', async () => (await menuRows()) ?? undefined);
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 3);
   assert.equal(rows.filter((row) => row.endsWith('| true')).length, 1, 'the mode in use is marked');
   await shot('dark-modes');
   const question = await asksFirst('by pointer', () => press('.menu [role="option"]:last-of-type'));
@@ -490,8 +495,16 @@ async function theContextIndicatorShowsWhatTakesTheRoom(api: TestApi): Promise<v
   });
   assert.match(shown.amount, /of 128k tokens/, 'the window is the one the endpoint names');
   assert.ok(shown.parts.length >= 3, shown.parts.join(', '));
-  assert.deepEqual(shown.actions, ['Compact conversation']);
+  assert.deepEqual(shown.actions, ['Save', 'Compact conversation']);
   await shot('dark-context');
+  // The length is set where it is shown, and given back to what the endpoint says of it.
+  const amount = (): Promise<string> => inView<string>("doc.querySelector('.context-amount')?.textContent ?? ''");
+  await inView<boolean>("(() => { const input = doc.querySelector('.window-field input'); input.value = '64000'; input.dispatchEvent(new win.Event('input')); return true; })()");
+  await press('.window-field button.quiet');
+  await until('the length that was set', async () => /of 64k tokens/.test(await amount()), 15_000);
+  await shot('dark-context-set');
+  await press('.window-field button.link');
+  await until('the length of the endpoint again', async () => /of 128k tokens/.test(await amount()), 15_000);
   await page('press', 'Escape');
   await until('it to close', () => inView<boolean>("doc.querySelector('.context') === null"));
   await until('the focus to be back where it was', () => inView<boolean>("doc.activeElement === doc.querySelector('button.usage')"));
@@ -685,27 +698,106 @@ async function stopAndASelectionWorkWhileAnAnswerIsWritten(api: TestApi): Promis
   }
 }
 
-async function theNextMessageIsSentWhenTheAnswerIsDoneButNotAfterAStop(api: TestApi): Promise<void> {
+/**
+ * A message sent while a turn runs waits in sight. The turn reads it before its next step;
+ * where no step follows it begins the next turn; taken back or after a stop it is in the
+ * prompt again, beside what was written there meanwhile.
+ */
+async function aMessageSentDuringATurnIsReadByItOrBeginsTheNext(api: TestApi): Promise<void> {
   const users = (): string[] => api.controller.items().flatMap((item) => (item.kind === 'user' ? [item.text] : []));
+  const waiting = (): string[] => (api.controller.frame().waiting ?? []).map((message) => message.text);
+  assert.equal(api.controller.frame().canAdd, true, 'this program takes messages while a turn runs');
+
+  // No step follows: the message begins the next turn, and nothing is said twice. It is sent
+  // once the model is asked; before that the turn would read it with its first request.
   await asked(api, PROMPTS.slow);
+  await pause(400);
   ask(api, PROMPTS.plain);
-  await until('the next message to wait', () => api.controller.frame().queued === PROMPTS.plain);
+  await until('the message to wait', () => waiting().includes(PROMPTS.plain));
   await until('both answers', () => lastText(api) === ANSWERS.plain && !api.controller.frame().running);
   assert.deepEqual(users().slice(-2), [PROMPTS.slow, PROMPTS.plain]);
-  assert.equal(api.controller.frame().queued, undefined);
+  assert.deepEqual(waiting(), []);
   assert.equal(api.controller.items().findLast((item) => item.kind === 'assistant' && item.text === ANSWERS.slow) !== undefined, true);
 
+  // A step follows: the turn reads the message before it, at that place in the conversation.
+  const at = tools(api).length;
+  const added = 'And tell me what the guide says.';
+  await asked(api, PROMPTS.command);
+  const call = await waitingEdit(api, at);
+  const once = call.approval?.choices.find((choice) => choice.role === 'once');
+  assert.ok(call.approval !== undefined && once !== undefined);
+  await api.controller.receive({ type: 'approve', requestId: call.approval.requestId, choice: once.id });
+  await until('the command to run', () => tools(api)[at]?.status === 'running', 30_000);
+  assert.equal(await inView<string>("doc.querySelector('.enter-hint').textContent"), 'Enter adds this to the running work');
+  await type(added);
+  await press('button.send.add');
+  await until('the message to wait', () => waiting().includes(added));
+  await until('it above the prompt', async () => (await inView<number>("doc.querySelectorAll('.queued-row').length")) === 1);
+  assert.equal(await prompt(), '', 'sent, it is no longer in the prompt');
+  await shot('dark-waiting');
+  await until('the turn to read it', () => users().at(-1) === added, 30_000);
+  assert.deepEqual(waiting(), []);
+  await idle(api);
+  const read = api.controller.items().findLast((item) => item.kind === 'user');
+  assert.ok(read?.kind === 'user' && read.between === true, 'it began no turn of its own');
+  assert.equal(tools(api)[at]?.status, 'done');
+  assert.equal(lastText(api), ANSWERS.plain, 'the model answered what was added');
+
+  // Taken back in the view, it is in the prompt again and the turn goes on.
   await asked(api, PROMPTS.hang);
+  await type('Then tidy up.');
+  await press('button.send.add');
+  await until('the message to wait', () => waiting().includes('Then tidy up.'));
+  await press('.queued-row button');
+  await until('its text back in the prompt', async () => (await prompt()) === 'Then tidy up.');
+  await until('nothing to wait', () => waiting().length === 0);
+  assert.equal(api.controller.frame().running, true);
+
+  // After a stop, what waited comes back beside what was written meanwhile, and is not sent.
+  await type('');
   ask(api, 'Then tidy up.');
-  await until('the next message to wait', () => api.controller.frame().queued === 'Then tidy up.');
+  await until('the message to wait', () => waiting().includes('Then tidy up.'));
+  await type('Something else');
   await api.controller.receive({ type: 'stop' });
   await until('the answer to stop', () => !api.controller.frame().running, 15_000);
   await pause(500);
-  assert.equal(users().at(-1), PROMPTS.hang, 'what was to follow is not sent by itself');
-  assert.equal(api.controller.frame().queued, undefined);
-  assert.equal(api.controller.frame().running, false);
-  await until('its text back in the prompt', async () => (await prompt()) === 'Then tidy up.');
+  assert.equal(users().at(-1), PROMPTS.hang, 'what waited is not sent by itself');
+  assert.deepEqual(waiting(), []);
+  await until('both texts in the prompt', async () => {
+    const written = await prompt();
+    return written.includes('Something else') && written.includes('Then tidy up.');
+  });
   await type('');
+}
+
+/**
+ * A command the model leaves running is listed above the prompt after the turn: what runs,
+ * what it printed, all of it on demand, and one press stops it.
+ */
+async function aCommandInTheBackgroundIsListedAndStoppedFromTheChat(api: TestApi): Promise<void> {
+  const commands = (): NonNullable<ReturnType<TestApi['controller']['frame']>['background']> => api.controller.frame().background ?? [];
+  const at = tools(api).length;
+  await asked(api, PROMPTS.background);
+  const call = await waitingEdit(api, at);
+  const once = call.approval?.choices.find((choice) => choice.role === 'once');
+  assert.ok(call.approval !== undefined && once !== undefined);
+  assert.equal(call.approval.body.trim(), WATCH);
+  await api.controller.receive({ type: 'approve', requestId: call.approval.requestId, choice: once.id });
+  await until('the answer', () => lastText(api) === ANSWERS.watching && !api.controller.frame().running, 30_000);
+  const listed = await until('the command in the list', () => commands().find((command) => command.state === 'running' && command.lastLine === 'watching'), 15_000);
+  assert.equal(listed.command, WATCH);
+  assert.equal(commands().length, 1);
+
+  const line = (): Promise<string> => inView<string>("doc.querySelector('.background-head')?.textContent ?? ''");
+  await until('the line above the prompt', async () => (await line()) === '1 command running');
+  await press('.background-head');
+  await until('the list', async () => (await inView<number>("doc.querySelectorAll('.commands .command.running').length")) === 1);
+  await press('.command .link');
+  await until('all it printed', async () => (await inView<string>("doc.querySelector('.command-output')?.textContent ?? ''")).includes('watching'));
+  await shot('dark-background');
+  await press('.command.running button.quiet');
+  await until('the command to stop', () => commands()[0]?.state === 'stoppedByUser', 15_000);
+  await until('the line to say so', async () => (await line()) === '1 command ended');
 }
 
 /** What goes with a prompt by default is a setting; the marks above the prompt follow it. */
@@ -969,7 +1061,8 @@ async function turn(api: TestApi): Promise<void> {
     theEndStaysInSightWhenAnItemGrows,
     eachLastingAnswerAsksTwiceForItself,
     theOutputOfARunningCommandGrowsInPlace,
-    theNextMessageIsSentWhenTheAnswerIsDoneButNotAfterAStop,
+    aMessageSentDuringATurnIsReadByItOrBeginsTheNext,
+    aCommandInTheBackgroundIsListedAndStoppedFromTheChat,
     theProgramRunsInATerminalOfTheProject,
     aConnectionIsSavedAndUsedAtOnce,
     aMissingProgramExplainsItselfAndComesBack,
@@ -1392,19 +1485,20 @@ async function leavingAChatThatWorksAsksFirst(api: TestApi, first: string, secon
   await asked(api, PROMPTS.hang);
   await until('the turn to run', () => api.controller.frame().running);
   ask(api, 'Then tidy up.');
-  await until('the next message to wait', () => api.controller.frame().queued === 'Then tidy up.');
+  const waiting = (): string[] => (api.controller.frame().waiting ?? []).map((message) => message.text);
+  await until('the next message to wait', () => waiting().includes('Then tidy up.'));
 
   const stay = await asking(undefined, () => api.controller.openChat(second));
   assert.deepEqual(stay, { message: 'An answer is still being written. Stop it and leave?', detail: LEAVING, buttons: ['Stop and Leave'] });
   assert.equal(api.controller.chat, first);
   assert.equal(api.controller.frame().running, true, 'staying stops nothing');
-  assert.equal(api.controller.frame().queued, 'Then tidy up.');
+  assert.deepEqual(waiting(), ['Then tidy up.']);
 
   await asking('Stop and Leave', () => api.controller.openChat(second));
   assert.equal(api.controller.chat, second);
   assert.equal(api.controller.frame().blocked, undefined);
   assert.equal(api.controller.frame().running, false);
-  assert.equal(api.controller.frame().queued, undefined);
+  assert.deepEqual(waiting(), []);
   assert.equal(lastText(api), ANSWERS.slow);
   await until('what was written back in the prompt', async () => (await prompt()) === 'A draft of mine.\n\nThen tidy up.');
   await type('');
