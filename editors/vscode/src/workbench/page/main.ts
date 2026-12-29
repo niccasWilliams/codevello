@@ -9,7 +9,7 @@ import { CERTAINTY_WORDS, plural } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set, whenReleased } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { BranchesPart } from './branches';
-import { showChange } from './change';
+import { closeChange, showChange } from './change';
 import { EnvironmentPart } from './environment';
 import { failureOf, keep, kept, post, read, settle } from './host';
 import { MapPart } from './map';
@@ -67,10 +67,12 @@ class Workbench implements Shell {
   private current: WorkbenchPart = isPart(kept()['part']) ? (kept()['part'] as WorkbenchPart) : 'map';
   private visible = true;
   private waiting: { part?: WorkbenchPart; intent?: Intent } | undefined;
-  private refreshing = false;
+  private refreshing: string | undefined;
   /** The Terraform of repositories, by folder; `''` is this one. Forgotten when something changes. */
   private readonly terraforms = new Map<string, Promise<Terraform>>();
-  private readonly parts: Readonly<Record<WorkbenchPart, Part>>;
+  private parts: Readonly<Record<WorkbenchPart, Part>>;
+  /** The repository the page shows, by where it lies. */
+  private at: string | undefined;
   // The frame is made once and then only changed where a fact changed: an element that is
   // replaced while the pointer is down on it gets no click, and a refresh can come at any time.
   private readonly name = h('span', {});
@@ -111,7 +113,17 @@ class Workbench implements Shell {
   private readonly root = h('div', { class: 'wb' });
 
   constructor() {
-    this.parts = {
+    this.parts = this.partsAnew();
+    set(document.body, this.root);
+    this.root.append(status('busy', 'Starting\u2026'));
+    // What the host says comes at a moment nobody chose, and most of it ends in something being
+    // drawn. While the pointer is down it waits, so that the press ends on what it began on.
+    window.addEventListener('message', (event: MessageEvent<ToWorkbench>) => whenReleased(() => this.receive(event.data)));
+    post({ type: 'ready' });
+  }
+
+  private partsAnew(): Readonly<Record<WorkbenchPart, Part>> {
+    return {
       map: new MapPart(this),
       pipeline: new PipelinePart(this),
       branches: new BranchesPart(this),
@@ -119,12 +131,19 @@ class Workbench implements Shell {
       template: new TemplatePart(this),
       environment: new EnvironmentPart(this, () => this.state?.path),
     };
-    set(document.body, this.root);
-    this.root.append(status('busy', 'Starting\u2026'));
-    // What the host says comes at a moment nobody chose, and most of it ends in something being
-    // drawn. While the pointer is down it waits, so that the press ends on what it began on.
-    window.addEventListener('message', (event: MessageEvent<ToWorkbench>) => whenReleased(() => this.receive(event.data)));
-    post({ type: 'ready' });
+  }
+
+  /**
+   * Another repository from here on. Nothing of the one before may stay in sight, where it
+   * would be taken for this one, or in a form that would then be used for this one.
+   */
+  private elsewhere(): void {
+    closeChange();
+    this.signin.close();
+    this.parts[this.current].hide();
+    this.parts = this.partsAnew();
+    this.about = undefined;
+    this.server = undefined;
   }
 
   // ----- what the parts ask of the shell -----
@@ -281,6 +300,10 @@ class Workbench implements Shell {
       return;
     }
     if (was?.usable !== true || was.path !== state.path) {
+      if (this.at !== undefined && this.at !== state.path) {
+        this.elsewhere();
+      }
+      this.at = state.path;
       this.terraforms.clear();
       set(this.root, this.head, this.signin.element, this.chats, this.notes, this.tabs, this.panel);
       this.drawHead();
@@ -386,15 +409,20 @@ class Workbench implements Shell {
 
   /** Reads what the head shows. Both are quick and neither is needed for the parts to work. */
   private async refresh(): Promise<void> {
-    if (this.refreshing) {
+    const at = this.at ?? '';
+    if (this.refreshing === at) {
       return;
     }
-    this.refreshing = true;
+    this.refreshing = at;
     // A read that only took too long keeps what was known; one that says there is nothing to
     // know here, or that the program cannot say, takes the old facts off the page.
     const gone = (error: unknown): null | undefined => (GONE.has(failureOf(error).reason) ? null : undefined);
     const [about, server] = await Promise.all([read('repo/overview').then(readOverview, gone), read('gitlab/status').then(gitlabStatus, gone)]);
-    this.refreshing = false;
+    if (this.refreshing !== at) {
+      // The page went to another repository meanwhile, and what was read is about the one before.
+      return;
+    }
+    this.refreshing = undefined;
     this.about = about === null ? undefined : (about ?? this.about);
     this.server = server === null ? undefined : (server ?? this.server);
     this.drawHead();

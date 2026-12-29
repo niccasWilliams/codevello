@@ -36,10 +36,11 @@ function desk(options: StandInOptions = {}, more: Partial<Ports> = {}) {
   /** Sends what a page would send, checked as the host checks it, and gives the answer. */
   const ask = async (message: Record<string, unknown>): Promise<{ result?: unknown; failure?: Failure }> => {
     id += 1;
+    const asked = id;
     const checked = fromWorkbench({ ...message, id });
     assert.ok(checked !== undefined, `the host takes ${JSON.stringify(message)}`);
     await made.receive(checked);
-    const answer = posted.filter((entry) => entry.type === 'answer' && entry.id === id).pop();
+    const answer = posted.filter((entry) => entry.type === 'answer' && entry.id === asked).pop();
     return answer?.type === 'answer' ? answer : {};
   };
   const preview = async (request: Record<string, unknown>): Promise<Prepared> => (await ask({ type: 'preview', request })).result as Prepared;
@@ -422,4 +423,39 @@ test('the page may ask for the Terraform of another repository, name the part Te
   assert.deepEqual(fromWorkbench({ type: 'read', id: 1, method: 'repo/terraform', params: {}, in: 7 }), { type: 'read', id: 1, method: 'repo/terraform', params: {} });
   assert.deepEqual(fromWorkbench({ type: 'part', part: 'template' }), { type: 'part', part: 'template' });
   assert.equal(fromWorkbench({ type: 'part', part: 'terraform' }), undefined);
+});
+
+test('a change is made in the project it was looked at in, though the window went to another one', async () => {
+  let cwd = CWD;
+  const { program, ask, preview } = desk({}, { cwd: () => cwd });
+  const shown = await preview({ kind: 'git.updateBranch' });
+  cwd = '/work/shop/storefront';
+  await ask({ type: 'run', preview: shown.id });
+  const [run] = program.calls.filter((call) => call.method === 'actions/run');
+  assert.equal(run?.params['cwd'], CWD);
+});
+
+test('pressed twice while files are being saved, a change is made once', async () => {
+  const saving: (() => void)[] = [];
+  const { program, ask, preview } = desk({}, { saved: () => new Promise((done) => saving.push(() => done(true))) });
+  const shown = await preview({ kind: 'repo.changeVersion', use: 'component:build', to: '1.6.0' });
+  const both = [ask({ type: 'run', preview: shown.id }), ask({ type: 'run', preview: shown.id })];
+  saving.forEach((save) => save());
+  const [first, second] = await Promise.all(both);
+  assert.equal(first?.failure, undefined);
+  assert.equal(second?.failure?.reason, 'expired');
+  assert.equal(program.calls.filter((call) => call.method === 'actions/run').length, 1);
+});
+
+test('a task the program names twice gets one chat', async () => {
+  const { program, ask, preview, did } = desk();
+  const honest = program.call.bind(program);
+  program.call = async (method, params, calledOff) => {
+    const answer = (await honest(method, params, calledOff)) as Record<string, unknown>;
+    return method === 'actions/run' && Array.isArray(answer['tasks']) ? { ...answer, tasks: [...(answer['tasks'] as unknown[]), ...(answer['tasks'] as unknown[])] } : answer;
+  };
+  await ask({ type: 'read', method: 'repo/map', params: { scope: 'folder' } });
+  const shown = await preview({ kind: 'repo.install', module: 'component:lint', inputs: { level: 'strict' }, targets: [CWD, '/work/shop/basket-service'] });
+  await ask({ type: 'run', preview: shown.id });
+  assert.equal(did.filter((line) => line.startsWith('chat ')).length, 2);
 });

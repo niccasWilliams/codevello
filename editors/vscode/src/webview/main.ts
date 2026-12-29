@@ -3,7 +3,7 @@
 
 import type { ToView } from '../shared/messages';
 import type { Frame } from '../shared/model';
-import { send, showing, unclaimedDraft } from './api';
+import { claimDraft, send, showing } from './api';
 import { keepOnly, pictureTold } from './attach';
 import { closePicture } from './lightbox';
 import { Composer } from './composer';
@@ -117,6 +117,7 @@ function layout(): void {
 }
 
 let beforeDrawn = '';
+let beforeKind = '';
 
 /** What stands in place of a conversation: why there is none, or how to begin one. */
 function showBefore(frameChanged = false): void {
@@ -134,10 +135,11 @@ function showBefore(frameChanged = false): void {
     title.replaceChildren(h('span', { class: 'chat-title-name' }, frame.title ?? ''), where === '' ? '' : h('span', { class: 'chat-title-where' }, where));
     title.title = where === '' ? (frame.title ?? '') : `${frame.title ?? ''} \u00b7 ${where}`;
   }
-  if (!frameChanged && kind === beforeDrawn) {
+  if (!frameChanged && kind === beforeKind) {
     return;
   }
-  const drawn = kind === 'welcome' ? JSON.stringify([frame.context, frame.recent, frame.demo, frame.folder, frame.folders, frame.canSetUp]) : kind;
+  beforeKind = kind;
+  const drawn = kind === 'welcome' ? JSON.stringify([frame.context, frame.recent, frame.demo, frame.folder, frame.folders, frame.canSetUp]) : JSON.stringify([kind, frame.blocked]);
   if (drawn === beforeDrawn) {
     // Nothing it shows has changed: a button that is drawn again under the pointer gets no click.
     return;
@@ -160,13 +162,14 @@ function showBefore(frameChanged = false): void {
 function receive(message: ToView): void {
   switch (message.type) {
     case 'reset': {
-      // A prompt the page kept before the host kept prompts is not lost to an empty one.
-      const before = message.frame.chat === undefined || message.draft !== '' ? '' : unclaimedDraft();
       showing(message.frame.chat);
       frame = message.frame;
       ahead = message.now === undefined ? ahead : message.now - Date.now();
       if (message.draft !== undefined) {
-        composer.write(message.draft === '' ? before : message.draft, before !== '');
+        // A prompt the page kept before the host kept prompts is not lost to an empty one.
+        const before = message.frame.chat === undefined ? '' : claimDraft();
+        const mine = message.draft === '' && before !== '';
+        composer.write(mine ? before : message.draft, mine);
       }
       closePicture();
       keepOnly(new Set([...message.items.flatMap((item) => (item.kind === 'user' ? (item.pictures ?? []) : [])), ...(message.frame.attachments ?? [])].map((picture) => picture.id)));

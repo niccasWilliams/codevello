@@ -220,3 +220,10 @@ test('each page asks the editor for its channel once: a second time the editor r
   }
 });
 
+
+test('no shortcut takes one of the editor\u2019s own', () => {
+  const { keybindings } = manifest['contributes'] as { keybindings: { key: string; mac: string }[] };
+  // "Show Remote Menu" on Windows and Linux, and "Toggle Overtype" on macOS, are on O.
+  const taken = ['ctrl+alt+o', 'cmd+alt+o'];
+  assert.deepEqual(keybindings.flatMap(({ key, mac }) => [key, mac]).filter((key) => taken.includes(key)), []);
+});

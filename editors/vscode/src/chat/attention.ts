@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { type ChatSummary, waitLine, whoWaits } from '../shared/openChats';
-import { unlinked } from '../shared/untrusted';
+import { unlinked, withoutSigns } from '../shared/untrusted';
 import type { Chats } from './chats';
 import type { ChatController } from './controller';
 import type { ChatView } from './view';
@@ -51,7 +51,7 @@ export class Attention implements vscode.Disposable {
     if (line === undefined || only === undefined) {
       this.status.hide();
     } else {
-      this.status.text = `$(bell-dot) ${text}`;
+      this.status.text = `$(bell-dot) ${withoutSigns(text)}`;
       this.status.tooltip = line.tooltip;
       this.status.command = waiting.length === 1 ? { command: 'codevello.showChat', title: 'Show the Chat', arguments: [only.key] } : 'codevello.openChats';
       this.status.show();
@@ -68,7 +68,7 @@ export class Attention implements vscode.Disposable {
   /** Says which chat waits and what it asks. What it asks is not the user's text, so no link in it works. */
   private notify(chat: ChatSummary, open: number, several: boolean): void {
     const who = whoWaits(chat, open, several);
-    const message = chat.doing === '' ? `${who}.` : unlinked(`${who}: ${chat.doing}`);
+    const message = unlinked(chat.doing === '' ? `${who}.` : `${who}: ${chat.doing}`);
     void vscode.window.showInformationMessage(message, 'Show').then((chosen) => {
       const controller = this.chats.byKey(chat.key);
       if (chosen !== undefined && controller !== undefined) {
