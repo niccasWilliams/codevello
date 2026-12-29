@@ -2752,9 +2752,21 @@ async function readme(api: TestApi): Promise<void> {
   await vscode.commands.executeCommand('workbench.action.closeSidebar');
   await vscode.commands.executeCommand('codevello.openWorkbench');
   await until('the workbench page', () => api.workbench.isLoaded);
-  api.workbench.useProgram(new StandIn({ now: Date.now() }));
   const drawn = (selector: string): Promise<number> => page<number>('readWorkbench', `doc.querySelectorAll(${JSON.stringify(selector)}).length`);
+  // The page reads the map of the real program first, and the stand-in takes its place once
+  // that is through, as in the scenario of the workbench. A swap in the middle of the first
+  // read is another matter than what is pictured here.
+  await until('the first map to be read', async () => (await drawn('.wb-panel .state.busy')) === 0 && (await drawn('.wb-panel .map-tools, .wb-panel .status-line')) >= 1, 60_000);
+  api.workbench.useProgram(new StandIn({ now: Date.now() }));
   await until('the invented map', async () => (await page<string>('readWorkbench', "doc.querySelector('.wb-title h1')?.textContent ?? ''")) === 'shop/checkout-service' && (await drawn('.map-svg .node')) >= 10, 60_000);
+  // The map as it is opened, before anything is laid over it. The pointer rests where nothing answers to it.
+  // The picture stays where the map before it was looked at, so it is asked for whole.
+  await page('readWorkbench', `(doc.querySelector('button[aria-label="Show everything"]').click(), true)`);
+  await page('clickWorkbench', '.wb-title h1');
+  const toTheTools = "(() => { const panel = doc.querySelector('.wb-panel'); panel.scrollTop += doc.querySelector('.map-tools').getBoundingClientRect().top - panel.getBoundingClientRect().top - 8; return true; })()";
+  await page('readWorkbench', toTheTools);
+  await pause(1200);
+  await shot('workbench', README_WIDE);
   await page('clickWorkbench', '.map-plan');
   await until('the plans to choose from', async () => (await drawn('.menu .menu-item')) >= 2);
   await page('clickWorkbench', '.menu .menu-item');
@@ -2769,7 +2781,7 @@ async function readme(api: TestApi): Promise<void> {
   await page('readWorkbench', `(doc.querySelector('button[aria-label="Show everything"]').click(), true)`);
   // The pointer rests where nothing answers to it, and the tools of the map are the first line.
   await page('clickWorkbench', '.wb-title h1');
-  await page('readWorkbench', "(() => { const panel = doc.querySelector('.wb-panel'); panel.scrollTop += doc.querySelector('.map-tools').getBoundingClientRect().top - panel.getBoundingClientRect().top - 8; return true; })()");
+  await page('readWorkbench', toTheTools);
   await pause(1200);
   await shot('plan', README_WIDE);
   console.log('  ok  readme');
