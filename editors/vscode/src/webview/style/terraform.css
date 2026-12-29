@@ -783,11 +783,18 @@ button.district-head:hover {
 
 .only-plan-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   flex-wrap: wrap;
   gap: var(--s1) var(--s3);
   padding: 1px var(--s4);
   font-size: var(--small);
+}
+
+/* An address is as long as its modules are deep: it breaks inside its row and keeps its sign beside it. */
+.only-plan-row code {
+  flex: 1 1 0;
+  min-width: 60%;
+  overflow-wrap: anywhere;
 }
 
 .only-plan > p {
@@ -1247,17 +1254,38 @@ details.plan-group[open] > summary > .icon,
   transform: rotate(90deg);
 }
 
+/* Never wider than the room beside the two signs before it: a long address breaks in
+   itself and does not leave them alone on a line of their own. */
 .plan-what {
   display: inline-flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0 var(--s3);
   min-width: 0;
+  max-width: calc(100% - 44px);
 }
 
 .plan-address {
   overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+/* Beside the picture a change has the width of a column: its lines stand below each other,
+   all at the same edge, instead of wrapping to wherever there is room. */
+.map-readout .plan-change > summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+}
+
+.map-readout .plan-change > summary > .plan-what {
+  max-width: none;
+}
+
+.map-readout .plan-change > summary > .plan-why,
+.map-readout .plan-change > summary > .plan-attrs-count {
+  grid-column: 3;
+  margin-left: 0;
 }
 
 .plan-type,

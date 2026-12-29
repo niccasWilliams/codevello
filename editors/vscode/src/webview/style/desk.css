@@ -1659,6 +1659,11 @@ button.busy {
   break-inside: auto;
 }
 
+/* A heading goes with what it names, also where the columns turn. */
+.map-readout > h4 {
+  break-after: avoid;
+}
+
 .map-readout .finding {
   break-inside: avoid;
 }
