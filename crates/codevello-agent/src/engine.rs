@@ -19,7 +19,7 @@ use crate::thrift;
 use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
     BrandIdentity, ContextBundle, ContextSource, ContextSourceKind, PolicyDecision, PolicyEngine,
-    SecretRedactor, ToolAction, ToolRisk,
+    SecretRedactor, ToolAction, ToolRisk, REDACTED,
 };
 use codevello_llm::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, MessageRole, StreamEvent, TokenUsage,
@@ -1109,6 +1109,22 @@ impl AgentEngine {
     ) -> ToolOutcome {
         let change = pending.change();
         let path = &pending.display_path;
+        let before = change.before.as_deref();
+        if self
+            .redactor
+            .is_lost(before.unwrap_or_default(), &change.after)
+        {
+            let what = if before.is_some() {
+                "Leave its line out of the change: use `edit_file` on the lines around it."
+            } else {
+                "Write the file without it, and tell the user where the value belongs."
+            };
+            let content = format!(
+                "`{path}` was left alone: `{REDACTED}` is what a hidden value looks like to you, \
+                 and it must not take the place of the real one. {what}"
+            );
+            return ToolOutcome::failed(content, "Hidden value");
+        }
         if replaces {
             if let Some(why) = self.seen.objection(&change) {
                 return ToolOutcome::failed(format!("`{path}` {why}"), "Not what was read");
