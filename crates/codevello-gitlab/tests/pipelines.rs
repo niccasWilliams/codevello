@@ -309,6 +309,22 @@ unit:
     assert!(hover.contains(expected), "{hover}");
 }
 
+/// An editor shows this text as Markdown, where a picture is fetched from wherever it is.
+#[test]
+fn a_name_in_a_file_brings_no_markdown_into_an_explanation() {
+    let mut world = World::new();
+    let hover = world
+        .hover(
+            ENTRY,
+            "include:\n  - project: 'a` ![x](https://example.com/x.png) `b'\n    file: /ho|me.yml\n",
+        )
+        .unwrap();
+    assert!(
+        hover.contains("`` a` ![x](https://example.com/x.png) `b ``"),
+        "{hover}"
+    );
+}
+
 #[test]
 fn hovering_explains_keywords_stages_and_files() {
     let mut world = World::new();
