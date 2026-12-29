@@ -6,7 +6,9 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-29
+## [0.4.1] - 2026-12-29
+
+There is no version 0.4.0: it was tagged, and held back before anything was published.
 
 ### Added
 
