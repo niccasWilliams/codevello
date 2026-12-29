@@ -195,7 +195,8 @@ export class Composer {
    */
   update(frame: Frame): void {
     this.frame = frame;
-    this.input.placeholder = !frame.running ? PLACEHOLDER : frame.canAdd === true ? 'Add to the running work' : 'Queue the next message';
+    // The line above the box says what Enter does then; the box does not say it a second time.
+    this.input.placeholder = frame.running ? 'Write a message' : PLACEHOLDER;
     // While a turn runs, Enter does something else than usual, and which is said in the box.
     const hint = !frame.running ? '' : frame.canAdd === true ? 'Enter adds this to the running work' : 'Enter queues this for after the answer';
     this.enterHint.hidden = hint === '';
