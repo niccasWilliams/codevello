@@ -586,6 +586,10 @@ impl AgentEngine {
                 report_estimate(connection, size, answer, events).await;
             }
             let tool_calls = response.tool_calls.clone();
+            if self.ends_without_a_word(&response) && attempts.ask_for_report() {
+                self.add_to_last(loops::REPORT);
+                continue;
+            }
             let reminder = attempts.heard(&response.content);
             self.history.push(ChatMessage {
                 thinking: response.thinking,
@@ -669,6 +673,15 @@ impl AgentEngine {
         let _ = events.send(AgentEvent::MessagesTaken).await;
         self.report_history(events).await;
         true
+    }
+
+    /// Whether the model did something and would now leave the user without an answer.
+    fn ends_without_a_word(&self, response: &ChatResponse) -> bool {
+        let last = self.history.last();
+        response.tool_calls.is_empty()
+            && response.content.trim().is_empty()
+            && !response.truncated
+            && last.is_some_and(|message| message.role == MessageRole::Tool)
     }
 
     /// Tells the model something after its calls. Nothing but results may follow them, so it goes

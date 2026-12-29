@@ -4,6 +4,11 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## 0.3.1
+
+- The agent tells you sooner what it is doing, and no longer ends its work without an answer.
+- What it has to say stands in its reply, not in a command that you have to approve first.
+
 ## 0.3.0
 
 - **The workbench**: a tab with a map of what your repository uses and what uses it, its

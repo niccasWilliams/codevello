@@ -267,6 +267,9 @@ impl BuiltinTool {
                 timeout_secs,
                 background,
             } => {
+                if only_says_something(&command) {
+                    return Err(ToolError::MessageAsCommand);
+                }
                 let background = background.unwrap_or(false);
                 let (default, most) = if background {
                     (MAX_LIFETIME.as_secs(), MAX_LIFETIME.as_secs())
@@ -329,6 +332,29 @@ fn ask(question: String, options: Vec<AnswerOption>) -> Result<Staged, ToolError
         });
     }
     Ok(Staged::Ask { question, options })
+}
+
+/// Whether a command does nothing but print a fixed sentence. Some models talk to the user that
+/// way, who then has to approve a command to be told something. Anything that is worked out, sent
+/// on or a single word may have a purpose.
+fn only_says_something(command: &str) -> bool {
+    let Some((program, text)) = command.trim().split_once(char::is_whitespace) else {
+        return false;
+    };
+    let prints = ["echo", "write-output", "write-host"];
+    if !prints.contains(&program.to_ascii_lowercase().as_str()) {
+        return false;
+    }
+    let text = text.trim();
+    let within = |quote: char| text.strip_prefix(quote)?.strip_suffix(quote);
+    let is_sentence = |text: &str| text.split_whitespace().nth(2).is_some();
+    let single = within('\'').is_some_and(|text| {
+        // Two in a row are how PowerShell writes one inside.
+        !text.replace("''", "").contains('\'') && is_sentence(text)
+    });
+    let double =
+        within('"').is_some_and(|text| !text.contains(['"', '$', '`']) && is_sentence(text));
+    single || double
 }
 
 fn shortened(text: &str) -> String {
@@ -497,6 +523,28 @@ mod tests {
 
             let tool = BuiltinTool::parse(spec.name, &arguments);
             assert!(tool.is_ok(), "{}: {tool:?}", spec.name);
+        }
+    }
+
+    #[test]
+    fn a_command_that_only_talks_to_the_user_is_sent_back() {
+        for command in [
+            "Write-Output 'Commit 1a2b3c is on the branch.'",
+            "echo \"All tests pass now.\"",
+            "write-host 'That''s all there is.'\n",
+        ] {
+            assert!(only_says_something(command), "{command}");
+        }
+        for command in [
+            "echo ok",
+            "echo 'done'",
+            "echo \"The path is $PATH\"",
+            "echo 'one two three' > notes.txt",
+            "echo 'one two three' | wc -w",
+            "echo 'one two three'; git push; echo 'four five six'",
+            "git commit -m 'one two three'",
+        ] {
+            assert!(!only_says_something(command), "{command}");
         }
     }
 

@@ -14,11 +14,18 @@ const REPEATS_TO_ASK: usize = 3;
 const IDLE_LOOKS_TO_ASK: usize = 10;
 /// Rounds in a row in which nothing worked, even if each one tried something else.
 const FAILED_ROUNDS_TO_ASK: usize = 6;
-/// Rounds without a word to the user before the model is reminded of them.
-const SILENT_ROUNDS: usize = 5;
+/// Rounds without a word to the user before the model is reminded of them: soon at the start of a
+/// turn, when nobody knows yet what it is doing, and later less often.
+const SILENT_START: usize = 2;
+const SILENT_ROUNDS: usize = 4;
 pub(crate) const SPEAK_UP: &str =
     "[The user has read nothing from you for a while. Along with your next step, \
     tell them in one short sentence what you found and what you are doing.]";
+/// For a turn that did its work and then ended without an answer.
+pub(crate) const REPORT: &str =
+    "[You were about to end without a word, and the user reads neither your calls nor their \
+    output. Tell them the result now: what you found or changed, how it was checked, and what is \
+    left for them to do, if anything.]";
 const STOP: &str = "Stop here";
 const GO_ON: &str = "Try another way";
 
@@ -49,6 +56,9 @@ pub(crate) struct Attempts {
     idle_looks: usize,
     failed_rounds: usize,
     silent_rounds: usize,
+    /// The user has read something in this turn, or the model was reminded of them.
+    has_begun: bool,
+    asked_for_report: bool,
     round_worked: bool,
     /// The call that was made once too often, if there is one.
     stuck_on: Option<(String, usize)>,
@@ -92,12 +102,24 @@ impl Attempts {
         self.silent_rounds += 1;
         if !words.trim().is_empty() {
             self.silent_rounds = 0;
+            self.has_begun = true;
         }
-        let is_due = self.silent_rounds >= SILENT_ROUNDS;
+        let most = if self.has_begun {
+            SILENT_ROUNDS
+        } else {
+            SILENT_START
+        };
+        let is_due = self.silent_rounds >= most;
         if is_due {
             self.silent_rounds = 0;
+            self.has_begun = true;
         }
         is_due.then_some(SPEAK_UP)
+    }
+
+    /// Whether a model that ends without a word may be asked for a report: only once.
+    pub fn ask_for_report(&mut self) -> bool {
+        !std::mem::replace(&mut self.asked_for_report, true)
     }
 
     /// Ends a round. Returns the question for the user when the turn goes round in circles.
@@ -222,6 +244,19 @@ mod tests {
             let asks = attempts.round_ended().is_some();
             assert_eq!(asks, step == FAILED_ROUNDS_TO_ASK);
         }
+    }
+
+    #[test]
+    fn a_silent_model_is_reminded_soon_at_the_start_and_later_less_often() {
+        let reminded = |words: &[&str]| {
+            let mut attempts = Attempts::default();
+            let due = words.iter().map(|words| attempts.heard(words).is_some());
+            due.collect::<Vec<_>>()
+        };
+        let expected = [false, true, false, false, false, true];
+        assert_eq!(reminded(&["", " \n", "", "", "", ""]), expected);
+        let expected = [false, false, false, false, true];
+        assert_eq!(reminded(&["I look.", "", "", "", ""]), expected);
     }
 
     #[test]
