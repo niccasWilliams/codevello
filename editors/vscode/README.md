@@ -218,14 +218,27 @@ the same.
 
 - **Map**: what the repository takes from where: the components, included files, images and
   packages its pipelines take, and the repositories on your machine that use it. Pick one to see
-  its versions, who depends on it, and whether your build network can reach it.
+  its versions, who depends on it, and whether your build network can reach it. **Use It in a
+  Repository** shows what a component, a package or a Terraform module needs and who uses it, and
+  leads to a preview for one repository or for several.
+- **Terraform on the map**: every stack with its environments and the number of its resources,
+  the modules it calls, and which stack reads the state of which, across repositories. **Look
+  Inside** goes from the stack to its groups and on to every resource, with what it hangs on.
+  **Plan…** lays what a merge request or a pipeline run planned over all of it.
 - **Pipeline**: stages and jobs as the files say, and how the last run went, with the log of a
-  job. What can be run again or stopped has a button.
+  job. What can be run again or stopped has a button. **What Would Change?** reads the Terraform
+  plans of a run: one sentence with the numbers, then what would lose data, then the rest by
+  group, with the setting that forces a replacement. It says when a plan is incomplete, known
+  only from a log or only as numbers, or of another commit. Codevello never applies.
 - **Branches**: the way of this repository to its main branch, where your branch has arrived on
   it, and what to do next: a new branch from a fresh state, an update, a push, a merge request, a
   version tag. A planner leads to a protected main branch in small steps.
 - **Versions**: what is outdated, does not exist or moves without a change of yours, with the way
-  to change it. A broken version is mended by a new one, or replaced step by step.
+  to change it, Terraform modules and providers included. A broken version is mended by a new
+  one, or replaced step by step.
+- **Template**: the repository that shows how others of its kind should look, and what differs
+  from it: few differences, the most useful first, each with what stands on both sides. Declare
+  one as meant to be so, bring the others in line, or start a new repository from the template.
 - **Environment**: whether your jobs reach the internet and from where images come. Kept for a
   whole folder of repositories, for you alone or shared with the team.
 
@@ -237,6 +250,13 @@ Map, branches, versions and environment are read from the files and the Git of y
 Pipelines, logs and protection need a GitLab server: **Sign in to GitLab** takes a token that may
 only read, or one that may also act. It is kept in the credential store of your system and sent to
 that server alone. Repositories on other servers have everything else.
+
+Installing, bringing in line and starting a repository are **tasks for an agent**. The preview
+shows every task with each word the agent is told, and the folder it works in, before anything
+starts. Then each task gets a chat of its own, which works in that folder and in no other, and
+the workbench leads to each of them. A task for a folder the window does not have open starts
+nothing: the workbench offers to open the folder and to copy the task. If more chats would
+answer than can at once, the task stands unsent in the prompt of its chat.
 
 The agent can read the same facts, and suggest a setting or a way of working. It can change none
 of it: a suggestion is a card, and its button opens the usual preview.

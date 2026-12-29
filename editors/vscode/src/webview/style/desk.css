@@ -181,12 +181,17 @@
   border-color: var(--line-strong);
 }
 
-.wb-chat > .icon {
+.wb-chat-sign {
+  flex: none;
+  display: inline-flex;
+}
+
+.wb-chat-sign > .icon {
   flex: none;
   color: var(--muted);
 }
 
-.wb-chat.waiting > .icon {
+.wb-chat.waiting .wb-chat-sign > .icon {
   color: var(--warn);
 }
 

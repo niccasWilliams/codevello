@@ -36,6 +36,17 @@ Notable changes are listed here. The format follows
   - The agent can read the Terraform of the repository and the plan of a pipeline, without values and
     with what is incomplete or of another commit said first.
 
+- **In the editor**, all of the above has its place in the workbench:
+  - The map draws stacks with their environments, and goes one step further in: from a stack to its
+    groups and to every resource. A plan of a merge request or a pipeline run can be laid over it.
+  - The pipeline part reads what a run planned: one sentence, what would lose data, then the rest.
+    It says when a plan is incomplete, known only from a log or as numbers, or of another commit.
+  - A new part, Template, shows the distance with what stands on both sides, and leads to bringing
+    in line and to a new repository.
+  - Something on the map can be used in one repository or in several, with every task for an agent
+    shown word for word before anything starts. Each task then gets a chat of its own, in the folder
+    it is for and in no other.
+
 ### Changed
 
 - At most 24 commands run in the background in all chats of an editor together, still 8 in each.
@@ -43,6 +54,7 @@ Notable changes are listed here. The format follows
 
 ### Fixed
 
+- A press in the workbench of the editor was lost when the page looked again at that moment.
 - A file that came or changed within a few milliseconds of another one could be missing from the
   workbench until something else changed.
 - A question of the model is shown once in VS Code, with the answer set apart from it, and is kept in

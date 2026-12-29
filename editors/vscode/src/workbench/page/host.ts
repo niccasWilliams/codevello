@@ -49,8 +49,8 @@ function ask(message: (id: number) => FromWorkbench, open?: Set<number>): Promis
 }
 
 /** Looks something up. Nothing changes by it. */
-export function read(method: ReadMethod, params: Record<string, unknown> = {}): Promise<unknown> {
-  return ask((id) => ({ type: 'read', id, method, params }));
+export function read(method: ReadMethod, params: Record<string, unknown> = {}, folder?: string): Promise<unknown> {
+  return ask((id) => ({ type: 'read', id, method, params, ...(folder === undefined ? {} : { in: folder }) }));
 }
 
 export function preview(request: ActionRequest): Promise<unknown> {
@@ -70,8 +70,9 @@ export function calledOff(error: unknown): boolean {
 export class Asks {
   private readonly open = new Set<number>();
 
-  read(method: ReadMethod, params: Record<string, unknown> = {}): Promise<unknown> {
-    return ask((id) => ({ type: 'read', id, method, params }), this.open);
+  /** `folder` is another repository to read about; the host takes only one the program named on the map. */
+  read(method: ReadMethod, params: Record<string, unknown> = {}, folder?: string): Promise<unknown> {
+    return ask((id) => ({ type: 'read', id, method, params, ...(folder === undefined ? {} : { in: folder }) }), this.open);
   }
 
   /** `folder` is another repository a step of a plan is for; the host takes only one the program named. */

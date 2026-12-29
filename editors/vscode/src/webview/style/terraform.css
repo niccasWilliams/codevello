@@ -1,0 +1,1806 @@
+/* Terraform in the workbench: stacks on the map, their inside, what a plan would change, and
+   using something of the map in a repository. Colours come from the editor's theme. An action
+   of a plan always has its sign and its word: the colour only lets the eye find it. */
+
+.wb {
+  --act-create: var(--added, var(--ok));
+  --act-update: var(--vscode-gitDecoration-modifiedResourceForeground, var(--warn));
+  --act-replace: var(--warn);
+  --act-delete: var(--removed, var(--err));
+  --act-forget: var(--muted);
+  --ground: var(--vscode-editor-background);
+}
+
+/* ----- environments ----- */
+
+.env-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 7px;
+  min-height: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  font-size: var(--micro);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.env-chip .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.env-chip.prod {
+  border-color: var(--warn);
+}
+
+.env-chip.prod .icon {
+  color: var(--warn);
+}
+
+.env-chip.guessed {
+  border-style: dashed;
+  font-weight: 400;
+}
+
+.env-guess {
+  color: var(--muted);
+}
+
+.env-open {
+  padding: 0;
+  min-height: 0;
+  border-radius: 9px;
+}
+
+.env-open:hover .env-chip {
+  background: var(--tint-strong);
+}
+
+.tag.env,
+.tag.source {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  min-height: 18px;
+}
+
+.tag.env.warn {
+  border-color: var(--warn);
+  color: var(--fg);
+}
+
+.tag.source-log,
+.tag.source-counts {
+  border-style: dashed;
+}
+
+.tag .icon {
+  width: 11px;
+  height: 11px;
+}
+
+/* ----- the map: stacks, states, and a plan over them ----- */
+
+.node-prod {
+  fill: var(--warn);
+}
+
+.has-env .node.off-env {
+  opacity: 0.22;
+}
+
+.edge.state .edge-line {
+  stroke-dasharray: 10 3 2 3;
+}
+
+.state-end {
+  fill: var(--ground);
+  stroke: color-mix(in srgb, var(--fg) 62%, transparent);
+  stroke-width: 1.25;
+}
+
+.legend-line.state {
+  height: 2px;
+  border-top: 0;
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--fg) 60%, transparent) 0 7px, transparent 7px 9px, color-mix(in srgb, var(--fg) 60%, transparent) 9px 11px, transparent 11px 13px);
+}
+
+.legend-plan {
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 0.92em;
+  color: var(--fg);
+}
+
+.legend-box {
+  width: 14px;
+  height: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+}
+
+.legend-box.guessed {
+  border-style: dashed;
+}
+
+.node-plan rect {
+  fill: var(--ground);
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.map-svg .node-plan text {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.node-plan.warn rect {
+  stroke: var(--warn);
+}
+
+.node-plan.err rect {
+  stroke: var(--err);
+  stroke-width: 1.5;
+}
+
+.node-plan.ok rect {
+  stroke: var(--ok);
+}
+
+.node-plan.guessed rect {
+  stroke-dasharray: 3 2;
+}
+
+.plan-warn {
+  fill: var(--err);
+}
+
+.map-svg.far .node-plan text,
+.map-svg.far .plan-warn {
+  visibility: hidden;
+}
+
+.map-plan .icon:last-child {
+  width: 11px;
+  height: 11px;
+  color: var(--muted);
+}
+
+.map-over {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4) var(--s5);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left-width: 3px;
+  border-radius: var(--radius-l);
+  font-size: var(--small);
+  min-width: 0;
+}
+
+.map-over > .spin,
+.map-over > .status {
+  align-self: flex-start;
+}
+
+.over-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  min-width: 0;
+}
+
+.over-head > .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.over-plans {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.over-plans li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s5);
+  min-width: 0;
+}
+
+.readout-ways {
+  margin-top: calc(var(--s2) * -1);
+}
+
+.readout-terraform {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-size: var(--small);
+}
+
+.readout-terraform .icon {
+  margin-top: 2px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.readout-plan {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s1);
+  padding-left: var(--s4);
+  border-left: 2px solid var(--line-strong);
+  font-size: var(--small);
+}
+
+.readout-plan.err {
+  border-left-color: var(--err);
+}
+
+.readout-plan.warn {
+  border-left-color: var(--warn);
+}
+
+.readout-plan p:first-child {
+  display: flex;
+  gap: var(--s3);
+}
+
+.readout-plan .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+/* ----- the sign of an action ----- */
+
+.act {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  white-space: nowrap;
+}
+
+.act-sign {
+  display: inline-block;
+  min-width: 1.1em;
+  font-family: var(--mono);
+  font-weight: 700;
+  text-align: center;
+}
+
+.act-create .act-sign,
+.act-create > .act-sign {
+  color: var(--act-create);
+}
+
+.act-update .act-sign {
+  color: var(--act-update);
+}
+
+.act-replace .act-sign {
+  color: var(--act-replace);
+}
+
+.act-delete .act-sign {
+  color: var(--act-delete);
+}
+
+.act-forget .act-sign,
+.act-none .act-sign {
+  color: var(--muted);
+}
+
+/* ----- one step further in: the inside of a stack ----- */
+
+.map-frame.deep {
+  display: flex;
+  flex-direction: column;
+}
+
+.inside {
+  display: flex;
+  flex-direction: column;
+  height: clamp(360px, 58vh, 780px);
+  min-height: 0;
+}
+
+.map-body[data-mode='list'] .inside {
+  height: auto;
+  max-height: none;
+}
+
+.inside-crumbs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+  min-height: 32px;
+  padding: 0 var(--s4);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--small);
+  min-width: 0;
+}
+
+.inside-crumbs ol {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.inside-crumbs li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.inside-crumbs li + li::before {
+  content: '\203A';
+  color: var(--muted);
+}
+
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.crumb .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.crumb.here {
+  font-weight: 600;
+}
+
+.crumb-hint {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: var(--micro);
+}
+
+.inside-scene {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--s5) var(--s6) var(--s6);
+}
+
+.inside-level {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+}
+
+@keyframes inside-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+.inside-level.zoom {
+  animation: inside-zoom 700ms var(--ease) backwards;
+}
+
+.inside-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.inside-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  min-width: 0;
+}
+
+.inside-title h3 {
+  font-size: 1.15em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.inside-title > .icon {
+  color: var(--muted);
+}
+
+.inside-explain {
+  max-width: 82ch;
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.inside-envs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s3);
+  font-size: var(--small);
+}
+
+.inside-level h4 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s4);
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.inside-level h4 .muted,
+.inside-level h4 code {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.inside-takes,
+.inside-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.takes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.take {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 var(--s3);
+  padding: var(--s2) var(--s5) var(--s2) var(--s4);
+  min-height: 36px;
+  max-width: 320px;
+  text-align: left;
+  background: var(--ground);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+}
+
+.take > .icon {
+  grid-row: span 2;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.take-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.take-facts {
+  grid-column: 2;
+  font-size: var(--micro);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.take-facts.moving {
+  color: var(--warn);
+}
+
+.take.guessed {
+  border-style: dashed;
+}
+
+.take-guess {
+  position: absolute;
+  top: 1px;
+  right: 6px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+button.take:hover {
+  border-color: var(--fg);
+  background: var(--tint);
+}
+
+/* The groups stand like districts of a town: each a box, as tall as what is in it. */
+.districts {
+  columns: 300px;
+  column-gap: var(--s5);
+}
+
+.district {
+  break-inside: avoid;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: var(--s5);
+  background: var(--ground);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  overflow: hidden;
+}
+
+.district.guessed,
+.district.only-plan {
+  border-style: dashed;
+}
+
+.district-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0 var(--s3);
+  width: 100%;
+  padding: var(--s3) var(--s4);
+  min-height: 44px;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--tint);
+}
+
+button.district-head:hover {
+  background: var(--tint-strong);
+}
+
+.district-head > .icon {
+  grid-row: span 2;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.district-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.district-guess {
+  grid-column: 3;
+  grid-row: 1;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.district-head .plan-badge {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+}
+
+.district-count {
+  grid-column: 4;
+  grid-row: 1 / span 2;
+  font-size: 1.3em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.district-kind {
+  grid-column: 2;
+  font-size: var(--micro);
+  color: var(--muted);
+}
+
+.district-types {
+  margin: 0;
+  padding: var(--s2) 0;
+  list-style: none;
+}
+
+.type-row {
+  display: grid;
+  grid-template-columns: auto minmax(8ch, 1fr) auto minmax(0, auto) auto auto;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 26px;
+  padding: 1px var(--s4);
+  text-align: left;
+  border-radius: 0;
+}
+
+.type-row:hover {
+  background: var(--tint);
+}
+
+.type-row > .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.type-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holds {
+  display: inline-flex;
+}
+
+.holds .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.type-count {
+  min-width: 2ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.squares {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+  max-width: 108px;
+}
+
+.sq {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--fg) 34%, transparent);
+}
+
+.sq.many {
+  box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--fg) 22%, transparent);
+}
+
+/* Each action has a shape of its own, so a square says it without its colour. */
+.sq.act-create {
+  background: var(--act-create);
+}
+
+.sq.act-update {
+  background: transparent;
+  border: 2px solid var(--act-update);
+}
+
+.sq.act-replace {
+  background: linear-gradient(135deg, var(--act-replace) 0 50%, transparent 50%);
+  outline: 1px solid var(--act-replace);
+  outline-offset: -1px;
+}
+
+.sq.act-delete {
+  background: linear-gradient(45deg, transparent 0 40%, var(--act-delete) 40% 60%, transparent 60%);
+  outline: 1px solid var(--act-delete);
+  outline-offset: -1px;
+}
+
+.sq.act-forget {
+  background: transparent;
+  outline: 1px dotted var(--muted);
+  outline-offset: -1px;
+}
+
+.sq.danger {
+  box-shadow: 0 0 0 1.5px var(--err);
+}
+
+.map-legend .sq {
+  width: 9px;
+  height: 9px;
+}
+
+.plan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0 6px;
+  min-height: 17px;
+  background: var(--ground);
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  font-family: var(--mono);
+  font-size: var(--micro);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.plan-badge.danger {
+  border-color: var(--err);
+}
+
+.plan-badge .icon {
+  width: 11px;
+  height: 11px;
+  color: var(--err);
+}
+
+.only-plan-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+  padding: 1px var(--s4);
+  font-size: var(--small);
+}
+
+.only-plan > p {
+  padding: 0 var(--s4) var(--s3);
+  font-size: var(--small);
+}
+
+/* One group: every resource by name. */
+.group-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+}
+
+.type-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.type-block h4 .icon {
+  align-self: center;
+  width: 13px;
+  height: 13px;
+}
+
+.res-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--s3);
+}
+
+.res {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 var(--s4);
+  text-align: left;
+  background: var(--ground);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  transition: opacity 240ms var(--ease), border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+
+.res:hover {
+  border-color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 7%, var(--ground));
+}
+
+.res-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+}
+
+.res-many {
+  flex: none;
+  font-size: var(--micro);
+  color: var(--muted);
+}
+
+.res > .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--err);
+}
+
+.res.act-create {
+  border-color: var(--act-create);
+}
+
+.res.act-update {
+  border-color: var(--act-update);
+}
+
+.res.act-replace {
+  border-color: var(--act-replace);
+}
+
+.res.act-delete {
+  border-color: var(--act-delete);
+  border-style: dashed;
+}
+
+.res.danger {
+  box-shadow: inset 0 0 0 1px var(--err);
+  border-color: var(--err);
+}
+
+/* The one accent marks what is picked. What it hangs on, and what hangs on it, are drawn
+   in the colour of the text: they are part of the answer, not a second choice. */
+.res.sel {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--ground));
+}
+
+.res.uses,
+.res.user {
+  border-color: var(--fg);
+}
+
+.res.user {
+  border-style: dashed;
+}
+
+.has-pick .res:not(.sel, .uses, .user) {
+  opacity: 0.4;
+}
+
+.has-query .tile[data-words]:not(.hit) {
+  opacity: 0.3;
+}
+
+.tile.hit {
+  outline: 2px solid var(--vscode-editor-findMatchBorder, var(--accent));
+  outline-offset: -1px;
+  background: var(--vscode-editor-findMatchHighlightBackground, var(--tint-strong));
+}
+
+.res-arcs {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.arc {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.25;
+  opacity: 0.7;
+}
+
+.arc.user {
+  stroke-dasharray: 5 4;
+}
+
+.inside-list .list-fold > summary {
+  gap: var(--s4);
+}
+
+.inside-list .list-fold > summary .muted {
+  font-size: var(--small);
+}
+
+.res-rows .row {
+  padding: var(--s1) 0 var(--s1) var(--s6);
+}
+
+.tf-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--small);
+}
+
+.tf-list li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  min-width: 0;
+}
+
+.tf-about {
+  flex-basis: 100%;
+}
+
+.tf-must {
+  font-weight: 600;
+}
+
+.attr-note {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.attr-note .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.attr-note.forces {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.attr-note.forces .icon {
+  color: var(--warn);
+}
+
+/* ----- what a plan would change ----- */
+
+.planned {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  padding: var(--s5) var(--s6) var(--s6);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left-width: 3px;
+  border-radius: var(--radius-l);
+  outline: none;
+  min-width: 0;
+  animation: arrive 220ms var(--ease);
+}
+
+.planned-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+}
+
+.planned-head > .icon {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.planned-head > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.planned-head h3 {
+  font-size: 1.08em;
+  font-weight: 600;
+}
+
+.planned-head p {
+  font-size: var(--small);
+}
+
+.planned-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  min-width: 0;
+}
+
+.plan-commit {
+  align-items: flex-start;
+  font-size: var(--small);
+}
+
+.planned-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.planned-notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+}
+
+.planned-notes .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+}
+
+/* Several plans are sections under each other, parted by a line: no box in a box. */
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.plan-card + .plan-card,
+.plan-none + .plan-card {
+  padding-top: var(--s6);
+  border-top: 1px solid var(--line);
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  font-size: var(--small);
+  min-width: 0;
+}
+
+.plan-card-head h4 {
+  font-family: var(--mono);
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.plan-sentence {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-size: 1.23em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.plan-sentence .icon {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.plan-sentence.err .icon {
+  color: var(--err);
+}
+
+.plan-sentence.warn .icon {
+  color: var(--warn);
+}
+
+.plan-sentence.ok .icon {
+  color: var(--ok);
+}
+
+.plan-caveat {
+  max-width: 82ch;
+}
+
+.plan-caveat.err {
+  font-weight: 600;
+}
+
+.plan-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--small);
+}
+
+.plan-counts .act-none {
+  color: var(--muted);
+}
+
+.plan-dangers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) 0 var(--s3) var(--s5);
+  border-left: 3px solid var(--err);
+}
+
+.plan-card h5 {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin: 0;
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.plan-card h5 .muted {
+  font-family: var(--mono);
+  letter-spacing: 0;
+}
+
+.plan-dangers h5 {
+  color: var(--fg);
+}
+
+.plan-dangers h5 .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--err);
+}
+
+.plan-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.plan-group-name {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 1.1em;
+  color: var(--fg);
+}
+
+details.plan-group > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--row);
+  cursor: pointer;
+  list-style: none;
+}
+
+details.plan-group > summary::-webkit-details-marker,
+.plan-change > summary::-webkit-details-marker,
+.task > summary::-webkit-details-marker {
+  display: none;
+}
+
+.plan-change > summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s3);
+  min-height: var(--row);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--radius);
+  cursor: pointer;
+  list-style: none;
+}
+
+.plan-change > summary:hover {
+  background: var(--tint);
+}
+
+.plan-change > summary > .icon,
+details.plan-group > summary > .icon,
+.task > summary > .icon {
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+  transition: transform var(--fast) var(--ease);
+}
+
+.plan-change[open] > summary > .icon,
+details.plan-group[open] > summary > .icon,
+.task[open] > summary > .icon {
+  transform: rotate(90deg);
+}
+
+.plan-what {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s3);
+  min-width: 0;
+}
+
+.plan-address {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.plan-type,
+.plan-attrs-count {
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.plan-attrs-count {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.plan-why {
+  font-size: var(--small);
+}
+
+.plan-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s2) 0 var(--s4) 38px;
+  font-size: var(--small);
+}
+
+.plan-danger {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-weight: 600;
+}
+
+.plan-danger .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--err);
+}
+
+.plan-attrs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-attrs li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+}
+
+.plan-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+}
+
+.plan-outputs {
+  font-size: var(--small);
+}
+
+.pipe-plan .icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* ----- the tasks of a change ----- */
+
+.change-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.change-tasks h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.change-tasks h4 .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.change-tasks h4 .link {
+  margin-left: auto;
+  font-weight: 400;
+}
+
+.change-tasks > p {
+  font-size: var(--small);
+  max-width: 78ch;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--ground);
+  min-width: 0;
+}
+
+.task > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--s3);
+  min-height: 30px;
+  padding: var(--s1) var(--s4);
+  cursor: pointer;
+  list-style: none;
+}
+
+.task-title {
+  flex: 1;
+  min-width: 12ch;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.task-where {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--small);
+}
+
+.task-where .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.task > :not(summary) {
+  margin: 0 var(--s4) var(--s4);
+}
+
+.task-cwd,
+.task-files {
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.task-prompt {
+  max-height: 56vh;
+  overflow: auto;
+  padding: var(--s4) var(--s5);
+  background: var(--code);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-handed {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-size: var(--small);
+}
+
+.task-handed .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.task-handed.started .icon {
+  color: var(--ok);
+}
+
+.task-handed.composed {
+  font-weight: 600;
+}
+
+/* ----- using something of the map in a repository ----- */
+
+.install {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  padding-bottom: var(--s6);
+}
+
+.install > :not(.inside-crumbs) {
+  margin: 0 var(--s6);
+}
+
+.install-close {
+  margin-left: auto;
+}
+
+.install-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.install-head > .icon {
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.install-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  max-width: 86ch;
+}
+
+.install-head h3 {
+  font-size: 1.15em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.install-body {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: var(--s6) 40px;
+  align-items: start;
+}
+
+.install-about,
+.install-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  min-width: 0;
+}
+
+.install-about {
+  padding-right: 40px;
+  margin-right: -20px;
+  border-right: 1px solid var(--line);
+}
+
+.install section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.install h4 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s4);
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.install h4 .muted {
+  font-size: var(--small);
+  font-weight: 400;
+}
+
+.install-reach {
+  align-items: flex-start;
+}
+
+.reach-why,
+.install-missing ul,
+.install-users,
+.tick-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reach-why li,
+.install-missing li {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0 var(--s3);
+  font-size: var(--small);
+}
+
+.reach-why .icon,
+.install-missing .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.reach-why li > span,
+.install-missing li > span {
+  flex: 1;
+  min-width: 20ch;
+}
+
+.reach-why .no .icon {
+  color: var(--err);
+}
+
+.install-missing .icon {
+  color: var(--warn);
+}
+
+.install-users li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s2) 0;
+  font-size: var(--small);
+  min-width: 0;
+}
+
+.install-users li + li {
+  border-top: 1px solid var(--line);
+}
+
+.user-line,
+.user-inputs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  min-width: 0;
+}
+
+.user-line .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.user-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.user-inputs {
+  padding-left: 21px;
+}
+
+.install-pick {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--s5) var(--s6);
+}
+
+.install .field input {
+  max-width: 44ch;
+}
+
+.install .field-help .icon {
+  width: 11px;
+  height: 11px;
+  vertical-align: -1px;
+}
+
+.install input[aria-invalid='true'] {
+  border-color: var(--err) !important;
+}
+
+.tick-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 28px;
+  padding: var(--s1) var(--s3);
+  text-align: left;
+  border-radius: var(--radius);
+}
+
+.tick-row:hover {
+  background: var(--tint);
+}
+
+.tick-row > .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.tick-box {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--vscode-checkbox-border, var(--line-strong));
+  border-radius: 3px;
+  background: var(--vscode-checkbox-background, transparent);
+}
+
+.tick-box .icon {
+  width: 11px;
+  height: 11px;
+  color: var(--vscode-checkbox-foreground, var(--fg));
+  visibility: hidden;
+}
+
+[aria-checked='true'] > .tick-box .icon {
+  visibility: visible;
+}
+
+.tick-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tick-facts {
+  font-size: var(--small);
+}
+
+.tick-row.bare {
+  width: auto;
+  padding: var(--s2);
+  min-height: 0;
+}
+
+.install-ways {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding-top: var(--s5);
+  border-top: 1px solid var(--line);
+}
+
+.install-how {
+  font-size: var(--small);
+  max-width: 70ch;
+}
+
+.install-how .icon {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  color: var(--muted);
+}
+
+.block-about {
+  font-size: var(--small);
+  max-width: 84ch;
+}
+
+/* ----- narrow, high contrast, still ----- */
+
+@media (max-width: 860px) {
+  .install-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .install-about {
+    padding-right: 0;
+    margin-right: 0;
+    border-right: 0;
+  }
+}
+
+@media (max-width: 620px) {
+  .inside-scene {
+    padding: var(--s4);
+  }
+
+  .crumb-hint {
+    display: none;
+  }
+
+  .squares {
+    display: none;
+  }
+
+  .type-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  }
+
+  .res-grid {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  }
+
+  .plan-more {
+    padding-left: var(--s5);
+  }
+
+  .planned,
+  .install > :not(.inside-crumbs) {
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .install {
+    border: 0;
+  }
+
+  .planned {
+    padding: var(--s4) var(--s5) var(--s5);
+  }
+}
+
+.vscode-high-contrast .planned,
+.vscode-high-contrast .map-over,
+.vscode-high-contrast .district-head,
+.vscode-high-contrast .task {
+  background: var(--vscode-editor-background);
+  border-color: var(--vscode-contrastBorder);
+}
+
+.vscode-high-contrast .res.sel {
+  border-color: var(--vscode-contrastActiveBorder, var(--accent));
+  box-shadow: inset 0 0 0 2px var(--vscode-contrastActiveBorder, var(--accent));
+  background: var(--vscode-editor-background);
+}
+
+.vscode-high-contrast .sq {
+  background: var(--fg);
+}
+
+.vscode-high-contrast .sq.act-update,
+.vscode-high-contrast .sq.act-forget {
+  background: transparent;
+}
+
+.vscode-high-contrast .arc,
+.vscode-high-contrast .state-end {
+  stroke: var(--fg);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inside-level.zoom,
+  .planned {
+    animation: none;
+  }
+
+  .res,
+  .plan-change > summary > .icon,
+  .task > summary > .icon {
+    transition: none;
+  }
+}
+
+/* Tasks were made, and not every one of them is with a chat: said as it is, not as done. */
+.change-done.partly > .state {
+  flex: none;
+  display: inline-flex;
+}
+
+.task-chat {
+  margin: var(--s2) 0 var(--s3) var(--s2);
+}

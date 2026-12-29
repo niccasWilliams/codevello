@@ -5,9 +5,19 @@
 
 import { Desk } from '../../src/workbench/desk';
 import { fromWorkbench, isPart, type ToWorkbench, type WorkbenchState } from '../../src/shared/workbenchMessages';
+import { taskChats } from '../../src/workbench/taskChats';
 import { StandIn, type StandInOptions } from '../standin/workbench';
 
 const asked = new URLSearchParams(location.search);
+// `?theme=light` or `?theme=hc`: the colours of another theme, with the class an editor gives the page.
+const theme = asked.get('theme');
+if (theme === 'light' || theme === 'hc') {
+  document.documentElement.classList.add(theme);
+  document.addEventListener('DOMContentLoaded', () => {
+    document.body.classList.remove('vscode-dark');
+    document.body.classList.add(...(theme === 'hc' ? ['vscode-high-contrast'] : ['vscode-light']));
+  });
+}
 const options = JSON.parse(asked.get('standin') ?? '{}') as StandInOptions;
 const standin = new StandIn({ now: Date.now(), ...options });
 const cwd = '/work/shop/checkout-service';
@@ -36,6 +46,24 @@ const desk = new Desk(standin, {
   changed: () => undefined,
   roots: () => [],
   saved: () => Promise.resolve(true),
+  showChat: (key) => void did.push(`showChat ${key}`),
+  // As the editor does it, with invented chats: `?open=["/work/shop/storefront"]` names the folders
+  // the window has open beside this one, `?mayAnswer=1` how many chats may answer at once.
+  startChats: (tasks) => chats.start(tasks),
+});
+const open = new Set<string>([cwd, ...(JSON.parse(asked.get('open') ?? '[]') as string[])]);
+let chatKey = 0;
+const chats = taskChats<string>({
+  several: () => asked.get('chats') !== 'one',
+  folder: (path) => (open.has(path) ? path : undefined),
+  inFront: (folder) => folder === cwd,
+  mayAnswer: () => (asked.has('mayAnswer') ? Number(asked.get('mayAnswer')) : 4),
+  answering: () => 0,
+  open: (task) => {
+    chatKey += 1;
+    did.push(`${task.send ? 'send' : 'compose'} ${task.title} in ${task.folder}`);
+    return Promise.resolve(chatKey > Number(asked.get('mayOpen') ?? 12) ? undefined : `c${chatKey}`);
+  },
 });
 
 const api = {

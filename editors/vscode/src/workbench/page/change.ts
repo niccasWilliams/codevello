@@ -2,15 +2,75 @@
 // the program's words, and one button does exactly that. The page writes none of the words
 // that decide something; it only lays them out, and says in place how it went.
 
-import type { ActionRequest, Outcome, Prepared } from '../../shared/workbench';
-import type { Failure } from '../../shared/workbenchMessages';
+import type { ActionRequest, Outcome, Place, Prepared, Task } from '../../shared/workbench';
+import { type Failure, type Handed, handedOf } from '../../shared/workbenchMessages';
 import { outcome as readOutcome, prepared as readPrepared } from '../../shared/workbenchRead';
-import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
+import { plural, tasksSaid } from '../../shared/workbenchWords';
+import { button, copyText, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { Asks, calledOff, failureOf, run as askRun } from './host';
 
 /** How many steps a preview shows without being asked. */
 const FEW_STEPS = 3;
+/** Up to this many tasks are open at once. More are a line each, and open in full when asked. */
+const FEW_TASKS = 2;
+
+/** The last piece of a folder's path: what it is called. */
+function folderName(path: string): string {
+  return path.split(/[\\/]/).filter((piece) => piece !== '').pop() ?? path;
+}
+
+/** How a task reached a chat, as a sign and a sentence. Nothing here says more than happened. */
+function handedWords(how: Handed): readonly [IconName, string] {
+  switch (how.state) {
+    case 'started':
+      return ['check', 'A chat of its own is working on it.'];
+    case 'composed':
+      return ['chat', how.why === 'busy' ? 'It stands unsent in the prompt of a chat of its own: as many chats answer as can at once. Send it there when one is done.' : 'It stands in the prompt of the chat, unsent. Read it there once more and send it.'];
+    case 'waiting':
+      return how.why === 'elsewhere'
+        ? ['clock', 'No chat was opened for it: its folder is not open in this window, and a chat works only in a folder that is. Open the folder and give the task to the chat there.']
+        : ['clock', 'No chat was opened for it: no further chat can be opened right now. Close one that is done and ask for this again, or copy the task.'];
+  }
+}
+
+/**
+ * The tasks of a change, each with every word a chat would be opened with. Nothing of a
+ * prompt is cut or summed up: what an agent is told is read before anything starts.
+ */
+function taskList(tasks: readonly Task[], handed?: readonly Handed[], ways?: { open(place: Place): void; showChat(key: string): void }): HTMLElement {
+  const items = tasks.map((task, index) => {
+    const how = handed?.[index];
+    const copy = button('Copy the Task', { class: 'secondary small with-icon' }, () => copyText(copy, task.prompt), icon('copy'), 'Copy the Task');
+    const item = h(
+      'details',
+      { class: `task${how === undefined ? '' : ` ${how.state}`}` },
+      h('summary', {}, icon('chevron'), h('span', { class: 'task-title' }, ...worded(task.title)), h('span', { class: 'muted task-where', title: task.cwd }, icon('folder'), exact(folderName(task.cwd)))),
+      how !== undefined && h('p', { class: `task-handed ${how.state}` }, icon(handedWords(how)[0]), h('span', {}, handedWords(how)[1])),
+      h('p', { class: 'muted task-cwd' }, 'Works in ', h('code', {}, exact(task.cwd))),
+      h('pre', { class: 'task-prompt', tabindex: '0', 'aria-label': `What the chat is told for: ${task.title}` }, exact(task.prompt)),
+      (task.attachments?.length ?? 0) > 0 && h('p', { class: 'muted task-files' }, 'With these files attached: ', ...(task.attachments ?? []).flatMap((file, at) => [at > 0 && ', ', h('code', {}, exact(file))])),
+      how?.state === 'waiting' && h('div', { class: 'form-actions' }, how.why === 'elsewhere' && ways !== undefined && button('Open the Folder', { class: 'secondary small' }, () => ways.open({ path: task.cwd })), copy),
+    );
+    item.open = how === undefined ? index < FEW_TASKS || tasks.length <= FEW_TASKS : how.state !== 'started' && tasks.length <= FEW_TASKS;
+    // The way to the chat stands beside the task, also while the task is folded.
+    const chat = how?.chat;
+    return h('li', {}, item, chat !== undefined && ways !== undefined && button(`Show the chat for: ${task.title}`, { class: 'link small with-icon task-chat' }, () => ways.showChat(chat), icon('chat'), 'Show the Chat'));
+  });
+  const all = button('Open All', { class: 'link small' }, () => {
+    for (const item of list.querySelectorAll('details')) {
+      item.open = true;
+    }
+  });
+  const list = h('ol', { class: 'task-list' }, ...items);
+  return h(
+    'section',
+    { class: 'change-tasks', 'aria-label': 'Tasks for an agent' },
+    h('h4', {}, icon('chat'), h('span', {}, handed === undefined ? `${plural(tasks.length, 'task')} for an agent, ${tasks.length === 1 ? 'in a chat of its own' : 'each in a chat of its own'}` : plural(tasks.length, 'task')), tasks.length > FEW_TASKS && all),
+    handed === undefined && h('p', { class: 'muted' }, 'No file is changed by this. An agent is told exactly the words below, works in the folder named, and asks before it changes anything there.'),
+    list,
+  );
+}
 
 export interface ChangeHost {
   /** Shows where to sign in, when that is what stands in the way. */
@@ -22,6 +82,10 @@ export interface ChangeHost {
   follow(request: ActionRequest, slot: HTMLElement, folder?: string): void;
   /** Something was changed, wholly or in part: what is shown elsewhere may be old now. */
   moved(): void;
+  /** Opens a place the program named, such as the folder a task is for. */
+  open(place: Place): void;
+  /** Brings a chat that came of a task to the front. */
+  showChat(key: string): void;
 }
 
 /** What a refusal is called, where the reason says more than "did not work". */
@@ -203,6 +267,7 @@ export class Change {
       all,
       steps,
       more,
+      (preview.tasks?.length ?? 0) > 0 && taskList(preview.tasks ?? []),
       preview.warnings.length > 0 && h('ul', { class: 'change-warnings' }, ...preview.warnings.map((warning) => h('li', {}, icon('problem'), h('span', {}, ...worded(warning))))),
       h('p', { class: 'change-undo' }, icon('undo'), h('span', {}, ...(preview.undo === null ? [h('strong', {}, 'This cannot be taken back.')] : [h('strong', {}, 'To take it back: '), ...worded(preview.undo)]))),
       blocked !== null && h('div', { class: 'change-blocked', role: 'status' }, status('warn', h('strong', {}, 'Not now: '), ...worded(blocked))),
@@ -264,9 +329,10 @@ export class Change {
     go.classList.add('busy');
     this.element.dataset['state'] = 'running';
     try {
-      const result = readOutcome(await askRun(answer.id, typed));
+      const answered = await askRun(answer.id, typed);
+      const result = readOutcome(answered);
       this.running = false;
-      this.finished(result);
+      this.finished(result, handedOf(answered));
     } catch (error) {
       this.running = false;
       const failure = failureOf(error);
@@ -335,16 +401,21 @@ export class Change {
     this.host.moved();
   }
 
-  private finished(result: Outcome): void {
+  private finished(result: Outcome, handed: readonly Handed[] = []): void {
     this.element.dataset['state'] = 'done';
     const next = result.next;
     const url = result.url;
+    const tasks = result.tasks ?? [];
+    const how = tasks.map((_, index): Handed => handed[index] ?? { state: 'waiting' });
+    // Where tasks were made, what counts is whether a chat has them: that is said, not assumed.
+    const said = tasks.length === 0 ? undefined : tasksSaid(how);
+    const short = said !== undefined && said.tone !== 'ok';
     this.draw(
       h(
         'div',
-        { class: 'change-done', role: 'status' },
-        h('span', { class: 'done-ring' }, tick()),
-        h('span', { class: 'change-done-text' }, ...worded(result.text)),
+        { class: `change-done${short ? ' partly' : ''}`, role: 'status' },
+        short ? h('span', { class: 'state warn' }, icon('clock')) : h('span', { class: 'done-ring' }, tick()),
+        h('span', { class: 'change-done-text' }, ...(said === undefined ? worded(result.text) : [said.text])),
         button('Copy this text', { class: 'icon-btn' }, (event) => {
           const at = event.currentTarget as HTMLElement;
           void navigator.clipboard.writeText(result.text).then(() => {
@@ -355,6 +426,7 @@ export class Change {
         next !== undefined && button(next.label, { class: 'secondary small', title: next.why }, () => this.host.follow(next.action, this.slot, this.folder)),
         button('Close', { class: 'icon-btn change-close' }, () => this.close(), icon('cross')),
       ),
+      tasks.length > 0 && taskList(tasks, how, this.host),
     );
     this.host.moved();
     this.done(result);

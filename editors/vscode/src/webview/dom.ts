@@ -33,6 +33,62 @@ export function add(parent: Node, children: readonly Child[]): void {
   }
 }
 
+// An element that is replaced while the pointer is down on it gets no click: the press began
+// on something that is gone when it ends. What comes from outside, at a moment nobody chose,
+// therefore waits for the pointer to be let go.
+const held: (() => void)[] = [];
+let down = false;
+let watching = false;
+let longest: ReturnType<typeof setTimeout> | undefined;
+/** A press that lasts longer than this is a drag or a rest, and no longer waited for. */
+const LONGEST_PRESS_MS = 3000;
+
+function letGo(): void {
+  if (!down) {
+    return;
+  }
+  down = false;
+  clearTimeout(longest);
+  // The click of this press comes right after the release: what waited comes after the click.
+  setTimeout(handOn, 0);
+}
+
+function handOn(): void {
+  while (!down && held.length > 0) {
+    held.shift()?.();
+  }
+}
+
+/**
+ * Does `act` now, or once the pointer that is down was let go. For everything that draws
+ * because of a message or a timer and not because of what the user just did. What waits is
+ * done in the order it came in.
+ */
+export function whenReleased(act: () => void): void {
+  if (!watching) {
+    watching = true;
+    window.addEventListener(
+      'pointerdown',
+      () => {
+        down = true;
+        clearTimeout(longest);
+        longest = setTimeout(letGo, LONGEST_PRESS_MS);
+      },
+      true,
+    );
+    window.addEventListener('pointerup', letGo, true);
+    window.addEventListener('pointercancel', letGo, true);
+    window.addEventListener('blur', letGo);
+    // Let go outside the page: the page hears of it only when the pointer comes back.
+    window.addEventListener('pointermove', (event) => (event.buttons === 0 ? letGo() : undefined), true);
+  }
+  if (!down && held.length === 0) {
+    act();
+  } else {
+    held.push(act);
+  }
+}
+
 /** Shows these in `parent` in place of what it held. Anything that is not there is left out. */
 export function set(parent: Element, ...children: Child[]): void {
   parent.replaceChildren();
@@ -101,6 +157,10 @@ const ICONS = {
   noEntry: 'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM3.8 3.8l8.4 8.4',
   stages: 'M2 6h3v4H2zM6.5 6h3v4h-3zM11 6h3v4h-3zM5 8h1.5M9.5 8H11',
   merge: 'M4.5 5.5v5M4.5 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM4.5 2.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM11.5 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM4.5 5.5c0 3.5 3 5 5.5 5',
+  database: 'M3 4.5c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 4.5v7c0 1.1 2.2 2 5 2s5-.9 5-2v-7M3 8c0 1.1 2.2 2 5 2s5-.9 5-2',
+  network: 'M6.5 2.5h3v3h-3zM2.5 10.5h3v3h-3zM10.5 10.5h3v3h-3zM8 5.5V8M4 10.5V8h8v2.5',
+  cloud: 'M4.5 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7 1 2.5 2.5 0 0 1-.3 5z',
+  template: 'M3 2.5h10v11H3zM3 6h10M6.5 6v7.5',
 } as const;
 
 export type IconName = keyof typeof ICONS;

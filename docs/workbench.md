@@ -148,6 +148,23 @@ characters spelled out. The agent has no more rights than in any other chat, and
 template's folder: what it needs of it is quoted.
 
 With `targets`, one preview has a task for each repository, and says for which there is nothing to do.
+
+The extension for VS Code shows every task of a preview in full, and after `actions/run` opens a chat
+only for a task that the preview showed word for word. The user has read it and pressed the button,
+so it is sent at once, in a chat of its own that works in the folder of the task, its `cwd`.
+
+- A chat works in a folder the window has open and in no other. A task for another folder gets no
+  chat: the workbench says so and offers to open that folder and to copy the task.
+- As many chats answer at once as the program allows. A task above that gets its chat too, with the
+  task unsent in its prompt.
+- Once no further chat can be opened, the tasks that are left wait, and their text can be copied.
+- A program that holds one chat takes one task into the prompt of that chat, unsent, and only if the
+  chat is in the folder of the task.
+
+How a chat is opened is behind one interface, `TaskChats` in
+`editors/vscode/src/workbench/taskChats.ts`. `start(tasks)` answers for each task with its `state`
+(`started`, `composed` or `waiting`), the `chat` that came of it and, where it is not at work, `why`
+(`elsewhere`, `busy` or `full`). The page shows this beside each task, with a way to its chat.
 Actions that change files take no `targets`: there is no change to many repositories that nobody looked
 at one by one.
 
@@ -370,6 +387,24 @@ only if it is complete. A state file and the plan of another program are no plan
 A change has the names of the attributes that change and which of them force a replacement.
 **No value is ever part of the answer**, sensitive or not. A plan file holds
 secrets in clear text, so it is read in memory and not kept.
+
+### In the editor
+
+The map has a box for every stack, with the environments it is for and how many resources its files
+name. One step further in, a stack shows its groups with a square for every resource, and a group
+shows every resource by name, with what it hangs on. Nothing is drawn that `repo/terraform` did not
+say, and what is `guessed` there is dashed and called a guess here.
+
+For a stack of another repository the editor asks `repo/terraform` with that repository as `cwd`. It
+does so only for a folder that an answer of `repo/map` named as a repository: the page cannot make
+the program look anywhere else. The same holds for `targets` and `with` of a change.
+
+A plan does not say which folder it was made in. To lay it over the map, the editor compares the
+addresses of its changes with those in the files, through the modules a stack calls, and takes the
+stack with the most in common. That match is shown as read. Where no address fits, as with numbers
+only, the name of the job may fit the name of one stack: that is shown as a guess. Changes of
+resources that are not in the files are listed as "only in the plan" and never dropped. If the plan is
+of another commit than the one checked out, the page says so above everything else.
 
 Deleting or replacing something that holds data has a `danger`, with a sentence about what is lost:
 databases, storage, disks, key vaults, registries, and a resource group with what is in it. The

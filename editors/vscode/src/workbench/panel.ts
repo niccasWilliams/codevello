@@ -7,9 +7,10 @@ import * as vscode from 'vscode';
 import type { Chats } from '../chat/chats';
 import { samePath } from '../shared/paths';
 import { unlinked } from '../shared/untrusted';
-import { fromWorkbench, type Intent, type ToWorkbench, type WorkbenchChat, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
+import { fromWorkbench, type Intent, partOfAction, type ToWorkbench, type WorkbenchChat, type WorkbenchCommand, type WorkbenchPart, type WorkbenchState } from '../shared/workbenchMessages';
 import { actionRequest } from '../shared/workbenchRead';
 import { Desk, type Program } from './desk';
+import type { TaskChats } from './taskChats';
 
 export interface WorkbenchHost {
   confirm(message: string, detail: string, action: string): Promise<boolean>;
@@ -21,6 +22,8 @@ export interface WorkbenchHost {
   showChat(key: string): void;
   /** Something was changed from the workbench. */
   changed(): void;
+  /** Opens the chats that work on the tasks of a change. */
+  readonly chats: TaskChats;
 }
 
 /** The folders the user keeps other checkouts in. The setting is one of the machine, never of a workspace. */
@@ -111,9 +114,7 @@ export class WorkbenchPanel implements vscode.Disposable {
     // What is said on the button of a card is no part of what is asked.
     const { label, ...asked } = request;
     const kind = request.kind;
-    const part: WorkbenchPart =
-      kind === 'repo.changeVersion' || kind === 'gitlab.replaceVersion' ? 'versions' : kind === 'repo.saveEnvironment' || kind === 'repo.shareProfile' ? 'environment' : kind.startsWith('repo.') ? 'map' : kind === 'gitlab.retryJob' || kind === 'gitlab.runManualJob' || kind === 'gitlab.cancelPipeline' ? 'pipeline' : 'branches';
-    this.show(part, { kind: 'change', request: { ...asked, kind }, label: typeof label === 'string' ? label : '' });
+    this.show(partOfAction(kind), { kind: 'change', request: { ...asked, kind }, label: typeof label === 'string' ? label : '' });
     return true;
   }
 
@@ -142,6 +143,7 @@ export class WorkbenchPanel implements vscode.Disposable {
         changed: () => this.host.changed(),
         roots,
         saved: (paths) => this.saved(paths),
+        startChats: (tasks) => this.host.chats.start(tasks),
       },
     );
   }

@@ -11,12 +11,18 @@ import { button, exact, h, icon, worded, set } from '../../webview/dom';
 import { openMenu } from '../../webview/menu';
 import { status } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
-import { findings, nothing, type Part, partHead, placeLink, reading, runState, type Shell, tag, unread } from './shell';
+import { PlanPanel } from './planned';
+import { Drawn, findings, nothing, type Part, partHead, placeLink, reading, runState, type Shell, tag, unread } from './shell';
 
 /** How often a run that is going on is asked for again. */
 const LIVE_MS = 5_000;
 /** Lines asked for at once when more of a log is wanted. */
 const MORE_LINES = 40;
+
+/** Whether the name of a job or stage sounds like it plans with Terraform. A hint for where to offer the plan, nothing more. */
+export function soundsLikePlan(name: string): boolean {
+  return /(^|[^a-z])(plan|terraform|tofu|opentofu)([^a-z]|$)/i.test(name);
+}
 
 interface Shown {
   readonly written: WrittenPipeline;
@@ -37,14 +43,43 @@ export class PipelinePart implements Part {
   private old = true;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private seq = 0;
+  private readonly drawn = new Drawn();
   private readonly slot = h('div', { class: 'change-slot' });
   private readonly board = h('div', { class: 'pipe-board' });
   private readonly bar = h('div', { class: 'pipe-bar' });
   private readonly side = h('aside', { class: 'pipe-log', 'aria-live': 'polite' });
 
   private readonly asks = new Asks();
+  /** What Terraform would change, as the jobs of the run in sight planned it. */
+  private readonly plan: PlanPanel;
+  /** Whether this repository has Terraform, so that its plan is offered even where no job is named after it. */
+  private hasTerraform = false;
 
-  constructor(private readonly shell: Shell) {}
+  constructor(private readonly shell: Shell) {
+    this.plan = new PlanPanel(shell, {
+      closed: () => this.draw(),
+      onMap: (plan) => this.shell.go('map', { kind: 'overlay', of: this.plan.of ?? { job: plan.job.id } }),
+    });
+  }
+
+  intent(intent: Intent): void {
+    if (intent.kind === 'change') {
+      return this.shell.change(intent.request, this.slot, () => this.poll(0));
+    }
+    if (intent.kind !== 'plan') {
+      return;
+    }
+    const of = intent.of;
+    if ('pipeline' in of && this.shown?.runs.some((run) => run.id === of.pipeline) === true && this.runId !== of.pipeline) {
+      this.runId = of.pipeline;
+      this.run = undefined;
+      this.openJob = undefined;
+      this.log = undefined;
+      this.draw();
+      this.poll(0);
+    }
+    void this.plan.load(of);
+  }
 
   show(): void {
     this.visible = true;
@@ -56,6 +91,11 @@ export class PipelinePart implements Part {
     if (this.openJob !== undefined && this.log === undefined && this.logFailure === undefined && this.asks.size === 0) {
       this.readLog(this.openJob);
     }
+    const again = this.planAgain;
+    if (again !== undefined) {
+      this.planAgain = undefined;
+      void this.plan.load(again, false);
+    }
   }
 
   hide(): void {
@@ -63,7 +103,12 @@ export class PipelinePart implements Part {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.leave();
+    // A plan that was still being read is asked for again when the part is shown.
+    const of = this.plan.of;
+    this.planAgain = of !== undefined && this.plan.leave() ? of : undefined;
   }
+
+  private planAgain: PlanPanel['of'];
 
   /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
   private leave(): void {
@@ -78,12 +123,6 @@ export class PipelinePart implements Part {
     this.old = true;
     if (this.visible) {
       void this.load();
-    }
-  }
-
-  intent(intent: Intent): void {
-    if (intent.kind === 'change') {
-      this.shell.change(intent.request, this.slot, () => this.poll(0));
     }
   }
 
@@ -106,6 +145,7 @@ export class PipelinePart implements Part {
         this.old = true;
       } else if (seq === this.seq) {
         this.shown = undefined;
+        this.drawn.forget();
         set(this.element, this.head(), unread(this.shell, failureOf(error), () => void this.load(), 'pipelines'));
       }
       return;
@@ -125,12 +165,15 @@ export class PipelinePart implements Part {
     if (seq !== this.seq) {
       return;
     }
-    this.shown = { written, runs, ...(runsFailure === undefined ? {} : { runsFailure }) };
-    if (this.runId === undefined || !runs.some((run) => run.id === this.runId)) {
-      this.runId = runs[0]?.id;
-      this.run = undefined;
+    // The same file and the same runs again: every job and button stays the one it was.
+    if (this.drawn.changed(written, runs, runsFailure, this.shell.gitlab())) {
+      this.shown = { written, runs, ...(runsFailure === undefined ? {} : { runsFailure }) };
+      if (this.runId === undefined || !runs.some((run) => run.id === this.runId)) {
+        this.runId = runs[0]?.id;
+        this.run = undefined;
+      }
+      this.frameIn();
     }
-    this.frameIn();
     this.poll(0);
   }
 
@@ -150,8 +193,11 @@ export class PipelinePart implements Part {
           if (detail === undefined || this.runId !== id) {
             return;
           }
-          this.run = detail;
-          this.draw();
+          // A run that is asked about every few seconds mostly says what it said before.
+          if (this.run === undefined || JSON.stringify(this.run) !== JSON.stringify(detail)) {
+            this.run = detail;
+            this.draw();
+          }
           if (isLive(detail.state) && this.visible) {
             this.poll(LIVE_MS);
           }
@@ -171,8 +217,19 @@ export class PipelinePart implements Part {
     if (shown === undefined) {
       return;
     }
-    set(this.element, this.head(), this.bar, findings(this.shell, shown.written.findings), this.slot, h('div', { class: 'pipe-body' }, this.board, this.side));
+    set(this.element, this.head(), this.bar, findings(this.shell, shown.written.findings), this.slot, this.plan.element, h('div', { class: 'pipe-body' }, this.board, this.side));
     this.draw();
+    if (!this.hasTerraform) {
+      void this.shell.terraform().then(
+        (terraform) => {
+          if (terraform.modules.length > 0 && !this.hasTerraform) {
+            this.hasTerraform = true;
+            this.drawBar();
+          }
+        },
+        () => undefined,
+      );
+    }
   }
 
   private pick(anchor: HTMLElement): void {
@@ -187,6 +244,8 @@ export class PipelinePart implements Part {
         this.run = undefined;
         this.openJob = undefined;
         this.log = undefined;
+        // The plan in sight was of another run.
+        this.plan.close();
         this.draw();
         this.poll(0);
       },
@@ -231,9 +290,16 @@ export class PipelinePart implements Part {
       h('span', { class: 'muted pipe-when' }, [run.seconds === undefined ? '' : seconds(run.seconds), since(run.created, Date.now())].filter((part) => part !== '').join(' \u00b7 ')),
       live && h('span', { class: 'pipe-live', title: `Asked again every ${LIVE_MS / 1000} seconds while it runs and this tab is in sight` }, h('span', { class: 'pulse' }), 'Live'),
       h('span', { class: 'spacer' }),
+      this.plans() && button('What Terraform would change, as this run planned it', { class: 'secondary small with-icon pipe-plan', 'aria-expanded': String(this.plan.of !== undefined) }, () => (this.plan.of === undefined ? void this.plan.load({ pipeline: run.id }) : (this.plan.close(), this.drawBar())), icon('layers'), 'What Would Change?'),
       live && button('Cancel Pipeline\u2026', { class: 'quiet small' }, () => this.shell.change({ kind: 'gitlab.cancelPipeline', pipeline: run.id }, this.slot, () => this.poll(0))),
       run.url !== '' && button('Open in GitLab', { class: 'link with-icon' }, () => this.shell.openUrl(run.url), 'Open in GitLab', icon('external')),
     );
+  }
+
+  /** Whether to offer what Terraform would change: the repository has Terraform, or a job sounds like a plan. */
+  private plans(): boolean {
+    const names = [...(this.shown?.written.stages ?? []).flatMap((stage) => [stage.name, ...stage.jobs.map((job) => job.name)]), ...(this.run?.stages ?? []).flatMap((stage) => [stage.name, ...stage.jobs.map((job) => job.name)])];
+    return this.hasTerraform || names.some(soundsLikePlan);
   }
 
   /** One job: on the left what the file says about it, on the right how it went. */
@@ -273,6 +339,9 @@ export class PipelinePart implements Part {
         ways.append(button('Start\u2026', { class: 'link' }, () => this.shell.change({ kind: 'gitlab.runManualJob', job: ran.id }, this.slot, () => this.poll(0))));
       } else if (ran.state === 'success' || ran.state === 'canceled') {
         ways.append(button(open ? 'Hide the log' : 'Log', { class: 'link', 'aria-expanded': String(open) }, () => this.toggleLog(ran.id)));
+      }
+      if (soundsLikePlan(name) && !/apply|destroy/i.test(name) && (ran.state === 'success' || ran.state === 'failed')) {
+        ways.append(button(`What would ${name} change?`, { class: 'link' }, () => void this.plan.load({ job: ran.id }), 'What would change?'));
       }
       if (ways.childElementCount > 0) {
         card.append(ways);

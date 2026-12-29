@@ -75,7 +75,7 @@ test('every answer of the stand-in reads whole, and an answer of the wrong shape
   const map = repoMap(await program.call('repo/map', { cwd: CWD, scope: 'repository' }));
   assert.ok(map.nodes.length >= 10 && map.edges.some((edge) => edge.blocked === true));
   const uses = versions(await program.call('repo/versions', { cwd: CWD }));
-  assert.equal(uses.uses.length, 6);
+  assert.equal(uses.uses.length, 11);
   const status = gitStatus(await program.call('git/status', { cwd: CWD }));
   assert.equal(status.branch, 'feature/SHOP-412-retry-payments');
   assert.deepEqual(status.stages.map((stage) => stage.branch), ['dev', 'test', 'main']);
@@ -85,11 +85,11 @@ test('every answer of the stand-in reads whole, and an answer of the wrong shape
   const runs = pipelineRuns(await program.call('gitlab/pipelines', { cwd: CWD, limit: 20 }));
   assert.equal(runs[0]?.id, 8124);
   const detail = pipelineDetail(await program.call('gitlab/pipeline', { cwd: CWD, id: 8124 }));
-  assert.deepEqual(detail?.stages.map((stage) => stage.name), ['build', 'test', 'package', 'deploy']);
+  assert.deepEqual(detail?.stages.map((stage) => stage.name), ['build', 'plan', 'test', 'package', 'deploy']);
   const far = distance(await program.call('repo/distance', { cwd: CWD }));
-  assert.deepEqual([far?.differences.length, far?.intended.length], [4, 1]);
-  assert.equal(templateAnswer(await program.call('repo/template', { cwd: CWD })).candidates.length, 1);
-  assert.equal(moduleAnswer(await program.call('repo/module', { cwd: CWD, module: 'component:x' }))?.inputs.length, 2);
+  assert.deepEqual([far?.differences.length, far?.intended.length], [11, 2]);
+  assert.equal(templateAnswer(await program.call('repo/template', { cwd: CWD })).candidates.length, 2);
+  assert.equal(moduleAnswer(await program.call('repo/module', { cwd: CWD, module: 'component:build' }))?.inputs.length, 2);
   const refs = protectedRefs(await program.call('gitlab/refs', { cwd: CWD }));
   assert.ok(refs.branches.some((branch) => branch.name === 'main' && branch.protected && !branch.forcePush));
 

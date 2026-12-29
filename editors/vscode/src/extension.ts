@@ -22,6 +22,8 @@ import { offerInTerminals, openInTerminal } from './terminal';
 import { VersionLenses } from './workbench/lenses';
 import { OverviewStrip } from './workbench/overview';
 import { WorkbenchPanel } from './workbench/panel';
+import { taskChats } from './workbench/taskChats';
+import { samePath } from './shared/paths';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
@@ -120,6 +122,15 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void controller.show(chat);
       }
     },
+    // A task of a change: the user read every word of it in the preview and pressed the button.
+    chats: taskChats<vscode.WorkspaceFolder>({
+      several: () => controller.several,
+      folder: (cwd) => (vscode.workspace.workspaceFolders ?? []).find((folder) => folder.uri.scheme === 'file' && samePath(folder.uri.fsPath, cwd)),
+      inFront: (folder) => controller.project?.uri.toString() === folder.uri.toString(),
+      mayAnswer: () => controller.limits?.maxRunning,
+      answering: () => controller.list().filter((chat) => chat.state === 'running' || chat.state === 'waiting').length,
+      open: (task) => controller.openWith({ title: task.title, prompt: task.prompt, folder: task.folder, attachments: task.attachments.map((path) => vscode.Uri.file(path)), send: task.send }),
+    }),
     changed: () => {
       overview.soon();
       lenses.again();

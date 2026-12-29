@@ -19,6 +19,10 @@ export interface Tools extends Base {
   readonly project: string;
   /** Presses the pointer on an element of the workbench page. */
   readonly click: (selector: string) => Promise<unknown>;
+  /** Puts the pointer down on an element of the workbench page and leaves it there. */
+  readonly hold: (selector: string) => Promise<unknown>;
+  /** Lets the pointer go where it was put down. */
+  readonly release: () => Promise<unknown>;
   /** What an expression yields in the workbench page, with `doc` and `win` naming it. */
   readonly read: <T>(expression: string) => Promise<T>;
   /** The same in the chat view. */
@@ -79,7 +83,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the workbench page', () => api.workbench.isLoaded);
   await until('the map of the real program', async () => (await count('.map-svg .node')) >= 4, 60_000);
   await until('the hints of the program that runs now', async () => (await hints()) > 0, 15_000);
-  assert.equal(await count('.wb-tab'), 5);
+  assert.equal(await count('.wb-tab'), 6);
   assert.match(await text('.wb-tab[aria-selected="true"]'), /^Map/);
   assert.equal(await count('.notice'), 0, await text('.notice'));
   await shot('workbench-real-map-dark', SIZE);
@@ -161,9 +165,156 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('nothing picked any more', async () => (await count('.node.sel')) === 0);
   assert.equal(await count('.map-caption .caption-rest'), 1, 'at rest the line says what the picture answers to');
 
+  // ----- the page looks again at moments nobody chose: a file was saved, the window came back -----
+
+  const calls = (method: string): number => standin.calls.filter((call) => call.method === method).length;
+  /** Has the page look again, and waits until what it asked for was answered and drawn. */
+  const lookAgain = async (...methods: string[]): Promise<void> => {
+    const before = methods.map(calls);
+    api.workbench.stale();
+    await until(`the page to ask again for ${methods.join(', ')}`, () => methods.every((method, at) => calls(method) > (before[at] ?? 0)));
+    await pause(500);
+  };
+  // With the same facts, no element is made anew: the focus stays, and so does a change that
+  // was begun from the notes above the parts.
+  await click('.wb-findings summary');
+  await press('Change to 1.6.0', '.wb-notes');
+  await until('the preview in the notes', async () => (await count('.wb-notes .change .change-steps li')) > 0);
+  const KEPT = '.wb-tab, .wb-gitlab, .wb-side .icon-btn, .wb-findings summary, .wb-notes .change, .wb-notes .change button, .wb-panel button, .map-svg .node';
+  const kept = (): Promise<number> => read<number>(`[...doc.querySelectorAll(${quoted(KEPT)})].filter((el) => el.e2eKept === true && el.isConnected).length`);
+  const marked = await read<number>(`(() => { const all = [...doc.querySelectorAll(${quoted(KEPT)})]; all.forEach((el) => { el.e2eKept = true; }); return all.length; })()`);
+  assert.ok(marked >= 20, `the frame, the notes and the map are there: ${marked}`);
+  await read(`doc.querySelector('#wb-tab-map').focus()`);
+  await lookAgain('repo/overview', 'gitlab/status', 'repo/map');
+  assert.equal(await kept(), marked, 'a refresh with the same facts replaces nothing');
+  assert.equal(await count(KEPT), marked, 'and adds nothing');
+  assert.equal(await read<string>(`doc.activeElement?.id ?? ''`), 'wb-tab-map', 'the focus stays where it was');
+  assert.equal(await read<boolean>(`doc.querySelector('.wb-findings').open`), true, 'the notes stay open');
+  await press('Cancel', '.wb-notes .change');
+  await click('.wb-findings summary');
+
+  // A press takes its time. A refresh that arrives while the pointer is down must not cost
+  // the click: the press ends on the element it began on. In every part.
+  const heldAcross = async (what: string, find: string | (() => Promise<string>), method: string): Promise<void> => {
+    // The part has come to rest: what it draws from here on is drawn because of the refresh.
+    await pause(600);
+    // The program takes its time, so that its answers come when the pointer is down.
+    standin.set({ delay: 2000 });
+    const before = calls(method);
+    api.workbench.stale();
+    await until(`the page to ask again under ${what}`, () => calls(method) > before);
+    const selector = typeof find === 'string' ? find : await find();
+    // Counted at the page and not at the element: the click has to reach whatever is there then.
+    await read(
+      `(() => { win.e2ePressed = 0; win.e2eSelector = ${quoted(selector)};
+        if (win.e2eAnswers === undefined) { win.e2eAnswers = 0; win.addEventListener('message', (event) => { if (event.data?.type === 'answer') { win.e2eAnswers += 1; } });
+          doc.addEventListener('click', (event) => { if (event.target.closest(win.e2eSelector) !== null) { win.e2ePressed += 1; } }, true); } return true; })()`,
+    );
+    await tools.hold(selector);
+    const answered = await read<number>('win.e2eAnswers');
+    await until(`answers to arrive while the pointer is down on ${what}`, async () => (await read<number>('win.e2eAnswers')) > answered, 10_000);
+    await pause(150);
+    await tools.release();
+    standin.set({ delay: 0 });
+    await until(`the press on ${what} to count`, async () => (await read<number>('win.e2ePressed')) === 1, 5_000);
+    // What was held back is drawn now; nothing is left waiting.
+    await pause(400);
+  };
+  /** Marks the first thing to press in the part that has these words, by text or by name. */
+  const mark = async (words: string): Promise<string> => {
+    assert.ok(
+      await until(`something called ${words}`, () =>
+        read<boolean>(
+          `(() => { doc.querySelectorAll('[data-e2e]').forEach((el) => el.removeAttribute('data-e2e')); const hit = [...doc.querySelectorAll('.wb-panel button')].find((el) => (el.textContent.trim() === ${quoted(words)} || el.getAttribute('aria-label') === ${quoted(words)}) && !el.disabled && el.getClientRects().length > 0); if (hit) { hit.setAttribute('data-e2e', 'hit'); hit.scrollIntoView({ block: 'center' }); } return hit != null; })()`,
+        ),
+      ),
+    );
+    await pause(150);
+    return '[data-e2e="hit"]';
+  };
+  await heldAcross('a tab', '#wb-tab-branches', 'repo/overview');
+  await until('the part Branches after a press that a refresh crossed', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Branches'));
+  await until('the invented branches under the pointer', async () => (await count('.path > li')) === 4);
+  await heldAcross('New Branch', () => mark('New Branch'), 'git/status');
+  await until('the form for a new branch', async () => (await count('.branch-form input[type="text"]')) === 1);
+  await press('Cancel', '.branch-form');
   await tab('Versions');
-  await until('the invented versions', async () => (await count('.use')) === 6);
-  assert.match(await text('.wb-tab[aria-selected="true"] .wb-badge'), /1 behind/);
+  await until('the invented versions under the pointer', async () => (await count('.use')) === 11);
+  await heldAcross('a filter of the versions', () => mark('Worth a look (7)'), 'repo/versions');
+  await until('the versions worth a look', async () => (await count('.use')) === 7);
+  await click(await mark('All (11)'));
+  await tab('Pipeline');
+  await until('the invented pipeline under the pointer', async () => (await count('.job')) >= 5);
+  await heldAcross('the choice of a run', '.pipe-run', 'repo/pipeline');
+  await until('the runs to choose from', async () => (await count('.menu .menu-item')) >= 2);
+  await tools.key('Escape');
+  await tab('Template');
+  await until('the invented distance under the pointer', async () => (await count('.tick-row')) >= 4);
+  const ticked = await read<string>(`doc.querySelector('.tick-row').getAttribute('aria-checked')`);
+  await heldAcross('a difference', '.tick-row', 'repo/template');
+  await until('the tick to change', async () => (await read<string>(`doc.querySelector('.tick-row').getAttribute('aria-checked')`)) !== ticked);
+  await click('.tick-row');
+  await tab('Environment');
+  await until('the invented environment under the pointer', async () => (await count('.env-form .field')) >= 4);
+  // Answers that are being given are not read again under one's hands; the frame around them is.
+  await heldAcross('an answer about the environment', () => mark('Through a proxy'), 'repo/overview');
+  await until('the answer to be taken', () => read<boolean>(`[...doc.querySelectorAll('.env-form [role="radio"]')].some((el) => el.textContent.trim() === 'Through a proxy' && el.getAttribute('aria-checked') === 'true')`));
+  await tab('Map');
+  await until('the invented map after the presses', async () => (await count('.map-svg .node')) >= 10);
+  await heldAcross('a button of the map', () => mark('Zoom in'), 'repo/map');
+
+  // ----- Terraform: on the map, one step further in, and with a plan laid over it -----
+
+  const stack = '.map-svg .node.kind-stack.prod';
+  await until('the stack of the checkout service on the map', async () => (await count(stack)) >= 1);
+  assert.ok((await count('.map-svg .node.kind-module')) >= 2, 'the modules it calls are drawn');
+  assert.ok((await count('.map-svg .node.kind-stack.guessed')) >= 1, 'a stack that is only guessed looks guessed');
+  await click(stack);
+  await until('the stack to be picked', async () => (await text('.map-caption .caption-name')) === 'infra');
+  await shot('workbench-terraform-map-dark', SIZE);
+  await press('Look Inside', '.map-caption');
+  await until('the inside of the stack', async () => (await count('.district')) >= 3);
+  assert.match(await text('.inside-crumbs'), /Map.*shop\/checkout-service.*infra/);
+  assert.match(await text('.inside-explain'), /Terraform is run in this folder\. It looks after 45 resources/, 'somebody new to it is told what a stack is');
+  assert.ok((await count('.env-chip')) >= 3, 'the environments are told apart');
+  await shot('workbench-terraform-stack-dark', SIZE);
+  // By keyboard: Enter goes into the group in focus, Escape comes back out, step by step.
+  await read(`doc.querySelector('.district button').focus()`);
+  await tools.key('Enter');
+  await until('the resources of a group by name', async () => (await count('.res.tile')) >= 5);
+  await shot('workbench-terraform-group-dark', SIZE);
+  await tools.key('Escape');
+  await until('the stack again', async () => (await count('.district')) >= 3);
+  await tools.key('Escape');
+  await until('the map again after Escape', async () => (await count('.inside-crumbs')) === 0 && (await count(stack)) >= 1);
+
+  // A plan of a merge request over the map. Nothing of it is a value, and nothing is applied.
+  await click('.map-plan');
+  await until('the plans to choose from', async () => (await count('.menu .menu-item')) >= 2);
+  await click('.menu .menu-item');
+  await until('the plan over the map', async () => (await count('.map-over')) === 1 && (await count('.map-svg .node .node-plan')) >= 1, 20_000);
+  assert.match(await text('.map-over'), /would lose data/);
+  assert.match(await text('.map-over'), /not the one checked out here/, 'a plan of another commit says so');
+  assert.match(await text('.map-over'), /only the numbers|Not all of it could be read/, 'what could not be read is said');
+  await shot('workbench-terraform-plan-map-dark', SIZE);
+  await press('Read the Plan', '.map-over');
+  await until('the plan in the pipeline part', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Pipeline') && (await count('.planned .plan-card')) >= 3, 20_000);
+  assert.match(await text('.planned .plan-sentence'), /Would create 3, change 6, replace 4, delete 2 and let go of 1 resources\./);
+  assert.match(await text('.planned'), /forces the replacement/);
+  assert.match(await text('.planned'), /Codevello never applies/);
+  assert.equal(await read<boolean>(`/Nothing changes/.test(doc.querySelector('.planned').textContent)`), false, 'a plan that is only numbers is never called empty');
+  assert.equal(standin.calls.some((call) => call.method === 'actions/run' && /apply/.test(JSON.stringify(call.params))), false);
+  await shot('workbench-plan-dark', SIZE);
+  await tab('Map');
+  await until('the map with the plan still over it', async () => (await count('.map-over')) === 1);
+  await press('Take Off', '.map-over');
+  await until('the plan to be taken off', async () => (await count('.map-over:not([hidden]) *')) === 0);
+
+  await tab('Versions');
+  await until('the invented versions', async () => (await count('.use')) === 11);
+  // Modules and providers of Terraform stand among the versions, and count like the others.
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.block[data-kind]')].map((el) => el.dataset.kind).filter((kind) => kind === 'module' || kind === 'provider')`), ['module', 'provider']);
+  assert.match(await text('.wb-tab[aria-selected="true"] .wb-badge'), /3 behind/);
   await press('Take 1.6.0');
   await until('the preview', async () => (await count('.change .change-steps li')) > 0);
   assert.match(await text('.change h3'), /1\.6\.0/);
@@ -173,7 +324,8 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await click('.change button.primary');
   await until('the change to be made', async () => (await count('.change-done')) > 0);
   assert.equal(standin.calls.filter((call) => call.method === 'actions/run').length, 1);
-  await until('the row to show the new version', async () => (await count('.use.outdated')) === 0);
+  await until('the row to show the new version', async () => (await count('.use.outdated')) === 2);
+  assert.match(await text('.wb-tab[aria-selected="true"] .wb-badge'), /2 behind/, 'what is left behind is of Terraform');
   await shot('workbench-changed-dark', SIZE);
 
   // What replaces a published version asks for its name, and the button never has the focus.
@@ -219,9 +371,11 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   standin.set({ delay: 0 });
   assert.equal(await count('.notice'), 0, 'being called off is said nowhere');
   await tab('Versions');
-  await until('the versions after coming back', async () => (await count('.use')) === 6);
+  await until('the versions after coming back', async () => (await count('.use')) === 11);
 
   // A pipeline is followed while the tab is in sight: the run fails without a press.
+  // The run was looked at above already, so it starts once more.
+  standin.set({ looks: 0 });
   await tab('Pipeline');
   await until('the running pipeline', async () => (await count('.job.running')) >= 1);
   assert.match(await text('.pipe-live'), /live/i);
@@ -298,6 +452,58 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await settings.update('versionHints', false, vscode.ConfigurationTarget.Global);
   await until('no hints with the setting off', async () => (await lenses()).length === 0);
   await settings.update('versionHints', undefined, vscode.ConfigurationTarget.Global);
+
+  // ----- the template: the distance, a difference that is meant, and a task to bring in line -----
+
+  await vscode.commands.executeCommand('codevello.openWorkbench', 'template');
+  await until('the distance to the template', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Template') && (await count('.differences > li')) >= 8);
+  // One of the eleven is gone: the component was brought to its newest version above.
+  assert.match(await text('.wb-panel'), /10 differences/);
+  await shot('workbench-template-dark', SIZE);
+  const starts = (): number => standin.calls.filter((call) => call.method === 'actions/run').length;
+  const ran = starts();
+  assert.match(await text('.template-align .primary'), /^Bring \d+ in Line\u2026$/);
+  await click('.template-align .primary');
+  await until('the task in full', async () => (await count('.change .task-prompt')) >= 1);
+  assert.match(await text('.change .task-prompt'), /Limits/, 'every word the agent is told is shown');
+  assert.equal(starts(), ran, 'reading the task starts nothing');
+  await shot('workbench-task-dark', SIZE);
+  await click('.change button.primary');
+  // The task is for the folder that is open: it gets a chat of its own and is sent there.
+  await until('a chat for the task', async () => (await count('.change-done')) === 1 && (await count('.task-chat')) === 1, 60_000);
+  assert.match(await text('.change-done-text'), /A chat is working on it\./);
+  assert.equal(api.controller.list().some((chat) => /Bring|line/i.test(chat.title)), true, 'the chat has the name of the task');
+  assert.equal(api.controller.list().every((chat) => chat.folder === vscode.workspace.workspaceFolders?.[0]?.uri.toString()), true, 'no chat works in another folder');
+  await shot('workbench-task-started-dark', SIZE);
+  await click('.change .change-close');
+
+  // ----- something of the map in other repositories: a task for each, and no chat in a folder that is not open -----
+
+  await tab('Map');
+  await click(await mark('Whole folder'));
+  await until('the map of the folder', async () => (await count('.map-svg .node')) >= 30);
+  await read(`doc.querySelector('.map-search').focus()`);
+  await typeInto('.map-search', 'ci-modules/lint');
+  await tools.key('Enter');
+  await until('the component to be picked', async () => /lint/.test(await text('.map-caption .caption-name')));
+  await press('Use It in a Repository\u2026');
+  await until('what it takes to use it', async () => (await count('.install .tick-row')) >= 2);
+  await typeInto('.install input[type="text"]', 'src');
+  await read(`[...doc.querySelectorAll('.install .tick-row')].filter((row) => /basket-service/.test(row.textContent)).forEach((row) => row.click())`);
+  await shot('workbench-install-dark', SIZE);
+  await press('Look at What Would Happen', '.install');
+  await until('a task for each repository', async () => (await count('.change .task')) === 2);
+  await click('.change button.primary');
+  await until('the tasks to be handed on', async () => (await count('.change-done')) === 1, 60_000);
+  // The other repository is not open in this window: no chat may work on it from here.
+  assert.equal(await count('.task.waiting'), 1);
+  assert.match(await text('.task.waiting .task-handed'), /not open in this window/);
+  assert.equal(api.controller.list().every((chat) => chat.folder === vscode.workspace.workspaceFolders?.[0]?.uri.toString()), true, 'still no chat in another folder');
+  assert.match(await text('.change-done-text'), /A chat is working on 1 task\. 1 task got no chat\./, 'what became of the tasks is said as it is');
+  await shot('workbench-install-handed-dark', SIZE);
+  await click('.change .change-close');
+  await click('.install-close');
+  await until('the map again after installing', async () => (await count('.install-close')) === 0 && (await count('.map-svg .node')) >= 30);
 
   // An older program: every part says so calmly, and nothing breaks.
   api.workbench.useProgram(new StandIn({ missing: ['repo', 'git', 'gitlab', 'actions'] }));

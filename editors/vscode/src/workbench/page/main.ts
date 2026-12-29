@@ -2,11 +2,11 @@
 // between, and one place where GitLab is signed in to. Each part reads only while it is in
 // sight; what changed elsewhere reaches it as "stale", and it looks again when shown.
 
-import type { ActionRequest, GitlabStatus, Outcome, Overview, Place } from '../../shared/workbench';
-import { type Intent, isPart, type ToWorkbench, WORKBENCH_PARTS, type WorkbenchPart, type WorkbenchState } from '../../shared/workbenchMessages';
-import { gitlabStatus, overview as readOverview } from '../../shared/workbenchRead';
+import type { ActionRequest, GitlabStatus, Outcome, Overview, Place, Terraform } from '../../shared/workbench';
+import { type Intent, isPart, partOfAction, type ToWorkbench, WORKBENCH_PARTS, type WorkbenchPart, type WorkbenchState } from '../../shared/workbenchMessages';
+import { gitlabStatus, overview as readOverview, terraform as readTerraform } from '../../shared/workbenchRead';
 import { CERTAINTY_WORDS, plural } from '../../shared/workbenchWords';
-import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
+import { button, exact, h, icon, type IconName, set, whenReleased } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { BranchesPart } from './branches';
 import { showChange } from './change';
@@ -14,8 +14,9 @@ import { EnvironmentPart } from './environment';
 import { failureOf, keep, kept, post, read, settle } from './host';
 import { MapPart } from './map';
 import { PipelinePart } from './pipeline';
-import { findingRow, type Part, type Shell } from './shell';
+import { Drawn, findingRow, type Part, type Shell } from './shell';
 import { SignIn } from './signin';
+import { TemplatePart } from './template';
 import { VersionsPart } from './versions';
 
 const PART_NAME: Readonly<Record<WorkbenchPart, readonly [string, IconName]>> = {
@@ -23,8 +24,28 @@ const PART_NAME: Readonly<Record<WorkbenchPart, readonly [string, IconName]>> = 
   pipeline: ['Pipeline', 'stages'],
   branches: ['Branches', 'branch'],
   versions: ['Versions', 'tag'],
+  template: ['Template', 'template'],
   environment: ['Environment', 'globe'],
 };
+
+/** The part an intent belongs to, where the host did not say. */
+function partOfIntent(intent: Intent): WorkbenchPart {
+  switch (intent.kind) {
+    case 'change':
+      return partOfAction(intent.request.kind);
+    case 'changeVersion':
+      return 'versions';
+    case 'plan':
+      return 'pipeline';
+    case 'overlay':
+    case 'node':
+      return 'map';
+    case 'startRepository':
+      return 'template';
+    default:
+      return 'branches';
+  }
+}
 
 const KIND_WORDS: Readonly<Record<Overview['kind'], string>> = {
   application: 'Application',
@@ -35,17 +56,6 @@ const KIND_WORDS: Readonly<Record<Overview['kind'], string>> = {
 };
 
 const INTERNET_WORDS: Readonly<Record<'yes' | 'no' | 'proxy', string>> = { yes: 'Jobs reach the internet', no: 'No internet in jobs', proxy: 'Internet through a proxy' };
-
-/** The part a change belongs to, so that it is shown where its result will be seen. */
-function partOf(request: ActionRequest): WorkbenchPart {
-  if (request.kind === 'repo.changeVersion' || request.kind === 'gitlab.replaceVersion') {
-    return 'versions';
-  }
-  if (request.kind.startsWith('repo.')) {
-    return 'environment';
-  }
-  return request.kind.startsWith('gitlab.') && request.kind !== 'gitlab.createMergeRequest' ? 'pipeline' : 'branches';
-}
 
 /** Why a read failed, where that means that what was shown before no longer holds. */
 const GONE: ReadonlySet<string> = new Set(['unsupported', 'no_git', 'no_repository', 'untrusted', 'stopped']);
@@ -58,12 +68,38 @@ class Workbench implements Shell {
   private visible = true;
   private waiting: { part?: WorkbenchPart; intent?: Intent } | undefined;
   private refreshing = false;
+  /** The Terraform of repositories, by folder; `''` is this one. Forgotten when something changes. */
+  private readonly terraforms = new Map<string, Promise<Terraform>>();
   private readonly parts: Readonly<Record<WorkbenchPart, Part>>;
-  private readonly head = h('header', { class: 'wb-head' });
+  // The frame is made once and then only changed where a fact changed: an element that is
+  // replaced while the pointer is down on it gets no click, and a refresh can come at any time.
+  private readonly name = h('span', {});
+  private readonly facts = h('p', { class: 'wb-facts' });
+  private readonly chip = button('GitLab', { class: 'wb-gitlab', 'aria-expanded': 'false', hidden: true }, () => {
+    if (this.signin.isOpen) {
+      this.signin.close();
+    } else {
+      this.signin.open();
+    }
+    this.chip.setAttribute('aria-expanded', String(this.signin.isOpen));
+  });
+  private readonly head = h(
+    'header',
+    { class: 'wb-head' },
+    h('div', { class: 'wb-title' }, h('h1', {}, icon('repo'), this.name), this.facts),
+    h('div', { class: 'wb-side' }, this.chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(), icon('refresh'))),
+  );
   private readonly notes = h('div', { class: 'wb-notes' });
   private readonly chats = h('div', { class: 'wb-chats' });
-  private readonly tabs = h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': 'Parts of the workbench' });
+  private readonly chatsSaid = h('span', {});
+  private readonly chatList = h('ul', { class: 'wb-chat-list', 'aria-label': 'Chats at work on this repository' });
+  private readonly chatRows = new Map<string, { readonly item: HTMLElement; readonly press: HTMLElement; readonly sign: HTMLElement; readonly title: HTMLElement; readonly does: HTMLElement; state: string | undefined }>();
+  /** Where a change asked for from the notes is shown. It outlives the notes around it. */
+  private readonly noteSlot = h('div', { class: 'change-slot' });
+  private readonly tabOf = new Map<WorkbenchPart, { readonly tab: HTMLElement; readonly badge: HTMLElement }>();
+  private readonly tabs = h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': 'Parts of the workbench' }, ...WORKBENCH_PARTS.map((part) => this.tab(part)));
   private readonly panel = h('main', { class: 'wb-panel', role: 'tabpanel', id: 'wb-panel', tabindex: '-1' });
+  private readonly drawn = { facts: new Drawn(), chip: new Drawn(), notes: new Drawn(), signin: new Drawn() };
   private readonly signin = new SignIn(
     () => this.server,
     (now) => {
@@ -80,11 +116,14 @@ class Workbench implements Shell {
       pipeline: new PipelinePart(this),
       branches: new BranchesPart(this),
       versions: new VersionsPart(this),
+      template: new TemplatePart(this),
       environment: new EnvironmentPart(this, () => this.state?.path),
     };
     set(document.body, this.root);
     this.root.append(status('busy', 'Starting\u2026'));
-    window.addEventListener('message', (event: MessageEvent<ToWorkbench>) => this.receive(event.data));
+    // What the host says comes at a moment nobody chose, and most of it ends in something being
+    // drawn. While the pointer is down it waits, so that the press ends on what it began on.
+    window.addEventListener('message', (event: MessageEvent<ToWorkbench>) => whenReleased(() => this.receive(event.data)));
     post({ type: 'ready' });
   }
 
@@ -122,6 +161,10 @@ class Workbench implements Shell {
     post({ type: 'askChat', about, log: text, ...(title === undefined ? {} : { title }) });
   }
 
+  showChat(key: string): void {
+    post({ type: 'showChat', key });
+  }
+
   signIn(): void {
     this.signin.open();
   }
@@ -132,6 +175,27 @@ class Workbench implements Shell {
 
   overview(): Overview | undefined {
     return this.about;
+  }
+
+  path(): string | undefined {
+    return this.state?.path;
+  }
+
+  terraform(folder?: string): Promise<Terraform> {
+    const key = folder ?? '';
+    const known = this.terraforms.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const asked = read('repo/terraform', {}, folder).then(readTerraform);
+    this.terraforms.set(key, asked);
+    // What failed is asked again the next time, not remembered as the answer.
+    asked.catch(() => {
+      if (this.terraforms.get(key) === asked) {
+        this.terraforms.delete(key);
+      }
+    });
+    return asked;
   }
 
   go(part: WorkbenchPart, intent?: Intent): void {
@@ -173,7 +237,7 @@ class Workbench implements Shell {
           }
           return this.signin.open();
         }
-        const part = message.part ?? (intent === undefined ? undefined : intent.kind === 'change' ? partOf(intent.request) : intent.kind === 'changeVersion' ? 'versions' : 'branches');
+        const part = message.part ?? (intent === undefined ? undefined : partOfIntent(intent));
         if (part !== undefined) {
           this.go(part, intent);
         }
@@ -217,6 +281,7 @@ class Workbench implements Shell {
       return;
     }
     if (was?.usable !== true || was.path !== state.path) {
+      this.terraforms.clear();
       set(this.root, this.head, this.signin.element, this.chats, this.notes, this.tabs, this.panel);
       this.drawHead();
       this.drawTabs();
@@ -248,34 +313,63 @@ class Workbench implements Shell {
   private drawChats(): void {
     const chats = this.state?.chats ?? [];
     if (chats.length === 0) {
+      this.chatRows.clear();
+      this.chatList.replaceChildren();
       this.chats.replaceChildren();
       return;
     }
-    const held = this.chats.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['chat'] : undefined;
     const waiting = chats.filter((chat) => chat.state === 'waiting').length;
     const said = chats.length === 1 ? 'A chat is at work on this repository' : `${chats.length} chats are at work on this repository`;
-    set(
-      this.chats,
-      h('p', { class: 'wb-chats-said' }, icon('chat'), h('span', {}, waiting === 0 ? said : `${said}, ${waiting === chats.length && waiting > 1 ? 'all' : waiting} of them ${waiting === 1 ? 'waits' : 'wait'} for you`)),
-      h(
-        'ul',
-        { class: 'wb-chat-list', 'aria-label': 'Chats at work on this repository' },
-        ...chats.map((chat) => {
-          const doing = chat.doing !== '' ? chat.doing : chat.commands > 0 ? `${plural(chat.commands, 'command')} in the background` : 'At work';
-          const row = button(
-            `Show the chat ${chat.title}: ${chat.state === 'waiting' ? 'waits for you, ' : ''}${doing}`,
-            { class: `wb-chat ${chat.state}`, 'data-chat': chat.key },
-            () => post({ type: 'showChat', key: chat.key }),
-            icon(chat.state === 'waiting' ? 'problem' : 'chat'),
-            h('span', { class: 'wb-chat-title' }, exact(chat.title)),
-            h('span', { class: 'wb-chat-doing' }, chat.state === 'waiting' && 'Waits for you: ', exact(doing)),
-          );
-          return h('li', {}, row);
-        }),
-      ),
-    );
-    if (held !== undefined) {
-      [...this.chats.querySelectorAll<HTMLElement>('button')].find((entry) => entry.dataset['chat'] === held)?.focus();
+    const sentence = waiting === 0 ? said : `${said}, ${waiting === chats.length && waiting > 1 ? 'all' : waiting} of them ${waiting === 1 ? 'waits' : 'wait'} for you`;
+    if (this.chatsSaid.textContent !== sentence) {
+      this.chatsSaid.textContent = sentence;
+    }
+    // A chat says what it does every few seconds. Its row stays the one it was, with the focus
+    // and a press that is under way: only the words in it change.
+    for (const [key, row] of this.chatRows) {
+      if (!chats.some((chat) => chat.key === key)) {
+        row.item.remove();
+        this.chatRows.delete(key);
+      }
+    }
+    for (const chat of chats) {
+      const doing = chat.doing !== '' ? chat.doing : chat.commands > 0 ? `${plural(chat.commands, 'command')} in the background` : 'At work';
+      let row = this.chatRows.get(chat.key);
+      if (row === undefined) {
+        const sign = h('span', { class: 'wb-chat-sign' });
+        const title = h('span', { class: 'wb-chat-title' });
+        const does = h('span', { class: 'wb-chat-doing' });
+        const press = button('Show the chat', { class: 'wb-chat', 'data-chat': chat.key }, () => post({ type: 'showChat', key: chat.key }), sign, title, does);
+        row = { item: h('li', {}, press), press, sign, title, does, state: undefined };
+        this.chatRows.set(chat.key, row);
+      }
+      const label = `Show the chat ${chat.title}: ${chat.state === 'waiting' ? 'waits for you, ' : ''}${doing}`;
+      if (row.press.getAttribute('aria-label') !== label) {
+        row.press.setAttribute('aria-label', label);
+        row.press.title = label;
+      }
+      if (row.state !== chat.state) {
+        row.state = chat.state;
+        row.press.className = `wb-chat ${chat.state}`;
+        set(row.sign, icon(chat.state === 'waiting' ? 'problem' : 'chat'));
+      }
+      const words = `${chat.state === 'waiting' ? 'Waits for you: ' : ''}${doing}`;
+      if (row.title.textContent !== chat.title) {
+        row.title.textContent = chat.title;
+      }
+      if (row.does.textContent !== words) {
+        row.does.textContent = words;
+      }
+    }
+    // In the order the host names them; a row that is in its place is not moved.
+    chats.forEach((chat, at) => {
+      const item = this.chatRows.get(chat.key)?.item;
+      if (item !== undefined && this.chatList.children[at] !== item) {
+        this.chatList.insertBefore(item, this.chatList.children[at] ?? null);
+      }
+    });
+    if (!this.chatsSaid.isConnected) {
+      set(this.chats, h('p', { class: 'wb-chats-said' }, icon('chat'), this.chatsSaid), this.chatList);
     }
   }
 
@@ -284,6 +378,7 @@ class Workbench implements Shell {
       return;
     }
     void this.refresh();
+    this.terraforms.clear();
     for (const part of WORKBENCH_PARTS) {
       this.parts[part].stale();
     }
@@ -304,7 +399,9 @@ class Workbench implements Shell {
     this.server = server === null ? undefined : (server ?? this.server);
     this.drawHead();
     this.drawTabs();
-    this.signin.refresh();
+    if (this.drawn.signin.changed(this.server)) {
+      this.signin.refresh();
+    }
   }
 
   // ----- the frame -----
@@ -312,89 +409,96 @@ class Workbench implements Shell {
   private drawHead(): void {
     const about = this.about;
     const server = this.server;
-    const internet = about?.environment.rules.internet;
-    const kind = about === undefined ? '' : KIND_WORDS[about.kind];
-    const chip = button(
-      server?.host === undefined ? 'GitLab: no server' : server.signedIn ? `GitLab: signed in to ${server.host}${server.user === undefined ? '' : ` as ${server.user}`}` : `GitLab: sign in to ${server.host}`,
-      { class: `wb-gitlab${server?.signedIn === true ? ' in' : ''}`, 'aria-expanded': String(this.signin.isOpen) },
-      () => {
-        if (this.signin.isOpen) {
-          this.signin.close();
-        } else {
-          this.signin.open();
-        }
-        chip.setAttribute('aria-expanded', String(this.signin.isOpen));
-      },
-      icon(server?.signedIn === true ? 'check' : 'key'),
-      h('span', {}, server?.host === undefined ? 'No GitLab server' : server.signedIn ? exact(server.user ?? server.host) : 'Sign in to GitLab'),
-    );
-    set(this.head, 
-      h(
-        'div',
-        { class: 'wb-title' },
-        h('h1', {}, icon('repo'), h('span', {}, exact(about?.project ?? about?.name ?? this.state?.folder ?? ''))),
-        h(
-          'p',
-          { class: 'wb-facts' },
-          kind !== '' && about !== undefined && h('span', { class: `certainty ${about.kindCertainty}`, title: CERTAINTY_WORDS[about.kindCertainty] }, about.kindCertainty === 'guessed' ? `${kind}, a guess` : kind),
-          about?.version !== undefined && h('span', { class: 'wb-fact' }, icon('tag'), h('code', {}, exact(about.version))),
-          internet !== undefined && h('span', { class: 'wb-fact' }, icon(internet === 'yes' ? 'globe' : 'noEntry'), INTERNET_WORDS[internet]),
-          about !== undefined && about.counts.users > 0 && h('span', { class: 'wb-fact' }, icon('user'), `used by ${plural(about.counts.users, 'repository', 'repositories')} here`),
-        ),
-      ),
-      h('div', { class: 'wb-side' }, server !== undefined && chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(), icon('refresh'))),
-    );
+    const title = about?.project ?? about?.name ?? this.state?.folder ?? '';
+    if (this.name.textContent !== title) {
+      this.name.textContent = title;
+    }
+    if (this.drawn.facts.changed(about?.kind, about?.kindCertainty, about?.version, about?.environment.rules.internet, about?.counts.users)) {
+      const internet = about?.environment.rules.internet;
+      const kind = about === undefined ? '' : KIND_WORDS[about.kind];
+      set(
+        this.facts,
+        kind !== '' && about !== undefined && h('span', { class: `certainty ${about.kindCertainty}`, title: CERTAINTY_WORDS[about.kindCertainty] }, about.kindCertainty === 'guessed' ? `${kind}, a guess` : kind),
+        about?.version !== undefined && h('span', { class: 'wb-fact' }, icon('tag'), h('code', {}, exact(about.version))),
+        internet !== undefined && h('span', { class: 'wb-fact' }, icon(internet === 'yes' ? 'globe' : 'noEntry'), INTERNET_WORDS[internet]),
+        about !== undefined && about.counts.users > 0 && h('span', { class: 'wb-fact' }, icon('user'), `used by ${plural(about.counts.users, 'repository', 'repositories')} here`),
+      );
+    }
+    if (this.drawn.chip.changed(server === undefined, server?.host, server?.signedIn, server?.user)) {
+      this.chip.hidden = server === undefined;
+      this.chip.setAttribute('aria-label', server?.host === undefined ? 'GitLab: no server' : server.signedIn ? `GitLab: signed in to ${server.host}${server.user === undefined ? '' : ` as ${server.user}`}` : `GitLab: sign in to ${server.host}`);
+      this.chip.classList.toggle('in', server?.signedIn === true);
+      set(this.chip, icon(server?.signedIn === true ? 'check' : 'key'), h('span', {}, server?.host === undefined ? 'No GitLab server' : server.signedIn ? exact(server.user ?? server.host) : 'Sign in to GitLab'));
+    }
+    this.chip.setAttribute('aria-expanded', String(this.signin.isOpen));
     this.drawNotes();
   }
 
   /** What needs a look in the repository as a whole, folded away until asked for. */
   private drawNotes(): void {
     const all = this.about?.findings ?? [];
+    if (!this.drawn.notes.changed(all)) {
+      return;
+    }
     if (all.length === 0) {
-      this.notes.replaceChildren();
+      // A change that was begun from a note stays until it is closed, also once the note is gone.
+      set(this.notes, this.noteSlot.childElementCount > 0 && this.noteSlot);
       return;
     }
     const open = this.notes.querySelector('details')?.open === true;
     const errors = all.filter((finding) => finding.severity === 'error').length;
     const warnings = all.filter((finding) => finding.severity === 'warning').length;
-    const slot = h('div', { class: 'change-slot' });
     const said = errors > 0 ? `${plural(errors, 'thing')} will fail` : warnings > 0 ? `${plural(warnings, 'thing')} worth a look` : `${plural(all.length, 'thing')} good to know`;
     const order = { error: 0, warning: 1, note: 2 } as const;
     const fold = h(
       'details',
       { class: `wb-findings ${errors > 0 ? 'err' : warnings > 0 ? 'warn' : 'info'}` },
       h('summary', {}, icon(errors > 0 ? 'cross' : warnings > 0 ? 'problem' : 'info'), h('span', {}, said), all.length > errors + warnings && (errors > 0 || warnings > 0) && h('span', { class: 'muted' }, `and ${all.length - (errors > 0 ? errors : warnings)} more`), icon('chevron')),
-      h('ul', { class: 'findings-list' }, ...[...all].sort((a, b) => order[a.severity] - order[b.severity]).map((finding) => findingRow(this, finding, () => slot))),
-      slot,
+      h('ul', { class: 'findings-list' }, ...[...all].sort((a, b) => order[a.severity] - order[b.severity]).map((finding) => findingRow(this, finding, () => this.noteSlot))),
     );
     fold.open = open;
+    // The slot is moved, not made anew: a preview that is open in it stays as it is.
+    fold.append(this.noteSlot);
     set(this.notes, fold);
   }
 
+  /** One tab. It is made once; what changes about it is changed in place. */
+  private tab(part: WorkbenchPart): HTMLElement {
+    const [name, sign] = PART_NAME[part];
+    const badge = h('span', { class: 'wb-badge', hidden: true });
+    const tab = button(name, { class: 'wb-tab', role: 'tab', id: `wb-tab-${part}`, 'aria-selected': 'false', 'aria-controls': 'wb-panel', tabindex: '-1' }, () => this.go(part), icon(sign), h('span', {}, name), badge);
+    tab.addEventListener('keydown', (event) => {
+      const at = WORKBENCH_PARTS.indexOf(part);
+      const to = event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? WORKBENCH_PARTS.length - 1 : undefined;
+      const next = to === undefined ? undefined : WORKBENCH_PARTS[(to + WORKBENCH_PARTS.length) % WORKBENCH_PARTS.length];
+      if (next !== undefined) {
+        event.preventDefault();
+        this.go(next);
+        this.tabOf.get(next)?.tab.focus();
+      }
+    });
+    this.tabOf.set(part, { tab, badge });
+    return tab;
+  }
+
+  /** Marks the chosen tab and writes the counts. No element is made or taken away. */
   private drawTabs(): void {
     const counts = this.about?.counts;
-    const held = this.tabs.contains(document.activeElement);
-    set(this.tabs, 
-      ...WORKBENCH_PARTS.map((part) => {
-        const [name, sign] = PART_NAME[part];
-        const chosen = part === this.current;
-        const badge = part === 'versions' && counts !== undefined && counts.outdated > 0 ? `${counts.outdated} behind` : undefined;
-        const tab = button(name, { class: 'wb-tab', role: 'tab', id: `wb-tab-${part}`, 'aria-selected': String(chosen), 'aria-controls': 'wb-panel', tabindex: chosen ? '0' : '-1' }, () => this.go(part), icon(sign), h('span', {}, name), badge !== undefined && h('span', { class: 'wb-badge' }, badge));
-        tab.addEventListener('keydown', (event) => {
-          const at = WORKBENCH_PARTS.indexOf(part);
-          const to = event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? WORKBENCH_PARTS.length - 1 : undefined;
-          const next = to === undefined ? undefined : WORKBENCH_PARTS[(to + WORKBENCH_PARTS.length) % WORKBENCH_PARTS.length];
-          if (next !== undefined) {
-            event.preventDefault();
-            this.go(next);
-            document.getElementById(`wb-tab-${next}`)?.focus();
-          }
-        });
-        return tab;
-      }),
-    );
-    if (held) {
-      document.getElementById(`wb-tab-${this.current}`)?.focus();
+    for (const [part, { tab, badge }] of this.tabOf) {
+      const chosen = part === this.current;
+      if (tab.getAttribute('aria-selected') !== String(chosen)) {
+        tab.setAttribute('aria-selected', String(chosen));
+        tab.setAttribute('tabindex', chosen ? '0' : '-1');
+        if (chosen) {
+          // In a narrow tab the row scrolls: the part one is in stays in sight.
+          tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
+      const words = part === 'versions' && counts !== undefined && counts.outdated > 0 ? `${counts.outdated} behind` : '';
+      if (badge.textContent !== words) {
+        badge.textContent = words;
+        badge.hidden = words === '';
+      }
     }
   }
 }

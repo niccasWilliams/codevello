@@ -5,8 +5,8 @@
 
 import { isRecord, list } from '../shared/read';
 import { visible } from '../shared/untrusted';
-import type { Preview } from '../shared/workbench';
-import { failureOf, type Failure, type FromWorkbench, MAX_LOG_CHARS, type TokenScope, type ToWorkbench, type WorkbenchCommand } from '../shared/workbenchMessages';
+import type { Outcome, Preview, Task } from '../shared/workbench';
+import { failureOf, type Failure, type FromWorkbench, type Handed, MAX_LOG_CHARS, type TokenScope, type ToWorkbench, type WorkbenchCommand } from '../shared/workbenchMessages';
 import { gitlabStatus, outcome, prepared } from '../shared/workbenchRead';
 
 /** The program, as far as the workbench needs it: one of its own methods, called by name. */
@@ -38,7 +38,15 @@ export interface Ports {
    * the editor is safe. Says no when the user would rather not go on.
    */
   saved(paths: readonly string[]): Promise<boolean>;
+  /**
+   * Opens a chat for each task, and says for each how far that got. The user has read every
+   * one of them in the preview of the change that made them.
+   */
+  startChats(tasks: readonly Task[]): Promise<readonly Handed[]>;
 }
+
+/** What `actions/run` answers the page: the outcome, and how each of its tasks reached a chat. */
+export type Ran = Outcome & { readonly handed?: readonly Handed[] };
 
 /** What looks for other repositories, and so is told where else the user keeps them. */
 const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'repo/pipeline', 'repo/versions', 'repo/terraform', 'repo/template', 'repo/distance', 'repo/module', 'git/strategy/plan']);
@@ -46,6 +54,10 @@ const WITH_ROOTS: ReadonlySet<string> = new Set(['repo/map', 'repo/overview', 'r
 const WIDE_CHANGES: ReadonlySet<string> = new Set(['repo.changeVersion', 'repo.addInclude', 'repo.install', 'repo.align', 'repo.startFromTemplate', 'git.savePlan']);
 /** Changes that write files of the working copy. */
 const WRITES_FILES: ReadonlySet<string> = new Set(['repo.changeVersion', 'repo.addInclude']);
+/** What may be read about another repository, if the program named its folder on the map. */
+const ELSEWHERE: ReadonlySet<string> = new Set(['repo/terraform']);
+/** Fields that name a folder of another repository. The page may only pass on what the program named. */
+const NAMES_FOLDERS = ['with', 'targets'] as const;
 /** What is finished once it was begun: half of a change is worse than either end. */
 const NEVER_CALLED_OFF: ReadonlySet<string> = new Set(['actions/run', 'gitlab/signIn', 'gitlab/signOut']);
 
@@ -102,6 +114,8 @@ export class Desk {
   private readonly flights = new Map<number, AbortController>();
   /** Folders of other repositories the program named in a plan: a step may be for one of them. */
   private readonly folders = new Set<string>();
+  /** Folders of repositories the program found on this machine, as the map names them. */
+  private readonly repositories = new Set<string>();
   private readonly places = new Set<string>();
   private readonly addresses = new Set<string>();
   private readonly hosts = new Set<string>();
@@ -211,9 +225,21 @@ export class Desk {
         this.flights.get(message.id)?.abort();
         return;
       case 'read':
-        return this.flight(message.id, (calledOff) =>
-          this.call(message.method, message.params, { calledOff }).then((result) => {
+        return this.flight(message.id, async (calledOff) => {
+          const elsewhere = message.in;
+          if (elsewhere !== undefined && !(ELSEWHERE.has(message.method) && this.repositories.has(elsewhere))) {
+            throw new Error('The program did not name this folder as a repository, so nothing is read there.');
+          }
+          this.known(message.params);
+          return this.call(message.method, message.params, { calledOff, ...(elsewhere === undefined ? {} : { cwd: elsewhere }) }).then((result) => {
             this.note(result);
+            if (message.method === 'repo/map') {
+              for (const node of list(isRecord(result) ? result['nodes'] : [])) {
+                if (isRecord(node) && node['kind'] === 'repository' && typeof node['folder'] === 'string') {
+                  remember(this.repositories, node['folder']);
+                }
+              }
+            }
             if (message.method === 'git/strategy/plan') {
               // Only a plan names other repositories to act in, and only its steps do.
               for (const step of list(isRecord(result) ? result['steps'] : [])) {
@@ -230,8 +256,8 @@ export class Desk {
               }
             }
             return result;
-          }),
-        );
+          });
+        });
       case 'preview':
         return this.flight(message.id, (calledOff) => this.preview(message.request, message.in, calledOff));
       case 'run':
@@ -276,9 +302,14 @@ export class Desk {
       throw new Error('The program did not name this folder, so nothing is looked at there.');
     }
     const elsewhere = folder === undefined ? {} : { cwd: folder };
+    this.known(request);
     const answer = prepared(await this.call('actions/preview', request, { ...(calledOff === undefined ? {} : { calledOff }), ...elsewhere }));
     if (answer === undefined) {
       throw new Error('The program did not say what this change would do, so it is not offered.');
+    }
+    for (const task of answer.preview.tasks ?? []) {
+      // Where a chat would work is a place the program named: its folder can be opened.
+      remember(this.places, task.cwd);
     }
     this.waiting.delete(answer.id);
     this.waiting.set(answer.id, { preview: answer.preview, kind: typeof request['kind'] === 'string' ? request['kind'] : '', ...elsewhere });
@@ -318,10 +349,50 @@ export class Desk {
     try {
       const done = outcome(await this.call('actions/run', { id, ...(careful ? { confirm: typed } : {}) }, kept.cwd === undefined ? {} : { cwd: kept.cwd }));
       this.note(done);
-      return done;
+      return await this.hand(done, preview.tasks ?? []);
     } finally {
       // Also when it failed: a change of several steps may have made some of them.
       this.ports.changed();
+    }
+  }
+
+  /**
+   * Opens the chats of a change that makes tasks. Only a task the preview showed word for
+   * word is opened: what the user did not read starts nothing.
+   */
+  private async hand(done: Outcome, shown: readonly Task[]): Promise<Ran> {
+    const same = (one: Task, other: Task): boolean => one.title === other.title && one.prompt === other.prompt && one.cwd === other.cwd && JSON.stringify(one.attachments ?? []) === JSON.stringify(other.attachments ?? []);
+    const { tasks: all, ...rest } = done;
+    const tasks = (all ?? []).filter((task) => shown.some((candidate) => same(candidate, task)));
+    if (tasks.length < (all?.length ?? 0)) {
+      this.ports.log('the program answered with a task its preview did not show; no chat was opened for it');
+    }
+    if (tasks.length === 0) {
+      return rest;
+    }
+    let handed: readonly Handed[];
+    try {
+      handed = await this.ports.startChats(tasks);
+    } catch (error) {
+      this.ports.log(`the chats could not be opened: ${error instanceof Error ? error.message : String(error)}`);
+      handed = [];
+    }
+    // Whatever was not answered for waits: the page offers the task itself then.
+    return { ...rest, tasks, handed: tasks.map((_, index): Handed => handed[index] ?? { state: 'waiting' }) };
+  }
+
+  /**
+   * Refuses a request that names a folder the program did not: where to look on this machine
+   * is never the page's to say.
+   */
+  private known(params: Record<string, unknown>): void {
+    const cwd = this.ports.cwd();
+    const named = (folder: unknown): boolean => typeof folder === 'string' && (folder === cwd || this.repositories.has(folder) || this.places.has(folder));
+    for (const field of NAMES_FOLDERS) {
+      const value = params[field];
+      if (value !== undefined && value !== null && !(Array.isArray(value) ? value.every(named) : named(value))) {
+        throw Object.assign(new Error('The program did not name this folder, so nothing is done with it.'), { data: { reason: 'invalid_value' } });
+      }
     }
   }
 

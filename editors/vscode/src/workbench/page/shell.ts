@@ -1,7 +1,7 @@
 // What every part of the workbench shares: the way to the host, the signs for kinds and
 // states, and what stands in place of something that could not be read.
 
-import type { ActionRequest, Certainty, Finding, GitlabStatus, MapNode, Outcome, Overview, Place, RunState } from '../../shared/workbench';
+import type { ActionRequest, Certainty, Finding, GitlabStatus, MapNode, Outcome, Overview, Place, RunState, Terraform } from '../../shared/workbench';
 import type { Failure, Intent, WorkbenchPart } from '../../shared/workbenchMessages';
 import { CERTAINTY_WORDS, RUN_WORDS } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, worded } from '../../webview/dom';
@@ -17,6 +17,37 @@ export interface Shell extends ChangeHost {
   gitlab(): GitlabStatus | undefined;
   overview(): Overview | undefined;
   go(part: WorkbenchPart, intent?: Intent): void;
+  /**
+   * The Terraform of this repository, or of another one whose folder the map names. Read once
+   * and kept until something changes; several parts draw from it.
+   */
+  terraform(folder?: string): Promise<Terraform>;
+  /** Where this repository lies on this machine. */
+  path(): string | undefined;
+}
+
+/**
+ * What was drawn last. A look that brings the same facts leaves every element, the focus and an
+ * open form as they are: a refresh can come at any time, and an element that is replaced while
+ * the pointer is down on it gets no click.
+ */
+export class Drawn {
+  private last: string | undefined;
+
+  /** Whether these facts differ from the ones drawn last. They count as drawn from now on. */
+  changed(...facts: readonly unknown[]): boolean {
+    const now = JSON.stringify(facts.map((fact) => (fact === undefined ? null : fact)));
+    if (now === this.last) {
+      return false;
+    }
+    this.last = now;
+    return true;
+  }
+
+  /** Something else stands there now: the next facts are drawn whatever they are. */
+  forget(): void {
+    this.last = undefined;
+  }
 }
 
 /** One of the parts in the tab. It reads when it comes into sight, and again when told it is stale. */
@@ -39,10 +70,32 @@ export const KIND_SIGN: Readonly<Record<MapNode['kind'] | 'group', IconName>> = 
   registry: 'server',
   internet: 'globe',
   artifact: 'archive',
-  stack: 'layers',
+  stack: 'cloud',
   module: 'blocks',
   group: 'folder',
 };
+
+/** The sign of what resources are for, by the name the program gives their service. */
+export function serviceSign(service: string): IconName {
+  const named = service.toLowerCase();
+  const signs: readonly (readonly [RegExp, IconName])[] = [
+    [/data|sql|cache|redis|cosmos/, 'database'],
+    [/network|dns|gateway|firewall|traffic/, 'network'],
+    [/storage|backup|archive/, 'archive'],
+    [/container|kubernetes|registry/, 'box'],
+    [/comput|machine|server|app|web|function/, 'server'],
+    [/identit|access|role|user/, 'user'],
+    [/secur|secret|vault|key|certificate/, 'key'],
+    [/monitor|log|insight|alert|metric/, 'gauge'],
+    [/messag|queue|event|bus|topic/, 'chat'],
+  ];
+  return signs.find(([words]) => words.test(named))?.[1] ?? 'blocks';
+}
+
+/** Whether the name of an environment sounds like the one customers use. */
+export function soundsLikeProduction(name: string): boolean {
+  return /(^|[^a-z])(prod|production|prd|live)([^a-z]|$)/i.test(name);
+}
 
 export const KIND_WORD: Readonly<Record<MapNode['kind'], string>> = {
   repository: 'Repository',

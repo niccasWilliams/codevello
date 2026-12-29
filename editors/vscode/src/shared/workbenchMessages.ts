@@ -5,10 +5,36 @@
 
 import { isRecord } from './read';
 import { actionRequest } from './workbenchRead';
-import type { ActionRequest, RunState } from './workbench';
+import type { ActionKind, ActionRequest, RunState } from './workbench';
 
-export const WORKBENCH_PARTS = ['map', 'pipeline', 'branches', 'versions', 'environment'] as const;
+export const WORKBENCH_PARTS = ['map', 'pipeline', 'branches', 'versions', 'template', 'environment'] as const;
 export type WorkbenchPart = (typeof WORKBENCH_PARTS)[number];
+
+/** The part a change belongs to, so that it is shown where its result will be seen. */
+export function partOfAction(kind: ActionKind): WorkbenchPart {
+  switch (kind) {
+    case 'repo.changeVersion':
+    case 'gitlab.replaceVersion':
+      return 'versions';
+    case 'repo.saveEnvironment':
+    case 'repo.shareProfile':
+      return 'environment';
+    case 'repo.saveTemplate':
+    case 'repo.keepDifference':
+    case 'repo.align':
+    case 'repo.startFromTemplate':
+      return 'template';
+    case 'repo.addInclude':
+    case 'repo.install':
+      return 'map';
+    case 'gitlab.retryJob':
+    case 'gitlab.runManualJob':
+    case 'gitlab.cancelPipeline':
+      return 'pipeline';
+    default:
+      return 'branches';
+  }
+}
 
 /** What the page may look up. None of these changes anything. */
 export const READ_METHODS = [
@@ -43,7 +69,11 @@ export type TokenScope = 'read_api' | 'api';
 
 export type FromWorkbench =
   | { readonly type: 'ready' }
-  | { readonly type: 'read'; readonly id: number; readonly method: ReadMethod; readonly params: Record<string, unknown> }
+  /**
+   * `in` is another repository to read about: only its Terraform, and only if the program
+   * named that folder as a repository on the map.
+   */
+  | { readonly type: 'read'; readonly id: number; readonly method: ReadMethod; readonly params: Record<string, unknown>; readonly in?: string }
   /**
    * Asks what a change would do. The answer is all the page ever learns of it. `in` is another
    * repository the change is for, and counts only if the program named that folder in a plan.
@@ -160,6 +190,9 @@ export interface WorkbenchChat {
   readonly commands: number;
 }
 
+/** The pipeline whose Terraform plans are meant: by its number, or as the newest of a merge request. */
+export type PlanOf = { readonly pipeline: number } | { readonly mergeRequest: number } | { readonly job: number };
+
 /** Something to open the workbench for: a form, or a change to show at once. */
 export type Intent =
   | { readonly kind: 'newBranch'; readonly from?: string; readonly takeChanges?: boolean }
@@ -167,7 +200,47 @@ export type Intent =
   | { readonly kind: 'newTag' }
   | { readonly kind: 'signIn' }
   | { readonly kind: 'changeVersion'; readonly use: string }
-  | { readonly kind: 'change'; readonly request: ActionRequest; readonly label: string };
+  | { readonly kind: 'change'; readonly request: ActionRequest; readonly label: string }
+  /** What Terraform would change, read in the part of the pipeline. */
+  | { readonly kind: 'plan'; readonly of: PlanOf }
+  /** The same, laid over the map. */
+  | { readonly kind: 'overlay'; readonly of: PlanOf }
+  /** Something on the map to bring into sight and pick, by the id of its node. */
+  | { readonly kind: 'node'; readonly id: string }
+  /** The form for a new repository from the template. */
+  | { readonly kind: 'startRepository' };
+
+/** How a task of an outcome reached a chat. */
+export interface Handed {
+  /**
+   * `started`: a chat of its own works on it. `composed`: it stands unsent in the prompt of a
+   * chat, for the user to send. `waiting`: no chat was opened for it from here.
+   */
+  readonly state: 'started' | 'composed' | 'waiting';
+  /** The chat that came of it, as the window calls it. The page hands it back to be led there. */
+  readonly chat?: string;
+  /**
+   * Why it is not at work. `elsewhere`: its folder is not open in this window, and a chat
+   * works in no other. `busy`: as many chats answer as may at once. `full`: no further chat
+   * could be opened.
+   */
+  readonly why?: 'elsewhere' | 'busy' | 'full';
+}
+
+const HANDED_STATES = ['started', 'composed', 'waiting'] as const;
+const HANDED_WHYS = ['elsewhere', 'busy', 'full'] as const;
+
+/** How the tasks of an outcome reached a chat, as the host says it beside the outcome. */
+export function handedOf(value: unknown): Handed[] {
+  const given = isRecord(value) ? value['handed'] : undefined;
+  return (Array.isArray(given) ? (given as unknown[]) : []).map((one): Handed => {
+    const said = isRecord(one) ? one : {};
+    const state = HANDED_STATES.find((known) => known === said['state']) ?? 'waiting';
+    const why = HANDED_WHYS.find((known) => known === said['why']);
+    const chat = said['chat'];
+    return { state, ...(typeof chat === 'string' && chat !== '' && chat.length <= MAX_TITLE_CHARS && state !== 'waiting' ? { chat } : {}), ...(why === undefined ? {} : { why }) };
+  });
+}
 
 export type ToWorkbench =
   | { readonly type: 'state'; readonly state: WorkbenchState }
@@ -229,7 +302,8 @@ export function fromWorkbench(value: unknown): FromWorkbench | undefined {
     case 'read': {
       const method = READ_METHODS.find((known) => known === value['method']);
       const params = value['params'];
-      return hasId && method !== undefined && isRecord(params) && sized(params) ? { type: 'read', id, method, params } : undefined;
+      const folder = value['in'];
+      return hasId && method !== undefined && isRecord(params) && sized(params) ? { type: 'read', id, method, params, ...(short(folder) && folder !== '' ? { in: folder } : {}) } : undefined;
     }
     case 'preview': {
       const request = actionRequest(value['request']);
