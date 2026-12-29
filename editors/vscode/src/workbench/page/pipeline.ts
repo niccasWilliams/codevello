@@ -83,13 +83,16 @@ export class PipelinePart implements Part {
 
   show(): void {
     this.visible = true;
+    // A log that was still being read when the part was left is asked for again. Whether one
+    // is being read is seen before the part itself asks anything.
+    const log = this.openJob !== undefined && this.log === undefined && this.logFailure === undefined && this.asks.size === 0 ? this.openJob : undefined;
     if (this.shown === undefined || this.old) {
       void this.load();
     } else {
       this.poll(0);
     }
-    if (this.openJob !== undefined && this.log === undefined && this.logFailure === undefined && this.asks.size === 0) {
-      this.readLog(this.openJob);
+    if (log !== undefined) {
+      this.readLog(log);
     }
     const again = this.planAgain;
     if (again !== undefined) {

@@ -44,6 +44,9 @@ version. What changed in the program is in the
 - When the program cannot start, the chat says why. It stayed at "Starting" before.
 - Adding a folder to the workspace or taking one away no longer stops the answers of the others.
 - The cursor is in the prompt after a chat was opened, and a list you open right after stays open.
+- When the program is started again, as after an update or a changed setting, the workbench reads
+  again what it was showing by itself: its head, the part in sight and what was open inside the
+  map. A log that was still being read when its part was left is read once you come back.
 
 ## 0.3.1
 
