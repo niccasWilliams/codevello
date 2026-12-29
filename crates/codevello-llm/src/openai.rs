@@ -63,8 +63,10 @@ impl OpenAiCompatibleProvider {
         redactor: SecretRedactor,
         memory: ModelMemory,
     ) -> Result<Self, LlmError> {
+        let pauses = memory.pauses.clone();
         let recall = Recall::new(memory, &profile);
-        let http = Http::new(profile, api_key, redactor)?;
+        let mut http = Http::new(profile, api_key, redactor)?;
+        http.pauses = pauses;
         Ok(Self { http, recall })
     }
 

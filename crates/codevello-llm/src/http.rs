@@ -1,6 +1,7 @@
 //! HTTP plumbing shared by the network providers: client setup, retries, error mapping.
 
 use crate::images;
+use crate::memory::Pauses;
 use crate::overflow::{is_overflow, named_limit};
 use crate::types::{LlmError, ModelInfo};
 use codevello_core::{
@@ -13,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::error::Error as _;
 use std::fmt::Display;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
+use tokio::time::Instant;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Longest silence tolerated while waiting for response headers or the next body chunk.
@@ -48,6 +51,8 @@ pub(crate) struct Http {
     redactor: SecretRedactor,
     /// Pause before the first retry; doubles with every further attempt.
     pub(crate) retry_delay: Duration,
+    /// Pauses that were asked for, also by way of other chats.
+    pub(crate) pauses: Pauses,
     idle_timeout: Duration,
 }
 
@@ -103,6 +108,7 @@ impl Http {
             api_key,
             redactor,
             retry_delay: Duration::from_millis(500),
+            pauses: Pauses::default(),
             idle_timeout,
         })
     }
@@ -157,7 +163,11 @@ impl Http {
         body: Option<&Value>,
         retries: &mut Retries,
     ) -> Result<Response, LlmError> {
+        let limited = body.map(|body| self.limited(url, body));
         loop {
+            if let Some(until) = limited.and_then(|of| self.pauses.until(of)) {
+                tokio::time::sleep_until(until).await;
+            }
             let request = match body {
                 Some(body) => self.client.post(url.clone()).json(body),
                 None => self.client.get(url.clone()),
@@ -173,6 +183,11 @@ impl Http {
                 // endpoint may still be working on the request.
                 Err(error) => (!error.is_timeout() && !error.is_builder(), None),
             };
+            let is_limit = matches!(&result, Ok(response) if response.status().as_u16() == 429);
+            let asked = wait.filter(|wait| is_limit && *wait <= MAX_RETRY_WAIT);
+            if let (Some(of), Some(wait)) = (limited, asked) {
+                self.pauses.note(of, Instant::now() + wait);
+            }
             if transient && self.pause(retries, wait).await {
                 continue;
             }
@@ -182,6 +197,14 @@ impl Http {
                 Err(error) => Err(self.transport_error(error)),
             };
         }
+    }
+
+    /// What a rate limit counts together: the requests of one key to one model.
+    fn limited(&self, url: &Url, body: &Value) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let model = body["model"].as_str();
+        (url.as_str(), model, &self.api_key).hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Waits before another attempt, for as long as the server asked or else a little longer
