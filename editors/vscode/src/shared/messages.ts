@@ -6,8 +6,12 @@ import { SETTINGS_SECTIONS } from './model';
 import { isPart, type Strip, type WorkbenchPart } from './workbenchMessages';
 
 export type ToView =
-  | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[] }
-  | { readonly type: 'frame'; readonly frame: Frame }
+  /**
+   * `now` is the clock of the extension host when this was sent. Times in items and in the
+   * frame are of that clock, which need not be the one of the machine the view is drawn on.
+   */
+  | { readonly type: 'reset'; readonly frame: Frame; readonly items: readonly Item[]; readonly now?: number }
+  | { readonly type: 'frame'; readonly frame: Frame; readonly now?: number }
   | { readonly type: 'changes'; readonly changes: readonly Change[] }
   | { readonly type: 'files'; readonly seq: number; readonly paths: readonly string[] }
   | { readonly type: 'context'; readonly seq: number; readonly answer: ContextAnswer }

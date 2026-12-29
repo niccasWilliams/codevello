@@ -5,7 +5,8 @@ import type { ToView } from '../shared/messages';
 import type { Frame } from '../shared/model';
 import { send } from './api';
 import { Composer } from './composer';
-import { button, h, icon, set } from './dom';
+import { elapsed } from '../shared/steps';
+import { button, exact, h, icon, set } from './dom';
 import { OverviewStrip } from './overview';
 import { blockedPanel, welcome } from './panels';
 import { TranscriptView } from './transcript';
@@ -21,7 +22,12 @@ const scroller = h('div', { class: 'scroller', tabindex: '-1' });
 const transcript = new TranscriptView(scroller, (text) => (live.textContent = text));
 const before = h('div', { class: 'before' });
 const composer = new Composer();
-const working = h('div', { class: 'working', role: 'status' });
+// Only what goes on is announced when it changes. The time beside it counts on in silence.
+const workingSign = h('span', { class: 'sign' });
+const workingWhat = h('span', { class: 'working-what', role: 'status' });
+const workingTime = h('span', { class: 'working-time' });
+const workingKey = h('kbd', {}, 'Esc');
+const working = h('div', { class: 'working' }, workingSign, workingWhat, workingTime, workingKey);
 const toEnd = button('Jump to the latest message', { class: 'to-end' }, () => transcript.toEnd(), icon('toEnd'), h('span', { class: 'to-end-new' }, 'New'));
 const stage = h('div', { class: 'stage' }, scroller, toEnd);
 
@@ -38,32 +44,47 @@ transcript.onPinned = (pinned, unseen) => {
 };
 
 let frame: Frame | undefined;
-let startedAt = 0;
+/** How far the clock of the extension host is ahead of the one here. */
+let ahead = 0;
+/** When this page first saw the answer run, for a host that does not say since when. */
+let seenRunning = 0;
 let ticker: ReturnType<typeof setInterval> | undefined;
 let said = '';
+/** A time is worth saying once somebody could be waiting for it. */
+const WORTH_SAYING_MS = 3000;
 
-/** While an answer is running, says so, with the time it has taken once that is worth saying. */
+/**
+ * While an answer is running, one line says what goes on right now and for how long: the
+ * step that runs, or that the model thinks or writes. It keeps its height, so nothing
+ * above it moves when the words change.
+ */
 function tick(): void {
   if (frame?.running !== true) {
     clearInterval(ticker);
     ticker = undefined;
-    startedAt = 0;
+    seenRunning = 0;
     said = '';
     working.hidden = true;
     return;
   }
-  if (startedAt === 0) {
-    startedAt = Date.now();
-  }
-  const seconds = Math.floor((Date.now() - startedAt) / 1000);
+  const now = Date.now() + ahead;
+  seenRunning ||= now;
   // The clock would read as work being done while it is the user's turn.
   const waiting = transcript.waiting;
-  const what = frame.compacting === true ? 'Compacting the conversation' : 'Working';
-  const state = waiting ? 'Waiting for you' : seconds < 5 ? `${what}\u2026` : `${what}\u2026 ${seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}`;
-  if (state !== said) {
-    said = state;
-    set(working, h('span', { class: 'sign' }, h('span', { class: waiting ? 'dot' : 'spin' })), h('span', {}, state), !waiting && h('kbd', {}, 'Esc'));
+  const activity = waiting ? undefined : transcript.activity();
+  const what = waiting ? 'Waiting for you' : frame.compacting === true ? 'Compacting the conversation' : (activity?.what ?? 'Working');
+  const since = activity?.since ?? frame.runningSince ?? seenRunning;
+  const took = waiting || now - since < WORTH_SAYING_MS ? '' : elapsed(now - since);
+  if (what !== said) {
+    said = what;
+    set(workingSign, h('span', { class: waiting ? 'dot' : 'spin' }));
+    set(workingWhat, exact(what));
+    working.title = what;
     working.classList.toggle('waiting', waiting);
+    workingKey.hidden = waiting;
+  }
+  if (workingTime.textContent !== took) {
+    workingTime.textContent = took;
   }
   working.hidden = false;
   ticker ??= setInterval(tick, 1000);
@@ -129,12 +150,14 @@ function receive(message: ToView): void {
   switch (message.type) {
     case 'reset':
       frame = message.frame;
+      ahead = message.now === undefined ? ahead : message.now - Date.now();
       transcript.reset(message.items);
       layout();
       // Only now is everything in sight that the end is measured by.
       return transcript.toEnd();
     case 'frame':
       frame = message.frame;
+      ahead = message.now === undefined ? ahead : message.now - Date.now();
       return layout();
     case 'changes':
       // The frame is the same, so nothing around the transcript is drawn again: while an

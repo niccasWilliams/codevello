@@ -493,3 +493,17 @@ test('a file that is not saved is asked about as such, once, with the way on nam
   assert.equal(approval.reason, why);
   assert.deepEqual(approval.choices.map((choice) => choice.label), ['Save and Continue', 'Leave the file alone']);
 });
+
+test('a step says since when it runs: from its start, and from the answer where it had to ask', () => {
+  let clock = 1000;
+  const log = new Transcript((path) => path, () => clock);
+  log.update({ sessionUpdate: 'tool_call', toolCallId: 'call-0', title: 'Read guide.md', kind: 'read', status: 'in_progress' });
+  assert.equal(tool(log.snapshot()).startedAt, 1000);
+
+  clock = 2000;
+  log.approvalRequested('a1', APPROVAL);
+  clock = 9000;
+  log.approvalResolved('a1', 'allowed');
+  assert.equal(tool(log.snapshot(), 1).startedAt, 9000);
+  assert.equal(tool(log.snapshot()).startedAt, 1000);
+});

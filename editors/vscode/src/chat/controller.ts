@@ -135,6 +135,8 @@ export class ChatController {
   private transcript = this.emptyTranscript();
   private blocked: Blocked | undefined = { kind: 'starting' };
   private running = false;
+  /** When the answer that runs was asked for. */
+  private runningSince = 0;
   private options: SelectOption[] = [];
   private usage: UsageReport | undefined;
   /** The commands the session offers, such as `compact`. */
@@ -218,6 +220,7 @@ export class ChatController {
       folder: this.folder?.name ?? '',
       folders: vscode.workspace.workspaceFolders?.length ?? 0,
       running: this.running,
+      ...(this.running && this.runningSince > 0 ? { runningSince: this.runningSince } : {}),
       ...(this.title === undefined ? {} : { title: shownTitle(this.title) }),
       ...(this.compacting ? { compacting: true } : {}),
       ...(mode === undefined ? {} : { mode }),
@@ -246,11 +249,11 @@ export class ChatController {
   }
 
   private refresh(): void {
-    this.send({ type: 'frame', frame: this.frame() });
+    this.send({ type: 'frame', frame: this.frame(), now: Date.now() });
   }
 
   private reset(): void {
-    this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot() });
+    this.send({ type: 'reset', frame: this.frame(), items: this.transcript.snapshot(), now: Date.now() });
   }
 
   private autoContext(): AutoContext {
@@ -1119,6 +1122,7 @@ export class ChatController {
     let done = false;
     const turn = ++this.turn;
     this.running = true;
+    this.runningSince = Date.now();
     this.refresh();
     const generation = this.generation;
     try {
@@ -1172,6 +1176,7 @@ export class ChatController {
     const turn = ++this.turn;
     const generation = this.generation;
     this.running = true;
+    this.runningSince = Date.now();
     this.compacting = true;
     this.refresh();
     try {

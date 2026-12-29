@@ -2,6 +2,7 @@
 
 import { plural, took } from '../shared/format';
 import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item } from '../shared/model';
+import { goingOn, stepsLine } from '../shared/steps';
 import { send } from './api';
 import { add, button, copyText, h, icon, iconButton, type IconName, worded } from './dom';
 import { exact, grown, pathParts, Prose } from './render';
@@ -35,14 +36,38 @@ function isOpen(item: Item): boolean {
   return item.kind === 'tool' ? item.approval !== undefined && item.approval.outcome === undefined : item.kind === 'question' && item.answer === undefined;
 }
 
-/** Looking something up: steps of which several in a row are one line until they are asked for. */
-function isQuiet(item: Item | undefined): item is Tool {
+/**
+ * A step that is over, went well and changed no file. Several of them between two things
+ * the agent said are one line until they are asked for; what failed, what changed a file
+ * and what still runs stays in sight.
+ */
+function folds(item: Item | undefined): item is Tool {
   return (
     item?.kind === 'tool' &&
-    (item.toolKind === 'read' || item.toolKind === 'search') &&
+    item.status === 'done' &&
+    item.toolKind !== 'edit' &&
     item.diff === undefined &&
     (item.approval === undefined || item.approval.outcome === 'allowed' || item.approval.outcome === 'allowed-session')
   );
+}
+
+/** What goes on right now, for the line below the conversation. */
+export interface Activity {
+  /** In plain words, such as `Running npm test`. */
+  readonly what: string;
+  /** Since when, by the clock of the extension host, where that is known. */
+  readonly since?: number;
+}
+
+/** A row opens with the arrow to the right and closes with the one to the left, as a tree does. */
+function arrows(toggle: HTMLElement): void {
+  toggle.addEventListener('keydown', (event) => {
+    const open = toggle.getAttribute('aria-expanded') === 'true';
+    if ((event.key === 'ArrowRight' && !open) || (event.key === 'ArrowLeft' && open)) {
+      event.preventDefault();
+      toggle.click();
+    }
+  });
 }
 
 /** `Edit src/a/b.ts` as the verb and the path, the path in parts. Anything else as it is. */
@@ -77,6 +102,8 @@ export class TranscriptView {
   private readonly nodes = new Map<string, HTMLElement>();
   /** The line that stands for several steps in a row, by the id of the first of them. */
   private readonly groups = new Map<string, HTMLElement>();
+  /** The line each folded step stands behind, by the id of the step. */
+  private readonly memberOf = new Map<string, string>();
   private readonly expanded = new Set<string>();
   private readonly guards = new Map<string, Guard>();
   private readonly stale = new Set<string>();
@@ -220,6 +247,9 @@ export class TranscriptView {
     this.order = [];
     this.nodes.clear();
     this.groups.clear();
+    this.memberOf.clear();
+    // The ids start over with every chat, so what was open in the last one says nothing here.
+    this.expanded.clear();
     this.stale.clear();
     this.prose.clear();
     this.element.replaceChildren();
@@ -270,6 +300,21 @@ export class TranscriptView {
     this.settleScroll(follow);
   }
 
+  /** What the agent is doing right now: the newest step that runs, or what it writes. */
+  activity(): Activity | undefined {
+    for (const id of [...this.order].reverse()) {
+      const item = this.items.get(id);
+      if (item?.kind === 'user') {
+        break;
+      }
+      if (item?.kind === 'tool' && item.status === 'running') {
+        return { what: goingOn(item), ...(item.startedAt === undefined ? {} : { since: item.startedAt }) };
+      }
+    }
+    const last = this.items.get(this.order[this.order.length - 1] ?? '');
+    return last?.kind === 'thought' ? { what: 'Thinking' } : last?.kind === 'assistant' ? { what: 'Writing' } : last?.kind === 'user' ? { what: 'Waiting for the model' } : undefined;
+  }
+
   /** At the end the view follows; elsewhere it stays where the user reads and says there is more. */
   private settleScroll(follow: boolean): void {
     if (follow) {
@@ -312,14 +357,18 @@ export class TranscriptView {
   private remove(id: string): void {
     const node = this.nodes.get(id);
     this.items.delete(id);
-    this.order = this.order.filter((member) => member !== id);
     this.nodes.delete(id);
     this.prose.delete(id);
     this.stale.delete(id);
     if (node !== undefined && this.current === node) {
       this.current = undefined;
     }
+    const at = this.order.indexOf(id);
+    this.order = this.order.filter((member) => member !== id);
     node?.remove();
+    // What stood on either side of it may now be one row of steps.
+    this.arrange(this.order[at - 1] ?? '');
+    this.arrange(this.order[at] ?? '');
   }
 
   /**
@@ -441,40 +490,55 @@ export class TranscriptView {
   // ----- several steps in a row as one line -----
 
   /**
-   * Puts the steps around one that changed where they belong: two or more in a row that
-   * only look something up stand behind one line, every other step stands for itself.
+   * Puts the steps around one that changed where they belong. Between two things the agent
+   * said, the steps that are over and need no look stand behind one line, with what the
+   * agent thought between them; every other step stands for itself, in the order it came.
    */
   private arrange(id: string): void {
     const at = this.order.indexOf(id);
-    const tool = (index: number): boolean => this.items.get(this.order[index] ?? '')?.kind === 'tool';
+    const step = (index: number): boolean => {
+      const kind = this.items.get(this.order[index] ?? '')?.kind;
+      return kind === 'tool' || kind === 'thought';
+    };
+    if (at < 0 || !step(at)) {
+      return;
+    }
     let [from, to] = [at, at];
-    while (tool(from - 1)) {
+    while (step(from - 1)) {
       from -= 1;
     }
-    while (tool(to + 1)) {
+    while (step(to + 1)) {
       to += 1;
     }
     const run = this.order.slice(from, to + 1);
     const after = this.nodes.get(this.order[to + 1] ?? '') ?? null;
     const placed: HTMLElement[] = [];
-    let quiet: string[] = [];
+    let folded: string[] = [];
+    let thoughts: string[] = [];
+    const alone = (members: readonly string[]): void => {
+      placed.push(...members.map((member) => this.nodes.get(member)).filter((node): node is HTMLElement => node !== undefined));
+    };
     const flush = (): void => {
-      if (quiet.length >= 2) {
-        placed.push(this.group(quiet));
+      if (folded.filter((member) => this.items.get(member)?.kind === 'tool').length >= 2) {
+        placed.push(this.group(folded));
       } else {
-        placed.push(...quiet.map((member) => this.nodes.get(member)).filter((node): node is HTMLElement => node !== undefined));
+        alone(folded);
       }
-      quiet = [];
+      // A thought nothing followed yet is still being had: it stays where it can be read.
+      alone(thoughts);
+      folded = [];
+      thoughts = [];
     };
     for (const member of run) {
-      if (isQuiet(this.items.get(member))) {
-        quiet.push(member);
-        continue;
-      }
-      flush();
-      const node = this.nodes.get(member);
-      if (node !== undefined) {
-        placed.push(node);
+      const item = this.items.get(member);
+      if (item?.kind === 'thought') {
+        thoughts.push(member);
+      } else if (folds(item)) {
+        folded.push(...thoughts, member);
+        thoughts = [];
+      } else {
+        flush();
+        alone([member]);
       }
     }
     flush();
@@ -496,33 +560,31 @@ export class TranscriptView {
     }
   }
 
-  /** The one line for steps that look something up, and below it, once asked for, each of them. */
+  /** The one line for steps that are over, and below it, once asked for, each of them. */
   private group(members: readonly string[]): HTMLElement {
     const key = members[0] ?? '';
-    const tools = members.map((member) => this.items.get(member)).filter(isQuiet);
-    const open = this.expanded.has(`group:${key}`);
-    const running = tools.findLast((tool) => tool.status === 'running');
-    const failed = tools.filter((tool) => tool.status === 'failed').length;
-    const reads = tools.filter((tool) => tool.toolKind === 'read').length;
-    const searches = tools.length - reads;
-    const summary = [reads > 0 && `Read ${plural(reads, 'file')}`, searches > 0 && `${reads > 0 ? 'searched' : 'Searched'} ${searches === 1 ? 'once' : `${searches} times`}`]
-      .filter((part) => part !== false)
-      .join(', ');
+    const name = `group:${key}`;
+    const steps = members.map((member) => this.items.get(member)).filter(folds);
+    // What was open stays open: a step that joins the line while it shows its output, and
+    // a line that becomes part of this one.
+    for (const member of members) {
+      const was = this.memberOf.get(member);
+      if (was !== key && (this.expanded.has(member) || (was !== undefined && this.expanded.has(`group:${was}`)))) {
+        this.expanded.add(name);
+      }
+      this.memberOf.set(member, key);
+    }
+    const open = this.expanded.has(name);
+    const time = took(steps.reduce((sum, tool) => sum + (tool.durationMs ?? 0), 0));
     const toggle = h(
       'button',
       { type: 'button', class: 'row-head', 'aria-expanded': String(open), 'data-focus': 'group' },
-      h('span', { class: 'sign' }, running === undefined ? icon('check') : h('span', { class: 'spin' })),
-      h('span', { class: 'row-title' }, ...(running === undefined ? [h('span', { class: 'what' }, summary)] : titled(running.title))),
-      h(
-        'span',
-        { class: 'row-meta' },
-        running !== undefined && h('span', {}, `${tools.length} steps`),
-        failed > 0 && h('span', { class: 'outcome failed' }, `${failed} failed`),
-      ),
+      h('span', { class: 'sign' }, icon('check')),
+      h('span', { class: 'row-title' }, h('span', { class: 'what' }, stepsLine(steps))),
+      h('span', { class: 'row-meta' }, time !== undefined && h('span', { class: 'took' }, time)),
       h('span', { class: 'fold' }, icon('chevron')),
     );
     toggle.addEventListener('click', () => {
-      const name = `group:${key}`;
       if (!this.expanded.delete(name)) {
         this.expanded.add(name);
       }
@@ -530,10 +592,12 @@ export class TranscriptView {
       this.groups.get(key)?.querySelector<HTMLElement>(':scope > .row-line > .row-head')?.focus();
       this.folded();
     });
+    arrows(toggle);
     const old = this.groups.get(key);
     const hadFocus = old?.querySelector(':scope > .row-line > .row-head') === document.activeElement;
+    const within = old !== undefined && !hadFocus && old.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
     const wrapper = old ?? h('div', { class: 'item group' });
-    wrapper.dataset['status'] = running === undefined ? 'done' : 'running';
+    wrapper.dataset['steps'] = String(steps.length);
     const body = h('div', { class: 'group-body' });
     if (open) {
       body.append(...members.map((member) => this.nodes.get(member)).filter((node): node is HTMLElement => node !== undefined));
@@ -544,6 +608,9 @@ export class TranscriptView {
     this.groups.set(key, wrapper);
     if (hadFocus) {
       toggle.focus();
+    } else if (within?.isConnected === true) {
+      // A row inside was put in again, which took the focus from it.
+      within.focus();
     }
     return wrapper;
   }
@@ -645,6 +712,7 @@ export class TranscriptView {
         this.redraw(id);
         this.folded();
       });
+      arrows(toggle);
       add(toggle, [...head, h('span', { class: 'fold' }, icon('chevron'))]);
       line.appendChild(toggle);
     }

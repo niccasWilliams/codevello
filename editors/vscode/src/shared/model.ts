@@ -81,6 +81,8 @@ export type Item =
       readonly diff?: DiffSummary;
       readonly approval?: Approval;
       readonly durationMs?: number;
+      /** When it began to run, by the clock of the extension host, in milliseconds since 1970. */
+      readonly startedAt?: number;
     }
   | {
       readonly id: string;
@@ -164,6 +166,8 @@ export interface Frame {
   readonly folder: string;
   readonly folders: number;
   readonly running: boolean;
+  /** Since when the answer has been running, by the clock of the extension host. */
+  readonly runningSince?: number;
   /** The title of the chat, once something was said in it, with nothing hidden in it. */
   readonly title?: string;
   /** What runs is not an answer but the summary of the conversation so far. */

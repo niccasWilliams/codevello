@@ -62,15 +62,15 @@ if (tests) {
     entryPoints: [at('test/e2e/run.ts'), at('test/e2e/suite.ts')],
     outdir: at('out/e2e'),
   });
-  // The workbench outside the editor, for working on its look: see test/harness/README.md.
+  // The pages outside the editor, for working on their look: see test/harness/README.md.
   await build({
     ...shared,
     platform: 'browser',
     format: 'iife',
-    entryPoints: [at('test/harness/host.ts'), at('test/harness/strip.ts')],
+    entryPoints: [at('test/harness/host.ts'), at('test/harness/strip.ts'), at('test/harness/chat.ts')],
     outdir: at('out/harness'),
   });
-  for (const file of ['workbench.html', 'strip.html', 'theme.css']) {
+  for (const file of ['workbench.html', 'strip.html', 'chat.html', 'theme.css']) {
     copyFileSync(at('test/harness', file), at('out/harness', file));
   }
 }

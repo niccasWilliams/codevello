@@ -117,7 +117,11 @@ export class Transcript {
   /** Item ids by the program's ids of the prompts it tells again. */
   private readonly prompts = new Map<string, string>();
 
-  constructor(private readonly label: Labeller) {}
+  constructor(
+    private readonly label: Labeller,
+    /** The clock steps are stamped by, so the view can say how long one has been running. */
+    private readonly now: () => number = Date.now,
+  ) {}
 
   snapshot(): readonly Item[] {
     return this.items;
@@ -444,6 +448,7 @@ export class Transcript {
       toolKind: text(update['kind']) ?? 'other',
       status: 'running',
       detail: '',
+      startedAt: this.now(),
       ...this.toolFields(update, id),
     };
     return [this.append(item)];
@@ -538,6 +543,8 @@ export class Transcript {
     return this.patch(tool.id, {
       approval: { ...tool.approval, outcome },
       status: allowed ? 'running' : 'failed',
+      // It runs from the answer on, not from the question.
+      ...(allowed ? { startedAt: this.now() } : {}),
     });
   }
 
