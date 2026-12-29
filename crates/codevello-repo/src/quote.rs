@@ -1,6 +1,7 @@
 //! Pieces of files for a task: whoever wrote them may have written a secret, or a text for the
 //! agent to stumble over.
 
+use codevello_gitlab::text::is_hidden;
 use codevello_gitlab::view::{redacted, shown, HIDDEN};
 use codevello_gitlab::yaml::{self, FileId, Node, Value};
 use regex::{Captures, Regex};
@@ -93,17 +94,6 @@ fn find<'a>(node: &'a Arc<Node>, named: Option<&'a str>, secrets: &mut Vec<Range
 /// Whether the value of `name` is a credential, by its name or its form.
 pub(crate) fn is_secret(name: &str, value: &str) -> bool {
     shown(name, value) != value
-}
-
-/// Whether `c` draws nothing or changes the order of what is drawn, so that a person reads
-/// something else than the model.
-fn is_hidden(c: char) -> bool {
-    matches!(c,
-        '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{34f}'
-        | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}'
-        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-        | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-        | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// `value` as JSON on one line in which nothing is hidden and nothing can end the block it is in.

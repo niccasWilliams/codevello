@@ -1,5 +1,6 @@
 //! The words all answers share. Their shapes are those of `editors/vscode/src/shared/workbench.ts`.
 
+use codevello_gitlab::text::is_hidden;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -104,9 +105,12 @@ pub(crate) fn sort_findings(findings: &mut Vec<Finding>, limit: usize) {
     findings.truncate(limit);
 }
 
-/// Text from a file for one line on a screen: no credential, no line break, no endless length.
+/// Text from a file for one line on a screen: no credential, no line break, nothing that
+/// cannot be seen, no endless length.
 pub(crate) fn tidy(text: &str, limit: usize) -> String {
-    let text = codevello_gitlab::view::redacted(text);
+    // First, because a token with something unseen in it is not recognised.
+    let seen = text.chars().filter(|c| !is_hidden(*c));
+    let text = codevello_gitlab::view::redacted(&seen.collect::<String>());
     let mut words = String::new();
     for word in text.split_whitespace() {
         if !words.is_empty() {
@@ -122,4 +126,17 @@ pub(crate) fn tidy(text: &str, limit: usize) -> String {
         words.push('…');
     }
     words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cannot_be_seen_is_not_there() {
+        let text = "a\u{202e}b\n\u{e0041}\u{200b}c\u{1b}[1m";
+        assert_eq!(tidy(text, 50), "ab c[1m");
+        let split = "glpat-invented\u{200b}0123456789abc";
+        assert!(!tidy(split, 50).contains("invented"));
+    }
 }
