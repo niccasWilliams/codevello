@@ -493,6 +493,41 @@ async fn a_chat_that_was_closed_can_be_opened_again_whatever_an_endpoint_does() 
     editor.reopen("session/load", &session).await.result();
 }
 
+/// A view that is closed before its chat has appeared.
+#[tokio::test]
+async fn a_chat_closed_while_it_is_opened_does_not_stay_open() {
+    let mut editor = Editor::greeted([]).await;
+    let session = editor.session().await;
+    editor.turn(&session, "keep me").await.result();
+    for method in ["session/close", "session/delete"] {
+        let load = json!({ "sessionId": session, "cwd": editor.work(), "mcpServers": [] });
+        let load = editor.request("session/load", load).await;
+        let at = json!({ "sessionId": session });
+        let end = editor.request(method, at).await;
+        let mut answers = BTreeMap::new();
+        while answers.len() < 2 {
+            let message = editor.read().await;
+            if message.get("method").is_none() {
+                answers.insert(message["id"].as_i64().unwrap(), message);
+            }
+        }
+        assert!(
+            answers[&end].get("result").is_some(),
+            "{method}: {answers:?}"
+        );
+        assert!(
+            answers[&load].get("error").is_some(),
+            "{method}: {answers:?}"
+        );
+        let gone = editor.turn(&session, "still there?").await;
+        gone.outcome.unwrap_err();
+        if method == "session/close" {
+            editor.reopen("session/load", &session).await.result();
+        }
+    }
+    assert!(!editor.saved(&session).exists());
+}
+
 /// A local MCP server in a few lines of shell, which notes its process id in a file.
 #[cfg(unix)]
 const SERVER: &str = r#"

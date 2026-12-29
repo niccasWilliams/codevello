@@ -117,6 +117,8 @@ is answering already is not refused for this, nor does it lose its turn:
 **Each chat has its own** mode, approvals "for the session", chosen model, waiting messages, commands
 in the background and MCP servers. The servers are started once per open chat and end with it, so
 open a chat only when it is shown. `session/close` stops what belongs to that chat and nothing else.
+A chat that is closed or deleted while `session/load` or `session/resume` is under way does not open,
+and that request is answered with the error `-32800`.
 
 **All chats share** the connections with their keys and lists of models, the settings, and the
 sign-ins. A change is told to each open chat under its own `sessionId`. When an endpoint asks one chat

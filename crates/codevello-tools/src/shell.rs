@@ -1,8 +1,8 @@
 //! Shell execution with a scrubbed environment, a hard timeout and bounded output.
 
 use crate::output::{CommandOutput, Stream, MAX_OUTPUT_CHARS};
-use crate::process::ProcessTree;
 use codevello_core::environment::SHELL;
+use codevello_process::ProcessTree;
 use std::borrow::Cow;
 use std::future::Future;
 use std::path::Path;

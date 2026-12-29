@@ -248,6 +248,13 @@ pub(super) async fn tell(
     view: &str,
     wanted: &Value,
 ) -> Result<String, RpcError> {
+    // Left out, the answer would be about something else, and nobody would know.
+    for key in ["id", "merge_request", "from", "lines"] {
+        if !wanted[key].is_null() && !wanted[key].is_u64() {
+            let why = format!("`{key}` has to be a whole number, such as 12.");
+            return Err(RpcError::invalid_params(why));
+        }
+    }
     let Place { client, project } = place(server, root).await?;
     let project = project.id;
     let number = |key: &str| wanted[key].as_u64();

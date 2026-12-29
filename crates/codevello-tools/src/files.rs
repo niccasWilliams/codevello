@@ -2,7 +2,7 @@
 
 use crate::locate::{Found, Lines};
 use crate::{ToolError, UnifiedDiff};
-use codevello_core::PolicyEngine;
+use codevello_core::{resolve_symlinks, PolicyEngine};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
 use std::borrow::Cow;
@@ -185,8 +185,12 @@ fn new_temp_file(dir: &Path) -> io::Result<NamedTempFile> {
 }
 
 /// Whether a file holds exactly `text`, or does not exist where that is `None`. One that is there
-/// and cannot be read is neither: whatever it holds, nobody has seen it.
+/// and cannot be read is neither: whatever it holds, nobody has seen it. The policy allowed `path`
+/// with every link followed, so one that was put there since leads somewhere nobody asked about.
 fn still_holds(path: &Path, text: Option<&str>) -> bool {
+    if resolve_symlinks(path).ok().as_deref() != Some(path) {
+        return false;
+    }
     match load(path) {
         Ok(current) => text == Some(&*current),
         Err(error) => error.kind() == io::ErrorKind::NotFound && text.is_none(),
@@ -608,6 +612,36 @@ mod tests {
 
         pending.commit().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "timeout = 60\n");
+    }
+
+    /// What was looked at is a path without links. While the user thinks about it, a command of
+    /// another chat may put one there.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_there_after_the_diff_was_made_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let (dir, policy) = workspace(&[("conf/app.toml", "a = 1\n"), ("guide.md", "x\n")]);
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("app.toml"), "a = 1\n").unwrap();
+
+        let edit = prepare_edit(&policy, "conf/app.toml", "1", "2").unwrap();
+        let create = prepare_write(&policy, "conf/new.toml", "mine\n").unwrap();
+        let undo = prepare_undo(&policy, "conf/app.toml", None, "a = 1\n".into()).unwrap();
+        fs::rename(dir.path().join("conf"), dir.path().join("old")).unwrap();
+        symlink(outside.path(), dir.path().join("conf")).unwrap();
+        assert!(matches!(edit.commit(), Err(ToolError::Stale(_))));
+        assert!(matches!(create.commit(), Err(ToolError::Stale(_))));
+        assert!(matches!(undo.commit(), Err(ToolError::Stale(_))));
+        let left = fs::read_to_string(outside.path().join("app.toml")).unwrap();
+        assert_eq!(left, "a = 1\n");
+        assert!(!outside.path().join("new.toml").exists());
+
+        // The file itself, with the same content behind the link.
+        let edit = prepare_edit(&policy, "guide.md", "x", "y").unwrap();
+        fs::rename(dir.path().join("guide.md"), dir.path().join("real.md")).unwrap();
+        symlink("real.md", dir.path().join("guide.md")).unwrap();
+        assert!(matches!(edit.commit(), Err(ToolError::Stale(_))));
+        assert!(dir.path().join("guide.md").is_symlink());
     }
 
     #[test]

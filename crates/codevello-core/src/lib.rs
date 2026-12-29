@@ -31,8 +31,8 @@ pub use endpoint::{boundary_of, ca_bundle, is_exposed, is_loopback, same_origin}
 pub use image::{Image, ImageError, ImageFormat};
 pub use knowledge::KnowledgeIndex;
 pub use policy::{
-    PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk, AUTO_MODE_WARNING,
-    RETIRED_MODE, RETIRED_MODE_NOTICE,
+    resolve_symlinks, PermissionMode, PolicyDecision, PolicyEngine, ToolAction, ToolRisk,
+    AUTO_MODE_WARNING, RETIRED_MODE, RETIRED_MODE_NOTICE,
 };
 pub use redact::SecretRedactor;
 pub use session::{

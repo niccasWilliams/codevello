@@ -7,7 +7,6 @@ mod error;
 mod files;
 mod locate;
 mod output;
-mod process;
 mod shell;
 mod tool;
 

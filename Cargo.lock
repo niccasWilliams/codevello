@@ -639,6 +639,7 @@ dependencies = [
  "base64 0.23.1",
  "codevello-auth",
  "codevello-core",
+ "codevello-process",
  "futures-util",
  "regex",
  "reqwest",
@@ -650,6 +651,15 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "codevello-process"
+version = "0.3.1"
+dependencies = [
+ "process-wrap",
+ "rustix",
+ "tokio",
 ]
 
 [[package]]
@@ -684,8 +694,8 @@ name = "codevello-tools"
 version = "0.3.1"
 dependencies = [
  "codevello-core",
+ "codevello-process",
  "ignore",
- "process-wrap",
  "regex",
  "rustix",
  "serde",
