@@ -2,11 +2,9 @@
 // component" or "bring this repository in line with its template" changes nothing itself: it
 // makes a task, which the user reads in the preview, and a chat of its own then works on it.
 //
-// Whoever can open a chat with a title, a prompt, a folder to work in and files to attach
-// implements `TaskChats` and hands it to the workbench in `extension.ts`. Nothing else of the
-// workbench knows how a chat is opened.
+// Nothing else of the workbench knows how a chat is opened, and nothing here knows the editor:
+// `extension.ts` hands in the few ways that are needed.
 
-import { samePath } from '../shared/paths';
 import type { Task } from '../shared/workbench';
 import type { Handed } from '../shared/workbenchMessages';
 
@@ -15,21 +13,71 @@ export interface TaskChats {
   start(tasks: readonly Task[]): Promise<readonly Handed[]>;
 }
 
+/** What is needed of the window and its chats. `Folder` is how the window names a folder it has open. */
+export interface ChatWays<Folder> {
+  /** Whether several chats can be open at once. Without that there is the one chat on screen. */
+  several(): boolean;
+  /**
+   * The folder this window has open that is exactly `cwd`. A chat works in a folder of the
+   * window and in no other, so a task for any other folder gets no chat from here.
+   */
+  folder(cwd: string): Folder | undefined;
+  /** Whether the chat the user looked at last works in this folder. */
+  inFront(folder: Folder): boolean;
+  /** How many chats may answer at once, if the program says. */
+  mayAnswer(): number | undefined;
+  /** How many answer right now. */
+  answering(): number;
+  /**
+   * Opens a chat in `folder` with the task: sent at once, or unsent in its prompt. Answers
+   * what the window calls the chat, or nothing if none could be opened.
+   */
+  open(task: { readonly title: string; readonly prompt: string; readonly folder: Folder; readonly attachments: readonly string[]; readonly send: boolean }): Promise<string | undefined>;
+}
+
 /**
- * The way there is without chats of their own: the task for the folder of this window is put
- * into the prompt of its chat, for the user to send. A window has one prompt, so every other
- * task waits, and the workbench offers its text to copy.
+ * A chat for each task, in the folder the preview named and in no other.
+ *
+ * The user has read every word in the preview and pressed the button, so a task is sent at
+ * once, as long as the program lets another chat answer. A task above that stands unsent in
+ * the prompt of its chat. A task for a folder this window does not have open waits: a chat
+ * here would work in another folder than the one that was shown.
  */
-export function askCodevello(ways: { project(): string | undefined; compose(request: string): void }): TaskChats {
+export function taskChats<Folder>(ways: ChatWays<Folder>): TaskChats {
   return {
-    start: (tasks) => {
-      const project = ways.project();
-      const first = project === undefined ? -1 : tasks.findIndex((task) => samePath(task.cwd, project));
-      const own = tasks[first];
-      if (own !== undefined) {
-        ways.compose(own.prompt);
+    start: async (tasks) => {
+      const handed: Handed[] = [];
+      let sent = 0;
+      let full = false;
+      let composed = false;
+      for (const task of tasks) {
+        const folder = ways.folder(task.cwd);
+        if (folder === undefined) {
+          handed.push({ state: 'waiting', why: 'elsewhere' });
+          continue;
+        }
+        const several = ways.several();
+        // One chat for everything: it takes one task into its prompt, if it is in that folder.
+        if (full || (!several && (composed || !ways.inFront(folder)))) {
+          handed.push({ state: 'waiting', why: 'full' });
+          continue;
+        }
+        const limit = ways.mayAnswer();
+        const send = several && (limit === undefined || ways.answering() + sent < limit);
+        const chat = await ways.open({ title: task.title, prompt: task.prompt, folder, attachments: task.attachments ?? [], send });
+        if (chat === undefined) {
+          // As many chats are open as can be: the same would be said for every task after it.
+          full = true;
+          handed.push({ state: 'waiting', why: 'full' });
+        } else if (send) {
+          sent += 1;
+          handed.push({ state: 'started', chat });
+        } else {
+          composed = true;
+          handed.push({ state: 'composed', chat, ...(several ? { why: 'busy' as const } : {}) });
+        }
       }
-      return Promise.resolve(tasks.map((_, index): Handed => (index === first ? 'composed' : 'waiting')));
+      return handed;
     },
   };
 }

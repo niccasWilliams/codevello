@@ -13,7 +13,7 @@ import type { Item } from '../../src/shared/model';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
 import { handOver } from './handOver';
-import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
+import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, QUESTION, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -1249,7 +1249,10 @@ async function asking(button: string | undefined, what: () => PromiseLike<unknow
   return asked;
 }
 
-const LEAVING = 'What was said so far is kept, and the chat can be opened again.';
+/** The same under a name that a step can use beside a chat it calls `asking`. */
+const askingFor = asking;
+
+const CLOSING = 'Closing stops it. What was said so far is kept, and the chat can be opened again.';
 
 /** The rows of the editor's list to choose from, as they read. */
 const listRows = (): Promise<string[] | null> =>
@@ -1525,48 +1528,86 @@ async function earlierChatsAreOfferedAndListed(api: TestApi, first: string): Pro
   return second;
 }
 
-/** A chat that is working is not left without a question, and nothing written is lost. */
-async function leavingAChatThatWorksAsksFirst(api: TestApi, first: string, second: string): Promise<void> {
-  await type('A draft of mine.');
+/** The chats that are open, as the list of them says. */
+const openChats = (api: TestApi): string[][] => api.controller.list().map((chat) => [chat.title, chat.state]);
+const keyOf = (api: TestApi, title: string): string => {
+  const chat = api.controller.list().find((candidate) => candidate.title === title);
+  assert.ok(chat, `the chat ${title} is open`);
+  return chat.key;
+};
+
+/**
+ * A chat that works goes on while another one is shown, and what is written in each stays
+ * with it. Nothing is asked for looking elsewhere. A chat ends when it is closed, and that
+ * asks first if something still goes on in it.
+ */
+async function aChatGoesOnWhileAnotherIsShownAndEndsWhenItIsClosed(api: TestApi, first: string, second: string): Promise<void> {
   await asked(api, PROMPTS.hang);
   await until('the turn to run', () => api.controller.frame().running);
-  ask(api, 'Then tidy up.');
-  const waiting = (): string[] => (api.controller.frame().waiting ?? []).map((message) => message.text);
-  await until('the next message to wait', () => waiting().includes('Then tidy up.'));
+  await type('A draft of mine.');
 
-  const stay = await asking(undefined, () => api.controller.openChat(second));
-  assert.deepEqual(stay, { message: 'An answer is still being written. Stop it and leave?', detail: LEAVING, buttons: ['Stop and Leave'] });
-  assert.equal(api.controller.chat, first);
-  assert.equal(api.controller.frame().running, true, 'staying stops nothing');
-  assert.deepEqual(waiting(), ['Then tidy up.']);
-
-  await asking('Stop and Leave', () => api.controller.openChat(second));
+  questions.length = 0;
+  await api.controller.openChat(second);
   assert.equal(api.controller.chat, second);
-  assert.equal(api.controller.frame().blocked, undefined);
+  assert.deepEqual(questions, [], 'looking at another chat asks nothing');
   assert.equal(api.controller.frame().running, false);
-  assert.deepEqual(waiting(), []);
   assert.equal(lastText(api), ANSWERS.slow);
-  await until('what was written back in the prompt', async () => (await prompt()) === 'A draft of mine.\n\nThen tidy up.');
+  await until('the prompt of the other chat, which is its own', async () => (await prompt()) === '');
+  assert.deepEqual(openChats(api), [[PROMPTS.plain, 'running'], [PROMPTS.slow, 'idle']]);
+
+  await api.controller.openChat(first);
+  assert.equal(api.controller.chat, first);
+  assert.equal(api.controller.frame().running, true, 'it went on meanwhile');
+  await until('what was written in it back in the prompt', async () => (await prompt()) === 'A draft of mine.');
+  await api.controller.receive({ type: 'stop' });
+  await idle(api);
   await type('');
 
-  // A change that waits is not allowed by leaving.
+  // A change that waits goes on waiting when another chat is begun.
+  await api.controller.openChat(second);
   await asked(api, PROMPTS.restore);
   await waitingEdit(api, 0);
-  const waits = await asking('Stop and Leave', () => vscode.commands.executeCommand('codevello.newChat'));
-  assert.deepEqual([waits.message, waits.detail], ['This chat waits for your answer. Stop it and leave?', LEAVING]);
-  await until('a new chat', () => api.controller.chat !== second && api.controller.frame().blocked === undefined);
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a new chat', () => ![first, second, undefined].includes(api.controller.chat) && api.controller.frame().blocked === undefined);
+  assert.deepEqual(questions, [], 'and beginning one asks nothing');
   assert.deepEqual(api.controller.items(), []);
-  assert.equal(guide(), `# Guide\n\n${AFTER}\n`, 'nothing was written');
-
-  // The chat that was stopped says so when it is opened again, and nothing in it waits.
+  assert.deepEqual(openChats(api), [[PROMPTS.plain, 'idle'], [PROMPTS.slow, 'waiting'], ['New chat', 'idle']]);
+  assert.equal(api.controller.waiting, 1);
+  const seen = await until('the sign that says which chat waits', async () => {
+    const now = await signs();
+    return now.status.length > 0 ? now : undefined;
+  });
+  assert.deepEqual(seen.status, [`Codevello waits for your answer in "${PROMPTS.slow}"`]);
+  assert.deepEqual(seen.badge, ['1']);
+  await vscode.commands.executeCommand('notifications.clearAll');
   await until('both chats on offer', async () => (await inView<number>("doc.querySelectorAll('.recent .starter').length")) === 2);
   await shot('chats-recent');
+
+  // Closing it asks, because it would end what waits there.
+  const key = keyOf(api, PROMPTS.slow);
+  const stay = await asking(undefined, () => vscode.commands.executeCommand('codevello.closeChat', key));
+  assert.deepEqual(stay, { message: `Close the chat "${PROMPTS.slow}"? It waits for your answer.`, detail: CLOSING, buttons: ['Close Chat'] });
+  assert.equal(api.controller.waiting, 1, 'staying ends nothing');
+  await asking('Close Chat', () => vscode.commands.executeCommand('codevello.closeChat', key));
+  assert.deepEqual(openChats(api), [[PROMPTS.plain, 'idle'], ['New chat', 'idle']]);
+  assert.equal(api.controller.waiting, 0);
+  assert.equal(guide(), `# Guide\n\n${AFTER}\n`, 'nothing was written');
+  await until('the sign that something waits to go', async () => (await signs()).status.length === 0);
+
+  // The chat that was closed says so when it is opened again, and nothing in it waits.
   await press('.recent .starter');
   await until('the chat on offer to open', () => api.controller.chat === second && api.controller.frame().blocked === undefined);
   const stopped = tools(api).at(-1);
   assert.deepEqual([stopped?.status, stopped?.note, stopped?.approval], ['failed', 'cancelled', undefined]);
   assert.equal(api.controller.waiting, 0);
   assert.equal((await shownChat()).approvals, 0);
+
+  // A chat in which nothing goes on is closed without a question, and is free for others then.
+  questions.length = 0;
+  await vscode.commands.executeCommand('codevello.closeChat', keyOf(api, PROMPTS.plain));
+  assert.deepEqual(questions, []);
+  assert.deepEqual(openChats(api), [[PROMPTS.slow, 'idle']]);
+  assert.equal(api.controller.chat, second);
 }
 
 /** A chat that another window or a terminal has open stays where it is. */
@@ -1700,14 +1741,321 @@ async function chats(api: TestApi): Promise<void> {
   step(theChatIsBackWhenTheExtensionStartsOver.name);
   const second = await earlierChatsAreOfferedAndListed(api, before.chat);
   step(earlierChatsAreOfferedAndListed.name);
-  await leavingAChatThatWorksAsksFirst(api, before.chat, second);
-  step(leavingAChatThatWorksAsksFirst.name);
+  await aChatGoesOnWhileAnotherIsShownAndEndsWhenItIsClosed(api, before.chat, second);
+  step(aChatGoesOnWhileAnotherIsShownAndEndsWhenItIsClosed.name);
   await aChatThatIsOpenElsewhereIsNotTaken(api, before.chat, second);
   step(aChatThatIsOpenElsewhereIsNotTaken.name);
   await aChatIsDeletedAfterAQuestion(api, before.chat, second);
   step(aChatIsDeletedAfterAQuestion.name);
   await aNewChatIsStillNewWhenTheExtensionStartsOver(api);
   step(aNewChatIsStillNewWhenTheExtensionStartsOver.name);
+}
+
+// ----- several chats -----
+
+/** The list of open chats in the side bar, row by row, as a screen reader hears each. */
+const chatRows = (): Promise<string[]> =>
+  inWindow<string[]>("[...document.querySelectorAll('.part.sidebar .pane-body .monaco-list-row')].map((row) => row.getAttribute('aria-label') ?? '')");
+/** What the list shows of each: its name and the line beside it. */
+const chatLines = (): Promise<string[]> =>
+  inWindow<string[]>(
+    "[...document.querySelectorAll('.part.sidebar .pane-body .monaco-list-row')].map((row) => [row.querySelector('.label-name')?.textContent ?? '', row.querySelector('.label-description')?.textContent ?? ''].join(' | '))",
+  );
+/** The tabs of chats in the editor, by what they are called. */
+const chatTabs = (): string[] =>
+  vscode.window.tabGroups.all
+    .flatMap((group) => group.tabs)
+    .filter((tab) => tab.input instanceof vscode.TabInputWebview && tab.input.viewType.includes('codevello.chatTab'))
+    .map((tab) => tab.label);
+const NARROW = { width: 1100, height: 760, scale: 1, withoutTitle: true, sideBar: 300 };
+/** A long name as the status bar and a notification show it, and as a row of the list does while its chat is at work. */
+const cut = (title: string, most: number): string => (title.length > most ? `${title.slice(0, most - 1).trimEnd()}\u2026` : title);
+const inStatus = (title: string): string => cut(title, 40);
+const inRow = (title: string): string => cut(title, 22);
+
+/**
+ * Three chats at once: one waits for an approval, one for an answer, one works. None is
+ * stopped by the others, each is a press away, and an answer reaches the chat it is given
+ * in and no other.
+ */
+async function several(api: TestApi): Promise<void> {
+  standInForQuestions();
+  await theme('Default Dark Modern');
+  await openView(api);
+  await ready(api);
+  const step = (name: string): void => console.log(`  ok  ${name}`);
+  const limits = api.controller.limits;
+  assert.deepEqual(limits, { maxOpen: 12, maxRunning: 4 }, 'the program says how many chats it runs');
+
+  // One chat asks to change a file. A window with one chat has no list of chats.
+  await asked(api, PROMPTS.edit);
+  const edit = await waitingEdit(api, 0);
+  assert.ok(edit.approval);
+  const changing = api.controller.chat;
+  assert.deepEqual(await chatRows(), []);
+
+  // A second one asks the user something. The question is shown once, as a question.
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a second chat', () => ![changing, undefined].includes(api.controller.chat) && api.controller.frame().blocked === undefined);
+  const asking = api.controller.chat;
+  await asked(api, PROMPTS.question);
+  const question = await until('the question', () => api.controller.items().find((item) => item.kind === 'question'));
+  assert.ok(question.kind === 'question');
+  assert.deepEqual(api.controller.items().map((item) => item.kind), ['user', 'question'], 'the call that asked is no step of its own');
+  await until('the question in the view', async () => (await inView<number>("doc.querySelectorAll('.item.question').length")) === 1);
+  assert.equal(await inView<number>("doc.querySelectorAll('.item.tool').length"), 0);
+
+  // A third one works.
+  await vscode.commands.executeCommand('codevello.newChat');
+  await until('a third chat', () => ![changing, asking, undefined].includes(api.controller.chat) && api.controller.frame().blocked === undefined);
+  const working = api.controller.chat;
+  await asked(api, PROMPTS.hang);
+  await until('the turn to run', () => api.controller.frame().running);
+  assert.deepEqual(questions, [], 'beginning a chat asks nothing, because it ends nothing');
+  step('threeChatsAreOpenAndNoneStoppedAnother');
+
+  // One place shows all three: what each is called, what it does, and which ones wait.
+  const waitsFor = `Waits for you: ${edit.title}`;
+  await until('the three chats in the list', () => JSON.stringify(openChats(api)) === JSON.stringify([[PROMPTS.edit, 'waiting'], [PROMPTS.question, 'waiting'], [PROMPTS.hang, 'running']]));
+  // The editor draws its list a moment after it was told, so the rows are waited for.
+  const shownAs = async <T>(what: string, read: () => Promise<T>, expected: T): Promise<void> => {
+    let found: T | undefined;
+    await until(what, async () => JSON.stringify((found = await read())) === JSON.stringify(expected), 15_000).catch(() => undefined);
+    assert.deepEqual(found, expected, what);
+  };
+  await shownAs('the list in the side bar', chatLines, [`${inRow(PROMPTS.edit)} | ${waitsFor}`, `${inRow(PROMPTS.question)} | Waits for you: ${QUESTION.question}`, `${inRow(PROMPTS.hang)} | Waiting for the model`]);
+  await shownAs('the list as a screen reader hears it', chatRows, [
+    `Chat ${PROMPTS.edit}, ${waitsFor}`,
+    `Chat ${PROMPTS.question}, Waits for you: ${QUESTION.question}`,
+    `Chat ${PROMPTS.hang}, Waiting for the model, current chat`,
+  ]);
+  assert.equal(api.controller.waiting, 2);
+  const seen = await until('the signs that two wait', async () => {
+    const now = await signs();
+    return now.status.length > 0 && now.badge.length > 0 ? now : undefined;
+  });
+  assert.deepEqual(seen.status, ['Codevello: 2 chats wait for your answer']);
+  assert.deepEqual(seen.badge, ['2']);
+  // Each began to wait in front of the user, so nothing had to be said about it.
+  assert.deepEqual(seen.notices.filter((notice) => notice.includes('waits for your answer')), []);
+  await shot('several-dark', NARROW);
+  step('onePlaceShowsWhatEachChatDoesAndWhoWaits');
+
+  // An answer reaches the chat it is given in. One that names the approval of another chat fits nothing here.
+  await api.controller.receive({ type: 'approve', requestId: edit.approval.requestId, choice: 'allow-once' });
+  await pause(400);
+  assert.equal(guide(), `# Guide\n\n${BEFORE}\n`, 'nothing was written');
+  assert.equal(api.controller.waiting, 2);
+  assert.equal(api.controller.frame().running, true);
+
+  // A press on a row leads to its chat; the others go on.
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.question));
+  assert.equal(api.controller.chat, asking);
+  await until('the question in the view', async () => (await inView<number>("doc.querySelectorAll('.item.question .option').length")) === 2);
+  assert.equal(api.controller.list().find((chat) => chat.title === PROMPTS.hang)?.state, 'running', 'the chat that works goes on out of sight');
+  await shot('several-question', NARROW);
+  await pause(1200);
+  await press('.item.question .option-row:nth-child(2) .option');
+  await until('the answer to be taken', () => api.controller.items().some((item) => item.kind === 'question' && item.answer === 'SQLite'));
+  await idle(api);
+  assert.equal(lastText(api), ANSWERS.chosen('SQLite'));
+  assert.deepEqual(api.controller.items().map((item) => item.kind), ['user', 'question', 'assistant']);
+  const answered = await until('the question with its answer, told apart', async () => {
+    const found = await inView<string[] | null>(
+      "(() => { const done = doc.querySelector('.item.question.done'); return done === null ? null : [done.querySelector('.question-by').textContent, done.querySelector('.question-text').textContent, done.querySelector('.answered-by').textContent, done.querySelector('.answered-text').textContent]; })()",
+    );
+    return found ?? undefined;
+  });
+  assert.deepEqual(answered, ['Codevello asked', QUESTION.question, 'Your answer', 'SQLite']);
+  assert.equal(await inView<number>("doc.querySelectorAll('.item.tool').length"), 0);
+  assert.equal(api.controller.waiting, 1);
+  await until('the sign to name the one chat that still waits', async () => JSON.stringify((await signs()).status) === JSON.stringify([`Codevello waits for your answer in "${inStatus(PROMPTS.edit)}"`]));
+  await shot('several-answered', NARROW);
+  step('anAnswerReachesItsChatAndAQuestionIsShownOnce');
+
+  // What is written in a chat stays with it.
+  await type('Use the port 5433.');
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit));
+  assert.equal(api.controller.chat, changing);
+  await until('the prompt of this chat, which is empty', async () => (await prompt()) === '');
+  await until('its approval in the view', async () => (await inView<number>("doc.querySelectorAll('.item.approval').length")) === 1);
+  for (const [short, long] of [['light', 'Default Light Modern'], ['contrast', 'Default High Contrast'], ['dark', 'Default Dark Modern']] as const) {
+    await theme(long);
+    await shot(`several-approval-${short}`, NARROW);
+  }
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.question));
+  await until('what was written there', async () => (await prompt()) === 'Use the port 5433.');
+  step('whatIsWrittenStaysWithItsChat');
+
+  // The list is worked with the keyboard: to the list, down a row, Enter.
+  await vscode.commands.executeCommand('codevello.chats.focus');
+  await vscode.commands.executeCommand('list.focusFirst');
+  await vscode.commands.executeCommand('list.focusDown');
+  await vscode.commands.executeCommand('list.focusDown');
+  await vscode.commands.executeCommand('list.select');
+  await until('the chat of the third row', () => api.controller.chat === working);
+  await until('the cursor in its prompt', () => inView<boolean>("doc.activeElement === doc.querySelector('textarea')"));
+  // And from anywhere: the list of the editor, with the chat that waits ahead.
+  void vscode.commands.executeCommand('codevello.openChats');
+  const offered = await until('the open chats to choose from', async () => {
+    const found = await listRows();
+    return found !== null && found.length === 3 ? found : undefined;
+  });
+  // Each row begins with the sign of its state, which leaves a space before the name.
+  assert.deepEqual(offered.map((row) => row.trim()), [`${PROMPTS.edit} | ${waitsFor}`, `${PROMPTS.question} |`, `${PROMPTS.hang} | current chat \u00b7 Waiting for the model`]);
+  // As the window is: to size it for the picture would take the list away, which closes when something else is pressed.
+  await shot('several-pick');
+  await page('press', 'Enter');
+  await until('the chat that waits', () => api.controller.chat === changing);
+  await until('the list to close', async () => (await listRows()) === null);
+  step('theKeyboardLeadsToEveryChat');
+
+  // A chat moves into a tab of the editor and back. It is never in both places.
+  await vscode.commands.executeCommand('codevello.chatToTab', keyOf(api, PROMPTS.edit));
+  await until('the tab of the chat', () => chatTabs().length === 1);
+  assert.deepEqual(chatTabs(), [`${cut(PROMPTS.edit, 32)} \u00b7 waits for you`]);
+  assert.notEqual(api.controller.side?.key, keyOf(api, PROMPTS.edit), 'the side bar shows another chat now');
+  assert.equal(api.controller.waiting, 1, 'moving it answered nothing');
+  assert.equal(api.controller.list().find((chat) => chat.title === PROMPTS.hang)?.state, 'running');
+  await until('the chat in its tab', () => api.tabs.isLoaded(api.controller.current));
+  await until('the row to say where the chat is', async () => (await chatLines())[0] === `${inRow(PROMPTS.edit)} | ${waitsFor} \u00b7 in a tab`);
+  // Into a window of its own, with the editor's own means: the same chat, live in that one place.
+  await vscode.commands.executeCommand('codevello.chatToWindow', keyOf(api, PROMPTS.edit));
+  await pause(1_500);
+  assert.equal(chatTabs().length, 1, 'still one tab for it');
+  assert.equal(api.controller.byKey(keyOf(api, PROMPTS.edit))?.place, 'tab');
+  await until('the chat to be shown there', () => api.tabs.isLoaded(api.controller.byKey(keyOf(api, PROMPTS.edit)) ?? api.controller.current));
+  assert.equal(api.controller.waiting, 1, 'and what waits in it still waits');
+  await shot('several-tab', { width: 1280, height: 760, scale: 1, withoutTitle: true, sideBar: 300 });
+  // With every chat in a tab, the side bar says where they are.
+  await vscode.commands.executeCommand('codevello.chatToTab', keyOf(api, PROMPTS.question));
+  await vscode.commands.executeCommand('codevello.chatToTab', keyOf(api, PROMPTS.hang));
+  await until('three tabs', () => chatTabs().length === 3);
+  assert.equal(api.controller.side, undefined);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  // Closing a tab ends nothing: the chats are back in the side bar, as they were.
+  await until('the tabs to close', () => chatTabs().length === 0);
+  assert.deepEqual(openChats(api), [[PROMPTS.edit, 'waiting'], [PROMPTS.question, 'idle'], [PROMPTS.hang, 'running']]);
+  assert.deepEqual(api.controller.list().map((chat) => chat.place), ['side', 'side', 'side']);
+  assert.notEqual(api.controller.side, undefined);
+  step('aChatMovesIntoATabAndBack');
+
+  // The approval is answered in its own chat, and only that file changes.
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit));
+  await api.controller.receive({ type: 'approve', requestId: edit.approval.requestId, choice: 'allow-once' });
+  await until('the change to be written', () => guide() === `# Guide\n\n${AFTER}\n`);
+  await idle(api);
+  assert.equal(api.controller.waiting, 0);
+  await until('the signs to go', async () => (await signs()).status.length === 0);
+
+  // A chat that begins to wait while another one is in sight says so, by its name.
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.question));
+  await until('the other chat in the view', async () => (await inView<number>("doc.querySelectorAll('.item.question.done').length")) === 1);
+  void api.controller.byKey(keyOf(api, PROMPTS.edit))?.receive({ type: 'send', text: PROMPTS.restore, withFile: false, withSelection: false });
+  const said = await until('the notification', async () => (await signs()).notices.find((notice) => notice.includes('waits for your answer')));
+  assert.equal(said, `Codevello waits for your answer in "${inStatus(PROMPTS.edit)}": ${edit.title}`);
+  await shot('several-notification', NARROW);
+  await vscode.commands.executeCommand('notifications.clearAll');
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.edit));
+  const again = await waitingEdit(api, 1);
+  assert.ok(again.approval);
+  await api.controller.receive({ type: 'approve', requestId: again.approval.requestId, choice: 'deny' });
+  await idle(api);
+  step('aChatThatWaitsOutOfSightSaysSoByItsName');
+
+  // Two chats ask to change the same file. Each says so before it is answered, and no change is lost.
+  const first = keyOf(api, PROMPTS.edit);
+  const second = keyOf(api, PROMPTS.question);
+  await vscode.commands.executeCommand('codevello.showChat', first);
+  await asked(api, PROMPTS.restore);
+  const one = await waitingEdit(api, 2);
+  await vscode.commands.executeCommand('codevello.showChat', second);
+  await asked(api, PROMPTS.restore);
+  const two = await waitingEdit(api, 0);
+  assert.ok(one.approval && two.approval);
+  assert.deepEqual(two.approval.others, [{ title: PROMPTS.edit, state: 'waiting' }], 'the one that asks later names the other');
+  const note = await until('the note on the approval', async () => (await inView<string | null>("doc.querySelector('.item.approval .same-file')?.textContent ?? null")) ?? undefined);
+  assert.equal(note, `The chat "${PROMPTS.edit}" also waits to change this file. Whichever is allowed first is written. The other is then not written, and its chat reads the file again.`);
+  await shot('several-same-file', NARROW);
+  // The approval that was open already says it from now on as well.
+  const earlier = api.controller.byKey(first)?.items().find((item) => item.id === one.id);
+  assert.deepEqual(earlier?.kind === 'tool' ? earlier.approval?.others : undefined, [{ title: PROMPTS.question, state: 'waiting' }]);
+  // The first one that is allowed is written.
+  await api.controller.receive({ type: 'approve', requestId: two.approval.requestId, choice: 'allow-once' });
+  await until('the change to be written', () => guide() === `# Guide\n\n${BEFORE}\n`);
+  await idle(api);
+  // The other was made from a file that is no longer what it was: allowed, it writes nothing and says so.
+  await vscode.commands.executeCommand('codevello.showChat', first);
+  await api.controller.receive({ type: 'approve', requestId: one.approval.requestId, choice: 'allow-once' });
+  await idle(api);
+  const refused = tools(api).find((tool) => tool.id === one.id);
+  assert.equal(refused?.status, 'failed', 'the change of the other chat is not written over');
+  assert.equal(guide(), `# Guide\n\n${BEFORE}\n`);
+  // From here on a change to that file names the chat that changed it.
+  await asked(api, PROMPTS.edit);
+  const third = await waitingEdit(api, 3);
+  assert.deepEqual(third.approval?.others, [{ title: PROMPTS.question, state: 'changed' }]);
+  await api.controller.receive({ type: 'approve', requestId: third.approval?.requestId ?? '', choice: 'deny' });
+  await idle(api);
+  step('twoChatsThatChangeTheSameFileSaySoAndLoseNothing');
+
+  // The workbench names the chats that are at work on the repository, each a press away, and can begin one with a task.
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.hang));
+  await vscode.commands.executeCommand('codevello.openWorkbench');
+  const atWork = await until('the chats in the workbench', async () => {
+    const found = await page<string[] | null>('readWorkbench', "[...doc.querySelectorAll('.wb-chats .wb-chat')].map((entry) => entry.getAttribute('aria-label'))").catch(() => null);
+    return found !== null && found.length > 0 ? found : undefined;
+  });
+  assert.deepEqual(atWork, [`Show the chat ${PROMPTS.hang}: Waiting for the model`]);
+  await shot('several-workbench', { width: 1280, height: 760, scale: 1, withoutTitle: true, sideBar: 300 });
+  await vscode.commands.executeCommand('codevello.showChat', second);
+  await page('clickWorkbench', '.wb-chats .wb-chat');
+  await until('the chat the workbench named', () => api.controller.chat === working);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  const task = await api.controller.openWith({ title: 'Failed job unit', prompt: 'The job `unit` failed. Explain what went wrong and what to change.' });
+  assert.ok(task !== undefined);
+  assert.deepEqual(openChats(api).at(-1), ['Failed job unit', 'idle']);
+  assert.deepEqual(api.controller.items(), [], 'nothing is sent');
+  await until('the task in the prompt of its chat', async () => (await prompt()).startsWith('The job `unit` failed.'));
+  await type('');
+  await vscode.commands.executeCommand('codevello.closeChat', task);
+  assert.equal(api.controller.list().length, 3);
+  step('theWorkbenchNamesTheChatsAtWorkAndBeginsOneWithATask');
+
+  // The extension starts over, as a reload does: the three chats are back, each with what waited in its prompt.
+  // (The steps above sent from this chat past its page, which emptied what the window kept for it.)
+  await vscode.commands.executeCommand('codevello.showChat', second);
+  await until('the chat with the question', async () => api.controller.chat === asking && (await inView<number>("doc.querySelectorAll('.item.question.done').length")) === 1);
+  await type('Use the port 5433.');
+  await vscode.commands.executeCommand('codevello.showChat', first);
+  await until('the chat that changes', () => api.controller.chat === changing);
+  const program = api.controller.programId;
+  await vscode.commands.executeCommand('codevello.restart');
+  await until('another program', () => api.controller.programId !== program && api.controller.frame().blocked === undefined);
+  assert.deepEqual(api.controller.list().map((chat) => chat.title), [PROMPTS.edit, PROMPTS.question, PROMPTS.hang]);
+  assert.equal(api.controller.chat, changing);
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.question));
+  await until('the chat to be told again', () => api.controller.chat === asking && api.controller.frame().blocked === undefined);
+  await until('what waited in its prompt', async () => (await prompt()) === 'Use the port 5433.');
+  // Opened again, the question is still one item with its answer, and no step beside it.
+  assert.deepEqual(api.controller.items().slice(0, 3).map((item) => (item.kind === 'question' ? [item.question, item.answer] : item.kind)), ['user', [QUESTION.question, 'SQLite'], 'assistant']);
+  await until('the question in the view, told apart from its answer', async () => (await inView<string | null>("doc.querySelector('.item.question.done .answered-text')?.textContent ?? null")) === 'SQLite');
+  assert.equal(await inView<number>("[...doc.querySelectorAll('.item.tool')].filter((entry) => entry.textContent.includes('Ask:')).length"), 0);
+  await shot('several-reopened', NARROW);
+  step('theChatsAreBackAfterTheExtensionStartsOver');
+
+  // Closing ends a chat: one that works asks first.
+  await vscode.commands.executeCommand('codevello.showChat', keyOf(api, PROMPTS.hang));
+  await until('the chat to be told again', () => api.controller.chat === working && api.controller.frame().blocked === undefined);
+  await asked(api, PROMPTS.hang);
+  await until('the turn to run', () => api.controller.frame().running);
+  const key = keyOf(api, PROMPTS.hang);
+  const stay = await askingFor(undefined, () => vscode.commands.executeCommand('codevello.closeChat', key));
+  assert.deepEqual(stay, { message: `Close the chat "${PROMPTS.hang}"? An answer is still being written.`, detail: CLOSING, buttons: ['Close Chat'] });
+  assert.equal(api.controller.list().length, 3);
+  await askingFor('Close Chat', () => vscode.commands.executeCommand('codevello.closeChat', key));
+  assert.deepEqual(api.controller.list().map((chat) => chat.title), [PROMPTS.edit, PROMPTS.question]);
+  step('closingAChatThatWorksAsksFirst');
 }
 
 /**
@@ -2354,7 +2702,7 @@ const VIEW_STATE = `(async () => {
 })()`;
 
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

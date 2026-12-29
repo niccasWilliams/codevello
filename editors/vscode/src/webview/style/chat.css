@@ -12,14 +12,38 @@ body {
   min-width: 0;
 }
 
+/* In a tab or a window of its own a chat is as wide as text reads well, and stands in the
+   middle. In the side bar this changes nothing: there is no room to give away. */
+#app {
+  --column: 880px;
+  --side: max(var(--pad), calc((100% - var(--column)) / 2));
+}
+
 .chat-title {
   flex: none;
-  padding: var(--s3) var(--pad);
+  padding: var(--s3) var(--side);
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
   font-weight: 600;
   white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+
+.chat-title-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  border-bottom: 1px solid var(--line);
+}
+
+/* The project, in a window with several: an approval is always read with where it belongs. */
+.chat-title-where {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  color: var(--muted);
 }
 
 .stage {
@@ -36,7 +60,7 @@ body {
   overflow-x: hidden;
   /* The room for the scroll bar is always there, so nothing shifts when one appears; it is
      part of the margin on that side, not added to it. */
-  padding: var(--pad) 2px var(--s4) var(--pad);
+  padding: var(--pad) max(2px, calc((100% - var(--column)) / 2)) var(--s4) var(--side);
   outline: none;
   scrollbar-gutter: stable;
 }
@@ -1080,9 +1104,41 @@ button.option.quiet:hover:not(:disabled) {
   min-width: 0;
 }
 
+/* Whose words each part is, in small above it: the question is Codevello's, the answer the user's. */
+.question-by,
+.answered-by {
+  display: block;
+  font-size: var(--micro);
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+/* The answer looks like what the user writes everywhere else in the chat. */
 .answered {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: var(--s3);
+  padding: var(--s2) var(--s4) var(--s3);
   color: var(--fg);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: var(--radius-l);
   overflow-wrap: anywhere;
+}
+
+.answered-text {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.answered.none {
+  margin: var(--s2) 0 0;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  font-style: italic;
 }
 
 /* ----- a notice ----- */

@@ -34,6 +34,16 @@ export const PROMPTS = {
   taken: 'Which of your changes did I undo?',
   background: 'Start the watcher and leave it running.',
   picture: 'What is in this picture?',
+  question: 'Set up a database for the tests, and ask me which one first.',
+} as const;
+
+/** What the model asks for `PROMPTS.question`, and the answers it offers. */
+export const QUESTION = {
+  question: 'Which database should the tests run against?',
+  options: [
+    { label: 'Postgres', description: 'What production runs. Slower to start.' },
+    { label: 'SQLite', description: 'In memory and fast, but not what production runs.' },
+  ],
 } as const;
 
 /** The words a prompt is known by. A prompt may be longer than these, as a pasted text is. */
@@ -52,6 +62,7 @@ const KNOWN = {
   taken: 'did I undo',
   background: 'leave it running',
   picture: 'in this picture',
+  question: 'ask me which one',
   edit: 'timeout',
 } as const;
 
@@ -85,6 +96,8 @@ export const ANSWERS = {
   /** To `PROMPTS.picture`: how many images came with the message. */
   pictures: (images: number): string => `I was sent ${images} image with this.`,
   status: 'Nothing I can tell: this folder is not under version control yet.',
+  /** To `PROMPTS.question`, once the user answered: `told` is what the program said of the answer. */
+  chosen: (told: string): string => `Then the tests run against ${told.replace(/^The user answered: /, '')}.`,
   slow: 'None so far: no test in this project reads `guide.md`.',
   /** To `PROMPTS.review`, whose request fails once: how often the model was told of each thing. */
   repeated: (messages: number, steps: number): string => `The timeout is 60 seconds now. I needed ${messages} message and ${steps} step for it.`,
@@ -208,6 +221,9 @@ function reply(messages: readonly Message[]): string[] | undefined {
   }
   if (asked.includes(KNOWN.read)) {
     return steps === 0 ? call('read_file', { path: GUIDE }) : text(String(last?.content));
+  }
+  if (asked.includes(KNOWN.question)) {
+    return steps === 0 ? call('ask_user', QUESTION) : text(ANSWERS.chosen(typeof last?.content === 'string' ? last.content : ''));
   }
   if (asked.includes(KNOWN.taken)) {
     const told = messages.map((message) => (typeof message.content === 'string' ? message.content : '')).filter((said) => said.includes('took back'));

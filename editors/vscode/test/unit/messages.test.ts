@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fromView, MAX_PROMPT_CHARS } from '../../src/shared/messages';
+import { chatOf, fromView, MAX_PROMPT_CHARS } from '../../src/shared/messages';
 
 test('known messages pass with exactly their fields', () => {
   const cases: [unknown, unknown][] = [
@@ -52,10 +52,26 @@ test('known messages pass with exactly their fields', () => {
     [{ type: 'withdraw', id: 'm2', text: 'x' }, { type: 'withdraw', id: 'm2' }],
     [{ type: 'commandOutput', id: 'c1' }, { type: 'commandOutput', id: 'c1' }],
     [{ type: 'stopCommand', id: 'c1', all: true }, { type: 'stopCommand', id: 'c1' }],
+    // What waits in the prompt, kept by the host for the chat it was written in.
+    [{ type: 'draft', text: 'half a question', chat: 'c2' }, { type: 'draft', text: 'half a question' }],
+    [{ type: 'draft', text: '' }, { type: 'draft', text: '' }],
+    [{ type: 'command', name: 'openChats' }, { type: 'command', name: 'openChats' }],
+    [{ type: 'command', name: 'toTab' }, { type: 'command', name: 'toTab' }],
+    [{ type: 'command', name: 'toSide' }, { type: 'command', name: 'toSide' }],
   ];
   for (const [raw, expected] of cases) {
     assert.deepEqual(fromView(raw), expected, JSON.stringify(raw));
   }
+});
+
+test('a message names the chat it was sent in, and one that names none belongs to none', () => {
+  // The host answers in the chat a page shows only if the message names that chat.
+  assert.equal(chatOf({ type: 'approve', requestId: 'c2.a1', choice: 'allow-once', chat: 'c2' }), 'c2');
+  for (const raw of [{ type: 'approve' }, { type: 'approve', chat: '' }, { type: 'approve', chat: 7 }, { type: 'approve', chat: ['c2'] }, { type: 'approve', chat: 'c'.repeat(5000) }, null, 'c2']) {
+    assert.equal(chatOf(raw), undefined, JSON.stringify(raw));
+  }
+  assert.equal(fromView({ type: 'draft', text: 'x'.repeat(MAX_PROMPT_CHARS + 1) }), undefined);
+  assert.equal(fromView({ type: 'draft', text: 7 }), undefined);
 });
 
 test('anything else is dropped', () => {

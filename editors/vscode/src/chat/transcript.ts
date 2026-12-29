@@ -23,6 +23,7 @@ import type {
   Item,
   ItemPatch,
   Proposal,
+  SameFile,
   ToolStatus,
 } from '../shared/model';
 import { type Picture, Pictures } from '../shared/attachments';
@@ -40,6 +41,9 @@ export const MAX_DETAIL_CHARS = 20_000;
 /** Of output that is longer, this much of the end is shown once the tool is done. */
 const KEPT_END_CHARS = 14_000;
 const MAX_NOTE_CHARS = 80;
+/** The tool by which the model asks the user, and how the program begins the title of its call. */
+const ASK_TOOL = 'ask_user';
+const ASK_TITLE = 'Ask: ';
 
 /**
  * Output as text to read. A line end of Windows and the codes that only colour a terminal
@@ -116,6 +120,8 @@ export class Transcript {
   private nextId = 1;
   /** Item ids by the program's tool call ids. */
   private readonly tools = new Map<string, string>();
+  /** The questions shown, by the tool calls that asked them. Nothing yet while a call has not asked. */
+  private readonly questions = new Map<string, string | undefined>();
   /** Both texts of the changes shown, by item id, for the editor's diff view. */
   private readonly diffs = new Map<string, FileDiff>();
   /** Item ids by the program's ids of the prompts it tells again. */
@@ -260,6 +266,18 @@ export class Transcript {
       .slice(from + 1)
       .filter((item) => item.kind !== 'notice' || item.retry === true)
       .map((item) => this.remove(item.id));
+  }
+
+  /** Takes the last message of the user back out: the program refused it before anything was said. */
+  unsent(): Change[] {
+    const last = this.items.at(-1);
+    return last?.kind === 'user' ? [this.remove(last.id)] : [];
+  }
+
+  /** The files this chat changed, as the user knows them, each once and the newest last. */
+  changedFiles(): string[] {
+    const changed = this.items.flatMap((item) => (item.kind === 'tool' && item.diff !== undefined && item.status === 'done' && item.diff.undone !== true ? [item.diff.label] : []));
+    return [...new Set(changed.reverse())].reverse();
   }
 
   user(prompt: string, attached: readonly string[], pictures: readonly Picture[] = []): Change[] {
@@ -552,6 +570,9 @@ export class Transcript {
           return [];
         }
         const known = this.tool(callId);
+        if (this.questions.has(callId) || (known === undefined && update['name'] === ASK_TOOL)) {
+          return this.asking(callId, update);
+        }
         if (known === undefined) {
           return this.startTool(callId, update);
         }
@@ -577,7 +598,7 @@ export class Transcript {
    * the permission mode of the chat. In `auto` a command is allowed for one time only: an
    * answer that would hold for the session is not offered, whatever the program lists.
    */
-  approvalRequested(requestId: string, params: unknown, mode?: string): Change[] {
+  approvalRequested(requestId: string, params: unknown, mode?: string, others: readonly SameFile[] = []): Change[] {
     const request = record(params);
     const call = record(request['toolCall']);
     const callId = text(call['toolCallId']) ?? `approval-${requestId}`;
@@ -615,6 +636,7 @@ export class Transcript {
       ...(where === undefined || where === '' ? {} : { where }),
       ...(auto ? { auto } : {}),
       ...(unsaved === undefined ? {} : { unsaved }),
+      ...(others.length === 0 ? {} : { others }),
     };
     const patch: ItemPatch = {
       status: 'waiting',
@@ -640,10 +662,59 @@ export class Transcript {
     });
   }
 
+  /**
+   * The call by which the model asks the user something. It is no step of its own: the
+   * question is shown once, as a question, with the answer beside it. While the chat is
+   * live the question itself arrives right behind the call, see `questionAsked`. A chat
+   * that is opened again has only the call, which then says what was asked and answered.
+   */
+  private asking(callId: string, update: Record<string, unknown>): Change[] {
+    const shown = this.questions.get(callId);
+    const status = STATUS[text(update['status']) ?? ''];
+    const over = status === 'done' || status === 'failed';
+    if (shown !== undefined) {
+      // Live, the answer was taken before the call ended. One that ended without one was not answered.
+      const item = this.items.find((candidate) => candidate.id === shown);
+      return over && item?.kind === 'question' && item.answer === undefined ? this.patch(shown, { answer: null }) : [];
+    }
+    this.questions.set(callId, undefined);
+    if (!over) {
+      return [];
+    }
+    const kept = record(meta(update, 'question'));
+    const said = text(record(update['rawOutput'])['summary']) ?? '';
+    // A chat saved by an older program kept only how the question and the answer begin.
+    const title = text(update['title']) ?? '';
+    const question = text(kept['question']) ?? (title.startsWith(ASK_TITLE) ? title.slice(ASK_TITLE.length) : title);
+    const answer = 'question' in kept ? (text(kept['answer']) ?? null) : status === 'done' && said !== '' ? said : null;
+    const id = this.id();
+    this.questions.set(callId, id);
+    return [this.append({ id, kind: 'question', requestId: '', question, options: [], freeText: false, answer })];
+  }
+
+  /**
+   * Another chat asks to change a file. An approval that waits here for the same file says
+   * so from now on: the program tells only the chat that asks later.
+   */
+  alsoAsked(path: string, other: SameFile): Change[] {
+    return this.items.flatMap((item) => {
+      const approval = item.kind === 'tool' ? item.approval : undefined;
+      if (approval === undefined || approval.outcome !== undefined || this.diffs.get(item.id)?.path !== path) {
+        return [];
+      }
+      const others = [...(approval.others ?? []).filter((known) => known.title !== other.title), other];
+      return this.patch(item.id, { approval: { ...approval, others } });
+    });
+  }
+
   questionAsked(requestId: string, form: QuestionForm): Change[] {
+    const id = this.id();
+    if (form.call !== undefined) {
+      this.questions.set(form.call, id);
+    }
     return [
       this.append({
-        id: this.id(),
+        id,
         kind: 'question',
         requestId,
         question: form.question,

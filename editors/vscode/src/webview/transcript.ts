@@ -3,6 +3,7 @@
 import { type Picture, sizeText } from '../shared/attachments';
 import { plural, took } from '../shared/format';
 import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item, type Proposal } from '../shared/model';
+import { sameFileNote } from '../shared/openChats';
 import { goingOn, spanned, stepsLine } from '../shared/steps';
 import { send } from './api';
 import { pictureUrl } from './attach';
@@ -949,6 +950,10 @@ export class TranscriptView {
       reason.append(...worded(approval.reason));
       card.appendChild(h('div', { class: approval.auto === true ? 'approval-reason risk' : 'approval-reason' }, icon(approval.auto === true ? 'problem' : 'info'), reason));
     }
+    const others = sameFileNote(approval.others ?? []);
+    if (others !== undefined) {
+      card.appendChild(h('div', { class: 'approval-reason risk same-file' }, icon('problem'), h('span', {}, exact(others))));
+    }
     const choose = (id: string): void => send({ type: 'approve', requestId: approval.requestId, choice: id });
     const now = h('div', { class: 'choices' });
     const later = h('div', { class: 'choices later', role: 'group', 'aria-label': 'Allow for this chat' }, h('span', { class: 'later-label' }, 'For this chat'));
@@ -1029,13 +1034,18 @@ export class TranscriptView {
     const text = h('div', { class: 'question-text' });
     text.appendChild(exact(item.question));
     if (item.answer !== undefined) {
-      const answered = h('div', { class: 'answered' });
-      if (item.answer === null) {
-        answered.appendChild(h('span', { class: 'muted' }, 'Not answered'));
-      } else {
-        answered.appendChild(exact(item.answer));
-      }
-      return h('div', { class: 'item question done' }, h('span', { class: 'sign' }, icon('question')), h('div', { class: 'question-body' }, text, answered));
+      // The question is Codevello's and the answer is the user's: each says whose it is,
+      // and the answer is set off as what the user wrote is everywhere else.
+      const answered =
+        item.answer === null
+          ? h('p', { class: 'answered none' }, 'Not answered')
+          : h('div', { class: 'answered' }, h('span', { class: 'answered-by' }, 'Your answer'), h('span', { class: 'answered-text' }, exact(item.answer)));
+      return h(
+        'div',
+        { class: 'item question done' },
+        h('span', { class: 'sign' }, icon('question')),
+        h('div', { class: 'question-body' }, h('span', { class: 'question-by' }, 'Codevello asked'), text, answered),
+      );
     }
     const readyAt = Date.now() + GUARD_MS;
     const node = h('div', { class: 'item question', role: 'group', 'aria-label': `Question: ${item.question}`, tabindex: '-1', 'data-status': 'waiting' });

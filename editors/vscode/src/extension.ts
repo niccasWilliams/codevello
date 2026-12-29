@@ -3,11 +3,14 @@
 
 import * as vscode from 'vscode';
 import { program } from './agent/program';
-import { ChatController } from './chat/controller';
+import { Attention } from './chat/attention';
+import { Chats, type ChatTask } from './chat/chats';
 import { DiffDocuments, DIFF_SCHEME, REVIEW_SCHEME } from './chat/diffs';
 import { EXPLAIN_COMMAND, FIX_COMMAND, ProblemActions } from './chat/problems';
 import { Review } from './chat/review';
 import { pickChat } from './chat/previous';
+import { ChatList } from './chat/list';
+import { ChatTabs, TAB_TYPE } from './chat/tabs';
 import { ChatView, VIEW_ID } from './chat/view';
 import { SettingsPanel } from './settings/panel';
 import { isSection } from './shared/settingsMessages';
@@ -19,12 +22,15 @@ import { offerInTerminals, openInTerminal } from './terminal';
 import { VersionLenses } from './workbench/lenses';
 import { OverviewStrip } from './workbench/overview';
 import { WorkbenchPanel } from './workbench/panel';
-import { askCodevello } from './workbench/taskChats';
+import { taskChats } from './workbench/taskChats';
+import { samePath } from './shared/paths';
 
 /** What a test may use to drive the chat the way the view does. */
 export interface TestApi {
-  readonly controller: ChatController;
+  /** The chats of the window. What is asked of it without naming a chat is about the one in front. */
+  readonly controller: Chats;
   readonly view: ChatView;
+  readonly tabs: ChatTabs;
   readonly settings: SettingsPanel;
   readonly workbench: WorkbenchPanel;
   readonly overview: OverviewStrip;
@@ -33,33 +39,19 @@ export interface TestApi {
 
 /** How long the editor may move the cursor before the context shown follows. */
 const SELECTION_SETTLE_MS = 150;
-/** Where the window keeps the chat each folder was last in: ids, by the folder's address. */
-const LAST_CHATS = 'codevello.lastChats';
-
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
   const log = vscode.window.createOutputChannel('Codevello', { log: true });
   const diffs = new DiffDocuments();
-  const lastChats = (): Record<string, string> => {
-    const kept = context.workspaceState.get<unknown>(LAST_CHATS);
-    const entries = typeof kept === 'object' && kept !== null ? Object.entries(kept) : [];
-    return Object.fromEntries(entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-  };
   const version = (context.extension.packageJSON as { version?: string }).version ?? '';
   const confirm = async (message: string, detail: string, action: string): Promise<boolean> =>
     (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action;
-  const controller: ChatController = new ChatController(
+  const controller: Chats = new Chats(
     {
       extensionDir: context.extensionPath,
       storageDir: context.globalStorageUri.fsPath,
       version,
       log: (line) => log.info(line),
       showLog: () => log.show(true),
-      returnToPrompt: (text): void => view.put({ type: 'compose', request: text }),
-      recall: (folder) => lastChats()[folder],
-      remember: (folder, chat) => {
-        const others = Object.entries(lastChats()).filter(([key]) => key !== folder);
-        void context.workspaceState.update(LAST_CHATS, Object.fromEntries(chat === undefined ? others : [...others, [folder, chat]]));
-      },
       confirm,
       warn: (message) => void vscode.window.showWarningMessage(unlinked(message)),
       previousChats: () => void vscode.commands.executeCommand('codevello.previousChats'),
@@ -78,6 +70,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       },
     },
     diffs,
+    context.workspaceState,
   );
   const settings = new SettingsPanel(context.extensionUri, controller, {
     version,
@@ -96,6 +89,18 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
   });
   const view: ChatView = new ChatView(context.extensionUri, controller, (line) => log.warn(line));
+  const tabs = new ChatTabs(context.extensionUri, controller, (line) => log.warn(line));
+  const inSight = (chat: ReturnType<Chats['byKey']> & object): boolean => (chat.place === 'tab' ? tabs.inSight(chat) : view.visible && controller.side === chat);
+  controller.use({
+    side: () => view.show(),
+    tab: (chat, open) => tabs.set(chat, open),
+    reveal: async (chat, message) => (chat.place === 'tab' ? tabs.reveal(chat, message) : view.reveal(message)),
+    inSight,
+  });
+  const list = new ChatList(controller);
+  const attention = new Attention(controller, view, inSight);
+  /** The chat a command is about: the one a row of the list names, or the one in front. */
+  const chatOf = (named?: unknown): ReturnType<Chats['byKey']> => (typeof named === 'string' ? controller.byKey(named) : controller.current);
   const workbench: WorkbenchPanel = new WorkbenchPanel(context.extensionUri, controller, {
     confirm,
     log: (line) => log.warn(line),
@@ -109,9 +114,23 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       } as const;
       void vscode.commands.executeCommand(command[name]);
     },
-    compose: (request) => void view.compose({ request }),
-    // The one line to change once a chat of its own can be opened for a task.
-    chats: askCodevello({ project: () => controller.project?.uri.fsPath, compose: (request) => void view.compose({ request }) }),
+    // A question from the workbench is a task with a name: it gets a chat of its own, and nothing is sent.
+    ask: (task: ChatTask) => void controller.openWith(task),
+    showChat: (key) => {
+      const chat = controller.byKey(key);
+      if (chat !== undefined) {
+        void controller.show(chat);
+      }
+    },
+    // A task of a change: the user read every word of it in the preview and pressed the button.
+    chats: taskChats<vscode.WorkspaceFolder>({
+      several: () => controller.several,
+      folder: (cwd) => (vscode.workspace.workspaceFolders ?? []).find((folder) => folder.uri.scheme === 'file' && samePath(folder.uri.fsPath, cwd)),
+      inFront: (folder) => controller.project?.uri.toString() === folder.uri.toString(),
+      mayAnswer: () => controller.limits?.maxRunning,
+      answering: () => controller.list().filter((chat) => chat.state === 'running' || chat.state === 'waiting').length,
+      open: (task) => controller.openWith({ title: task.title, prompt: task.prompt, folder: task.folder, attachments: task.attachments.map((path) => vscode.Uri.file(path)), send: task.send }),
+    }),
     changed: () => {
       overview.soon();
       lenses.again();
@@ -145,14 +164,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   /** Puts problems next to the prompt, with a request for the user to send or change. */
   const hand = async (found: readonly Problem[], kind?: Request): Promise<void> => {
     if (!controller.usable) {
-      return view.focus();
+      return controller.focus();
     }
     if (found.length === 0) {
       void vscode.window.showInformationMessage('Codevello: there are no problems to add.');
       return;
     }
     controller.hand(found);
-    await view.compose(kind === undefined ? {} : { request: request(kind, found.length) });
+    await controller.compose(kind === undefined ? {} : { request: request(kind, found.length) });
   };
   const handOne = (kind: Request) => (uri?: vscode.Uri, diagnostics?: readonly vscode.Diagnostic[]) =>
     hand(uri === undefined || diagnostics === undefined ? [] : controller.problemsOf(uri, diagnostics), kind);
@@ -160,6 +179,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   context.subscriptions.push(
     log,
     view,
+    tabs,
+    list,
+    attention,
+    vscode.window.registerWebviewPanelSerializer(TAB_TYPE, tabs),
     settings,
     workbench,
     overview,
@@ -215,11 +238,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       return hand(document === undefined ? [] : controller.problemsOf(document.uri, vscode.languages.getDiagnostics(document.uri)));
     }),
     vscode.commands.registerCommand('codevello.addAllProblems', () => hand(controller.problemsOfProject())),
-    vscode.commands.registerCommand('codevello.addSelection', () => view.focus()),
+    vscode.commands.registerCommand('codevello.addSelection', () => controller.focus()),
     vscode.commands.registerCommand('codevello.addFile', (clicked?: vscode.Uri, chosen?: readonly vscode.Uri[]) => {
       const files = chosen ?? (clicked === undefined ? [] : [clicked]);
       const active = vscode.window.activeTextEditor?.document.uri;
-      return view.compose({ mentions: controller.mentionable(files.length === 0 && active !== undefined ? [active] : files) });
+      return controller.compose({ mentions: controller.mentionable(files.length === 0 && active !== undefined ? [active] : files) });
     }),
     vscode.commands.registerCommand('codevello.openInTerminal', () => {
       const refused = openInTerminal(program(context.extensionPath), controller.project);
@@ -228,11 +251,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       }
     }),
     vscode.commands.registerCommand('codevello.newChat', () => controller.newChat()),
-    vscode.commands.registerCommand('codevello.previousChats', () => pickChat(controller, () => view.focus())),
+    vscode.commands.registerCommand('codevello.previousChats', () => pickChat(controller)),
+    // Not in the palette: for a row of the list and for what points to a chat that waits.
+    vscode.commands.registerCommand('codevello.showChat', (named?: unknown) => {
+      const chat = chatOf(named);
+      return chat === undefined ? undefined : controller.show(chat);
+    }),
+    vscode.commands.registerCommand('codevello.openChats', () => controller.pick()),
+    vscode.commands.registerCommand('codevello.closeChat', (named?: unknown) => {
+      const chat = chatOf(named);
+      return chat === undefined ? undefined : controller.close(chat);
+    }),
+    vscode.commands.registerCommand('codevello.chatToTab', (named?: unknown) => controller.toTab(chatOf(named))),
+    vscode.commands.registerCommand('codevello.chatToSide', (named?: unknown) => controller.toSide(chatOf(named))),
+    vscode.commands.registerCommand('codevello.chatToWindow', (named?: unknown) => controller.toWindow(chatOf(named))),
     vscode.commands.registerCommand('codevello.stop', () => controller.stop()),
     vscode.commands.registerCommand('codevello.restart', start),
     vscode.commands.registerCommand('codevello.showLog', () => log.show(true)),
-    vscode.commands.registerCommand('codevello.focus', () => view.focus()),
+    vscode.commands.registerCommand('codevello.focus', () => controller.focus()),
     vscode.commands.registerCommand('codevello.openSettings', (section?: unknown) => settings.show(isSection(section) ? section : undefined)),
     vscode.commands.registerCommand('codevello.openWorkbench', (part?: unknown) => workbench.show(isPart(part) ? part : undefined)),
     vscode.commands.registerCommand('codevello.newBranch', () => workbench.show('branches', { kind: 'newBranch' })),
@@ -248,7 +284,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('codevello.setupConnection', () => settings.show('connections')),
   );
   offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
-  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, settings, workbench, overview, lenses } : undefined;
+  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, tabs, settings, workbench, overview, lenses } : undefined;
 }
 
 export function deactivate(): void {

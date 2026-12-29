@@ -244,7 +244,7 @@ async fn a_template_is_named_and_its_distance_becomes_a_task() {
         json!({ "kind": "repo.align", "differences": ["check:types|missing"], "roots": roots });
     let shown = editor.ask("actions/preview", align.clone()).await.unwrap();
     let tasks = &shown["preview"]["tasks"];
-    assert_eq!(tasks[0]["cwd"], json!(work.join("shop/storefront")));
+    assert_eq!(tasks[0]["cwd"], json!(work.join("shop").join("storefront")));
     assert!(tasks[0]["prompt"].as_str().unwrap().contains("mypy src"));
     let done = editor
         .ask("actions/run", json!({ "id": shown["id"] }))
@@ -303,8 +303,8 @@ async fn a_module_is_added_or_handed_over_to_one_chat_for_each_repository() {
     assert_eq!(about["users"][0]["project"], "platform/service-template");
 
     let targets = [
-        work.join("shop/storefront"),
-        work.join("platform/service-template"),
+        work.join("shop").join("storefront"),
+        work.join("platform").join("service-template"),
     ];
     let install =
         json!({ "kind": "repo.install", "module": module, "roots": roots, "targets": targets });
@@ -338,9 +338,9 @@ async fn a_new_repository_gets_its_folder_only_on_a_click() {
     let mut editor = Editor::start().await;
     let work = editor.work();
     platform(&work);
-    let folder = work.join("shop/billing");
+    let folder = work.join("shop").join("billing");
     let start = json!({ "kind": "repo.startFromTemplate", "folder": folder, "roots": [work],
-        "with": work.join("platform/service-template") });
+        "with": work.join("platform").join("service-template") });
     let shown = editor.ask("actions/preview", start).await.unwrap();
     assert!(!folder.exists());
     let done = editor

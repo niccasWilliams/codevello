@@ -6,7 +6,7 @@
 
 import * as vscode from 'vscode';
 import { APPROVAL_GUARD_MS } from '../shared/model';
-import type { ChatController } from './controller';
+import type { Chats } from './chats';
 import { type DiffDocuments, REVIEW_SCHEME } from './diffs';
 
 function reviewed(tab: vscode.Tab | undefined): vscode.Uri | undefined {
@@ -21,7 +21,7 @@ export class Review implements vscode.Disposable {
   private timer: NodeJS.Timeout | undefined;
 
   constructor(
-    private readonly controller: ChatController,
+    private readonly controller: Chats,
     private readonly diffs: DiffDocuments,
   ) {}
 

@@ -291,6 +291,7 @@ pub(crate) fn approval_call(
     kind: &ApprovalKind,
     change: Option<&FileChange>,
     reason: &str,
+    same_file: Option<Value>,
 ) -> Value {
     let (title, content, raw_input) = match kind {
         ApprovalKind::FileWrite { diff } => {
@@ -339,6 +340,9 @@ pub(crate) fn approval_call(
         "rawInput": raw_input,
         "_meta": { format!("{META_PREFIX}reason"): reason },
     });
+    if let Some(same_file) = same_file {
+        call["_meta"][format!("{META_PREFIX}sameFile")] = same_file;
+    }
     if let (Some(change), Some(call)) = (change, call.as_object_mut()) {
         let path = change.absolute_path.to_string_lossy();
         call.insert("locations".to_owned(), json!([{ "path": path }]));
@@ -397,12 +401,17 @@ const CONTINUE: &str = "continue";
 
 /// Asks the user to save or discard what was typed into a file the agent is about to change.
 /// Not an approval of the change: that is asked for afterwards, as the mode has it.
-pub(crate) fn unsaved_request(session: &str, call_id: &str, path: &str) -> Value {
+pub(crate) fn unsaved_request(
+    session: &str,
+    call_id: &str,
+    path: &str,
+    same_file: Option<Value>,
+) -> Value {
     let why = format!(
         "`{path}` has changes that are not saved. Save or discard them, so that the agent does \
          not pass over them."
     );
-    json!({
+    let mut request = json!({
         "sessionId": session,
         "toolCall": {
             "toolCallId": call_id,
@@ -418,7 +427,11 @@ pub(crate) fn unsaved_request(session: &str, call_id: &str, path: &str) -> Value
             { "optionId": CONTINUE, "name": "It is saved or discarded", "kind": "allow_once" },
             { "optionId": DENY, "name": "Leave the file alone", "kind": "reject_once" },
         ],
-    })
+    });
+    if let Some(same_file) = same_file {
+        request["toolCall"]["_meta"][format!("{META_PREFIX}sameFile")] = same_file;
+    }
+    request
 }
 
 /// Whether the user answered [`unsaved_request`] with going on.

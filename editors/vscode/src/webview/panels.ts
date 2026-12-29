@@ -36,6 +36,14 @@ export function blockedPanel(blocked: Blocked): HTMLElement {
         'Codevello works inside one project folder: it reads and changes files only there.',
         h('div', { class: 'actions' }, action('Open Folder', 'openFolder', true)),
       );
+    case 'elsewhere':
+      // Every chat is in a tab. The side bar holds none, and says where they are.
+      return panel(
+        'chat',
+        blocked.chats === 1 ? 'The chat is open in an editor tab' : `${blocked.chats} chats are open in editor tabs`,
+        'A chat is shown in one place at a time. Whatever runs in a tab goes on there.',
+        h('div', { class: 'actions' }, action(blocked.chats === 1 ? 'Go to the Chat' : 'Go to a Chat', 'openChats', true), button('New Chat', { class: 'secondary' }, () => send({ type: 'newChat' }))),
+      );
     case 'starting':
       return busy('Starting Codevello\u2026');
     case 'opening':
@@ -58,7 +66,7 @@ export function blockedPanel(blocked: Blocked): HTMLElement {
         h(
           'div',
           { class: 'actions' },
-          action('Restart', 'restart', true),
+          action(blocked.chatOnly === true ? 'Try Again' : 'Restart', 'restart', true),
           blocked.settings && action('Open Setting', 'openSettings'),
           action('Show Log', 'showLog'),
         ),

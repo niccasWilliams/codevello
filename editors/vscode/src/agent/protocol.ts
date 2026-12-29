@@ -30,6 +30,20 @@ export interface AgentInfo {
   readonly canDeleteSessions: boolean;
   /** Images and files a prompt may carry. A program that names none takes text alone. */
   readonly attach?: Limits;
+  /** How many chats the program holds open and answers at the same time, where it says so. */
+  readonly chats?: ChatLimits;
+}
+
+export interface ChatLimits {
+  readonly maxOpen: number;
+  readonly maxRunning: number;
+}
+
+/** The limits of a program that runs several chats, or nothing for one that names none. */
+function chatLimits(capabilities: Record<string, unknown>): ChatLimits | undefined {
+  const said = record(meta(capabilities, 'chats'));
+  const [maxOpen, maxRunning] = [count(said['maxOpen']), count(said['maxRunning'])];
+  return maxOpen === undefined || maxRunning === undefined || maxOpen < 1 || maxRunning < 1 ? undefined : { maxOpen, maxRunning };
 }
 
 /** What the program says a prompt may carry besides its text. */
@@ -65,6 +79,7 @@ export function agentInfo(result: unknown): AgentInfo {
   }
   const sessions = record(capabilities['sessionCapabilities']);
   const attach = attachLimits(record(capabilities['promptCapabilities']));
+  const chats = extensions['chats'] === undefined ? undefined : chatLimits(capabilities);
   return {
     protocolVersion: count(answer['protocolVersion']),
     name: text(info['title']) ?? text(info['name']) ?? 'Codevello',
@@ -74,7 +89,32 @@ export function agentInfo(result: unknown): AgentInfo {
     canOpenSessions: capabilities['loadSession'] === true && isRecord(sessions['list']),
     canDeleteSessions: isRecord(sessions['delete']),
     ...(attach === undefined ? {} : { attach }),
+    ...(chats === undefined ? {} : { chats }),
   };
+}
+
+/** The reason the program gave for an error, for the editor to act on. The message is for the user. */
+export function reason(error: unknown): string | undefined {
+  return text(record(record(error)['data'])['reason']);
+}
+
+/** Another chat that has to do with the file an approval is about. */
+export interface OtherChat {
+  readonly sessionId: string;
+  /** As saved by the program: text of a conversation, shown and never acted on. */
+  readonly title: string | undefined;
+  /** It changed the file since it was opened, or waits for the approval to change it right now. */
+  readonly state: 'changed' | 'waiting';
+}
+
+/** The other chats the program names for the file of an approval. */
+export function sameFile(call: Record<string, unknown>): OtherChat[] {
+  return list(record(meta(call, 'sameFile'))['chats']).flatMap((entry) => {
+    const chat = record(entry);
+    const sessionId = text(chat['sessionId']);
+    const state = chat['state'];
+    return sessionId === undefined || (state !== 'changed' && state !== 'waiting') ? [] : [{ sessionId, title: text(chat['title']), state }];
+  });
 }
 
 /** A saved chat as the program lists it. Its title is text of a file, not of this program. */
@@ -280,6 +320,8 @@ export interface QuestionForm {
   /** The names of the form's fields for a chosen option and for free text. */
   readonly choiceField: string | undefined;
   readonly textField: string | undefined;
+  /** The tool call the question belongs to, where the model asked it by calling a tool. */
+  readonly call?: string;
 }
 
 /**
@@ -328,11 +370,13 @@ export function questionForm(params: unknown): QuestionForm | undefined {
   // Only the program's own question has an order that means something: a form of anybody
   // else lists its answers as it likes.
   const ordered = described.length === options.length && described.length > 1;
+  const call = text(request['toolCallId']);
   return {
     question: text(request['message']) ?? '',
     options: described.length === options.length ? described.map((option, index) => (ordered && index === 0 ? { ...option, recommended: true } : option)) : options,
     choiceField,
     textField,
+    ...(call === undefined ? {} : { call }),
   };
 }
 

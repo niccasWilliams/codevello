@@ -6,10 +6,37 @@ use crate::types::{ChatRequest, LlmError, ModelInfo};
 use codevello_core::{Effort, ImageInput, ModelProfile};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::time::Instant;
 
 /// Shared by the providers of a process. Nothing in it is stored: endpoints change.
 #[derive(Clone, Default)]
-pub struct ModelMemory(Arc<Mutex<HashMap<(String, String), Learned>>>);
+pub struct ModelMemory {
+    learned: Arc<Mutex<HashMap<(String, String), Learned>>>,
+    pub(crate) pauses: Pauses,
+}
+
+/// Until when a server wants no more requests, by who asks it for what. The chats of a program
+/// have one rate limit together: when one is told to wait, the others need not find out by
+/// being refused as well, which with some servers makes the pause longer.
+#[derive(Clone, Default)]
+pub(crate) struct Pauses(Arc<Mutex<HashMap<u64, Instant>>>);
+
+impl Pauses {
+    fn all(&self) -> MutexGuard<'_, HashMap<u64, Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn note(&self, of: u64, until: Instant) {
+        let mut all = self.all();
+        all.retain(|_, until| *until > Instant::now());
+        let known = all.entry(of).or_insert(until);
+        *known = until.max(*known);
+    }
+
+    pub(crate) fn until(&self, of: u64) -> Option<Instant> {
+        self.all().get(&of).copied()
+    }
+}
 
 /// What one endpoint taught about one model.
 #[derive(Clone, Default)]
@@ -62,7 +89,10 @@ impl Recall {
     }
 
     fn all(&self) -> MutexGuard<'_, HashMap<(String, String), Learned>> {
-        self.memory.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.memory
+            .learned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn of(&self, model: &str) -> Learned {

@@ -4,7 +4,7 @@
 // by the clock.
 
 import * as vscode from 'vscode';
-import type { ChatController } from '../chat/controller';
+import type { Chats } from '../chat/chats';
 import type { ChatView } from '../chat/view';
 import type { NextStep } from '../shared/workbench';
 import type { Program } from './desk';
@@ -27,7 +27,7 @@ export class OverviewStrip implements vscode.Disposable {
 
   constructor(
     private readonly memory: vscode.Memento,
-    private readonly controller: ChatController,
+    private readonly controller: Chats,
     private readonly view: ChatView,
     /** What answers: the program, or what stands in for it in a test. */
     private readonly program: () => Program,

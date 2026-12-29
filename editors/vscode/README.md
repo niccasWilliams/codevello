@@ -53,7 +53,10 @@ A change can also be answered where you read it: the diff of a change that waits
 **Allow Once** and **Deny** in its title bar, and closes once the change is answered.
 
 While something waits for you, the Codevello icon carries a number and the status bar says
-so. If the chat is not in sight at that moment, a notification leads to it.
+which chat it is; a press there leads to it. If that chat is not in sight at
+that moment, a notification names it and leads to it. An approval says which chat it belongs
+to, and in a window with several folders which project, and it can only be answered in its
+own chat.
 
 Three modes decide how often you are asked:
 
@@ -118,8 +121,6 @@ you wrote, and stands above the chat.
   search, `Enter` opens a chat, and the bin in its row deletes it after a question. With the
   keyboard, `Tab` leads from the search to the list and on to the bin.
 - The empty chat offers the last three, each with when it was last used.
-- Leaving a chat while an answer is written or an approval waits asks first, and stops it.
-  What you had typed and a message that was waiting are back in the prompt.
 - A chat that is opened again asks again: its earlier approvals cannot be pressed. **View
   Changes** and **Undo** work there too, as long as the program has kept what a change
   replaced. It keeps that with the chat up to a limit, and never for text that looks like it
@@ -131,8 +132,36 @@ you wrote, and stands above the chat.
   is gone or damaged.
 - If the program ends unexpectedly, it is started again and the chat is opened again.
 
-VS Code remembers only which chat a folder was in, never what was said. The program keeps
-the newest 200 chats, across all projects; `codevello config path` names the folder. An
+### Several chats at the same time
+
+**New Chat** opens a chat beside the others. Nothing stops: an answer is written on, commands
+in the background go on, and an approval waits until you come to it. Up to 12 chats can be
+open in a window and 4 can answer at once; beyond that the program says so, and a message
+that found no room is back in your prompt.
+
+- **Open Chats** appears above the chat once there is more than one. Each row has the title
+  and, in a line, what the chat does right now: the step it is at, what it waits for, how many
+  commands run in the background. A press shows the chat. `Ctrl+Alt+O` (`Cmd+Alt+O`) offers
+  the same list from anywhere, with a chat that waits chosen already.
+- What you wrote in the prompt stays with its chat, and so does what is attached there.
+- A chat can move: **Move Chat into an Editor Tab**, from there **Move Chat into a New
+  Window**, and **Move Chat into the Side Bar** to bring it back. It is the same chat, live
+  in one place. Closing its tab only brings it back to the side bar.
+- A chat ends with **Close Chat**. If an answer is being written, an approval waits or a
+  command runs there, you are asked first. What was said is kept, and the chat can be opened
+  again from the earlier ones.
+- After a reload the open chats are back where they were, each with what waited in its
+  prompt. A chat is read again from the program when you look at it, not before.
+- If two chats change the same file, the approval of the second says so before you answer.
+  A change is only written over the text it was made from: the one you allow first is
+  written, the other is then refused and its chat reads the file again. Nothing is written
+  over what another chat, or you, changed meanwhile.
+
+A question of the agent stands in the chat once, with your answer set apart below it, also
+when the chat is opened again.
+
+VS Code remembers which chats were open, where, and what was in their prompts, never what
+was said. The program keeps the newest 200 chats, across all projects; `codevello config path` names the folder. An
 older `codevello` program named in `codevello.executablePath` may keep no chats, or not be able
 to undo or try again: that is then not offered, and everything else works as before.
 
@@ -230,6 +259,10 @@ task for another folder waits in the workbench with its text to copy.
 The agent can read the same facts, and suggest a setting or a way of working. It can change none
 of it: a suggestion is a card, and its button opens the usual preview.
 
+**Ask Codevello**, where the workbench offers it, opens a chat named after the matter with the
+request in its prompt, beside the chats that are at work. Nothing is sent until you send it. The
+head of the workbench names the chats that work on the repository right now, each a press away.
+
 ## Writing GitLab pipelines
 
 In `.gitlab-ci.yml` and the files it includes, Codevello helps while you type. It works from the
@@ -295,7 +328,10 @@ These belong to VS Code and are found in its own settings.
 
 ## Known limits
 
-- A window shows one chat at a time, and an answer is not written on in a chat you left.
+- The side bar shows one chat at a time; others are shown in tabs and windows of the editor.
+- All chats of a window use the connection that is active. Model, reasoning effort and mode
+  are chosen per chat.
+- Each open chat starts the local MCP servers of its project for itself.
 - Remote workspaces (SSH, containers, WSL) run the program on the remote side, where the
   package for that platform is installed. The key is then stored there.
 - Packages exist for Windows (x64, and ARM through emulation), macOS (Apple silicon and

@@ -22,8 +22,10 @@ export interface Ports {
   cwd(): string | undefined;
   open(path: string, line: number | undefined): void;
   openUrl(url: string): void;
-  /** Puts text into the prompt of the chat, for the user to send or not. */
-  compose(request: string): void;
+  /** Opens a chat with text in its prompt, for the user to send or not. `title` names that chat. */
+  compose(request: string, title?: string): void;
+  /** Brings a chat to the front. Optional: a host without chats has none to show. */
+  showChat?(key: string): void;
   confirm(message: string, detail: string, action: string): Promise<boolean>;
   command(name: WorkbenchCommand): void;
   log(line: string): void;
@@ -285,7 +287,9 @@ export class Desk {
         }
         return this.ports.openUrl(message.url);
       case 'askChat':
-        return this.ports.compose(logQuestion(message.about, message.log));
+        return this.ports.compose(logQuestion(message.about, message.log), message.title === undefined ? undefined : visible(message.title).trim());
+      case 'showChat':
+        return this.ports.showChat?.(message.key);
       case 'command':
         return this.ports.command(message.name);
     }
@@ -374,7 +378,7 @@ export class Desk {
       handed = [];
     }
     // Whatever was not answered for waits: the page offers the task itself then.
-    return { ...rest, tasks, handed: tasks.map((_, index) => handed[index] ?? 'waiting') };
+    return { ...rest, tasks, handed: tasks.map((_, index): Handed => handed[index] ?? { state: 'waiting' }) };
   }
 
   /**

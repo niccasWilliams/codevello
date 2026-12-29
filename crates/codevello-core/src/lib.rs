@@ -36,8 +36,8 @@ pub use policy::{
 };
 pub use redact::SecretRedactor;
 pub use session::{
-    ChangeTexts, SavedChange, SavedMessage, SavedToolCall, SavedToolStatus, SessionClaim,
-    SessionError, SessionRecord, SessionStore, SessionSummary, MAX_CHANGE_BYTES, MAX_SESSIONS,
-    ROLE_ASSISTANT, ROLE_USER,
+    ChangeTexts, SavedChange, SavedMessage, SavedQuestion, SavedToolCall, SavedToolStatus,
+    SessionClaim, SessionError, SessionRecord, SessionStore, SessionSummary, MAX_CHANGE_BYTES,
+    MAX_SESSIONS, ROLE_ASSISTANT, ROLE_USER,
 };
 pub use theme::{RgbColor, Theme, ThemeBranding, ThemePalette, ThemeRegistry};

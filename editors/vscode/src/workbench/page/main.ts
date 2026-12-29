@@ -90,6 +90,10 @@ class Workbench implements Shell {
     h('div', { class: 'wb-side' }, this.chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(), icon('refresh'))),
   );
   private readonly notes = h('div', { class: 'wb-notes' });
+  private readonly chats = h('div', { class: 'wb-chats' });
+  private readonly chatsSaid = h('span', {});
+  private readonly chatList = h('ul', { class: 'wb-chat-list', 'aria-label': 'Chats at work on this repository' });
+  private readonly chatRows = new Map<string, { readonly item: HTMLElement; readonly press: HTMLElement; readonly sign: HTMLElement; readonly title: HTMLElement; readonly does: HTMLElement; state: string | undefined }>();
   /** Where a change asked for from the notes is shown. It outlives the notes around it. */
   private readonly noteSlot = h('div', { class: 'change-slot' });
   private readonly tabOf = new Map<WorkbenchPart, { readonly tab: HTMLElement; readonly badge: HTMLElement }>();
@@ -153,8 +157,12 @@ class Workbench implements Shell {
     post({ type: 'openUrl', url });
   }
 
-  askChat(about: string, text: string): void {
-    post({ type: 'askChat', about, log: text });
+  askChat(about: string, text: string, title?: string): void {
+    post({ type: 'askChat', about, log: text, ...(title === undefined ? {} : { title }) });
+  }
+
+  showChat(key: string): void {
+    post({ type: 'showChat', key });
   }
 
   signIn(): void {
@@ -274,7 +282,7 @@ class Workbench implements Shell {
     }
     if (was?.usable !== true || was.path !== state.path) {
       this.terraforms.clear();
-      set(this.root, this.head, this.signin.element, this.notes, this.tabs, this.panel);
+      set(this.root, this.head, this.signin.element, this.chats, this.notes, this.tabs, this.panel);
       this.drawHead();
       this.drawTabs();
       const next = this.waiting;
@@ -292,6 +300,76 @@ class Workbench implements Shell {
           this.go(part, next.intent);
         }
       });
+    }
+    if (JSON.stringify(was?.chats ?? []) !== JSON.stringify(state.chats ?? []) || was?.usable !== true) {
+      this.drawChats();
+    }
+  }
+
+  /**
+   * The chats that are at work on this repository, each a press away. A change made from
+   * here meets what they do, so they are named before anything is asked for.
+   */
+  private drawChats(): void {
+    const chats = this.state?.chats ?? [];
+    if (chats.length === 0) {
+      this.chatRows.clear();
+      this.chatList.replaceChildren();
+      this.chats.replaceChildren();
+      return;
+    }
+    const waiting = chats.filter((chat) => chat.state === 'waiting').length;
+    const said = chats.length === 1 ? 'A chat is at work on this repository' : `${chats.length} chats are at work on this repository`;
+    const sentence = waiting === 0 ? said : `${said}, ${waiting === chats.length && waiting > 1 ? 'all' : waiting} of them ${waiting === 1 ? 'waits' : 'wait'} for you`;
+    if (this.chatsSaid.textContent !== sentence) {
+      this.chatsSaid.textContent = sentence;
+    }
+    // A chat says what it does every few seconds. Its row stays the one it was, with the focus
+    // and a press that is under way: only the words in it change.
+    for (const [key, row] of this.chatRows) {
+      if (!chats.some((chat) => chat.key === key)) {
+        row.item.remove();
+        this.chatRows.delete(key);
+      }
+    }
+    for (const chat of chats) {
+      const doing = chat.doing !== '' ? chat.doing : chat.commands > 0 ? `${plural(chat.commands, 'command')} in the background` : 'At work';
+      let row = this.chatRows.get(chat.key);
+      if (row === undefined) {
+        const sign = h('span', { class: 'wb-chat-sign' });
+        const title = h('span', { class: 'wb-chat-title' });
+        const does = h('span', { class: 'wb-chat-doing' });
+        const press = button('Show the chat', { class: 'wb-chat', 'data-chat': chat.key }, () => post({ type: 'showChat', key: chat.key }), sign, title, does);
+        row = { item: h('li', {}, press), press, sign, title, does, state: undefined };
+        this.chatRows.set(chat.key, row);
+      }
+      const label = `Show the chat ${chat.title}: ${chat.state === 'waiting' ? 'waits for you, ' : ''}${doing}`;
+      if (row.press.getAttribute('aria-label') !== label) {
+        row.press.setAttribute('aria-label', label);
+        row.press.title = label;
+      }
+      if (row.state !== chat.state) {
+        row.state = chat.state;
+        row.press.className = `wb-chat ${chat.state}`;
+        set(row.sign, icon(chat.state === 'waiting' ? 'problem' : 'chat'));
+      }
+      const words = `${chat.state === 'waiting' ? 'Waits for you: ' : ''}${doing}`;
+      if (row.title.textContent !== chat.title) {
+        row.title.textContent = chat.title;
+      }
+      if (row.does.textContent !== words) {
+        row.does.textContent = words;
+      }
+    }
+    // In the order the host names them; a row that is in its place is not moved.
+    chats.forEach((chat, at) => {
+      const item = this.chatRows.get(chat.key)?.item;
+      if (item !== undefined && this.chatList.children[at] !== item) {
+        this.chatList.insertBefore(item, this.chatList.children[at] ?? null);
+      }
+    });
+    if (!this.chatsSaid.isConnected) {
+      set(this.chats, h('p', { class: 'wb-chats-said' }, icon('chat'), this.chatsSaid), this.chatList);
     }
   }
 

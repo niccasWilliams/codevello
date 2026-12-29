@@ -2,6 +2,7 @@
 
 use crate::attach;
 use crate::changes;
+use crate::chats::{Chats, Files, Place, MAX_ANSWERING, MAX_OPEN};
 use crate::commands;
 use crate::connections::{self, Named, Renaming, Submitted, Tested};
 use crate::files;
@@ -29,7 +30,7 @@ use codevello_core::{
     RETIRED_MODE, RETIRED_MODE_NOTICE,
 };
 use codevello_llm::{LlmError, ModelMemory, TokenUsage};
-use codevello_tools::BackgroundCommands;
+use codevello_tools::{AllChats, BackgroundCommands};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -96,7 +97,9 @@ pub(crate) struct Server {
     pub logins: Logins,
     /// What the editor can show; `None` until it has said so with `initialize`.
     features: Mutex<Option<ClientFeatures>>,
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    chats: Arc<Chats>,
+    /// What the chats have running in the background, for the limit they share.
+    commands: AllChats,
     /// What the endpoints listed when a connection was tested, by its name.
     pub tested: Mutex<HashMap<String, Tested>>,
     /// Work nobody waits for. Unlike a turn it is dropped when the editor has gone.
@@ -131,7 +134,8 @@ where
         out,
         logins: Logins::default(),
         features: Mutex::new(None),
-        sessions: Mutex::default(),
+        chats: Arc::default(),
+        commands: AllChats::default(),
         tested: Mutex::default(),
         asides: Mutex::default(),
         work: Mutex::default(),
@@ -375,11 +379,11 @@ impl Server {
     }
 
     pub(crate) fn sessions(&self) -> Vec<Arc<Session>> {
-        locked(&self.sessions).values().cloned().collect()
+        self.chats.all()
     }
 
     pub(crate) fn session(&self, id: &str) -> Result<Arc<Session>, RpcError> {
-        let session = locked(&self.sessions).get(id).cloned();
+        let session = self.chats.get(id);
         session.ok_or_else(|| RpcError::unknown_session(id))
     }
 
@@ -402,6 +406,7 @@ impl Server {
                 "_meta": {
                     format!("{META_PREFIX}extensions"): {
                         "changes": 1,
+                        "chats": 1,
                         "commands": 1,
                         "connections": 1,
                         "connectionEditing": 1,
@@ -416,6 +421,10 @@ impl Server {
                         "retry": 1,
                         "settings": 1,
                     },
+                    format!("{META_PREFIX}chats"): {
+                        "maxOpen": MAX_OPEN,
+                        "maxRunning": MAX_ANSWERING,
+                    },
                 },
             },
             "agentInfo": {
@@ -429,12 +438,14 @@ impl Server {
 
     async fn new_session(self: &Arc<Self>, request: Value) -> Result<(String, Value), RpcError> {
         let request = params::<NewSession>(request)?;
-        let session = Session::open(&self.host, self.channel(), request).await?;
+        let place = self.chats.place()?;
+        let commands = self.commands.chat();
+        let session = Session::open(&self.host, self.channel(), request, commands).await?;
         workbench::attach(self, &session).await;
         let mut opened = session_state(&session).await;
         let id = session.id.clone();
         opened["sessionId"] = id.as_str().into();
-        locked(&self.sessions).insert(id.clone(), Arc::new(session));
+        settle(place, session)?;
         Ok((id, opened))
     }
 
@@ -448,14 +459,15 @@ impl Server {
         let SavedSession { session_id, setup } = params(request)?;
         let refused = |error| RpcError::saved_session(&session_id, &error);
         let root = workspace_root(&setup.cwd)?;
-        let commands = self.step_aside(&session_id, &root)?;
+        let (place, commands, files) = self.step_aside(&session_id, &root)?;
         let (id, at) = (session_id.clone(), root.clone());
         let saved = self.patiently(move |host| Saved::open(&host.sessions(), &id, &at));
         let saved = saved.await.map_err(refused)?;
         let mut record = saved.record.clone();
         let (channel, servers) = (self.channel(), &setup.mcp_servers);
         let reopened = Session::reopen(&self.host, channel.clone(), root, servers, saved, commands);
-        let (session, connected) = reopened.await?;
+        let (mut session, connected) = reopened.await?;
+        session.files = files;
         workbench::attach(self, &session).await;
 
         if replay {
@@ -498,32 +510,29 @@ impl Server {
                 .await;
         }
         let state = session_state(&session).await;
-        locked(&self.sessions).insert(session_id.clone(), Arc::new(session));
+        settle(place, session)?;
         Ok((session_id, state))
     }
 
     /// Makes way for a session of this connection that is opened again, as a view does that
     /// was closed and comes back. One that is working is left alone. What it has running in the
-    /// background goes on in the new one.
-    fn step_aside(&self, id: &str, root: &Path) -> Result<Option<BackgroundCommands>, RpcError> {
+    /// background goes on in the new one; its MCP servers are started again. The old one is
+    /// gone on return: until then it holds the saved conversation.
+    fn step_aside(
+        &self,
+        id: &str,
+        root: &Path,
+    ) -> Result<(Place, BackgroundCommands, Files), RpcError> {
         let known = self.host.sessions().contains(id);
         if !known.map_err(|error| RpcError::saved_session(id, &error))? {
             return Err(RpcError::unknown_session(id));
         }
-        let mut sessions = locked(&self.sessions);
-        let Some(open) = sessions.get(id) else {
-            return Ok(None);
+        let (place, before) = self.chats.place_of(id, root)?;
+        let Some(before) = before else {
+            return Ok((place, self.commands.chat(), Files::default()));
         };
-        if open.root != root {
-            let project = open.root.display().to_string();
-            let error = SessionError::OtherWorkspace(project);
-            return Err(RpcError::saved_session(id, &error));
-        }
-        if open.is_busy() {
-            let why = "this session is still answering a prompt";
-            return Err(RpcError::invalid_request(why));
-        }
-        Ok(sessions.remove(id).map(|session| session.commands.clone()))
+        before.mcp.close();
+        Ok((place, before.commands.clone(), before.files.hand_over()))
     }
 
     /// Does `work` on the saved sessions, again for a while where another process holds the
@@ -581,7 +590,7 @@ impl Server {
     /// Removes a conversation for good; one that is open here is stopped and closed first.
     async fn delete_session(&self, request: Value) -> Result<Value, RpcError> {
         let SessionRef { session_id: id } = params(request)?;
-        let open = locked(&self.sessions).remove(&id);
+        let open = self.chats.remove(&id);
         let deleted = if let Some(session) = open {
             session.close();
             self.patiently(move |_| session.transcript.delete()).await
@@ -606,7 +615,7 @@ impl Server {
     /// was closed already, which is what the editor wanted.
     fn close(&self, request: Value) -> Result<Value, RpcError> {
         let at: SessionRef = params(request)?;
-        if let Some(session) = locked(&self.sessions).remove(&at.session_id) {
+        if let Some(session) = self.chats.remove(&at.session_id) {
             session.close();
         }
         Ok(json!({}))
@@ -621,6 +630,7 @@ impl Server {
                 let why = "a failed request cannot wait for its turn";
                 return Err(RpcError::invalid_params(why));
             }
+            self.chats.may_begin(&session)?;
             let message = Message {
                 request: id.clone(),
                 name,
@@ -720,15 +730,16 @@ impl Server {
                 }
             };
             if matches!(work, Work::Compact) {
-                turn::compact(channel, session, connection).await;
+                turn::compact(channel, &self.chats, session, connection).await;
                 return Ok(None);
             }
             session.mcp.ready().await;
             let mut engine = session.engine.lock().await;
             session.refresh_context(&self.host, &mut engine).await;
             drop(engine);
-            let failed = turn::run(channel, session, work, connection, without_images).await;
-            Ok(failed.map(|failure| {
+            let chats = &self.chats;
+            let failed = turn::run(channel, chats, session, work, connection, without_images);
+            Ok(failed.await.map(|failure| {
                 session.failed_at(failure.again);
                 failure.error
             }))
@@ -917,14 +928,14 @@ impl Server {
                 let name = params::<Named>(request.clone())?.name;
                 connections::delete(&self.host, &mut config, &name).await?;
                 self.models_moved(name, None).await;
-                self.adopt(&config, None).await;
+                self.adopt(&config, None, None).await;
                 self.list_connections(&request).await
             }
             "connections/activate" => {
                 let mut config = self.saved_config(&request)?;
                 let name = params::<Named>(request.clone())?.name;
                 connections::activate(&self.host, &mut config, &name)?;
-                self.adopt(&config, Some(Adopted::InUse)).await;
+                self.adopt(&config, Some(Adopted::InUse), None).await;
                 self.list_connections(&request).await
             }
             "models/refresh" => {
@@ -984,6 +995,9 @@ impl Server {
         let mut config = self.saved_config(&request)?;
         let submitted: Submitted = params(request.clone())?;
         let name = submitted.name().to_owned();
+        // As the form showed it.
+        let edited = self.config_for(&request)?.profiles.remove(&name);
+        let edited = edited.map(|profile| (name.clone(), profile));
         // What the test just before heard is the answer to the question for the models.
         let tested = locked(&self.tested).remove(&name);
         let served = connections::save(&self.host, &mut config, &submitted, tested).await?;
@@ -993,8 +1007,12 @@ impl Server {
             // Another key may be allowed to use other models.
             self.models_moved(name, None).await;
         }
-        self.adopt(&config, submitted.activate.then_some(Adopted::InUse))
-            .await;
+        self.adopt(
+            &config,
+            submitted.activate.then_some(Adopted::InUse),
+            edited,
+        )
+        .await;
         self.list_connections(&request).await
     }
 
@@ -1004,16 +1022,33 @@ impl Server {
         connections::rename(&self.host, &mut config, &renaming).await?;
         let (name, new_name) = (renaming.name.clone(), renaming.new_name.clone());
         self.models_moved(name, Some(new_name)).await;
-        self.adopt(&config, Some(Adopted::Renamed(&renaming))).await;
+        self.adopt(&config, Some(Adopted::Renamed(&renaming)), None)
+            .await;
         self.list_connections(&request).await
     }
 
     /// Hands the saved connections to every open session and tells the editor. A session keeps
-    /// the connection it uses while that one exists, unless `how` says otherwise.
-    async fn adopt(self: &Arc<Self>, saved: &AppConfig, how: Option<Adopted<'_>>) {
+    /// the connection it uses while that one exists, unless `how` says otherwise, and on each
+    /// connection the model it chose, unless that is what was `edited`, given as it was before.
+    async fn adopt(
+        self: &Arc<Self>,
+        saved: &AppConfig,
+        how: Option<Adopted<'_>>,
+        edited: Option<(String, ModelProfile)>,
+    ) {
         for session in self.sessions() {
             session.configure(|config| {
-                config.profiles.clone_from(&saved.profiles);
+                let chosen = std::mem::replace(&mut config.profiles, saved.profiles.clone());
+                for (name, own) in chosen {
+                    let edited = edited.as_ref().filter(|(of, _)| *of == name);
+                    let name = match how {
+                        Some(Adopted::Renamed(to)) if name == to.name => &to.new_name,
+                        _ => &name,
+                    };
+                    if let Some(profile) = config.profiles.get_mut(name) {
+                        keep_choice(profile, own, edited.map(|(_, before)| before));
+                    }
+                }
                 match how {
                     Some(Adopted::InUse) => {
                         config.active_profile.clone_from(&saved.active_profile);
@@ -1084,8 +1119,9 @@ impl Server {
     async fn shut_down(&self) {
         self.out.close();
         self.logins.cancel_all();
-        self.sessions().iter().for_each(|session| session.close());
-        locked(&self.sessions).clear();
+        for session in self.chats.close() {
+            session.close();
+        }
         let mut asides = std::mem::take(&mut *locked(&self.asides));
         asides.shutdown().await;
         let mut running = std::mem::take(&mut *locked(&self.work));
@@ -1099,12 +1135,40 @@ impl Server {
     }
 }
 
+/// Leaves a chat the model and the effort it chose on a connection that was saved again. What the
+/// user changed there holds for the chats that had what stood there before. At another address
+/// the old choice means nothing.
+fn keep_choice(saved: &mut ModelProfile, own: ModelProfile, edited: Option<&ModelProfile>) {
+    if saved.provider != own.provider || saved.base_url != own.base_url {
+        return;
+    }
+    let is_edited = |changed: fn(&ModelProfile, &ModelProfile) -> bool| {
+        edited.is_some_and(|before| changed(before, saved) && !changed(before, &own))
+    };
+    let model = is_edited(|one, other| one.model != other.model);
+    let effort = is_edited(|one, other| one.reasoning_effort != other.reasoning_effort);
+    if !model {
+        saved.model = own.model;
+    }
+    if !effort {
+        saved.reasoning_effort = own.reasoning_effort;
+    }
+}
+
 /// What a change of the connections means for a session beyond the connections themselves.
 #[derive(Clone, Copy)]
 enum Adopted<'a> {
     /// It uses the connection that was just saved or chosen.
     InUse,
     Renamed(&'a Renaming),
+}
+
+/// Opens `session` in its place, or ends it if the editor has gone while it was opened.
+fn settle(place: Place, session: Session) -> Result<(), RpcError> {
+    place.fill(Arc::new(session)).map_err(|session| {
+        session.close();
+        RpcError::cancelled()
+    })
 }
 
 /// What the editor is told of a session it opened.

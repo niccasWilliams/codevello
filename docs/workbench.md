@@ -202,6 +202,31 @@ A click sends `action` to `actions/preview`, and from there on it is an action l
 user sees what would happen and confirms. The model can do neither, is told that nothing holds yet,
 and a conversation that is opened again offers no old proposal.
 
+## Handing a task to a chat
+
+The workbench never sends anything to the model. Where it offers help, as with **Ask Codevello** at
+an action that cannot be done or a job that failed, it opens a chat with a title and puts the
+request into its prompt, for the user to read, change and send. A chat in which nothing was said
+yet is used for it; otherwise a new one is opened beside the others, which go on.
+
+In the VS Code extension this is one function, `Chats.openWith` in
+`editors/vscode/src/chat/chats.ts`:
+
+```ts
+openWith({ title: 'Failed job unit', prompt: '…', attachments: [uri], send: false })
+```
+
+- `title` names the chat until it is closed. `prompt` is added to what the user had written there.
+- `attachments` are files of the workspace, attached as if the user had chosen them.
+- `send: true` sends at once. Use it only behind a press that says so: by default nothing is sent.
+- `folder` chooses the project in a window with several, and `place: 'tab'` opens the chat in a tab
+  of the editor.
+- It answers with the key of the chat, or `undefined` if there is no room for another one, no folder
+  or no trust; the user is told why.
+
+The head of the workbench names the chats that are at work on this repository: those that answer,
+wait for the user or have a command running in the background. Each is a press away from its chat.
+
 ## Where repositories are looked for
 
 In the outermost folder with rules, and in the folder the checkouts of the repository's groups lie

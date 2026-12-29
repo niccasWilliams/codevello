@@ -3,6 +3,7 @@
 use crate::environment::SHARED_FILE;
 use crate::model::join;
 use codevello_gitlab::repos::Repo;
+use codevello_gitlab::source::is_settled;
 use codevello_terraform::tree::FileKind;
 use std::collections::VecDeque;
 use std::fs;
@@ -88,16 +89,22 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// Everything an answer about a repository depends on, as it was. A folder changes when
 /// something in it comes, goes or is replaced, so looking at the folders finds new files too.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Stamps(Vec<(PathBuf, Option<Stamp>)>);
+pub(crate) struct Stamps {
+    known: Vec<(PathBuf, Option<Stamp>)>,
+    /// Something had only just changed, and a change right after it would not show.
+    is_unsettled: bool,
+}
 
 impl Stamps {
     fn add(&mut self, path: PathBuf) {
         let stamp = stamp(&path);
-        self.0.push((path, stamp));
+        self.is_unsettled |= stamp.is_some_and(|stamp| !is_settled(stamp.modified));
+        self.known.push((path, stamp));
     }
 
     pub fn still_hold(&self) -> bool {
-        self.0.iter().all(|(path, known)| stamp(path) == *known)
+        let mut all = self.known.iter();
+        !self.is_unsettled && all.all(|(path, known)| stamp(path) == *known)
     }
 }
 
@@ -171,4 +178,30 @@ pub(crate) fn find(root: &Path, repo: Option<&Repo>) -> Found {
         }
     }
     found
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn what_has_only_just_changed_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.tf");
+        let holds = |modified: SystemTime| {
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            let mut stamps = Stamps::default();
+            stamps.add(path.clone());
+            stamps.still_hold()
+        };
+        let (now, hour) = (SystemTime::now(), Duration::from_secs(3600));
+        assert!(holds(now - hour));
+        assert!(holds(now + hour), "the clock of a server may be ahead");
+        // Set again until the look follows at once, however busy the machine is.
+        assert!((0..100).any(|_| !holds(SystemTime::now())));
+    }
 }

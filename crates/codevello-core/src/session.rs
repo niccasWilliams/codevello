@@ -103,6 +103,19 @@ pub struct SavedToolCall {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<SavedChange>,
+    /// What a question to the user asked and what was answered. The title and the outcome
+    /// of the call hold only the beginning of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<SavedQuestion>,
+}
+
+/// A question the model put to the user, in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedQuestion {
+    pub question: String,
+    /// The user's answer. Missing where the question was declined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
 }
 
 /// The size of a file change. What the file held before and after is kept beside the
@@ -290,6 +303,10 @@ impl SessionStore {
                 tool.change
                     .iter_mut()
                     .for_each(|change| scrub(&mut change.path));
+                if let Some(asked) = &mut tool.asked {
+                    scrub(&mut asked.question);
+                    asked.answer.iter_mut().for_each(scrub);
+                }
             }
         }
         if let Some(history) = &mut record.history {
@@ -480,6 +497,10 @@ mod tests {
             status: SavedToolStatus::Completed,
             duration_ms: Some(3),
             change: None,
+            asked: Some(SavedQuestion {
+                question: format!("Is {secret} the key?"),
+                answer: Some(format!("yes, {secret}")),
+            }),
         });
         record.messages.push(call);
         record.history = Some(serde_json::json!({ "messages": [{ "content": secret }] }));

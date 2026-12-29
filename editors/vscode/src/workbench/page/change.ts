@@ -20,32 +20,42 @@ function folderName(path: string): string {
   return path.split(/[\\/]/).filter((piece) => piece !== '').pop() ?? path;
 }
 
-const HANDED_WORDS: Readonly<Record<Handed, readonly [IconName, string]>> = {
-  started: ['check', 'A chat of its own is working on it.'],
-  composed: ['chat', 'It stands in the prompt of the chat, unsent. Read it there once more and send it.'],
-  waiting: ['clock', 'No chat was opened for it: this window has one prompt, and it is for this folder. Open its folder and paste the task into the chat there.'],
-};
+/** How a task reached a chat, as a sign and a sentence. Nothing here says more than happened. */
+function handedWords(how: Handed): readonly [IconName, string] {
+  switch (how.state) {
+    case 'started':
+      return ['check', 'A chat of its own is working on it.'];
+    case 'composed':
+      return ['chat', how.why === 'busy' ? 'It stands unsent in the prompt of a chat of its own: as many chats answer as can at once. Send it there when one is done.' : 'It stands in the prompt of the chat, unsent. Read it there once more and send it.'];
+    case 'waiting':
+      return how.why === 'elsewhere'
+        ? ['clock', 'No chat was opened for it: its folder is not open in this window, and a chat works only in a folder that is. Open the folder and give the task to the chat there.']
+        : ['clock', 'No chat was opened for it: no further chat can be opened right now. Close one that is done and ask for this again, or copy the task.'];
+  }
+}
 
 /**
  * The tasks of a change, each with every word a chat would be opened with. Nothing of a
  * prompt is cut or summed up: what an agent is told is read before anything starts.
  */
-function taskList(tasks: readonly Task[], handed?: readonly Handed[], open?: (place: Place) => void): HTMLElement {
+function taskList(tasks: readonly Task[], handed?: readonly Handed[], ways?: { open(place: Place): void; showChat(key: string): void }): HTMLElement {
   const items = tasks.map((task, index) => {
     const how = handed?.[index];
     const copy = button('Copy the Task', { class: 'secondary small with-icon' }, () => copyText(copy, task.prompt), icon('copy'), 'Copy the Task');
     const item = h(
       'details',
-      { class: `task${how === undefined ? '' : ` ${how}`}` },
+      { class: `task${how === undefined ? '' : ` ${how.state}`}` },
       h('summary', {}, icon('chevron'), h('span', { class: 'task-title' }, ...worded(task.title)), h('span', { class: 'muted task-where', title: task.cwd }, icon('folder'), exact(folderName(task.cwd)))),
-      how !== undefined && h('p', { class: `task-handed ${how}` }, icon(HANDED_WORDS[how][0]), h('span', {}, HANDED_WORDS[how][1])),
+      how !== undefined && h('p', { class: `task-handed ${how.state}` }, icon(handedWords(how)[0]), h('span', {}, handedWords(how)[1])),
       h('p', { class: 'muted task-cwd' }, 'Works in ', h('code', {}, exact(task.cwd))),
       h('pre', { class: 'task-prompt', tabindex: '0', 'aria-label': `What the chat is told for: ${task.title}` }, exact(task.prompt)),
       (task.attachments?.length ?? 0) > 0 && h('p', { class: 'muted task-files' }, 'With these files attached: ', ...(task.attachments ?? []).flatMap((file, at) => [at > 0 && ', ', h('code', {}, exact(file))])),
-      how === 'waiting' && h('div', { class: 'form-actions' }, copy, open !== undefined && button('Open the Folder', { class: 'quiet' }, () => open({ path: task.cwd }))),
+      how?.state === 'waiting' && h('div', { class: 'form-actions' }, how.why === 'elsewhere' && ways !== undefined && button('Open the Folder', { class: 'secondary small' }, () => ways.open({ path: task.cwd })), copy),
     );
-    item.open = how === undefined ? index < FEW_TASKS || tasks.length <= FEW_TASKS : how !== 'started' && tasks.length <= FEW_TASKS;
-    return h('li', {}, item);
+    item.open = how === undefined ? index < FEW_TASKS || tasks.length <= FEW_TASKS : how.state !== 'started' && tasks.length <= FEW_TASKS;
+    // The way to the chat stands beside the task, also while the task is folded.
+    const chat = how?.chat;
+    return h('li', {}, item, chat !== undefined && ways !== undefined && button(`Show the chat for: ${task.title}`, { class: 'link small with-icon task-chat' }, () => ways.showChat(chat), icon('chat'), 'Show the Chat'));
   });
   const all = button('Open All', { class: 'link small' }, () => {
     for (const item of list.querySelectorAll('details')) {
@@ -67,13 +77,15 @@ export interface ChangeHost {
   signIn(): void;
   openUrl(url: string): void;
   /** Hands a question to the chat, for the user to send. */
-  askChat(about: string, text: string): void;
+  askChat(about: string, text: string, title?: string): void;
   /** Shows another change in the same place, as the step that follows one that was made. */
   follow(request: ActionRequest, slot: HTMLElement, folder?: string): void;
   /** Something was changed, wholly or in part: what is shown elsewhere may be old now. */
   moved(): void;
   /** Opens a place the program named, such as the folder a task is for. */
   open(place: Place): void;
+  /** Brings a chat that came of a task to the front. */
+  showChat(key: string): void;
 }
 
 /** What a refusal is called, where the reason says more than "did not work". */
@@ -269,7 +281,7 @@ export class Change {
           ? go
           : button('Look Again', { class: 'secondary' }, () => void this.look()),
         preview.care !== 'danger' && gentler,
-        blocked !== null && button('Ask Codevello', { class: 'quiet' }, () => this.host.askChat(`I wanted to: ${preview.title}. It is not possible right now.`, blocked)),
+        blocked !== null && button('Ask Codevello', { class: 'quiet' }, () => this.host.askChat(`I wanted to: ${preview.title}. It is not possible right now.`, blocked, `Not possible: ${preview.title}`)),
         button(blocked === null ? 'Cancel' : 'Close', { class: 'quiet' }, () => this.close()),
       ),
     );
@@ -409,7 +421,7 @@ export class Change {
         next !== undefined && button(next.label, { class: 'secondary small', title: next.why }, () => this.host.follow(next.action, this.slot, this.folder)),
         button('Close', { class: 'icon-btn change-close' }, () => this.close(), icon('cross')),
       ),
-      (result.tasks?.length ?? 0) > 0 && taskList(result.tasks ?? [], (result.tasks ?? []).map((_, index) => handed[index] ?? 'waiting'), (place) => this.host.open(place)),
+      (result.tasks?.length ?? 0) > 0 && taskList(result.tasks ?? [], (result.tasks ?? []).map((_, index): Handed => handed[index] ?? { state: 'waiting' }), this.host),
     );
     this.host.moved();
     this.done(result);
