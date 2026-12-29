@@ -336,7 +336,7 @@ export class Change {
      */
     const lay = (now: readonly Handed[]): void => {
       const would = now.length === tasks.length ? now : [];
-      const held = document.activeElement;
+      const held = this.element.contains(document.activeElement) ? document.activeElement : null;
       list?.tell(would);
       const word = tasksAhead(would);
       const open = would.filter((one) => one.already === true);
@@ -357,8 +357,9 @@ export class Change {
         ask,
         cancel,
       );
-      if (held instanceof HTMLElement && !held.isConnected && this.element.isConnected) {
-        this.element.focus({ preventScroll: true });
+      // The keys stay where they were: on the same button if it is still there, else on the change.
+      if (held instanceof HTMLElement && document.activeElement !== held && (this.element.contains(held) || !held.isConnected) && this.element.isConnected) {
+        (held.isConnected ? held : this.element).focus({ preventScroll: true });
       }
     };
     this.shown = answer.id;
