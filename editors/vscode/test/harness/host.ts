@@ -62,7 +62,7 @@ const chats = taskChats<string>({
   open: (task) => {
     chatKey += 1;
     did.push(`${task.send ? 'send' : 'compose'} ${task.title} in ${task.folder}`);
-    return Promise.resolve(chatKey > Number(asked.get('mayOpen') ?? 12) ? undefined : `c${chatKey}`);
+    return Promise.resolve(chatKey > Number(asked.get('mayOpen') ?? 12) ? undefined : { key: `c${chatKey}`, sent: task.send });
   },
 });
 
