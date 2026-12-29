@@ -303,7 +303,7 @@ test('a window that goes leaves its chats in their tabs, for the next one to fin
   const window = open(context);
   const chat = await ready(window);
   const tabs = new ChatTabs(window.shop.uri as unknown as vscode.Uri, window.chats, () => undefined);
-  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => Promise.resolve(tabs.reveal(one, message)), inSight: () => true, inFront: (one) => tabs.inFront(one) });
+  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => tabs.reveal(one, message), inSight: () => true, inFront: (one) => tabs.inFront(one) });
   await window.chats.toTab(chat);
   const panel = editor.panels.find((one) => one.viewType === TAB_TYPE) as Panel;
   // As the editor does it: what the extension registered goes first, in the order it was registered.
@@ -318,7 +318,7 @@ test('only the tab of the chat is moved to a window of its own, once it is in fr
   const chat = await ready(window);
   const tabs = new ChatTabs(window.shop.uri as unknown as vscode.Uri, window.chats, () => undefined);
   context.after(() => tabs.dispose());
-  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => Promise.resolve(tabs.reveal(one, message)), inSight: () => true, inFront: (one) => tabs.inFront(one) });
+  window.chats.use({ side: () => undefined, tab: (one, there) => tabs.set(one, there), reveal: (one, message) => tabs.reveal(one, message), inSight: () => true, inFront: (one) => tabs.inFront(one) });
   await window.chats.toTab(chat);
   const panel = editor.panels.find((one) => one.viewType === TAB_TYPE) as Panel;
   const moves = (): number => editor.commands.filter(([name]) => name === 'workbench.action.moveEditorToNewWindow').length;
@@ -332,4 +332,41 @@ test('only the tab of the chat is moved to a window of its own, once it is in fr
   panel.moved.fire();
   await moving;
   assert.equal(moves(), 1);
+});
+
+test('a list opens once the page has the focus, and a chat that has not taken it by then does not any more', async (context) => {
+  const window = open(context);
+  const chat = await ready(window);
+  const told: ToView[] = [];
+  window.chats.use({ side: () => undefined, tab: () => undefined, reveal: (_, message) => Promise.resolve(void told.push(message)), inSight: () => true, inFront: () => Promise.resolve(true) });
+  await window.chats.show(chat);
+  const asked = told[0];
+  assert.ok(asked?.type === 'focus' && asked.ask !== undefined);
+  assert.equal(window.chats.stillWanted(asked), asked);
+  let opened = false;
+  const list = window.chats.toList().then(() => (opened = true));
+  window.chats.arrived(asked.ask - 1);
+  await pause(20);
+  assert.equal(opened, false, 'the page has yet to take the focus, and would take it from the list');
+  window.chats.arrived(asked.ask);
+  await pause(100);
+  assert.equal(opened, false, 'the window around the page may not know yet');
+  await list;
+  assert.deepEqual(window.chats.stillWanted(asked), { type: 'focus', ask: undefined });
+});
+
+test('a chat that took its time to open leaves the focus to the list that was opened meanwhile', async (context) => {
+  const window = open(context);
+  await ready(window);
+  send(window.chats.current, 'Go on.');
+  const told: ToView[] = [];
+  window.chats.use({ side: () => undefined, tab: () => undefined, reveal: (_, message) => Promise.resolve(void told.push(message)), inSight: () => true, inFront: () => Promise.resolve(true) });
+  await window.order({ method: 'test/hold', params: { what: 'session/load' } });
+  const opening = window.chats.openChat('before');
+  await until('the request', async () => (await window.calls('session/load')).length > 0);
+  await window.chats.toList();
+  await window.order({ method: 'test/release', params: { what: 'session/load' } });
+  await opening;
+  assert.equal(window.chats.chat, 'before');
+  assert.deepEqual(told, []);
 });

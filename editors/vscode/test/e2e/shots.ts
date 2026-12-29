@@ -234,11 +234,39 @@ async function atRest(port: number, selector: string, place: Place): Promise<{ w
 async function click(port: number, selector: string, place: Place = 'chat'): Promise<void> {
   const { window, at } = await atRest(port, selector, place);
   try {
-    const pointer = { ...at, button: 'left', clickCount: 1 };
-    await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
-    await window.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pointer });
-    await pause(HOLD_MS);
-    await window.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pointer });
+    await pressAt(window, at);
+  } finally {
+    window.close();
+  }
+}
+
+async function pressAt(window: Session, at: Point): Promise<void> {
+  const pointer = { ...at, button: 'left', clickCount: 1 };
+  await window.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+  await window.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pointer });
+  await pause(HOLD_MS);
+  await window.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pointer });
+}
+
+/** The same for something of the editor itself, such as a row of its lists. */
+async function clickWindow(port: number, selector: string): Promise<void> {
+  const window = await theWindow(port);
+  try {
+    const where = (): Promise<Point | null> => evaluate(window, `(() => { const box = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return box === undefined ? null : { x: box.left + Math.min(box.width / 2, 60), y: box.top + box.height / 2 }; })()`) as Promise<Point | null>;
+    // Something that slides in is pressed where it comes to rest.
+    let [before, at] = [await where(), null as Point | null];
+    for (let looks = 0; looks < 20; looks += 1) {
+      await pause(HOLD_MS);
+      at = await where();
+      if (at !== null && before !== null && Math.abs(at.x - before.x) < 1 && Math.abs(at.y - before.y) < 1) {
+        break;
+      }
+      before = at;
+    }
+    if (at === null) {
+      throw new Error(`the window has no ${selector}`);
+    }
+    await pressAt(window, at);
   } finally {
     window.close();
   }
@@ -333,6 +361,8 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return null;
       case 'click':
         return click(port, asked).then(() => null);
+      case 'clickWindow':
+        return clickWindow(port, asked).then(() => null);
       case 'clickSettings':
         return click(port, asked, 'settings').then(() => null);
       case 'readSettings':
@@ -359,7 +389,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|clickSettings|clickWorkbench|holdWorkbench|release|press|write|read|readSettings|readWorkbench|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|clickWindow|clickSettings|clickWorkbench|holdWorkbench|release|press|write|read|readSettings|readWorkbench|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }

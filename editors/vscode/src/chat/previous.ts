@@ -23,6 +23,7 @@ export async function pickChat(controller: Chats): Promise<void> {
     void vscode.window.showInformationMessage(controller.greeted ? 'This version of the codevello program keeps no chats.' : 'The codevello program is not running yet.');
     return;
   }
+  await controller.toList();
   const picker = vscode.window.createQuickPick<Row>();
   const folder = controller.project?.name ?? 'this folder';
   picker.title = 'Previous Chats';
@@ -58,7 +59,7 @@ export async function pickChat(controller: Chats): Promise<void> {
       return;
     }
     picker.hide();
-    void controller.openChat(chosen.chat.id).then(() => controller.focus());
+    void controller.openChat(chosen.chat.id);
   });
   picker.onDidTriggerItemButton(({ item }) => void remove(item.chat));
   picker.onDidHide(() => picker.dispose());

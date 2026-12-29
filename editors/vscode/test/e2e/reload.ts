@@ -25,7 +25,7 @@ async function aChatMovesIntoATab(): Promise<void> {
   await vscode.commands.executeCommand('codevello.focus');
   await until('the prompt', () => inView<boolean>("doc.querySelector('.composer')?.hidden === false").catch(() => false));
   await type(PROMPTS.plain);
-  await inView("doc.querySelector('textarea').focus()");
+  await cursorInPrompt('the command for the chat');
   await page('press', 'Enter');
   await until('the answer', async () => (await shown()).includes(ANSWERS.plain.slice(0, 20)));
   await vscode.commands.executeCommand('codevello.chatToTab');

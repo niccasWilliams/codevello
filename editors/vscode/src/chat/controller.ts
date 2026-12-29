@@ -1128,6 +1128,9 @@ export class ChatController {
       case 'ready':
         this.context = this.editorContext();
         return this.reset(true);
+      case 'arrived':
+        // The page keeps this for the window, which decides who has the focus.
+        return;
       case 'draft':
         return this.keepDraft(message.text);
       case 'send':
