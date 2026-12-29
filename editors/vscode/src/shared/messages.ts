@@ -21,7 +21,14 @@ export type ToView =
   /** Puts a request or mentions of files into the prompt, below what is written there. */
   | { readonly type: 'compose'; readonly request?: string; readonly mentions?: readonly string[] }
   /** The repository in a few facts above the chat, or `null` while that is not shown. */
-  | { readonly type: 'strip'; readonly strip: Strip | null };
+  | { readonly type: 'strip'; readonly strip: Strip | null }
+  /**
+   * Images the host read from files the user chose. The view scales them down, which only
+   * a page can, and attaches each like one that was pasted.
+   */
+  | { readonly type: 'scale'; readonly images: readonly { readonly name: string; readonly data: string }[] }
+  /** The content of a picture that was asked for, or without `data` that it is not there. */
+  | { readonly type: 'picture'; readonly id: string; readonly mimeType?: string; readonly data?: string };
 
 export type FromView =
   | { readonly type: 'ready' }
@@ -30,7 +37,25 @@ export type FromView =
       readonly text: string;
       readonly withFile: boolean;
       readonly withSelection: boolean;
+      /** The model gets a note in the place of every image; the chat keeps showing them. */
+      readonly withoutImages?: boolean;
     }
+  /** An image the user pasted, dropped or chose, scaled down already. `data` is Base64. */
+  | {
+      readonly type: 'attach';
+      readonly id: string;
+      readonly name: string;
+      readonly mimeType: string;
+      readonly data: string;
+      readonly width: number;
+      readonly height: number;
+    }
+  /** A file that has no path here: its text, or its bytes as Base64 where it is no text. */
+  | { readonly type: 'attachFile'; readonly name: string; readonly text?: string; readonly data?: string }
+  /** Files the user dropped by their address. The host looks at each before it is attached. */
+  | { readonly type: 'attachPaths'; readonly uris: readonly string[] }
+  | { readonly type: 'detach'; readonly id: string }
+  | { readonly type: 'getPicture'; readonly id: string }
   | { readonly type: 'stop' }
   | { readonly type: 'newChat' }
   | { readonly type: 'openChat'; readonly id: string }
@@ -47,7 +72,7 @@ export type FromView =
   | { readonly type: 'viewChanges'; readonly id: string }
   /** Takes the changes of an answer back, after the user was shown what that means. */
   | { readonly type: 'undoChanges'; readonly id: string }
-  | { readonly type: 'retry' }
+  | { readonly type: 'retry'; readonly withoutImages?: boolean }
   | { readonly type: 'setMode'; readonly value: string }
   | { readonly type: 'setModel'; readonly value: string }
   | { readonly type: 'setThought'; readonly value: string }
@@ -76,12 +101,25 @@ export const HOST_COMMANDS = [
   'openSettings',
   'previousChats',
   'addProjectProblems',
+  'attach',
 ] as const;
 export type HostCommand = (typeof HOST_COMMANDS)[number];
 
 /** Longest prompt the view may send; the wire limit is far above it. */
 export const MAX_PROMPT_CHARS = 200_000;
 const MAX_FIELD_CHARS = 4_096;
+/** One message of the protocol has 8 MiB; what is attached is below that as Base64 already. */
+export const MAX_ATTACHED_CHARS = 7_500_000;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function base64(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_ATTACHED_CHARS && value.length % 4 === 0 && BASE64.test(value);
+}
+
+function side(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 100_000;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -104,15 +142,41 @@ export function fromView(value: unknown): FromView | undefined {
     case 'compact':
     case 'dropProblems':
     case 'unqueue':
-    case 'retry':
       return { type: value['type'] };
+    case 'retry':
+      return { type: 'retry', ...(value['withoutImages'] === true ? { withoutImages: true } : {}) };
     case 'send': {
-      const { text, withFile, withSelection } = value;
-      if (typeof text !== 'string' || text.length > MAX_PROMPT_CHARS || text.trim() === '') {
+      // Without text it is a message only if something is attached, which the host knows.
+      const { text, withFile, withSelection, withoutImages } = value;
+      if (typeof text !== 'string' || text.length > MAX_PROMPT_CHARS) {
         return undefined;
       }
-      return { type: 'send', text, withFile: withFile === true, withSelection: withSelection === true };
+      return { type: 'send', text, withFile: withFile === true, withSelection: withSelection === true, ...(withoutImages === true ? { withoutImages: true } : {}) };
     }
+    case 'attach': {
+      const { id, name, mimeType, data, width, height } = value;
+      if (!short(id) || id === '' || !short(name) || typeof mimeType !== 'string' || !IMAGE_TYPES.includes(mimeType) || !base64(data) || !side(width) || !side(height)) {
+        return undefined;
+      }
+      return { type: 'attach', id, name, mimeType, data, width, height };
+    }
+    case 'attachFile': {
+      const { name, text, data } = value;
+      if (!short(name) || name === '') {
+        return undefined;
+      }
+      if (typeof text === 'string' && text.length <= MAX_ATTACHED_CHARS) {
+        return { type: 'attachFile', name, text };
+      }
+      return base64(data) ? { type: 'attachFile', name, data } : undefined;
+    }
+    case 'attachPaths': {
+      const uris = Array.isArray(value['uris']) ? value['uris'].filter(short) : [];
+      return uris.length > 0 && uris.length <= 50 ? { type: 'attachPaths', uris } : undefined;
+    }
+    case 'detach':
+    case 'getPicture':
+      return short(value['id']) && value['id'] !== '' ? { type: value['type'], id: value['id'] } : undefined;
     case 'approve': {
       const { requestId, choice } = value;
       return short(requestId) && short(choice) ? { type: 'approve', requestId, choice } : undefined;

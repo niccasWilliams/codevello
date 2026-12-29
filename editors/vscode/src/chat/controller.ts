@@ -31,6 +31,7 @@ import {
   usageReport,
 } from '../agent/protocol';
 import { ConnectionClosed, ErrorCode, RpcError, RpcPeer } from '../agent/rpc';
+import { attachmentUri, decodedBytes, imageRefusal, imageType, type Pending, SNIFF_BYTES } from '../shared/attachments';
 import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, Select, SettingsSection } from '../shared/model';
@@ -116,7 +117,24 @@ interface Queued {
   readonly text: string;
   readonly withFile: boolean;
   readonly withSelection: boolean;
+  readonly attachments: readonly Held[];
+  readonly withoutImages: boolean;
 }
+
+/** Something the user attached, with what is sent for it. */
+type Held = Pending &
+  (
+    | { readonly kind: 'image'; readonly mimeType: string; readonly data: string }
+    /** A file with a path: the program reads it. */
+    | { readonly kind: 'file'; readonly uri: string }
+    | { readonly kind: 'file'; readonly text: string }
+    | { readonly kind: 'file'; readonly blob: string }
+  );
+
+/** Files the user chooses at once are read up to this size to see whether they are images. */
+const MAX_IMAGE_FILE_BYTES = 40 * 1024 * 1024;
+/** The errors of a prompt that failed for its images. */
+const IMAGE_REASONS = ['images_unsupported', 'image_refused'];
 
 const AUTO_CONTEXT: readonly AutoContext[] = ['fileAndSelection', 'selection', 'never'];
 
@@ -156,6 +174,10 @@ export class ChatController {
   private handed: Attached | undefined;
   /** What the user sent while an answer was running. It is a prompt of its own, sent after it. */
   private queued: Queued | undefined;
+  /** Images and files that go with the next prompt. They stay while the view is hidden. */
+  private pending: Held[] = [];
+  private attachNote: string | undefined;
+  private nextAttachment = 1;
   /** Counts prompts and new chats, so the end of an answer that was left behind changes nothing. */
   private turn = 0;
   private started = false;
@@ -233,6 +255,10 @@ export class ChatController {
       },
       autoContext: this.autoContext(),
       ...(this.queued === undefined ? {} : { queued: this.queued.text }),
+      ...(this.queued === undefined || this.queued.attachments.length === 0 ? {} : { queuedWith: this.queued.attachments.length }),
+      ...(this.info?.attach === undefined ? {} : { attach: this.info.attach }),
+      ...(this.pending.length === 0 ? {} : { attachments: this.pending.map(waiting) }),
+      ...(this.attachNote === undefined ? {} : { attachNote: this.attachNote }),
       canSetUp: extensions['connections'] !== undefined,
       canSearchFiles: extensions['fileSearch'] !== undefined,
       canRefreshModels: live && extensions['modelRefresh'] !== undefined,
@@ -1014,7 +1040,19 @@ export class ChatController {
         this.context = editorContext.current();
         return this.reset();
       case 'send':
-        return this.prompt(message.text, message.withFile, message.withSelection);
+        return this.prompt(message.text, message.withFile, message.withSelection, message.withoutImages === true);
+      case 'attach':
+        return this.attachImage(message);
+      case 'attachFile':
+        return this.attachContent(message.name, message.text, message.data);
+      case 'attachPaths':
+        return this.attachFiles(message.uris.flatMap((uri) => fileUri(uri) ?? []));
+      case 'detach':
+        this.pending = this.pending.filter((entry) => entry.id !== message.id);
+        this.attachNote = undefined;
+        return this.refresh();
+      case 'getPicture':
+        return this.tellPicture(message.id);
       case 'stop':
         return this.stop();
       case 'newChat':
@@ -1034,7 +1072,7 @@ export class ChatController {
       case 'undoChanges':
         return this.undoChanges(message.id);
       case 'retry':
-        return this.retry();
+        return this.retry(message.withoutImages === true);
       case 'setMode':
         return this.choose('mode', message.value);
       case 'setModel':
@@ -1066,14 +1104,145 @@ export class ChatController {
     }
   }
 
-  /** Takes the waiting message out of the queue and gives its text back to the prompt. */
+  /** Takes the waiting message out of the queue and gives its text and what was attached back to the prompt. */
   private unqueue(): void {
     const queued = this.queued;
     if (queued !== undefined) {
       this.queued = undefined;
-      this.host.returnToPrompt(queued.text);
+      this.pending = [...queued.attachments, ...this.pending];
+      if (queued.text.trim() !== '') {
+        this.host.returnToPrompt(queued.text);
+      }
       this.refresh();
     }
+  }
+
+  // ----- images and files of a message -----
+
+  /** Says why something was not attached, where the user looks: at the prompt. */
+  private notAttached(why: string): void {
+    this.attachNote = why;
+    this.refresh();
+  }
+
+  private hold(entry: Held): void {
+    this.pending.push(entry);
+    this.attachNote = undefined;
+    this.refresh();
+  }
+
+  /** An image the view scaled down. What a message may carry is checked here once more. */
+  private attachImage(image: Extract<FromView, { type: 'attach' }>): void {
+    const limits = this.info?.attach?.images;
+    if (limits === undefined || this.pending.some((entry) => entry.id === image.id)) {
+      return;
+    }
+    const bytes = decodedBytes(image.data);
+    const start = Buffer.from(image.data.slice(0, 24), 'base64');
+    const type = imageType(start);
+    if (type !== image.mimeType || !limits.mimeTypes.includes(type)) {
+      return this.notAttached(`${image.name} is not an image the program takes.`);
+    }
+    const refused = imageRefusal(limits, this.pending, bytes);
+    if (refused !== undefined) {
+      return this.notAttached(refused);
+    }
+    this.hold({ id: image.id, kind: 'image', name: image.name, bytes, width: image.width, height: image.height, mimeType: type, data: image.data });
+  }
+
+  /** Something without a path: a file dropped from another program, as its text or its bytes. */
+  private attachContent(name: string, text: string | undefined, data: string | undefined): void {
+    if (this.info?.attach?.files === undefined) {
+      return;
+    }
+    const id = `f${this.nextAttachment++}`;
+    if (text !== undefined) {
+      return this.hold({ id, kind: 'file', name, bytes: Buffer.byteLength(text), text });
+    }
+    if (data !== undefined) {
+      this.hold({ id, kind: 'file', name, bytes: decodedBytes(data), blob: data });
+    }
+  }
+
+  /**
+   * Files the user chose or dropped, by their place. An image among them goes to the view,
+   * which scales it down and attaches it like one that was pasted. Anything else is named
+   * to the program, which reads it when the message is sent.
+   */
+  private async attachFiles(uris: readonly vscode.Uri[]): Promise<void> {
+    const limits = this.info?.attach;
+    if (limits === undefined) {
+      return;
+    }
+    const images: { name: string; data: string }[] = [];
+    let refused: string | undefined;
+    for (const uri of uris) {
+      const name = path.basename(uri.fsPath);
+      try {
+        const stat = await vscode.workspace.fs.stat(uri);
+        if ((stat.type & vscode.FileType.File) === 0) {
+          refused = `${name} is a folder. Name it with @ instead.`;
+          continue;
+        }
+        const content = stat.size <= MAX_IMAGE_FILE_BYTES ? await vscode.workspace.fs.readFile(uri) : new Uint8Array();
+        if (imageType(content.subarray(0, SNIFF_BYTES)) !== undefined) {
+          images.push({ name, data: Buffer.from(content).toString('base64') });
+        } else if (limits.files === undefined) {
+          refused = `${name} is not an image, and this program takes no other files.`;
+        } else if (this.pending.some((entry) => 'uri' in entry && entry.uri === uri.toString())) {
+          continue;
+        } else {
+          this.pending.push({ id: `f${this.nextAttachment++}`, kind: 'file', name, bytes: stat.size, where: this.shown(uri.fsPath), uri: uri.toString() });
+        }
+      } catch {
+        refused = `${name} could not be read.`;
+      }
+    }
+    this.attachNote = refused;
+    this.refresh();
+    if (images.length > 0) {
+      this.send({ type: 'scale', images });
+    }
+  }
+
+  /** Lets the user choose files and images to go with the next message. */
+  private async chooseFiles(): Promise<void> {
+    if (this.info?.attach === undefined) {
+      return;
+    }
+    const chosen = await vscode.window.showOpenDialog({
+      canSelectMany: true,
+      canSelectFiles: true,
+      canSelectFolders: false,
+      openLabel: 'Attach',
+      title: 'Attach to the message',
+      ...(this.project === undefined ? {} : { defaultUri: this.project.uri }),
+      ...(this.info.attach.files === undefined ? { filters: { Images: ['png', 'jpg', 'jpeg', 'webp', 'gif'] } } : {}),
+    });
+    if (chosen !== undefined && chosen.length > 0) {
+      await this.attachFiles(chosen);
+    }
+  }
+
+  /** The content of a picture the view shows: one that waits at the prompt, or one of the chat. */
+  private tellPicture(id: string): void {
+    const waits = [...this.pending, ...(this.queued?.attachments ?? [])].find((entry) => entry.id === id);
+    const found = waits !== undefined && 'data' in waits ? waits : this.transcript.pictures.get(id);
+    this.send(found === undefined ? { type: 'picture', id } : { type: 'picture', id, mimeType: found.mimeType, data: found.data });
+  }
+
+  /** What was attached, as the blocks of a prompt. Only these carry the mark of the user's own hand. */
+  private attachedBlocks(attachments: readonly Held[]): Record<string, unknown>[] {
+    return attachments.map((entry) => {
+      if ('data' in entry) {
+        return { type: 'image', mimeType: entry.mimeType, data: entry.data, uri: attachmentUri(entry.name) };
+      }
+      if ('uri' in entry) {
+        return { type: 'resource_link', uri: entry.uri, name: entry.name, _meta: { 'codevello/byHand': true } };
+      }
+      const resource = 'text' in entry ? { text: entry.text } : { blob: entry.blob };
+      return { type: 'resource', resource: { uri: attachmentUri(entry.name), ...resource } };
+    });
   }
 
   /**
@@ -1081,19 +1250,24 @@ export class ChatController {
    * the next prompt once that answer is done. It is never an answer to what the program
    * asks meanwhile: an approval or a question is answered where it is shown, or not at all.
    */
-  private async prompt(prompt: string, withFile: boolean, withSelection: boolean): Promise<void> {
+  private async prompt(prompt: string, withFile: boolean, withSelection: boolean, withoutImages = false, sent?: readonly Held[]): Promise<void> {
     const peer = this.peer;
     const sessionId = this.sessionId;
-    if (peer === undefined || sessionId === undefined || this.blocked !== undefined) {
+    const attachments = sent ?? this.pending;
+    if (peer === undefined || sessionId === undefined || this.blocked !== undefined || (prompt.trim() === '' && attachments.length === 0)) {
       return;
     }
     // Typed, the command does what its button does, and is no message of the conversation.
     if (prompt.trim() === '/compact' && this.commands.includes('compact') && !this.running) {
       return this.compact();
     }
+    if (sent === undefined) {
+      this.pending = [];
+      this.attachNote = undefined;
+    }
     if (this.running) {
-      const text = this.queued === undefined ? prompt : `${this.queued.text}\n\n${prompt}`;
-      this.queued = { text, withFile, withSelection };
+      const text = this.queued === undefined || this.queued.text === '' ? prompt : prompt === '' ? this.queued.text : `${this.queued.text}\n\n${prompt}`;
+      this.queued = { text, withFile, withSelection, attachments: [...(this.queued?.attachments ?? []), ...attachments], withoutImages: withoutImages || this.queued?.withoutImages === true };
       return this.refresh();
     }
     // From here on there is something to come back to after a reload.
@@ -1101,20 +1275,30 @@ export class ChatController {
     const context = editorContext.blocks(withFile, withSelection);
     const handed = this.handed;
     this.handed = undefined;
-    const labels = handed === undefined ? context.labels : [...context.labels, label(handed)];
-    this.apply(this.transcript.user(prompt, labels));
+    const files = attachments.filter((entry) => entry.kind === 'file').map((entry) => entry.where ?? entry.name);
+    const labels = [...files, ...context.labels, ...(handed === undefined ? [] : [label(handed)])];
+    const pictures = attachments.flatMap((entry) => {
+      if (!('data' in entry)) {
+        return [];
+      }
+      this.transcript.pictures.put(entry.id, entry.mimeType, entry.data);
+      return [waiting(entry)];
+    });
+    this.apply(this.transcript.user(prompt, labels, pictures));
     const told = handed === undefined ? [] : [{ type: 'text', text: block(handed) }];
-    await this.converse(peer, { sessionId, prompt: [{ type: 'text', text: prompt }, ...told, ...context.blocks] });
+    const written = prompt.trim() === '' ? [] : [{ type: 'text', text: prompt }];
+    const blocks = [...written, ...this.attachedBlocks(attachments), ...told, ...context.blocks];
+    await this.converse(peer, { sessionId, prompt: blocks, ...(withoutImages ? { _meta: { 'codevello/withoutImages': true } } : {}) });
   }
 
   /** Has the program repeat the request that failed. Nothing is sent or done a second time. */
-  private async retry(): Promise<void> {
+  private async retry(withoutImages = false): Promise<void> {
     const failed = this.transcript.snapshot().some((item) => item.kind === 'notice' && item.retry === true);
     if (this.peer === undefined || this.sessionId === undefined || this.blocked !== undefined || this.running || !failed) {
       return;
     }
     this.apply(this.transcript.retried());
-    await this.converse(this.peer, { sessionId: this.sessionId, prompt: [], _meta: { 'codevello/retry': true } });
+    await this.converse(this.peer, { sessionId: this.sessionId, prompt: [], _meta: { 'codevello/retry': true, ...(withoutImages ? { 'codevello/withoutImages': true } : {}) } });
   }
 
   /** One request of the conversation and the answer to it, up to its end. */
@@ -1145,14 +1329,15 @@ export class ChatController {
       this.apply(this.transcript.settle());
       // A request that is wrong in itself, or too large to be sent, fails the same way again.
       const hopeless = error instanceof RpcError && error.code === (ErrorCode.InvalidRequest as number);
-      this.apply(this.transcript.failed(describe(error), this.offers('retry') && !hopeless));
+      const images = error instanceof RpcError && IMAGE_REASONS.includes(text(record(error.data)['reason']) ?? '');
+      this.apply(this.transcript.failed(describe(error), this.offers('retry') && (!hopeless || images), images));
     } finally {
       if (generation === this.generation && turn === this.turn) {
         this.running = false;
         const next = this.queued;
         if (next !== undefined && done) {
           this.queued = undefined;
-          void this.prompt(next.text, next.withFile, next.withSelection);
+          void this.prompt(next.text, next.withFile, next.withSelection, next.withoutImages, next.attachments);
         } else {
           // Stopped or failed: what was to follow is the user's to send again, or not.
           this.unqueue();
@@ -1505,6 +1690,8 @@ export class ChatController {
         return this.hand(this.problemsOfProject());
       case 'previousChats':
         return this.host.previousChats();
+      case 'attach':
+        return this.chooseFiles();
       case 'pickFolder': {
         const picked = await vscode.window.showWorkspaceFolderPick({
           placeHolder: 'Folder for a new chat',
@@ -1514,6 +1701,29 @@ export class ChatController {
         }
       }
     }
+  }
+}
+
+/** What the view is told of something that waits at the prompt: all but its content. */
+function waiting(entry: Held): Pending {
+  return {
+    id: entry.id,
+    kind: entry.kind,
+    name: entry.name,
+    ...(entry.bytes === undefined ? {} : { bytes: entry.bytes }),
+    ...(entry.width === undefined ? {} : { width: entry.width }),
+    ...(entry.height === undefined ? {} : { height: entry.height }),
+    ...(entry.where === undefined ? {} : { where: entry.where }),
+  };
+}
+
+/** The place of a file the view named, or nothing for any other address. */
+function fileUri(address: string): vscode.Uri | undefined {
+  try {
+    const uri = vscode.Uri.parse(address, true);
+    return uri.scheme === 'file' ? uri : undefined;
+  } catch {
+    return undefined;
   }
 }
 

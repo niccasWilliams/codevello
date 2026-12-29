@@ -2,6 +2,7 @@
 // webview, which only draws: closing and reopening the view loses nothing.
 
 import type { ChoiceGroup, ContextReport, QuestionOption, UsageReport } from '../agent/protocol';
+import type { Limits, Pending, Picture } from './attachments';
 import type { ChatEntry } from './chats';
 
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed';
@@ -71,7 +72,16 @@ export interface ChangedFile extends DiffSummary {
 }
 
 export type Item =
-  | { readonly id: string; readonly kind: 'user'; readonly text: string; readonly attached: readonly string[] }
+  | {
+      readonly id: string;
+      readonly kind: 'user';
+      readonly text: string;
+      readonly attached: readonly string[];
+      /** The images that went with it. Their content is asked for when they are shown. */
+      readonly pictures?: readonly Picture[];
+      /** Sent while an answer ran and not taken up yet: it can still be taken back. */
+      readonly waiting?: boolean;
+    }
   | { readonly id: string; readonly kind: 'assistant'; readonly text: string }
   | { readonly id: string; readonly kind: 'thought'; readonly text: string }
   | {
@@ -111,6 +121,8 @@ export type Item =
       readonly text: string;
       /** The request that failed can be repeated. */
       readonly retry?: boolean;
+      /** It failed for its images, so it can be repeated without them too. */
+      readonly withoutImages?: boolean;
     };
 
 export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'kind'>> & {
@@ -118,6 +130,8 @@ export type ItemPatch = Partial<Omit<Extract<Item, { kind: 'tool' }>, 'id' | 'ki
   /** Of a prompt that is told again in pieces. */
   readonly text?: string;
   readonly attached?: readonly string[];
+  readonly pictures?: readonly Picture[];
+  readonly waiting?: boolean;
   readonly files?: readonly ChangedFile[];
   readonly retry?: boolean;
 };
@@ -188,6 +202,14 @@ export interface Frame {
   readonly autoContext: AutoContext;
   /** The message written while an answer was running, which is sent when that answer is done. */
   readonly queued?: string;
+  /** How many images and files wait with it. */
+  readonly queuedWith?: number;
+  /** What a message may carry besides text. Missing for a program that takes text alone. */
+  readonly attach?: Limits;
+  /** What waits at the prompt to go with the next message. */
+  readonly attachments?: readonly Pending[];
+  /** Why the last thing was not attached, until something else is. */
+  readonly attachNote?: string;
   readonly canSetUp: boolean;
   readonly canSearchFiles: boolean;
   /** The connection in use can be asked again which models it serves. */

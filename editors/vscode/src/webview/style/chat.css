@@ -1430,3 +1430,138 @@ button.option.quiet:hover:not(:disabled) {
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
+
+/* ----- images of a message ----- */
+
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin: 0 0 var(--s3);
+  padding: 0;
+  list-style: none;
+  white-space: normal;
+}
+
+.pictures:last-child {
+  margin-bottom: 0;
+}
+
+.pictures li {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+button.picture {
+  display: block;
+  height: 64px;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: zoom-in;
+}
+
+button.picture:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+button.picture:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.picture img:not([src]) {
+  visibility: hidden;
+}
+
+/* An image the program no longer has: its name, quietly, where it was. */
+.picture.gone {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  max-width: 100%;
+  height: 24px;
+  padding: 0 var(--s4);
+  color: var(--muted);
+  font-size: var(--small);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.picture.gone .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.picture-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The picture larger, over the whole view. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4) var(--s4);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  cursor: zoom-out;
+}
+
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  flex: none;
+  min-width: 0;
+  cursor: default;
+}
+
+.lightbox-caption {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s4);
+  flex: 1;
+  min-width: 0;
+}
+
+.lightbox-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.lightbox-detail {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-image {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  cursor: default;
+}

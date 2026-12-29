@@ -220,6 +220,63 @@ function plainQuestion(): Item[] {
   return [user('Clean up the branches.'), question('Delete the 4 merged branches on the remote too?', [{ label: 'Yes' }, { label: 'Only here' }, { label: 'No' }], { freeText: false })];
 }
 
+/** A drawing for a picture of a scene: stripes of two greys, as a bitmap of a few bytes. */
+function bitmap(width: number, height: number): string {
+  const row = Math.ceil((width * 3) / 4) * 4;
+  const bytes = new Uint8Array(54 + row * height);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x42, 0x4d]);
+  view.setUint32(2, bytes.length, true);
+  view.setUint32(10, 54, true);
+  view.setUint32(14, 40, true);
+  view.setInt32(18, width, true);
+  view.setInt32(22, height, true);
+  view.setUint16(26, 1, true);
+  view.setUint16(28, 24, true);
+  view.setUint32(34, row * height, true);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const shade = y < height / 6 ? 70 : (x + y) % 24 < 3 ? 120 : x < width / 4 ? 95 : 150;
+      bytes.set([shade + 20, shade, shade - 10], 54 + y * row + x * 3);
+    }
+  }
+  let binary = '';
+  bytes.forEach((byte) => (binary += String.fromCharCode(byte)));
+  return btoa(binary);
+}
+
+const ATTACH: NonNullable<Frame['attach']> = {
+  images: { mimeTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], maxCount: 10, maxBytes: 3_750_000, maxTotalBytes: 5_500_000, suggestedSide: 2048 },
+  files: { maxBytes: 8_388_608 },
+};
+const SHOT = { id: 'shot-1', kind: 'image', name: 'Screenshot 2031-04-02 at 10.14.22.png', bytes: 412_300, width: 1728, height: 1080 } as const;
+const PHOTO = { id: 'shot-2', kind: 'image', name: 'whiteboard.jpg', bytes: 1_240_000, width: 1536, height: 2048 } as const;
+const LOG = { id: 'f1', kind: 'file', name: 'build.log', bytes: 84_200, where: '/home/me/Downloads/build.log' } as const;
+const SHAPES: Readonly<Record<string, readonly [number, number]>> = { 'shot-1': [64, 40], 'shot-2': [30, 40], 'old-1': [64, 36] };
+
+function pictured(): Item[] {
+  return [
+    {
+      id: id(),
+      kind: 'user',
+      text: 'The total is cut off on the phone, see the first picture. The second is from before the change.',
+      attached: ['/home/me/Downloads/build.log'],
+      pictures: [
+        { id: 'shot-1', name: SHOT.name, width: 1728, height: 1080, bytes: 412_300 },
+        { id: 'old-1', name: 'before.png', width: 1280, height: 720, bytes: 98_000 },
+        { id: 'gone-1', name: 'Screenshot of the old checkout.png', missing: true },
+      ],
+    },
+    says('In the first picture the total wraps below the button, because the row does not shrink.'),
+    reads('src/checkout/Summary.tsx'),
+  ];
+}
+
+const BLIND: Frame['model'] = {
+  current: 'team::coder-32b',
+  groups: [{ name: 'Team profile', options: [{ value: 'team::coder-32b', name: 'coder-32b', images: 'no' }, { value: 'team::vision-m', name: 'vision-m', images: 'yes' }] }],
+};
+
 const scene = (items: Item[], frame: Partial<Frame> = {}, then: Scene['then'] = []): Scene => ({ frame: { ...FRAME, ...frame }, items, then });
 
 /** An empty chat, which is also what an address without a scene shows. */
@@ -235,11 +292,26 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   risky: scene(risky(), { running: true, runningSince: NOW - 9000, ...(FRAME.mode === undefined ? {} : { mode: { ...FRAME.mode, current: 'auto' } }) }),
   question: scene(questions(), { running: true, runningSince: NOW - 30_000 }),
   'question-plain': scene(plainQuestion(), { running: true, runningSince: NOW - 5000 }),
+  attach: scene(finished().slice(0, 3), { attach: ATTACH, attachments: [SHOT, PHOTO, LOG] }),
+  'attach-refused': scene([], { title: '', attach: ATTACH, attachments: [SHOT], attachNote: 'The images of a message can have 5.5 MB together. Send this one with the next message.' }),
+  'attach-blind': scene(finished().slice(0, 3), { attach: ATTACH, attachments: [SHOT, LOG], ...(BLIND === undefined ? {} : { model: BLIND }) }),
+  pictures: scene(pictured(), { attach: ATTACH }),
+  'pictures-failed': scene(
+    [
+      ...pictured().slice(0, 1),
+      { id: id(), kind: 'notice', severity: 'error', title: 'The request failed', text: 'The model coder-32b does not see images. Choose another model, or send the message without them.', retry: true, withoutImages: true },
+    ],
+    { attach: ATTACH, ...(BLIND === undefined ? {} : { model: BLIND }) },
+  ),
 };
 
 /** What the host would say to something the page asked, as far as a scene can know. */
 export function answerTo(_scene: Scene, message: FromView): ToView[] {
   switch (message.type) {
+    case 'getPicture': {
+      const shape = SHAPES[message.id];
+      return [shape === undefined ? { type: 'picture', id: message.id } : { type: 'picture', id: message.id, mimeType: 'image/bmp', data: bitmap(shape[0], shape[1]) }];
+    }
     case 'searchFiles':
       return [{ type: 'files', seq: message.seq, paths: ['src/payment/retry.ts', 'src/payment/charge.ts', 'docs/payments.md'].filter((path) => path.includes(message.query)) }];
     case 'getContext':

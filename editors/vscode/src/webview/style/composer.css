@@ -533,3 +533,176 @@ button.send.stop .icon path {
   padding-top: var(--s4);
   border-top: 1px solid var(--line);
 }
+
+/* ----- images and files that go with the next message ----- */
+
+.box {
+  position: relative;
+}
+
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding: var(--s3) var(--s3) 0;
+  cursor: default;
+}
+
+.attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  max-width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 0 0 var(--s3);
+  font-size: var(--small);
+  background: var(--tint);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.attachment.image {
+  padding-left: 1px;
+}
+
+.attachment-sign {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+}
+
+.attachment-sign .icon {
+  width: 13px;
+  height: 13px;
+}
+
+button.attachment-look {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--code);
+  border-radius: 2px;
+  cursor: zoom-in;
+}
+
+button.attachment-look:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.attachment-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.attachment-thumb:not([src]) {
+  visibility: hidden;
+}
+
+.attachment-name {
+  flex: 0 1 auto;
+  min-width: 2ch;
+  max-width: 22ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.attachment-size {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button.attachment-remove {
+  width: 22px;
+  height: 22px;
+  margin-right: 2px;
+}
+
+button.attachment-remove .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tray-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.tray-note .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+}
+
+.tray-note .spin {
+  flex: none;
+  margin-top: 2px;
+}
+
+.tray-note.warn {
+  color: var(--fg);
+}
+
+.tray-note.warn .icon {
+  color: var(--warn);
+}
+
+/* Where a drop lands, shown while something is held over the view. It takes no presses:
+   the drop is taken by the page beneath it. */
+.drop-place {
+  position: absolute;
+  inset: -1px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--vscode-input-background);
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius-l);
+  pointer-events: none;
+}
+
+.drop-place[hidden] {
+  display: none;
+}
+
+.controls button.attach {
+  flex: none;
+}
+
+/* A strip with two ways on: they go below what it says where the view is narrow. */
+.strip.wraps {
+  flex-wrap: wrap;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.strip.wraps .strip-text {
+  flex: 1 1 12ch;
+}
+
+.strip-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-left: auto;
+}

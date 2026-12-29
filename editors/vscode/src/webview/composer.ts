@@ -1,13 +1,16 @@
 // The prompt: text, the context that goes with it, mode and model, send and stop.
 
 import type { Choice } from '../agent/protocol';
+import { type Pending, sizeText } from '../shared/attachments';
 import { withMentions, withRequest } from '../shared/draft';
 import { tokens } from '../shared/format';
 import type { AutoContext, ContextAnswer, Frame, Select } from '../shared/model';
 import { usageShown } from '../shared/usage';
 import { draft, keepDraft, send } from './api';
+import { attachAll, attachRead, carriesFiles, draggedUris, pictureUrl } from './attach';
 import { contextBody, ring } from './context';
 import { add, button, h, icon, iconButton, type IconName, set } from './dom';
+import { showPicture } from './lightbox';
 import { pathParts } from './render';
 import { closeFloating, type Menu, type MenuContent, type MenuGroup, openMenu, openPopover, picker } from './menu';
 
@@ -55,6 +58,11 @@ export class Composer {
   });
   private readonly queued = h('div', { class: 'queued' });
   private readonly chips = h('div', { class: 'chips' });
+  /** What is attached to the next message, each with the way to take it out again. */
+  private readonly tray = h('div', { class: 'tray', role: 'group', 'aria-label': 'Attached to the next message' });
+  private readonly dropPlace = h('div', { class: 'drop-place', 'aria-hidden': 'true' }, icon('clip'), h('span', {}, 'Drop to attach'));
+  /** Said while something that was pasted or dropped is looked at, and of what was not taken. */
+  private said = '';
   private readonly suggestions = h('div', { class: 'suggestions', id: 'file-suggestions', role: 'listbox', 'aria-label': 'Files' });
   private readonly controls = h('div', { class: 'controls' });
   /** What is said above the prompt for as long as it holds: a mode that acts unasked, a window that fills up. */
@@ -67,7 +75,7 @@ export class Composer {
   /** What the user switched on or off, by label, so a new selection starts as the setting says. */
   private readonly choice = new Map<string, boolean>();
   /** What the parts above and below the prompt were last drawn from. */
-  private readonly drawn = { queued: '', chips: '', controls: '', strips: '' };
+  private readonly drawn = { queued: '', chips: '', controls: '', strips: '', tray: '' };
   private submitButton: HTMLButtonElement | undefined;
   private found: readonly string[] = [];
   private chosen = 0;
@@ -77,7 +85,9 @@ export class Composer {
   constructor() {
     this.suggestions.hidden = true;
     this.queued.hidden = true;
-    const box = h('div', { class: 'box' }, this.chips, this.input, this.controls);
+    this.tray.hidden = true;
+    this.dropPlace.hidden = true;
+    const box = h('div', { class: 'box' }, this.chips, this.tray, this.input, this.controls, this.dropPlace);
     // A press anywhere in the box that is on no control goes to the prompt.
     box.addEventListener('mousedown', (event) => {
       if (event.target === box || event.target === this.controls || event.target === this.chips) {
@@ -102,6 +112,15 @@ export class Composer {
       }
     }).observe(this.input);
     this.input.addEventListener('keydown', (event) => this.key(event));
+    this.input.addEventListener('paste', (event) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      // A screenshot or a copied file. Text that is pasted stays text of the prompt.
+      if (files.length > 0 && this.frame?.attach !== undefined) {
+        event.preventDefault();
+        void this.take(files);
+      }
+    });
+    this.watchDrops();
     this.input.addEventListener('blur', () => setTimeout(() => this.closeSuggestions(), 150));
     queueMicrotask(() => this.grow());
   }
@@ -137,9 +156,11 @@ export class Composer {
   update(frame: Frame): void {
     this.frame = frame;
     this.input.placeholder = frame.running ? 'Queue the next message' : PLACEHOLDER;
-    this.draw('queued', frame.queued ?? '', () => this.drawQueued());
+    this.draw('queued', JSON.stringify([frame.queued, frame.queuedWith]), () => this.drawQueued());
+    this.draw('tray', JSON.stringify([frame.attachments, frame.attachNote, this.said]), () => this.drawTray());
+    this.enableSubmit();
     this.draw('chips', JSON.stringify([frame.context, frame.autoContext]), () => this.drawChips());
-    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting]), () => this.drawStrips());
+    this.draw('strips', JSON.stringify([frame.mode, frame.usage, frame.canCompact, frame.running, frame.compacting, this.blind()]), () => this.drawStrips());
     if (this.menu !== undefined) {
       // The button a list hangs on stays until the list is closed; the list itself follows.
       const select = this.selectOf(this.menu.kind);
@@ -150,11 +171,11 @@ export class Composer {
       }
       return;
     }
-    const controls = [frame.mode, frame.model, frame.thought, frame.usage, frame.running, frame.canRefreshModels, frame.canSetUp, frame.canShowContext];
+    const controls = [frame.mode, frame.model, frame.thought, frame.usage, frame.running, frame.canRefreshModels, frame.canSetUp, frame.canShowContext, frame.attach !== undefined];
     this.draw('controls', JSON.stringify(controls), () => this.drawControls());
   }
 
-  private draw(part: 'queued' | 'chips' | 'controls' | 'strips', from: string, draw: () => void): void {
+  private draw(part: 'queued' | 'chips' | 'controls' | 'strips' | 'tray', from: string, draw: () => void): void {
     if (this.drawn[part] !== from) {
       this.drawn[part] = from;
       draw();
@@ -163,7 +184,9 @@ export class Composer {
 
   /** The message that waits for the answer to end, and the way to take it back. */
   private drawQueued(): void {
-    const text = this.frame?.queued;
+    const more = this.frame?.queuedWith ?? 0;
+    const written = this.frame?.queued;
+    const text = written === undefined ? undefined : written === '' ? `${more} attached` : more > 0 ? `${written} (${more} attached)` : written;
     this.queued.hidden = text === undefined;
     if (text === undefined) {
       this.queued.replaceChildren();
@@ -173,6 +196,127 @@ export class Composer {
     const back = iconButton(`Next message: ${state}`, 'cross', () => send({ type: 'unqueue' }));
     back.title = state;
     this.queued.replaceChildren(h('span', { class: 'queued-label' }, 'Next'), h('span', { class: 'queued-text' }, text), back);
+  }
+
+  // ----- images and files -----
+
+  /** Attaches what was pasted, dropped or read, and says what could not be taken. */
+  private async take(files: readonly File[], read?: readonly { readonly name: string; readonly data: string }[]): Promise<void> {
+    const limits = this.frame?.attach;
+    if (limits === undefined) {
+      return;
+    }
+    this.say('Reading\u2026');
+    const refused = read === undefined ? await attachAll(files, limits) : await attachRead(read, limits);
+    this.say(refused.length === 0 ? '' : `Not attached: ${refused.join(', ')}. ${limits.files === undefined ? 'Only images can go with a message here.' : 'It is too large, or no image that can be read.'}`);
+  }
+
+  /** Images the host read from files the user chose. */
+  scale(images: readonly { readonly name: string; readonly data: string }[]): void {
+    void this.take([], images);
+  }
+
+  private say(text: string): void {
+    this.said = text;
+    if (this.frame !== undefined) {
+      this.update(this.frame);
+    }
+  }
+
+  /**
+   * A drop anywhere on the view attaches. The editor keeps a drag away from this page
+   * unless Shift is held, so the place shows only then, and the button says how.
+   */
+  private watchDrops(): void {
+    let depth = 0;
+    const leave = (): void => {
+      depth = 0;
+      this.dropPlace.hidden = true;
+    };
+    const ours = (event: DragEvent): boolean => this.frame?.attach !== undefined && carriesFiles(event.dataTransfer);
+    document.addEventListener('dragenter', (event) => {
+      if (ours(event)) {
+        depth += 1;
+        this.dropPlace.hidden = false;
+      }
+    });
+    document.addEventListener('dragleave', () => {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) {
+        leave();
+      }
+    });
+    document.addEventListener('dragover', (event) => {
+      if (ours(event) && event.dataTransfer !== null) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+      }
+    });
+    document.addEventListener('drop', (event) => {
+      leave();
+      if (!ours(event) || event.dataTransfer === null) {
+        return;
+      }
+      event.preventDefault();
+      const files = [...event.dataTransfer.files];
+      const uris = draggedUris(event.dataTransfer);
+      // With an address the host reads the file itself, which keeps its path for the program.
+      if (uris.length > 0) {
+        send({ type: 'attachPaths', uris });
+      } else if (files.length > 0) {
+        void this.take(files);
+      }
+      this.input.focus();
+    });
+  }
+
+  private attachment(entry: Pending): HTMLElement {
+    const size = entry.bytes === undefined ? '' : sizeText(entry.bytes);
+    const detail = entry.kind === 'image' && entry.width !== undefined && entry.height !== undefined ? `${entry.width} \u00d7 ${entry.height}, ${size}` : size;
+    const remove = iconButton(`Remove ${entry.name}`, 'cross', () => send({ type: 'detach', id: entry.id }), { class: 'attachment-remove', 'data-focus': `remove:${entry.id}` });
+    const name = h('span', { class: 'attachment-name' }, entry.name);
+    const meta = h('span', { class: 'attachment-size' }, entry.kind === 'image' ? size : detail);
+    if (entry.kind !== 'image') {
+      return h('div', { class: 'attachment', title: `${entry.where ?? entry.name}${detail === '' ? '' : `, ${detail}`}` }, h('span', { class: 'attachment-sign' }, icon('file')), name, meta, remove);
+    }
+    const thumb = h('img', { class: 'attachment-thumb', alt: '' });
+    const look = h('button', { type: 'button', class: 'attachment-look', 'aria-label': `Show ${entry.name} larger, ${detail}`, title: `${entry.name}, ${detail}`, 'data-focus': `look:${entry.id}` }, thumb);
+    look.disabled = true;
+    void pictureUrl(entry.id).then((url) => {
+      if (url !== undefined) {
+        thumb.src = url;
+        look.disabled = false;
+        look.addEventListener('click', () => showPicture(url, entry.name, detail));
+      }
+    });
+    return h('div', { class: 'attachment image' }, look, name, meta, remove);
+  }
+
+  private drawTray(): void {
+    const frame = this.frame;
+    const entries = frame?.attachments ?? [];
+    const note = this.said !== '' ? this.said : (frame?.attachNote ?? '');
+    const focused = this.tray.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['focus'] : undefined;
+    const before = this.tray.querySelectorAll('.attachment').length;
+    this.tray.replaceChildren(
+      ...entries.map((entry) => this.attachment(entry)),
+      ...(note === '' ? [] : [h('div', { class: this.said === 'Reading\u2026' ? 'tray-note' : 'tray-note warn', role: 'status' }, this.said === 'Reading\u2026' ? h('span', { class: 'spin' }) : icon('problem'), h('span', {}, note))]),
+    );
+    this.tray.hidden = entries.length === 0 && note === '';
+    if (focused !== undefined) {
+      // Taking one out leaves the focus where the next can be taken out, or in the prompt.
+      (this.tray.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`) ?? this.tray.querySelector<HTMLElement>('.attachment-remove') ?? this.input).focus();
+    }
+    if (entries.length !== before) {
+      this.grow();
+    }
+  }
+
+  /** The model in use is known to see no images, and one waits to be sent: its name. */
+  private blind(): string | undefined {
+    const model = this.frame?.model === undefined ? undefined : chosen(this.frame.model);
+    const images = this.frame?.attachments?.some((entry) => entry.kind === 'image') === true;
+    return images && model?.images === 'no' ? model.name : undefined;
   }
 
   private grow(): void {
@@ -287,6 +431,24 @@ export class Composer {
           frame.canCompact
             ? button('Compact', { class: 'quiet small', disabled: frame.running, title: frame.running ? 'Possible once this answer is done' : undefined }, () => send({ type: 'compact' }))
             : button('New chat', { class: 'quiet small' }, () => send({ type: 'newChat' })),
+        ),
+      );
+    }
+    const blind = this.blind();
+    if (blind !== undefined) {
+      const model = (): void => this.controls.querySelector<HTMLButtonElement>('[data-picker="model"]')?.click();
+      rows.push(
+        h(
+          'div',
+          { class: 'strip wraps', role: 'status', 'data-strip': 'images' },
+          icon('image'),
+          h('span', { class: 'strip-text', title: 'The model in use does not see images. It would get a note in their place.' }, h('strong', {}, blind), ' sees no images'),
+          h(
+            'span',
+            { class: 'strip-actions' },
+            button('Other model', { class: 'quiet small', disabled: frame?.running === true, 'data-focus': 'model' }, model),
+            button('Send without', { class: 'quiet small', title: 'The images stay in the chat; the model gets a note in their place.', 'data-focus': 'without' }, () => this.submit(true)),
+          ),
         ),
       );
     }
@@ -411,6 +573,10 @@ export class Composer {
       nodes.push(pick('thought', 'Thinking', frame.thought, 'gauge'));
     }
     nodes.push(h('span', { class: 'spacer' }));
+    if (frame.attach !== undefined) {
+      const what = frame.attach.files === undefined ? 'images' : 'files or images';
+      nodes.push(iconButton(`Attach ${what}. Or paste them, or drop them here while holding Shift.`, 'clip', () => send({ type: 'command', name: 'attach' }), { class: 'attach' }));
+    }
     if (frame.usage !== undefined) {
       const shown = usageShown(frame.usage);
       const usage = h(
@@ -443,17 +609,23 @@ export class Composer {
 
   private enableSubmit(): void {
     if (this.submitButton !== undefined) {
-      this.submitButton.disabled = this.input.value.trim() === '';
+      this.submitButton.disabled = this.input.value.trim() === '' && (this.frame?.attachments?.length ?? 0) === 0;
     }
   }
 
   /** Sends the prompt. While an answer is written, the chat keeps it as the next message. */
-  private submit(): void {
+  private submit(withoutImages = false): void {
     const text = this.input.value;
-    if (text.trim() === '' || this.frame?.blocked !== undefined) {
+    const attached = (this.frame?.attachments?.length ?? 0) > 0;
+    if ((text.trim() === '' && !attached) || this.frame?.blocked !== undefined) {
       return;
     }
-    send({ type: 'send', text, withFile: this.withFile(), withSelection: this.withSelection() });
+    if (this.blind() !== undefined && !withoutImages) {
+      // Sent like this it would only fail. The two ways on are right above the prompt.
+      this.strips.querySelector<HTMLElement>('[data-strip="images"] button:not(:disabled)')?.focus();
+      return;
+    }
+    send({ type: 'send', text: text.trim() === '' ? '' : text, withFile: this.withFile(), withSelection: this.withSelection(), ...(withoutImages ? { withoutImages } : {}) });
     this.input.value = '';
     keepDraft('');
     this.grow();
@@ -486,7 +658,7 @@ export class Composer {
       }
     }
     if (event.key === 'Enter' && !event.shiftKey) {
-      if (this.idle) {
+      if (this.idle && (this.frame?.attachments?.length ?? 0) === 0) {
         // Nothing to send. With Ctrl the key belongs to a step that waits to be allowed.
         if (!event.ctrlKey && !event.metaKey) {
           event.preventDefault();

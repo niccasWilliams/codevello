@@ -1,10 +1,13 @@
 // The conversation: prompts, answers, tool calls, and the decisions asked of the user.
 
+import { type Picture, sizeText } from '../shared/attachments';
 import { plural, took } from '../shared/format';
 import { type Approval, APPROVAL_GUARD_MS, type Change, type ChangedFile, type Item } from '../shared/model';
 import { goingOn, stepsLine } from '../shared/steps';
 import { send } from './api';
+import { pictureUrl } from './attach';
 import { add, button, copyText, h, icon, iconButton, type IconName, worded } from './dom';
+import { showPicture } from './lightbox';
 import { exact, grown, pathParts, Prose } from './render';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
@@ -106,6 +109,17 @@ export class TranscriptView {
   private readonly memberOf = new Map<string, string>();
   private readonly expanded = new Set<string>();
   private readonly guards = new Map<string, Guard>();
+  /** Pictures that are asked for once they come near what is in sight. */
+  private readonly pictureWaits = new WeakMap<Element, () => void>();
+  private readonly pictureSeen = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries.filter((candidate) => candidate.isIntersecting)) {
+        this.pictureSeen.unobserve(entry.target);
+        this.pictureWaits.get(entry.target)?.();
+      }
+    },
+    { rootMargin: '400px' },
+  );
   /** The approvals whose command does not fit its line, by their request. */
   private readonly clipped = new Set<string>();
   private readonly stale = new Set<string>();
@@ -626,7 +640,8 @@ export class TranscriptView {
         const attached =
           item.attached.length > 0 &&
           h('ul', { class: 'attached', 'aria-label': 'Sent with it' }, ...item.attached.map((entry) => h('li', { class: 'parts', title: entry }, icon(/^\d+ problems?$/.test(entry) ? 'problem' : 'file'), ...pathParts(entry))));
-        return h('div', { class: 'item user' }, h('div', { class: 'user-text' }, item.text), attached);
+        const pictures = item.pictures !== undefined && item.pictures.length > 0 && h('ul', { class: 'pictures', 'aria-label': 'Images sent with it' }, ...item.pictures.map((picture) => h('li', {}, this.picture(picture))));
+        return h('div', { class: 'item user' }, pictures, item.text !== '' && h('div', { class: 'user-text' }, item.text), attached);
       }
       case 'assistant': {
         const copy = iconButton('Copy answer', 'copy', () => {
@@ -662,12 +677,45 @@ export class TranscriptView {
                 'div',
                 { class: 'notice-actions' },
                 item.retry === true && button('Try again', { class: 'quiet small', 'data-focus': 'retry' }, () => send({ type: 'retry' })),
+                item.retry === true &&
+                  item.withoutImages === true &&
+                  button('Try without images', { class: 'quiet small', 'data-focus': 'without', title: 'The images stay in the chat; the model gets a note in their place.' }, () => send({ type: 'retry', withoutImages: true })),
                 button('Show log', { class: 'link' }, () => send({ type: 'command', name: 'showLog' })),
               ),
           ),
         );
       }
     }
+  }
+
+  /**
+   * An image of a message, small. Its place has the shape of the image before it is there,
+   * so nothing moves when it arrives, and it is asked for only once it comes into sight.
+   * One the program no longer has is a quiet mark with its name.
+   */
+  private picture(picture: Picture): HTMLElement {
+    const size = picture.width !== undefined && picture.height !== undefined ? `${picture.width} \u00d7 ${picture.height}` : '';
+    const detail = [size, picture.bytes === undefined ? '' : sizeText(picture.bytes)].filter((part) => part !== '').join(', ');
+    const gone = (): HTMLElement => h('span', { class: 'picture gone', title: `${picture.name} is no longer stored` }, icon('image'), h('span', { class: 'picture-name' }, picture.name));
+    if (picture.missing === true) {
+      return gone();
+    }
+    const ratio = picture.width !== undefined && picture.height !== undefined ? Math.min(3, Math.max(0.5, picture.width / picture.height)) : 1.5;
+    const image = h('img', { alt: picture.name, draggable: 'false' });
+    const frame = h('button', { type: 'button', class: 'picture', 'aria-label': `Show ${picture.name} larger${detail === '' ? '' : `, ${detail}`}`, title: picture.name, disabled: true }, image);
+    frame.style.aspectRatio = String(ratio);
+    this.pictureWaits.set(frame, () => {
+      void pictureUrl(picture.id).then((url) => {
+        if (url === undefined) {
+          return frame.replaceWith(gone());
+        }
+        image.src = url;
+        frame.disabled = false;
+        frame.addEventListener('click', () => showPicture(url, picture.name, detail));
+      });
+    });
+    this.pictureSeen.observe(frame);
+    return frame;
   }
 
   /** All an answer said, from the prompt before it to the next one, as it was written. */

@@ -4,6 +4,8 @@
 import type { ToView } from '../shared/messages';
 import type { Frame } from '../shared/model';
 import { send } from './api';
+import { keepOnly, pictureTold } from './attach';
+import { closePicture } from './lightbox';
 import { Composer } from './composer';
 import { elapsed } from '../shared/steps';
 import { button, exact, h, icon, set } from './dom';
@@ -151,6 +153,8 @@ function receive(message: ToView): void {
     case 'reset':
       frame = message.frame;
       ahead = message.now === undefined ? ahead : message.now - Date.now();
+      closePicture();
+      keepOnly(new Set([...message.items.flatMap((item) => (item.kind === 'user' ? (item.pictures ?? []) : [])), ...(message.frame.attachments ?? [])].map((picture) => picture.id)));
       transcript.reset(message.items);
       layout();
       // Only now is everything in sight that the end is measured by.
@@ -177,6 +181,10 @@ function receive(message: ToView): void {
       return composer.compose(message.request, message.mentions);
     case 'strip':
       return strip.show(message.strip);
+    case 'scale':
+      return composer.scale(message.images);
+    case 'picture':
+      return pictureTold(message.id, message.data);
   }
 }
 

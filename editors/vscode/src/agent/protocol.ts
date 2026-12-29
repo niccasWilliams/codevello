@@ -2,6 +2,7 @@
 // program and the extension are released together but need not be the same version, so a
 // field that is missing or of another type is treated as absent, never trusted.
 
+import { type Limits, USUAL_IMAGES } from '../shared/attachments';
 import { count, defined, isRecord, list, record, text } from '../shared/read';
 
 export { count, list, record, text };
@@ -27,6 +28,28 @@ export interface AgentInfo {
   /** Saved chats can be listed and opened again. A program without this has one chat per start. */
   readonly canOpenSessions: boolean;
   readonly canDeleteSessions: boolean;
+  /** Images and files a prompt may carry. A program that names none takes text alone. */
+  readonly attach?: Limits;
+}
+
+/** What the program says a prompt may carry besides its text. */
+function attachLimits(prompt: Record<string, unknown>): Limits | undefined {
+  if (prompt['image'] !== true) {
+    return undefined;
+  }
+  const said = record(meta(prompt, 'images'));
+  const types = list(said['mimeTypes']).map(text).filter(defined);
+  const files = meta(prompt, 'files');
+  return {
+    images: {
+      mimeTypes: types.length > 0 ? types : USUAL_IMAGES.mimeTypes,
+      maxCount: count(said['maxCount']) ?? USUAL_IMAGES.maxCount,
+      maxBytes: count(said['maxBytes']) ?? USUAL_IMAGES.maxBytes,
+      maxTotalBytes: count(said['maxTotalBytes']) ?? USUAL_IMAGES.maxTotalBytes,
+      suggestedSide: count(said['suggestedSide']) ?? USUAL_IMAGES.suggestedSide,
+    },
+    ...(isRecord(files) ? { files: { maxBytes: count(files['maxBytes']) ?? 8 * 1024 * 1024 } } : {}),
+  };
 }
 
 export function agentInfo(result: unknown): AgentInfo {
@@ -41,6 +64,7 @@ export function agentInfo(result: unknown): AgentInfo {
     }
   }
   const sessions = record(capabilities['sessionCapabilities']);
+  const attach = attachLimits(record(capabilities['promptCapabilities']));
   return {
     protocolVersion: count(answer['protocolVersion']),
     name: text(info['title']) ?? text(info['name']) ?? 'Codevello',
@@ -49,6 +73,7 @@ export function agentInfo(result: unknown): AgentInfo {
     canCloseSessions: isRecord(sessions['close']),
     canOpenSessions: capabilities['loadSession'] === true && isRecord(sessions['list']),
     canDeleteSessions: isRecord(sessions['delete']),
+    ...(attach === undefined ? {} : { attach }),
   };
 }
 
@@ -111,6 +136,8 @@ export interface Choice {
   readonly isNew?: boolean;
   /** What the user has to agree to before this is chosen, as for the mode `auto`. */
   readonly warning?: string;
+  /** Whether the model sees images, where the program knows. */
+  readonly images?: 'yes' | 'no';
 }
 
 export interface ChoiceGroup {
@@ -146,6 +173,7 @@ function choice(value: unknown): Choice | undefined {
     ...(description === undefined || description === '' ? {} : { description }),
     ...(window === undefined || window === 0 ? {} : { contextWindow: window }),
     ...(model['isNew'] === true ? { isNew: true } : {}),
+    ...(model['images'] === 'yes' || model['images'] === 'no' ? { images: model['images'] } : {}),
     ...(warning === undefined || warning === '' ? {} : { warning }),
   };
 }

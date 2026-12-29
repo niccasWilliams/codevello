@@ -266,3 +266,41 @@ test('the commands of a session are read by name', () => {
   assert.deepEqual(commandNames({ availableCommands: [{ name: 'compact', description: 'x' }, { description: 'no name' }, 'odd'] }), ['compact']);
   assert.deepEqual(commandNames({}), []);
 });
+
+test('what a prompt may carry is read from the capabilities, and an older program carries text alone', () => {
+  const info = (promptCapabilities: unknown): ReturnType<typeof agentInfo> => agentInfo({ protocolVersion: 1, agentCapabilities: { promptCapabilities } });
+  assert.equal(info(undefined).attach, undefined);
+  assert.equal(info({ image: false, _meta: { 'codevello/images': { maxCount: 4 } } }).attach, undefined);
+  // Images without a word on their size get the usual limits, and no files go along.
+  const plain = info({ image: true }).attach;
+  assert.equal(plain?.images.suggestedSide, 2048);
+  assert.equal(plain?.images.maxCount, 10);
+  assert.equal(plain?.files, undefined);
+  const full = info({
+    image: true,
+    _meta: {
+      'codevello/images': { mimeTypes: ['image/png', 7], maxCount: 4, maxBytes: 1000, maxTotalBytes: 3000, maxSide: 8000, suggestedSide: 1024 },
+      'codevello/files': { maxBytes: 500, maxChars: 100 },
+    },
+  }).attach;
+  assert.deepEqual(full, { images: { mimeTypes: ['image/png'], maxCount: 4, maxBytes: 1000, maxTotalBytes: 3000, suggestedSide: 1024 }, files: { maxBytes: 500 } });
+});
+
+test('a model says whether it sees images, and only yes and no are taken as known', () => {
+  const [models] = selectOptions([
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: 'a',
+      options: [
+        { value: 'a', name: 'a', _meta: { 'codevello/model': { images: 'no' } } },
+        { value: 'b', name: 'b', _meta: { 'codevello/model': { images: 'yes' } } },
+        { value: 'c', name: 'c', _meta: { 'codevello/model': { images: 'unknown' } } },
+        { value: 'd', name: 'd' },
+      ],
+    },
+  ]);
+  assert.deepEqual(models?.groups.flatMap((group) => group.options.map((option) => option.images)), ['no', 'yes', undefined, undefined]);
+});

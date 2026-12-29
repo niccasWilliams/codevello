@@ -547,3 +547,49 @@ test('in the mode that runs through, a command is allowed for one time only', ()
   log.approvalRequested('a2', { ...APPROVAL, options: [...APPROVAL.options, { optionId: 'allow-session', name: 'Allow this tool for the session', kind: 'allow_always' }] }, 'auto');
   assert.equal(tool(log.snapshot()).approval?.choices.length, 3);
 });
+
+test('images of a chat that is opened again belong to their message, and one that is gone is a mark', () => {
+  const log = new Transcript((path) => path);
+  const chunk = (content: unknown): void => void log.update({ sessionUpdate: 'user_message_chunk', messageId: 'msg_0', content });
+  chunk({ type: 'text', text: 'Why is the total cut off?' });
+  chunk({ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=', _meta: { 'codevello/image': { id: '9f86', name: 'Screenshot.png', width: 1280, height: 720, bytes: 48_211, missing: false } } });
+  chunk({ type: 'text', text: '[image no longer stored]', _meta: { 'codevello/image': { id: 'aa11', name: 'old.png', missing: true } } });
+  chunk({ type: 'resource_link', uri: 'file:///w/build.log', name: 'build.log' });
+  const [item, ...rest] = log.snapshot();
+  assert.equal(rest.length, 0);
+  assert.ok(item?.kind === 'user');
+  // The note in the place of the image that is gone is no text of the user.
+  assert.equal(item.text, 'Why is the total cut off?');
+  assert.deepEqual(item.attached, ['/w/build.log']);
+  assert.equal(item.pictures?.length, 2);
+  const [shown, gone] = item.pictures ?? [];
+  assert.deepEqual({ ...shown, id: '' }, { id: '', name: 'Screenshot.png', width: 1280, height: 720, bytes: 48_211 });
+  assert.deepEqual(log.pictures.get(shown?.id ?? ''), { mimeType: 'image/png', data: 'iVBORw0KGgo=' });
+  assert.equal(gone?.missing, true);
+  assert.equal(gone?.name, 'old.png');
+  assert.equal(log.pictures.get(gone?.id ?? ''), undefined);
+  // The same image in two messages is two pictures.
+  log.update({ sessionUpdate: 'user_message_chunk', messageId: 'msg_1', content: { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=', _meta: { 'codevello/image': { id: '9f86', name: 'Screenshot.png' } } } });
+  const second = log.snapshot()[1];
+  assert.ok(second?.kind === 'user');
+  assert.notEqual(second.pictures?.[0]?.id, shown?.id);
+  assert.equal(second.text, '');
+});
+
+test('a request that failed for its images can be repeated without them', () => {
+  const log = new Transcript((path) => path);
+  log.user('Look', [], [{ id: 'a1', name: 'Screenshot.png' }]);
+  log.failed('The model small does not see images.', true, true);
+  const notice = log.snapshot()[1];
+  assert.ok(notice?.kind === 'notice');
+  assert.equal(notice.withoutImages, true);
+  const first = log.snapshot()[0];
+  assert.ok(first?.kind === 'user');
+  assert.deepEqual(first.pictures, [{ id: 'a1', name: 'Screenshot.png' }]);
+  // Where nothing can be repeated, nothing is offered.
+  const other = new Transcript((path) => path);
+  other.failed('No.', false, true);
+  const plain = other.snapshot()[0];
+  assert.ok(plain?.kind === 'notice');
+  assert.equal(plain.withoutImages, undefined);
+});

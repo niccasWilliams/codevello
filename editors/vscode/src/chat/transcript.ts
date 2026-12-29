@@ -24,6 +24,7 @@ import type {
   ItemPatch,
   ToolStatus,
 } from '../shared/model';
+import { type Picture, Pictures } from '../shared/attachments';
 import { PROBLEMS_LABEL, withoutProblems } from '../shared/problems';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
@@ -116,6 +117,9 @@ export class Transcript {
   private readonly diffs = new Map<string, FileDiff>();
   /** Item ids by the program's ids of the prompts it tells again. */
   private readonly prompts = new Map<string, string>();
+  /** The content of the images shown, for as long as this chat is on screen. */
+  readonly pictures = new Pictures();
+  private nextPicture = 1;
 
   constructor(
     private readonly label: Labeller,
@@ -223,8 +227,16 @@ export class Transcript {
   }
 
   /** The request failed. `retry` says that the program can repeat it. */
-  failed(why: string, retry: boolean): Change[] {
-    const item: Item = { id: this.id(), kind: 'notice', severity: 'error', title: 'The request failed', text: why, ...(retry ? { retry } : {}) };
+  failed(why: string, retry: boolean, withoutImages = false): Change[] {
+    const item: Item = {
+      id: this.id(),
+      kind: 'notice',
+      severity: 'error',
+      title: 'The request failed',
+      text: why,
+      ...(retry ? { retry } : {}),
+      ...(retry && withoutImages ? { withoutImages } : {}),
+    };
     return [this.append(item)];
   }
 
@@ -245,8 +257,36 @@ export class Transcript {
       .map((item) => this.remove(item.id));
   }
 
-  user(prompt: string, attached: readonly string[]): Change[] {
-    return [...this.pass(), ...this.closeTurn(), this.append({ id: this.id(), kind: 'user', text: prompt, attached })];
+  user(prompt: string, attached: readonly string[], pictures: readonly Picture[] = []): Change[] {
+    const item: Item = { id: this.id(), kind: 'user', text: prompt, attached, ...(pictures.length === 0 ? {} : { pictures }) };
+    return [...this.pass(), ...this.closeTurn(), this.append(item)];
+  }
+
+  /** An image of a prompt in a chat that is opened again, or the note that it is gone. */
+  private picture(content: Record<string, unknown>): Picture | undefined {
+    const said = record(meta(content, 'image'));
+    const data = text(content['data']);
+    const mimeType = text(content['mimeType']);
+    const here = content['type'] === 'image' && data !== undefined && mimeType !== undefined;
+    if (!here && said['missing'] !== true) {
+      return undefined;
+    }
+    // Two messages may show the same image, so the place in the chat is part of what names it.
+    const id = `p${this.items.length}-${this.nextPicture++}-${text(said['id']) ?? ''}`.slice(0, 80);
+    if (here) {
+      this.pictures.put(id, mimeType, data);
+    }
+    const width = count(said['width']);
+    const height = count(said['height']);
+    const bytes = count(said['bytes']);
+    return {
+      id,
+      name: text(said['name']) ?? 'Image',
+      ...(width === undefined || width === 0 ? {} : { width }),
+      ...(height === undefined || height === 0 ? {} : { height }),
+      ...(bytes === undefined ? {} : { bytes }),
+      ...(here ? {} : { missing: true }),
+    };
   }
 
   /**
@@ -315,13 +355,16 @@ export class Transcript {
    * went with it. Pieces under one id are one prompt.
    */
   private told(messageId: string | undefined, content: Record<string, unknown>): Change[] {
-    const written = content['type'] === 'text' ? (text(content['text']) ?? '') : '';
+    const picture = this.picture(content);
+    // The note that stands for an image that is gone is no text of the user.
+    const written = content['type'] === 'text' && picture === undefined ? (text(content['text']) ?? '') : '';
     const file = content['type'] === 'resource_link' ? this.attachment(content) : undefined;
-    if (written === '' && file === undefined) {
+    if (written === '' && file === undefined && picture === undefined) {
       return [];
     }
     const known = this.items.find((item) => messageId !== undefined && item.id === this.prompts.get(messageId));
     const before = known?.kind === 'user' ? known : { text: '', attached: [] as readonly string[] };
+    const pictures = [...((known?.kind === 'user' ? known.pictures : undefined) ?? []), ...(picture === undefined ? [] : [picture])];
     // Problems that went with the prompt are a mark again, as they were when it was sent,
     // and come after the files as they did then.
     const sent = withoutProblems(before.text + written);
@@ -330,6 +373,7 @@ export class Transcript {
     const now = {
       text: sent?.text ?? before.text + written,
       attached: [...files, ...(file === undefined ? [] : [file]), ...marks, ...(sent === undefined ? [] : [sent.label])],
+      ...(pictures.length === 0 ? {} : { pictures }),
     };
     if (known?.kind === 'user') {
       return this.patch(known.id, now);
