@@ -400,7 +400,14 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.match(await text('.pipe-live'), /live/i);
   await shot('workbench-pipeline-dark', SIZE);
   await until('the run to fail by itself', async () => (await count('.job.failed')) >= 1, 40_000);
+  // The part is left while the log is still being read. Come back to, it asks for the log again.
+  const logs = calls('gitlab/log');
+  standin.set({ delay: 3000 });
   await press('Why did it fail?');
+  await until('the log to be asked for', () => calls('gitlab/log') > logs);
+  await tab('Branches');
+  standin.set({ delay: 0 });
+  await tab('Pipeline');
   await until('the log', async () => (await count('.log-lines li')) > 5);
   assert.match(await text('.log-diagnosis'), /Most likely/);
   assert.ok((await count('.log-lines li.marked')) >= 1, 'the line it failed at is marked');
