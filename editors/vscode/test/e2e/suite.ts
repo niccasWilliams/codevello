@@ -2123,6 +2123,7 @@ async function several(api: TestApi): Promise<void> {
   await type('Use the port 5433.');
   await vscode.commands.executeCommand('codevello.showChat', first);
   await until('the chat that changes', () => api.controller.chat === changing);
+  await until('what was written to reach the window', () => api.controller.byKey(second)?.draft === 'Use the port 5433.');
   const program = api.controller.programId;
   await vscode.commands.executeCommand('codevello.restart');
   await until('another program', () => api.controller.programId !== program && api.controller.frame().blocked === undefined);
