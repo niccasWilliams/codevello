@@ -607,6 +607,8 @@ export interface Branch {
   readonly merged: boolean;
   readonly lastCommit: string;
   readonly author?: string;
+  /** The branch `ahead` and `behind` are counted against: the one new work starts from. */
+  readonly against?: string;
 }
 
 // git/sync
@@ -641,6 +643,8 @@ export interface SyncGroup {
   readonly state: SyncState;
   /** `1 tag is only here` */
   readonly text: string;
+  /** The state in a word or two, for a row: `Only here`. */
+  readonly label: string;
   /** Nothing to put right: the same on both sides, or a branch of somebody else. */
   readonly quiet: boolean;
   readonly way?: SyncWay;

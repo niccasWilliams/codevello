@@ -137,6 +137,17 @@ async fn tags_are_told_apart_by_where_they_are() {
         text(&sync.tags, State::Same),
         "2 tags are the same here and on the server"
     );
+    // Each state has a word for a row, in plain words.
+    let labels: Vec<&str> = sync.tags.iter().map(|group| group.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Another commit",
+            "Only here",
+            "Only on the server",
+            "The same"
+        ]
+    );
     // What differs comes first, what is the same last.
     let order: Vec<State> = sync.tags.iter().map(|group| group.state).collect();
     assert_eq!(

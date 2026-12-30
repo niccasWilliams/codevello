@@ -1,11 +1,12 @@
 // Here and on the server: which branches and tags are not the same on both sides, and the
-// one step that puts each of them right. The program compares and says what can be done;
-// this draws it. What differs stands first, each row with both sides next to each other.
-// What is the same is folded away.
+// one step that puts each of them right. The program compares, orders and says what can be
+// done; this draws it as one list for branches and one for tags. A row is a line: the state
+// as a sign with a word, the name, both sides next to each other, and the step. What is the
+// same is folded away, and what a row knows beyond its line opens below it.
 
 import type { ActionRequest, SyncAnswer, SyncEntry, SyncGroup, SyncSide, SyncState } from '../../shared/workbench';
 import type { Failure } from '../../shared/workbenchMessages';
-import { since } from '../../shared/workbenchWords';
+import { plural, since } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set, worded } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { calledOff, failureOf } from './host';
@@ -13,10 +14,23 @@ import { block, Drawn, reading, type Shell } from './shell';
 
 type Kind = 'branch' | 'tag';
 
-/** How many commits one side has that the other does not, in the words of that side. */
-function extra(entry: SyncEntry, side: 'here' | 'there'): string {
-  const amount = side === 'here' ? entry.ahead : entry.behind;
-  return amount === 0 ? '' : `${amount} ${amount === 1 ? 'commit' : 'commits'} more`;
+/** A state is never a colour alone: each has a sign, and the program gives the word. */
+const SIGN: Readonly<Record<SyncState, IconName>> = {
+  same: 'check',
+  onlyHere: 'folder',
+  onlyThere: 'server',
+  differs: 'diff',
+  ahead: 'send',
+  behind: 'insert',
+  diverged: 'problem',
+  unfetched: 'insert',
+  gone: 'cross',
+  unknown: 'question',
+};
+
+/** How many commits one side has that the other does not. */
+function extra(entry: SyncEntry, side: 'here' | 'there'): number {
+  return side === 'here' ? entry.ahead : entry.behind;
 }
 
 export class SyncView {
@@ -25,10 +39,10 @@ export class SyncView {
   private failure: Failure | undefined;
   private seq = 0;
   private readonly drawn = new Drawn();
-  /** Where a change asked for from a row is shown: under the group of that row. */
+  /** Where a change asked for from a row is shown: under that row. */
   private readonly slot = h('div', { class: 'change-slot' });
   private slotAt: string | undefined;
-  /** The folded groups the user opened. */
+  /** The folded groups and the rows the user opened. */
   private readonly opened = new Set<string>();
 
   constructor(
@@ -81,26 +95,18 @@ export class SyncView {
     if (answer === undefined) {
       return;
     }
-    const groups: readonly (readonly [Kind, SyncGroup])[] = [...answer.branches.map((group) => ['branch', group] as const), ...answer.tags.map((group) => ['tag', group] as const)];
-    const loud = groups.filter(([, group]) => !group.quiet);
-    const quiet = groups.filter(([, group]) => group.quiet);
     const asked = answer.basis === 'server';
-    const sections = loud.map(([kind, group]) => this.group(kind, group, asked));
-    const folds = quiet.map(([kind, group]) => this.fold(kind, group, asked));
-    const slotHome = [...sections, ...folds].find((section) => section.dataset['key'] === this.slotAt);
-    const top = h('div', { class: 'sync-top' }, this.summary(answer, loud.length));
-    // A preview that is open stays where it was asked for, also when its group is gone by now.
-    (slotHome ?? top).append(this.slot);
-    set(
-      this.element,
-      block(
-        'Here and on the server',
-        top,
-        ...sections,
-        ...folds,
-        ...answer.notes.map((note) => h('p', { class: 'muted sync-note' }, ...worded(note))),
-      ),
-    );
+    const lists = [this.list('branch', answer.branches, asked), this.list('tag', answer.tags, asked)];
+    const top = h('div', { class: 'sync-top' }, this.summary(answer));
+    set(this.element, block('Here and on the server', top, ...lists, ...answer.notes.map((note) => h('p', { class: 'muted sync-note' }, ...worded(note)))));
+    // A preview that is open stays where it was asked for, also when its row is gone by now.
+    (this.home() ?? top).append(this.slot);
+  }
+
+  /** The row a preview was asked from, if it is still there. */
+  private home(): Element | undefined {
+    const at = this.slotAt;
+    return at === undefined ? undefined : [...this.element.querySelectorAll<HTMLElement>('.sync-row')].find((row) => row.dataset['key'] === at);
   }
 
   private again(): void {
@@ -109,14 +115,25 @@ export class SyncView {
   }
 
   /** One sentence about the whole, and why the server was not asked if it was not. */
-  private summary(answer: SyncAnswer, loud: number): HTMLElement {
+  private summary(answer: SyncAnswer): HTMLElement {
     const unseen = answer.unseen;
     if (answer.basis === 'none') {
       return h('p', { class: 'muted' }, 'This repository has no server yet, so there is nothing to compare with.');
     }
     if (answer.basis === 'server') {
-      const remote = answer.remote ?? 'the server';
-      return loud === 0 ? status('ok', `Everything here is as on ${remote}.`) : h('p', { class: 'muted' }, 'Compared with what ', h('code', {}, exact(remote)), ' has right now. Each step is shown before it is made.');
+      const remote = h('code', {}, exact(answer.remote ?? 'the server'));
+      if (answer.differences === 0) {
+        return status('ok', 'Everything here is as on ', remote, '.');
+      }
+      return h(
+        'p',
+        { class: 'sync-lead' },
+        h('strong', {}, answer.differences === 1 ? '1 name is not the same' : `${answer.differences} names are not the same`),
+        ' here and on ',
+        remote,
+        '. ',
+        h('span', { class: 'muted' }, 'Asked just now. Every step is shown before it is made.'),
+      );
     }
     const age = answer.lastFetch === undefined ? '' : since(answer.lastFetch, Date.now());
     const reason = unseen?.reason ?? '';
@@ -137,86 +154,132 @@ export class SyncView {
     );
   }
 
+  /** All branches, or all tags: what differs as rows, the most pressing first, the rest folded. */
+  private list(kind: Kind, groups: readonly SyncGroup[], asked: boolean): HTMLElement | false {
+    if (groups.length === 0) {
+      return false;
+    }
+    const loud = groups.filter((group) => !group.quiet);
+    const differing = loud.reduce((sum, group) => sum + group.entries.length + group.more, 0);
+    const title = kind === 'branch' ? 'Branches' : 'Tags';
+    const ways = loud.flatMap((group) => (group.way === undefined ? [] : [group.way]));
+    const there = asked ? 'Server' : 'Last fetch';
+    return h(
+      'section',
+      { class: `sync-list of-${kind}`, 'aria-label': `${title} here and on the server` },
+      h(
+        'div',
+        { class: 'sync-list-head' },
+        h('h4', { class: 'sync-title' }, icon(kind), title, loud.length > 0 && h('span', { class: 'sync-count' }, asked ? `${differing} ${differing === 1 ? 'differs' : 'differ'}` : `${differing} differed`)),
+        // Every cell says its side to a screen reader itself. These two are for the eye.
+        loud.length > 0 && h('span', { class: 'sync-col', 'aria-hidden': 'true' }, icon('folder'), 'Here'),
+        loud.length > 0 && h('span', { class: 'sync-col', 'aria-hidden': 'true' }, icon('server'), there),
+        h('span', { class: 'sync-list-ways' }, ...ways.map((way) => button(way.about, { class: 'link' }, () => this.ask(`${kind}:`, way.action), way.label))),
+      ),
+      loud.length > 0 &&
+        h(
+          'ul',
+          { class: 'sync-rows' },
+          ...loud.flatMap((group) => [...group.entries.map((entry) => this.row(kind, entry, group, asked)), group.more > 0 && h('li', { class: 'sync-row-more muted' }, `and ${group.more} more: ${group.text}`)]),
+        ),
+      ...groups.filter((group) => group.quiet).map((group) => this.fold(kind, group, asked)),
+    );
+  }
+
+  /** Shows a change under the row it was asked from. */
+  private ask(key: string, action: ActionRequest): void {
+    this.slotAt = key;
+    (this.home() ?? this.element.querySelector('.sync-top'))?.append(this.slot);
+    this.change(action, this.slot);
+  }
+
   /**
    * One side of a row: a box that says where it is, and what is there. A side without the
    * name is an empty box, so that the gap shows before a word is read.
    */
   private side(kind: Kind, entry: SyncEntry, where: 'here' | 'there', asked: boolean, state: SyncState): HTMLElement {
     const side: SyncSide | undefined = where === 'here' ? entry.here : entry.there;
-    const sign: IconName = where === 'here' ? 'folder' : 'server';
-    const place = h('span', { class: 'sync-where' }, icon(sign), h('span', {}, where === 'here' ? 'Here' : asked ? 'Server' : 'Last fetch'), where === 'there' && !asked && h('span', { class: 'visually-hidden' }, ' from the server'));
+    const name = where === 'here' ? 'Here' : asked ? 'Server' : 'Last fetch';
+    const place = h('span', { class: 'sync-where' }, icon(where === 'here' ? 'folder' : 'server'), h('span', { class: 'sync-where-name' }, name, h('span', { class: 'visually-hidden' }, ': ')));
     if (side === undefined) {
-      return h('div', { class: 'sync-side none' }, h('div', { class: 'sync-line' }, place, h('span', { class: 'sync-absent' }, state === 'gone' && where === 'there' ? 'Deleted' : `No such ${kind}`)));
+      return h('div', { class: 'sync-side none' }, place, h('span', { class: 'sync-absent' }, state === 'gone' && where === 'there' ? 'deleted' : 'none'));
     }
-    const more = kind === 'branch' ? extra(entry, where) : '';
-    const age = side.date === undefined ? '' : since(side.date, Date.now());
+    const more = kind === 'branch' ? extra(entry, where) : 0;
+    const about = [side.subject ?? '', side.date === undefined ? '' : since(side.date, Date.now())].filter((part) => part !== '').join(', ');
     return h(
       'div',
-      { class: `sync-side has${more === '' ? '' : ' more'}` },
-      h('div', { class: 'sync-line' }, place, h('code', { title: side.commit }, side.commit.slice(0, 8)), more !== '' && h('strong', { class: 'sync-more' }, more)),
-      (side.subject !== undefined || age !== '') && h('div', { class: 'sync-line sync-about' }, side.subject !== undefined && h('span', { class: 'sync-subject', title: side.subject }, exact(side.subject)), age !== '' && h('span', { class: 'sync-age muted' }, age)),
+      { class: `sync-side has${more === 0 ? '' : ' more'}`, title: `${name}: ${side.commit.slice(0, 8)}${about === '' ? '' : ` ${about}`}` },
+      place,
+      h('code', {}, side.commit.slice(0, 8)),
+      more > 0 && h('strong', { class: 'sync-more' }, `+${more}`, h('span', { class: 'visually-hidden' }, more === 1 ? ' commit the other side does not have' : ' commits the other side does not have')),
     );
   }
 
-  private row(kind: Kind, entry: SyncEntry, asked: boolean, key: string, state: SyncState): HTMLElement {
-    const ways = entry.ways.map((way, index) =>
-      button(way.about, { class: index === 0 ? 'secondary small' : 'link' }, () => {
-        this.slotAt = key;
-        this.element.querySelector(`[data-key="${key}"]`)?.append(this.slot);
-        this.change(way.action, this.slot);
-      }, way.label),
-    );
-    return h(
-      'li',
-      { class: `sync-row${entry.current ? ' current' : ''}` },
+  /** What a row knows beyond its line: what each side names, and the rule that protects it. */
+  private detail(kind: Kind, entry: SyncEntry, asked: boolean, state: SyncState, id: string, open: boolean): HTMLElement {
+    const line = (where: 'here' | 'there'): HTMLElement => {
+      const side = where === 'here' ? entry.here : entry.there;
+      const name = where === 'here' ? 'Here' : asked ? 'On the server' : 'At the last fetch';
+      const more = kind === 'branch' ? extra(entry, where) : 0;
+      const other = where === 'here' ? 'the server does not have' : 'are not here';
+      const said =
+        side === undefined
+          ? [state === 'gone' && where === 'there' ? 'Deleted. It was there before.' : `No ${kind} of this name.`]
+          : [h('code', { title: side.commit }, side.commit.slice(0, 10)), ' ', exact(side.subject ?? ''), side.date !== undefined && h('span', { class: 'muted' }, ` \u00b7 ${since(side.date, Date.now())}`), more > 0 && h('span', { class: 'muted' }, ` \u00b7 ${plural(more, 'commit')} that ${other}`)];
+      return h('div', { class: 'sync-detail-line' }, h('dt', {}, icon(where === 'here' ? 'folder' : 'server'), name), h('dd', {}, ...said));
+    };
+    const detail = h('dl', { class: 'sync-detail', id }, line('here'), line('there'), entry.protected !== undefined && h('div', { class: 'sync-detail-line' }, h('dt', {}, icon('lock'), 'Rule'), h('dd', {}, ...worded(entry.protected))));
+    detail.hidden = !open;
+    return detail;
+  }
+
+  private row(kind: Kind, entry: SyncEntry, group: SyncGroup, asked: boolean): HTMLElement {
+    const key = `${kind}:${entry.name}`;
+    const state = group.state;
+    const id = `sync-${kind}-${state}-${Array.from(entry.name, (letter) => letter.codePointAt(0)?.toString(36) ?? '').join('')}`;
+    const detail = this.detail(kind, entry, asked, state, id, this.opened.has(key));
+    const ways = entry.ways.map((way, index) => button(way.about, { class: index === 0 ? 'secondary small' : 'link' }, () => this.ask(key, way.action), way.label));
+    const row = h('li', { class: `sync-row of-${kind} ${state}${entry.current ? ' current' : ''}${group.quiet ? ' quiet' : ''}`, 'data-key': key });
+    const toggle = button(`What ${entry.name} is on each side`, { class: 'icon-btn sync-toggle', 'aria-expanded': String(!detail.hidden), 'aria-controls': id }, () => {
+      detail.hidden = !detail.hidden;
+      toggle.setAttribute('aria-expanded', String(!detail.hidden));
+      row.classList.toggle('open', !detail.hidden);
+      if (detail.hidden) {
+        this.opened.delete(key);
+      } else {
+        this.opened.add(key);
+      }
+    }, icon('chevron'));
+    row.classList.toggle('open', !detail.hidden);
+    row.append(
+      // The word of the program, with the whole sentence a pointer away.
+      h('span', { class: 'sync-state', title: group.text }, icon(SIGN[state]), h('span', {}, group.label === '' ? group.text : group.label)),
       h(
         'div',
         { class: 'sync-name' },
-        h('span', { class: 'row-title' }, icon(kind), h('code', { class: 'row-name', title: entry.name }, exact(entry.name)), entry.current && h('span', { class: 'tag' }, icon('check'), 'you are here')),
-        // The whole rule is a pointer away, is read out in full, and stands in the preview of every step.
-        entry.protected !== undefined && h('span', { class: 'lock-words', title: entry.protected }, icon('lock'), h('span', { 'aria-hidden': 'true' }, 'Protected'), h('span', { class: 'visually-hidden' }, entry.protected)),
-        entry.note !== undefined && h('span', { class: 'sync-row-note muted' }, ...worded(entry.note)),
+        icon(kind),
+        h('code', { class: 'row-name', title: entry.name }, exact(entry.name)),
+        // The name alone has little room here: where one is, is a sign, and said to whoever cannot see it.
+        entry.current && h('span', { class: 'tag sync-current', title: 'You are on this branch' }, icon('check'), h('span', { class: 'visually-hidden' }, 'you are here')),
+        // The whole rule is read out in full, opens with the row, and stands in the preview of every step.
+        entry.protected !== undefined && h('span', { class: 'lock-words', title: entry.protected }, icon('lock'), h('span', { class: 'visually-hidden' }, entry.protected)),
       ),
       this.side(kind, entry, 'here', asked, state),
       this.side(kind, entry, 'there', asked, state),
-      h('div', { class: 'sync-ways' }, ...ways),
+      h('div', { class: 'sync-ways' }, h('div', { class: 'sync-steps' }, ...ways), toggle),
     );
-  }
-
-  private rows(kind: Kind, group: SyncGroup, asked: boolean, key: string): HTMLElement {
-    return h(
-      'ul',
-      { class: 'sync-rows' },
-      ...group.entries.map((entry) => this.row(kind, entry, asked, key, group.state)),
-      group.more > 0 && h('li', { class: 'sync-row-more muted' }, `and ${group.more} more`),
-    );
-  }
-
-  private group(kind: Kind, group: SyncGroup, asked: boolean): HTMLElement {
-    const key = `${kind}-${group.state}`;
-    const way = group.way;
-    return h(
-      'section',
-      { class: `sync-group of-${kind} ${group.state}`, 'data-key': key },
-      h(
-        'div',
-        { class: 'sync-group-head' },
-        h('h4', { class: 'sync-said' }, group.text),
-        way !== undefined &&
-          button(way.about, { class: 'link' }, () => {
-            this.slotAt = key;
-            this.element.querySelector(`[data-key="${key}"]`)?.append(this.slot);
-            this.change(way.action, this.slot);
-          }, way.label),
-      ),
-      this.rows(kind, group, asked, key),
-    );
+    if (entry.note !== undefined) {
+      row.append(h('p', { class: 'sync-row-note muted' }, icon('info'), h('span', {}, ...worded(entry.note))));
+    }
+    row.append(detail);
+    return row;
   }
 
   /** What needs nothing done: one line that opens. */
   private fold(kind: Kind, group: SyncGroup, asked: boolean): HTMLElement {
     const key = `${kind}-${group.state}`;
-    const fold = h('details', { class: `sync-fold of-${kind} ${group.state}`, 'data-key': key }, h('summary', {}, icon('chevron'), h('span', {}, group.text)), this.rows(kind, group, asked, key));
+    const rows = h('ul', { class: 'sync-rows' }, ...group.entries.map((entry) => this.row(kind, entry, group, asked)), group.more > 0 && h('li', { class: 'sync-row-more muted' }, `and ${group.more} more`));
+    const fold = h('details', { class: `sync-fold of-${kind} ${group.state}`, 'data-key': key }, h('summary', {}, icon('chevron'), h('span', {}, group.text)), rows);
     fold.open = this.opened.has(key);
     fold.addEventListener('toggle', () => {
       if (fold.open) {

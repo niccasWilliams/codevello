@@ -47,6 +47,8 @@ test('what differs is told apart, and each step changes the picture', async () =
   let answer = await looked(program);
   assert.equal(answer.basis, 'server');
   assert.equal(group(answer.tags, 'onlyHere')?.text, '1 tag is only here');
+  // A row of the list says its state in a word or two, without the words of Git.
+  assert.deepEqual([...answer.branches, ...answer.tags].map((one) => one.label), ['Not pushed yet', 'Server is newer', 'Deleted on server', 'Only on the server', 'The same', 'Another commit', 'Only here', 'Only on the server', 'The same']);
   assert.deepEqual(names(answer.tags, 'onlyHere'), ['2.9.0']);
   assert.deepEqual(names(answer.tags, 'differs'), ['2.7.2']);
   assert.deepEqual(names(answer.tags, 'onlyThere'), ['2.8.1']);

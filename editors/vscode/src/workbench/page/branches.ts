@@ -2,18 +2,42 @@
 // has arrived on it, and the next sensible step. A new branch gets its name from the pattern
 // of the repository, and one sees the whole name while typing the part that is one's own.
 
-import type { ActionRequest, Branch, GitStatus, MergeRequest, ProtectedRefs, StrategyAnswer } from '../../shared/workbench';
+import { laneOf } from '../../shared/branchLane';
+import type { ActionRequest, Branch, GitStatus, MergeRequest, ProtectedRefs, StrategyAnswer, SyncAnswer } from '../../shared/workbench';
 import type { Intent } from '../../shared/workbenchMessages';
 import { branches as readBranches, gitStatus, mergeRequests as readRequests, protectedRefs, strategyAnswer } from '../../shared/workbenchRead';
-import { branchName, nameParts, namePiece, ORIGIN_WORDS, planProgress, plural, since } from '../../shared/workbenchWords';
+import { apartWords, branchName, nameParts, namePiece, ORIGIN_WORDS, planProgress, plural, since } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, worded, set } from '../../webview/dom';
 import { field, input, segmented, status as statusLine, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
+import { laneLegend, laneOfBranch } from './lane';
 import { Planner } from './plan';
-import { block, Drawn, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
+import { Drawn, nothing, type Part, reading, runState, type Shell, tag, unread } from './shell';
 import { SyncView } from './sync';
 
 type Form = 'branch' | 'request' | 'tag';
+
+type Tone = 'ok' | 'warn' | 'err' | 'info';
+
+/** The sign of a state and what a screen reader says for it, as in the other parts. */
+const TONE: Readonly<Record<Tone, readonly [IconName, string]>> = {
+  ok: ['check', 'All right'],
+  warn: ['problem', 'Worth a look'],
+  err: ['cross', 'Needs you'],
+  info: ['info', 'Good to know'],
+};
+
+const ABOUT = 'Where your work stands, and how it gets from your branch to the main branch.';
+
+type Child = Node | string | false | undefined;
+
+/** A group of the part: a heading one can find, and a number where one helps. */
+function group(title: string, amount: number | undefined, ...children: Child[]): HTMLElement {
+  return h('section', { class: 'block tab-group' }, h('h3', {}, title, amount !== undefined && h('span', { class: 'tab-count' }, String(amount))), ...children);
+}
+
+/** The newest versions stand here. All of them are in the part of their own. */
+const SHOWN_VERSIONS = 5;
 
 const FIELD_LABEL: Readonly<Record<string, string>> = {
   text: 'What it is about',
@@ -81,6 +105,9 @@ export class BranchesPart implements Part {
   private readonly asks = new Asks();
   /** What is not the same here and on the server. It asks and draws by itself, and holds nothing up. */
   private readonly sync: SyncView;
+  /** The same comparison, for the pictures of the branches. They are drawn without it and again with it. */
+  private synced: SyncAnswer | undefined;
+  private readonly syncDrawn = new Drawn();
   /** The plan for another way of working: a page of its own within this part. */
   private readonly planner: Planner;
   private planOpen = false;
@@ -175,7 +202,59 @@ export class BranchesPart implements Part {
     }
   }
 
-  private head(): HTMLElement {
+  /**
+   * The head, built as in the parts Template and Environment: the name nobody can miss, one
+   * line about the part, the state in one sentence, and at most one thing to do. Without a
+   * status only the name stands: nothing is said that was not read.
+   */
+  private head(status?: GitStatus): HTMLElement {
+    return h(
+      'header',
+      { class: 'tab-head' },
+      h('div', { class: 'tab-name' }, h('h2', {}, 'Branches'), h('p', { class: 'muted' }, ABOUT)),
+      status !== undefined && this.said(status),
+      h('div', { class: 'tab-main' }, ...(status === undefined ? [] : this.main(status))),
+    );
+  }
+
+  /** Where one is, in one sentence, and how the files stand. A screen reader says it when it changes. */
+  private said(status: GitStatus): HTMLElement {
+    const { staged, unstaged, untracked, conflicted } = status.changes;
+    const changed = staged + unstaged;
+    const open = [changed > 0 ? plural(changed, 'changed file') : '', untracked > 0 ? plural(untracked, 'new file') : ''].filter((part) => part !== '');
+    const tone: Tone = conflicted > 0 ? 'err' : status.underway !== undefined ? 'warn' : status.next.length === 0 ? 'ok' : 'info';
+    const files = open.length === 0 ? 'No file is changed since your last commit.' : `${open.join(' and ')} not committed yet.`;
+    return h(
+      'div',
+      { class: `tab-said ${tone}`, role: 'status' },
+      icon(TONE[tone][0]),
+      h(
+        'p',
+        {},
+        h('span', { class: 'visually-hidden' }, `${TONE[tone][1]}: `),
+        h('strong', {}, ...(status.branch === undefined ? ['You are on no branch: a single commit is checked out.'] : ['You are on ', h('code', { title: status.branch }, exact(status.branch)), '.'])),
+        h('span', { class: 'tab-said-more' }, ' ', status.next.length === 0 && conflicted === 0 && status.underway === undefined ? `${files} Nothing is waiting to be done here.` : files),
+      ),
+    );
+  }
+
+  /**
+   * The one thing to do next, with the only button of the part that stands out. What was
+   * begun and not ended comes before it, because nothing else goes on until that is settled.
+   */
+  private main(status: GitStatus): (HTMLElement | false)[] {
+    const underway: Readonly<Record<NonNullable<GitStatus['underway']>, string>> = { merge: 'A merge', rebase: 'An update of this branch', cherryPick: 'Taking over a single commit', revert: 'Undoing a commit', bisect: 'A search for a commit' };
+    const first = status.next[0];
+    return [
+      status.underway !== undefined && h('div', { class: 'working-line' }, statusLine('warn', `${underway[status.underway]} was begun and not ended.`), button('Go Back to Before', { class: 'secondary small' }, () => this.change({ kind: 'git.abort' }))),
+      status.changes.conflicted > 0 && statusLine('err', `${plural(status.changes.conflicted, 'file')} with conflicts to resolve in the editor.`),
+      first !== undefined &&
+        h('div', { class: 'branch-next' }, button(first.label, { class: 'primary' }, () => this.change(first.action)), h('p', { class: 'muted' }, h('span', { class: 'branch-next-what' }, ...worded(first.text)), first.why !== '' && ' ', ...(first.why === '' ? [] : worded(first.why)))),
+    ];
+  }
+
+  /** What can be begun from here. None of it stands out: the next step is above. */
+  private starts(): HTMLElement {
     const act = (label: string, form: Form, sign: IconName): HTMLButtonElement =>
       button(
         label,
@@ -187,8 +266,7 @@ export class BranchesPart implements Part {
         icon(sign),
         label,
       );
-    const ready = this.status !== undefined;
-    return partHead('Branches', 'The way of this repository to its main branch, and where your branch has arrived on it.', ready && act('New Branch', 'branch', 'branch'), ready && act('Merge Request', 'request', 'merge'), ready && act('New Version', 'tag', 'tag'));
+    return h('div', { class: 'branch-starts', role: 'group', 'aria-label': 'Begin something new' }, h('span', { class: 'muted' }, 'Begin:'), act('New Branch', 'branch', 'branch'), act('Merge Request', 'request', 'merge'), act('New Version', 'tag', 'tag'));
   }
 
   private async load(): Promise<void> {
@@ -197,6 +275,10 @@ export class BranchesPart implements Part {
     // The plan is read beside the rest and holds nothing up: it says by itself when it is there.
     this.planner.refresh();
     this.sync.refresh();
+    this.shell.sync().then(
+      (sync) => this.compared(seq, sync),
+      () => this.compared(seq, undefined),
+    );
     if (this.status === undefined && !this.planOpen) {
       set(this.element, this.head(), reading('the branches'));
     }
@@ -234,6 +316,17 @@ export class BranchesPart implements Part {
     }
   }
 
+  /** What the server has came in, or did not: the pictures of the branches are drawn with it. */
+  private compared(seq: number, sync: SyncAnswer | undefined): void {
+    if (seq !== this.seq || !this.syncDrawn.changed(sync)) {
+      return;
+    }
+    this.synced = sync;
+    if (this.status !== undefined && !this.planOpen) {
+      this.draw(false);
+    }
+  }
+
   private openForm(form: Form | undefined): void {
     this.form = form;
     this.draw(true);
@@ -263,7 +356,7 @@ export class BranchesPart implements Part {
     const base = status.base;
     const upstream = status.upstream;
     const onStage = status.stages.some((stage) => stage.branch === status.branch);
-    const toPush = upstream === undefined ? '' : [upstream.ahead > 0 ? `${plural(upstream.ahead, 'commit')} to push` : '', upstream.behind > 0 ? `${plural(upstream.behind, 'commit')} to fetch` : ''].filter((part) => part !== '').join(', ');
+    const toPush = upstream === undefined ? '' : [upstream.ahead > 0 ? `${plural(upstream.ahead, 'commit')} not on the server yet` : '', upstream.behind > 0 ? `${plural(upstream.behind, 'commit')} on the server that are not here` : ''].filter((part) => part !== '').join(', ');
     const you = h(
       'li',
       { class: 'path-you' },
@@ -273,10 +366,10 @@ export class BranchesPart implements Part {
         { class: 'path-text' },
         h('span', { class: 'path-kicker' }, 'You are here'),
         h('code', { class: 'path-name', title: status.branch ?? '' }, exact(status.branch ?? 'No branch: a single commit is checked out')),
-        base !== undefined && h('span', { class: 'muted' }, `${base.ahead} ahead, ${base.behind} behind ${base.name}`),
+        base !== undefined && h('span', { class: 'muted' }, apartWords(base.ahead, base.behind, base.name)),
         base?.conflicts === 'likely' && h('span', { class: 'state warn' }, icon('problem'), h('span', {}, `Merging into ${base.name} would conflict`)),
         upstream === undefined
-          ? status.branch !== undefined && h('span', { class: 'muted' }, 'Only on this machine, not pushed')
+          ? status.branch !== undefined && h('span', { class: 'muted' }, 'Only on this machine so far')
           : upstream.gone
             ? h('span', { class: 'state warn' }, icon('problem'), h('span', {}, 'Its branch on the server is gone'))
             : toPush !== '' && h('span', { class: 'muted' }, toPush),
@@ -304,36 +397,28 @@ export class BranchesPart implements Part {
     return h('ol', { class: 'path', 'aria-label': 'The way to the main branch' }, ...(onStage ? [] : [you]), ...stations);
   }
 
-  private next(status: GitStatus): HTMLElement | false {
-    if (status.next.length === 0) {
+  /** What comes after the next step. None of it stands out: one thing at a time. */
+  private then(status: GitStatus): HTMLElement | false {
+    const later = status.next.slice(1);
+    if (later.length === 0) {
       return false;
     }
     return h(
       'ol',
-      { class: 'next-steps', 'aria-label': 'What to do next' },
-      ...status.next.map((step, index) =>
-        h('li', {}, h('div', { class: 'next-text' }, h('strong', {}, ...worded(step.text)), step.why !== '' && h('span', { class: 'muted' }, ...worded(step.why))), button(step.label, { class: index === 0 ? 'primary' : 'secondary' }, () => this.change(step.action))),
-      ),
+      { class: 'next-steps then-steps', 'aria-label': 'What comes after that' },
+      ...later.map((step) => h('li', {}, h('div', { class: 'next-text' }, h('span', {}, h('span', { class: 'muted' }, 'Then: '), ...worded(step.text)), step.why !== '' && h('span', { class: 'muted' }, ...worded(step.why))), button(step.label, { class: 'secondary small' }, () => this.change(step.action)))),
     );
   }
 
-  private working(status: GitStatus): HTMLElement {
-    const { staged, unstaged, untracked, conflicted } = status.changes;
-    const changed = staged + unstaged;
-    const parts = [changed > 0 ? plural(changed, 'changed file') : '', untracked > 0 ? plural(untracked, 'new file') : ''].filter((part) => part !== '');
-    const underway: Readonly<Record<NonNullable<GitStatus['underway']>, string>> = { merge: 'A merge', rebase: 'An update of this branch', cherryPick: 'A cherry-pick', revert: 'A revert', bisect: 'A search for a commit' };
+  /** When this machine last heard from the server, and the way to ask it now. */
+  private fetched(status: GitStatus): HTMLElement {
+    const about = 'Fetching asks the server for what is new. It changes none of your files and none of your branches.';
     return h(
       'div',
-      { class: 'working' },
-      status.underway !== undefined && h('div', { class: 'working-line' }, statusLine('warn', `${underway[status.underway]} was begun and not ended.`), button('Go Back to Before', { class: 'secondary small' }, () => this.change({ kind: 'git.abort' }))),
-      conflicted > 0 && statusLine('err', `${plural(conflicted, 'file')} with conflicts to resolve in the editor.`),
-      h(
-        'div',
-        { class: 'working-line muted' },
-        h('span', {}, parts.length === 0 ? 'Nothing is changed in your working copy.' : `In your working copy: ${parts.join(', ')}.`),
-        h('span', {}, status.lastFetch === undefined ? 'The server was not asked yet.' : `The server was asked ${since(status.lastFetch, Date.now())}.`),
-        button('Fetch', { class: 'link' }, () => this.change({ kind: 'git.fetch' })),
-      ),
+      { class: 'working-line muted fetched' },
+      h('span', {}, status.lastFetch === undefined ? 'Nothing was fetched from the server yet.' : `Last fetched from the server ${since(status.lastFetch, Date.now())}.`),
+      button('Fetch', { class: 'link', title: about }, () => this.change({ kind: 'git.fetch' })),
+      h('span', { class: 'visually-hidden' }, about),
     );
   }
 
@@ -508,33 +593,60 @@ export class BranchesPart implements Part {
   private branchRow(branch: Branch, status: GitStatus, onWay: boolean): HTMLElement {
     const lock = this.lock(branch.name);
     const ways: HTMLElement[] = [];
+    const way = (label: string, said: string, about: string, request: ActionRequest): HTMLElement => {
+      const made = button(said, { class: 'link' }, () => this.change(request), label);
+      // The name of the button says what it is for, the pointer what it does.
+      made.title = about;
+      return made;
+    };
     if (branch.current) {
       if (branch.behind > 0) {
-        ways.push(button('Update', { class: 'link' }, () => this.change({ kind: 'git.updateBranch' })));
+        ways.push(way('Update', `Update ${branch.name}`, `Takes what is new in ${branch.against ?? 'the branch it started from'} into this branch. Shown first.`, { kind: 'git.updateBranch' }));
       }
       if (!branch.remote || (status.upstream?.ahead ?? 0) > 0) {
-        ways.push(button('Push', { class: 'link' }, () => this.change({ kind: 'git.push' })));
+        ways.push(way('Push', `Push ${branch.name}`, 'Sends your commits to the server. Shown first.', { kind: 'git.push' }));
       }
     } else {
-      ways.push(button('Switch', { class: 'link', 'aria-label': `Switch to ${branch.name}` }, () => this.change({ kind: 'git.switchBranch', name: branch.name })));
+      ways.push(way('Switch', `Switch to ${branch.name}`, 'Work on this branch from now on: your files become what it has. Shown first.', { kind: 'git.switchBranch', name: branch.name }));
       if (branch.merged && branch.local && lock === undefined) {
-        ways.push(button('Delete', { class: 'link', 'aria-label': `Delete ${branch.name} on this machine` }, () => this.change({ kind: 'git.deleteBranch', name: branch.name })));
+        ways.push(way('Delete', `Delete ${branch.name} on this machine`, 'Deletes the branch on this machine. A copy is kept. Shown first.', { kind: 'git.deleteBranch', name: branch.name }));
       }
     }
-    const where = branch.local && branch.remote ? '' : branch.local ? 'only on this machine' : 'only on the server';
-    const facts = [branch.ahead > 0 || branch.behind > 0 ? `${branch.ahead} ahead, ${branch.behind} behind` : '', where, branch.lastCommit === '' ? '' : since(branch.lastCommit, Date.now()), branch.author ?? ''].filter((part) => part !== '');
+    const facts = [branch.lastCommit === '' ? '' : since(branch.lastCommit, Date.now()), branch.author ?? ''].filter((part) => part !== '');
     return h(
       'li',
-      { class: `row${branch.current ? ' current' : ''}` },
+      { class: `row branch-row${branch.current ? ' current' : ''}` },
       h(
         'div',
         { class: 'row-main' },
-        h('div', { class: 'row-title' }, icon('branch'), h('code', { class: 'row-name', title: branch.name }, exact(branch.name)), branch.current && tag('you are here', 'check'), branch.merged && !branch.current && tag('merged'), lock !== undefined && onWay && tag('protected', 'lock')),
+        h('div', { class: 'row-title' }, icon('branch'), h('code', { class: 'row-name', title: branch.name }, exact(branch.name)), branch.current && tag('you are here', 'check'), branch.merged && !branch.current && branch.against !== branch.name && tag('merged'), lock !== undefined && onWay && tag('protected', 'lock')),
         h('div', { class: 'row-facts muted' }, facts.join(' \u00b7 ')),
         // A stage has its rule written out on the way above; here the word is enough.
         lock !== undefined && !onWay && h('div', { class: 'lock-words' }, icon('lock'), h('span', {}, lockWords(lock))),
       ),
+      laneOfBranch(laneOf(branch, this.synced)),
       h('div', { class: 'row-ways' }, ...ways),
+    );
+  }
+
+  /** The words of this part, for somebody who does not use them every day. Folded away. */
+  private glossary(): HTMLElement {
+    const word = (name: string, means: string): HTMLElement => h('div', {}, h('dt', {}, name), h('dd', {}, means));
+    return h(
+      'details',
+      { class: 'glossary' },
+      h('summary', {}, icon('chevron'), h('span', {}, 'What the words here mean')),
+      h(
+        'dl',
+        {},
+        word('Commit', 'A saved step of your work, with a line that says what it was.'),
+        word('Push', 'Sends your commits to the server, where others can get them.'),
+        word('Fetch', 'Asks the server what is new. Your files and branches stay as they are.'),
+        word('Update', 'Takes the new commits of another branch into yours.'),
+        word('Merge request', 'Asks on the server to take your branch into another one, so that others can look first.'),
+        word('Protected', 'The server decides who may change this branch or tag.'),
+        word('Tag', 'A lasting name for one commit, such as a version number.'),
+      ),
     );
   }
 
@@ -551,6 +663,7 @@ export class BranchesPart implements Part {
     const refs = this.refs;
     const tags = refs?.tags ?? [];
     const guessed = strategy?.origin === 'guessed';
+    const against = this.branches.find((branch) => branch.against !== undefined)?.against;
     const signedIn = this.shell.gitlab()?.signedIn === true;
     if (this.planOpen) {
       // The plan draws itself. It is put in place once and then left alone, so that the keys
@@ -571,18 +684,35 @@ export class BranchesPart implements Part {
         plan?.savedAt !== undefined && h('p', { class: 'muted' }, `You kept a plan for another way${kept === '' ? '' : ` ${kept}`}. ${planProgress(plan)}`),
         button(plan?.savedAt === undefined ? 'Plan Another Way\u2026' : 'Go On With the Plan', { class: 'quiet with-icon', 'data-plan': 'open', title: 'Looks at other ways of working, step by step. Looking changes nothing.' }, () => this.showPlan(true), icon('stages'), plan?.savedAt === undefined ? 'Plan Another Way\u2026' : 'Go On With the Plan'),
       );
-    set(this.body, 
-      block('Where you are', status.stages.length > 0 || status.branch !== undefined ? this.path(status) : false, this.next(status), this.working(status)),
+    // The picture comes right after the head: the way to the main branch, and where one is on it.
+    const way = h('div', { class: 'branch-way' }, status.stages.length > 0 || status.branch !== undefined ? this.path(status) : false, this.then(status), this.starts());
+    set(
+      this.body,
       this.sync.element,
-      block(`Branches (${this.branches.length})`, this.branches.length === 0 ? nothing('branch', 'No branches could be read.') : h('ul', { class: 'rows' }, ...this.branches.map((branch) => this.branchRow(branch, status, status.stages.some((stage) => stage.branch === branch.name)))), refs?.unknown !== undefined && h('p', { class: 'muted' }, ...worded(refs.unknown))),
-      block(
+      group(
+        'All branches',
+        this.branches.length,
+        this.branches.length === 0
+          ? nothing('branch', 'No branches could be read.', h('div', { class: 'form-actions' }, button('Read Again', { class: 'secondary' }, () => void this.load())))
+          : h(
+              'div',
+              { class: 'lanes' },
+              against !== undefined && h('p', { class: 'lanes-lead' }, 'Each branch against ', h('code', {}, exact(against)), ', where new work starts: what it has of its own, and what ', h('code', {}, exact(against)), ' got since.'),
+              laneLegend(this.synced?.basis === 'server'),
+              h('ul', { class: 'rows' }, ...this.branches.map((branch) => this.branchRow(branch, status, status.stages.some((stage) => stage.branch === branch.name)))),
+            ),
+        refs?.unknown !== undefined && h('p', { class: 'muted' }, ...worded(refs.unknown)),
+        this.fetched(status),
+      ),
+      group(
         'Versions',
+        undefined,
         tags.length === 0
           ? nothing('tag', refs === undefined ? (signedIn ? 'The versions could not be read from the server just now.' : 'Versions are read from the server. Sign in to GitLab to see them.') : 'No version has been tagged yet.', refs === undefined && !signedIn && h('div', { class: 'form-actions' }, button('Sign In', { class: 'secondary' }, () => this.shell.signIn())))
           : h(
               'ul',
               { class: 'rows' },
-              ...tags.slice(0, 12).map((entry) =>
+              ...tags.slice(0, SHOWN_VERSIONS).map((entry) =>
                 h(
                   'li',
                   { class: 'row' },
@@ -594,14 +724,15 @@ export class BranchesPart implements Part {
                   ),
                 ),
               ),
-              tags.length > 12 && h('li', { class: 'row muted' }, `and ${tags.length - 12} older ones`),
+              tags.length > SHOWN_VERSIONS && h('li', { class: 'row older' }, h('span', { class: 'muted' }, `and ${plural(tags.length - SHOWN_VERSIONS, 'older one')}`), button('See all versions', { class: 'link' }, () => this.shell.go('versions'), 'All Versions')),
             ),
       ),
       requests !== undefined &&
-        block(
-          `Merge requests (${requests.length})`,
+        group(
+          'Merge requests',
+          requests.length,
           requests.length === 0
-            ? nothing('merge', 'No merge request is open.')
+            ? nothing('merge', 'No merge request is open.', status.branch !== undefined && h('div', { class: 'form-actions' }, button('Open One\u2026', { class: 'secondary' }, () => this.openForm('request'))))
             : h(
                 'ul',
                 { class: 'rows' },
@@ -621,8 +752,9 @@ export class BranchesPart implements Part {
               ),
         ),
       strategy !== undefined &&
-        block(
+        group(
           'How this repository works',
+          undefined,
           h('p', {}, ...worded(strategy.strategy.summary)),
           h('p', { class: `certainty ${guessed ? 'guessed' : 'stated'}` }, icon(guessed ? 'question' : 'check'), h('span', {}, guessed ? 'Recognised from the history, not confirmed by you:' : ORIGIN_WORDS[strategy.origin])),
           guessed && strategy.evidence.length > 0 && h('ul', { class: 'evidence' }, ...strategy.evidence.map((line) => h('li', {}, exact(line)))),
@@ -634,8 +766,9 @@ export class BranchesPart implements Part {
           ),
           planning,
         ),
-      strategy === undefined && planning !== false && block('How this repository works', planning),
+      strategy === undefined && planning !== false && group('How this repository works', undefined, planning),
+      this.glossary(),
     );
-    set(this.element, this.head(), this.forms, this.slot, this.body);
+    set(this.element, this.head(status), way, this.forms, this.slot, this.body);
   }
 }

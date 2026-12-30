@@ -326,6 +326,15 @@ export function tagNote(sync: SyncAnswer | undefined, name: string): string {
   return group?.state === 'differs' ? 'another commit here' : group?.state === 'onlyThere' ? 'not fetched' : '';
 }
 
+/**
+ * How far a branch and the one it goes to are apart, without the words of Git: what the
+ * branch has of its own, and what the other one got since.
+ */
+export function apartWords(own: number, since: number, other: string): string {
+  const mine = own === 0 ? 'Nothing of your own yet' : `${plural(own, 'commit')} of your own`;
+  return since === 0 ? mine : `${mine} \u00b7 ${since} new in ${other}`;
+}
+
 /** What the tab says when names are not as on the server. Empty for none. */
 export function differWords(amount: number): string {
   return amount <= 0 ? '' : `${amount} ${amount === 1 ? 'differs' : 'differ'}`;

@@ -19,9 +19,17 @@ Notable changes are listed here. The format follows
   where the server has none of that name, and its preview says that a pipeline may start. A tag or
   branch of this machine is never replaced or deleted without a copy under `refs/codevello/backup/`,
   and uncommitted work stays. Nothing is forced, and nothing is deleted on the server.
-- VS Code: **Here and on the server** in the Branches part says what differs in a sentence, such as
-  "1 tag is only here", with both sides next to each other in every row and the step that settles
-  it. What is the same is folded away. The tab says how many names differ.
+- VS Code: **Here and on the server** in the Branches part lists what differs, branches and tags
+  apart and the most pressing first. A row is one line: the state as a sign with a word, such as
+  "Only here", both sides next to each other, and the step that settles it. What each side names
+  opens below the row. What is the same is folded away. The tab says how many names differ.
+- VS Code: the Branches part begins with where one is and the one step to do next, with a single
+  button that stands out. Every branch is drawn against the branch new work starts from: what it
+  has of its own, what the other one got since, and where it is on this machine and on the
+  server. The words of Git for that (ahead, behind) are replaced by plain ones, and a short list
+  says what the remaining ones mean.
+- `git/branches` says for each branch what `ahead` and `behind` are counted against, in `against`.
+  Each group of `git/sync` has a `label`, its state in a word or two for a row of a list.
 - VS Code: where a version is chosen to be replaced, one that names another commit on this machine
   says so.
 

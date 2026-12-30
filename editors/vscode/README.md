@@ -236,11 +236,12 @@ the same.
   plans of a run: one sentence with the numbers, then what would lose data, then the rest by
   group, with the setting that forces a replacement. It says when a plan is incomplete, known
   only from a log or only as numbers, or of another commit. Codevello never applies.
-- **Branches**: the way of this repository to its main branch, where your branch has arrived on
-  it, and what to do next: a new branch from a fresh state, an update, a push, a merge request, a
-  version tag. It also says which branches and tags are not the same here and on the server,
-  such as a tag that was never pushed, with the step that settles each. A planner leads to a
-  protected main branch in small steps.
+- **Branches**: where you are and the one step to do next, then the way of this repository to
+  its main branch and where your branch has arrived on it. Every branch is a small picture
+  against the branch new work starts from: what it has of its own, what the other one got since,
+  and where it is on this machine and on the server. A list says which branches and tags are not
+  the same here and on the server, such as a tag that was never pushed, with the step that
+  settles each. A planner leads to a protected main branch in small steps.
 - **Versions**: what is outdated, does not exist or moves without a change of yours, with the way
   to change it, Terraform modules and providers included. A broken version is mended by a new
   one, or replaced step by step.

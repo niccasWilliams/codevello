@@ -150,6 +150,9 @@ async fn branches_are_listed_once() {
     assert!(!there.local && there.remote && there.ahead == 1);
     assert!(main.local && main.remote && main.merged);
     assert_eq!(here.author.as_deref(), Some("Jo Doe"));
+    // What "1 ahead" is counted against is said with it.
+    assert_eq!(there.against.as_deref(), Some("main"));
+    assert_eq!((here.ahead, here.against.as_deref()), (1, Some("main")));
 }
 
 #[tokio::test]

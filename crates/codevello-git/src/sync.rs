@@ -152,6 +152,8 @@ pub struct Group {
     pub state: State,
     /// `1 tag is only here`
     pub text: String,
+    /// The state in a word or two, for a row of a list: `Only here`.
+    pub label: String,
     /// Nothing to put right: the same on both sides, or a branch of somebody else.
     pub quiet: bool,
     /// For all of them at once.
@@ -219,6 +221,24 @@ fn is_quiet(kind: Kind, state: State) -> bool {
         (kind, state),
         (_, State::Same | State::Unknown) | (Kind::Branch, State::OnlyThere)
     )
+}
+
+/// A state in the words of somebody who does not know Git's: what it means for the name,
+/// not how Git counts it. Whether that holds now or held at the last fetch is said once for
+/// the whole answer, in `basis`, and in every sentence of [`said`].
+fn label(state: State) -> &'static str {
+    match state {
+        State::Same => "The same",
+        State::OnlyHere => "Only here",
+        State::OnlyThere => "Only on the server",
+        State::Differs => "Another commit",
+        State::Ahead => "Not pushed yet",
+        State::Behind => "Server is newer",
+        State::Diverged => "Both sides changed",
+        State::Unfetched => "Newer, not fetched",
+        State::Gone => "Deleted on server",
+        State::Unknown => "Not compared",
+    }
 }
 
 fn said(kind: Kind, state: State, number: usize, asked: bool) -> String {
@@ -315,6 +335,7 @@ fn grouped(kind: Kind, order: &[State], rows: Vec<(State, Entry)>, asked: bool) 
         Group {
             state,
             text: said(kind, state, number, asked),
+            label: label(state).to_owned(),
             quiet: is_quiet(kind, state),
             way: all_at_once.then(|| {
                 let about = "Fetch everything that is new on the server".to_owned();

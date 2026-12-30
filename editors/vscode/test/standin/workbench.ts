@@ -969,7 +969,7 @@ export class StandIn {
 
   private branches(): Branch[] {
     if (this.options.empty === true) {
-      return [{ name: 'main', current: true, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-01T08:00:00Z', author: 'Robin Example' }];
+      return [{ name: 'main', current: true, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-01T08:00:00Z', author: 'Robin Example', against: 'main' }];
     }
     const fixed: Branch[] = [
       { name: BRANCH, current: this.branch === BRANCH, local: true, remote: true, ahead: 5, behind: this.behind, merged: false, lastCommit: '2031-03-04T08:41:00Z', author: 'Robin Example' },
@@ -979,7 +979,9 @@ export class StandIn {
       { name: 'fix/SHOP-398-rounding', current: false, local: true, remote: true, ahead: 0, behind: 12, merged: true, lastCommit: '2031-02-20T13:30:00Z', author: 'Robin Example' },
       { name: 'feature/SHOP-377-a-very-long-name-for-a-branch-that-somebody-typed-in-a-hurry-and-never-shortened', current: false, local: false, remote: true, ahead: 9, behind: 40, merged: false, lastCommit: '2031-01-11T09:00:00Z', author: 'Alex Placeholder' },
     ];
-    return [...this.extraBranches.map((name): Branch => ({ name, current: name === this.branch, local: true, remote: false, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-04T09:20:00Z', author: 'Robin Example' })), ...fixed];
+    const all = [...this.extraBranches.map((name): Branch => ({ name, current: name === this.branch, local: true, remote: false, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-04T09:20:00Z', author: 'Robin Example' })), ...fixed];
+    // Counted against the branch new work starts from, as the program says with every branch.
+    return all.map((branch) => ({ ...branch, against: 'dev' }));
   }
 
   private gitlab(): GitlabStatus {

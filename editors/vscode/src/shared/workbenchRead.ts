@@ -857,6 +857,7 @@ export function branches(value: unknown): Branch[] {
           merged: entry['merged'] === true,
           lastCommit: text(entry['lastCommit']) ?? '',
           ...optional('author', text(entry['author'])),
+          ...optional('against', text(entry['against'])),
         };
   });
 }
@@ -906,7 +907,7 @@ function syncGroup(value: unknown): SyncGroup | undefined {
   }
   // Only the program says that nothing is to be put right. A state it calls the same is believed
   // to be quiet; anything else stays in sight unless it says otherwise.
-  return { state, text: said, quiet: entry['quiet'] === true, ...optional('way', syncWay(entry['way'])), entries: many(entry['entries'], syncEntry, MAX_SYNC_ROWS), more: whole(entry['more']) };
+  return { state, text: said, label: text(entry['label']) ?? '', quiet: entry['quiet'] === true, ...optional('way', syncWay(entry['way'])), entries: many(entry['entries'], syncEntry, MAX_SYNC_ROWS), more: whole(entry['more']) };
 }
 
 /** What `git/sync` answers. An answer that does not say what it rests on rests on nothing. */

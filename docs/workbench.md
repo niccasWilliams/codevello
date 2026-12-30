@@ -304,6 +304,7 @@ else, whatever a repository names as its remote.
     {
       "state": "onlyHere",
       "text": "1 tag is only here",
+      "label": "Only here",
       "quiet": false,
       "entries": [
         {
@@ -344,6 +345,13 @@ else, whatever a repository names as its remote.
   `no_remote`, and `lastFetch` the age of what is known. Branches are then compared with what was
   fetched last and worded as what was, tags are not compared at all, no way is offered and
   `differences` is zero. With `none` there is no remote.
+- **How far a branch has come is another question.** `git/branches` answers it from this machine
+  alone: `ahead` and `behind` of every branch are counted against the branch new work starts from,
+  named in `against`, not against the server.
+- **A state has a sentence and a word.** `text` counts the group, `label` says the state for one
+  row in a word or two, without the words of Git: `Not pushed yet`, `Server is newer`,
+  `Both sides changed`. The groups come in the order of what presses most, differences before
+  what is the same.
 - **What needs nothing done is `quiet`:** what is the same, and branches that are only on the
   server, which belong to somebody else. Those do not count in `differences`.
 - **A way is an action like any other.** `action` goes to `actions/preview` unchanged. Nothing

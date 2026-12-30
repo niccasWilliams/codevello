@@ -24,12 +24,26 @@ export interface SyncScene {
 const FEATURE = 'feature/SHOP-412-retry-payments';
 const MERGED = 'fix/SHOP-398-rounding';
 const LONG = 'feature/SHOP-377-a-very-long-name-for-a-branch-that-somebody-typed-in-a-hurry-and-never-shortened';
-const LAST_FETCH = '2031-03-04T06:10:00Z';
+const LAST_FETCH = '2031-03-04T09:12:00Z';
 
 const id = (short: string): string => short.padEnd(40, '0');
 const side = (short: string, subject: string, date: string): SyncSide => ({ commit: id(short), subject, date });
 
-/** The sentence above a group, as the program writes it. */
+/** A state in a word or two, as the program writes it. */
+const LABELS: Readonly<Record<SyncState, string>> = {
+  same: 'The same',
+  onlyHere: 'Only here',
+  onlyThere: 'Only on the server',
+  differs: 'Another commit',
+  ahead: 'Not pushed yet',
+  behind: 'Server is newer',
+  diverged: 'Both sides changed',
+  unfetched: 'Newer, not fetched',
+  gone: 'Deleted on server',
+  unknown: 'Not compared',
+};
+
+/** The sentence about a group, as the program writes it. */
 function said(kind: 'tag' | 'branch', state: SyncState, amount: number, asked: boolean): string {
   const one = amount === 1;
   const names = `${amount} ${kind}${one ? '' : kind === 'branch' ? 'es' : 's'}`;
@@ -186,7 +200,7 @@ export class StandInSync {
 
   private group(kind: 'tag' | 'branch', state: SyncState, entries: SyncEntry[], asked: boolean): SyncGroup {
     const quiet = state === 'same' || (kind === 'branch' && state === 'onlyThere');
-    return { state, text: said(kind, state, entries.length, asked), quiet, entries, more: 0 };
+    return { state, text: said(kind, state, entries.length, asked), label: LABELS[state], quiet, entries, more: 0 };
   }
 
   /** What one of the changes that put a difference right would do, and what doing it leaves behind. */
