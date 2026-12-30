@@ -13,6 +13,7 @@ import type { Item } from '../../src/shared/model';
 import { cursorInPrompt, inView, page, pause, type, until } from './asking';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
+import { world } from './world';
 import { StandIn, type StandInOptions } from '../standin/workbench';
 import { handOver } from './handOver';
 import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, QUESTION, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
@@ -2968,6 +2969,13 @@ const VIEW_STATE = `(async () => {
 
 export async function run(): Promise<void> {
   const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, untrusted, noFolder, readme, works, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
+  // The world of the map, in an editor that can draw it and in one that cannot.
+  for (const [name, drawn] of [['world', true], ['worldFlat', false]] as const) {
+    scenarios[name] = async (api) => {
+      await openView(api);
+      await world(api, { until, shot, theme, key: (key) => page('press', key), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }, drawn, SHOTS !== undefined);
+    };
+  }
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

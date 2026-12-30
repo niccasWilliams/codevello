@@ -43,6 +43,17 @@ await build({
   entryPoints: [at('src/workbench/page/main.ts')],
   outfile: at('dist/workbench.js'),
 });
+// The world of the map is a script of its own, which the page of the workbench fetches when
+// somebody first chooses it. Nearly all of it is the library that draws in three dimensions,
+// of which only what is used is taken in, so it is the one script that is made small.
+await build({
+  ...shared,
+  platform: 'browser',
+  format: 'iife',
+  minify: true,
+  entryPoints: [at('src/workbench/world/main.ts')],
+  outfile: at('dist/world.js'),
+});
 // The sheets are put together from their parts; nothing in them refers to a file.
 for (const page of ['webview', 'settings', 'workbench']) {
   await build({ ...shared, entryPoints: [at(`src/webview/style/${page}.css`)], outfile: at(`dist/${page}.css`) });

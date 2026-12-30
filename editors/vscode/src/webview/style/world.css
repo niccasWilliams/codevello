@@ -1,0 +1,305 @@
+/* The world: the works of a repository once more, as a harbour in three dimensions.
+
+   The picture itself is drawn on a canvas. Everything that is read stands over it as an
+   element of the page, in the colours of the theme: the sign of a thing, the name of a
+   stage or of an island. A sign is opaque, covers no other, and steps aside as a small pin
+   where there is no room for it. Nothing that is pressed lies over the picture: the buttons
+   stand below it, as for the works. */
+
+.map-frame.world-box {
+  position: relative;
+}
+
+.world-frame {
+  position: relative;
+  /* The page sets how high it is: what is left of the window below where it starts. */
+  height: clamp(320px, 62vh, 760px);
+  min-height: 320px;
+  background: var(--paper);
+}
+
+/* Words in place of the world need no more room than they take. */
+.world-frame[data-state='none'] {
+  height: auto !important;
+  min-height: 0;
+}
+
+.map-picture:has(.world-frame[data-state='none']) .world-tools,
+.map-picture:has(.world-frame[data-state='none']) .legend-keys {
+  display: none;
+}
+
+.world {
+  --t-small: 11px;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.world:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.wd-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.world.pointing .wd-canvas {
+  cursor: pointer;
+}
+
+.world.dragging .wd-canvas {
+  cursor: grabbing;
+}
+
+.wd-probe {
+  display: none;
+}
+
+/* ----- the signs ----- */
+
+.wd-leads {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.wd-leads path {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1;
+  opacity: 0.55;
+}
+
+.wd-signs {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.wd-sign {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 200px;
+  padding: 1px 7px 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--k, var(--line-strong));
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    border-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+
+.wd-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wd-sign.guessed {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+.wd-sign .wk-mark .icon {
+  width: 0.95em;
+  height: 0.95em;
+  margin: 0;
+  color: currentColor;
+}
+
+.wd-sign:hover,
+.wd-sign.near {
+  border-color: var(--k, var(--fg));
+}
+
+.wd-sign.on {
+  border-color: var(--k, var(--fg));
+}
+
+/* As wide as before it was picked: a sign that grew would lie over its neighbour. */
+.wd-sign.sel {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.wd-sign.hit {
+  outline: 2px solid var(--vscode-editor-findMatchHighlightBorder, var(--warn));
+  outline-offset: 1px;
+}
+
+/* What steps back keeps its sign, in the colour of what is said in passing. */
+.wd-sign.back {
+  border-color: var(--line);
+  border-left-color: var(--line-strong);
+  color: var(--muted);
+}
+
+/* The name of a place: of a stage, of an island. It is read and not pressed. */
+.wd-board {
+  gap: var(--s3);
+  max-width: none;
+  padding: 0 6px;
+  border-color: transparent;
+  border-left: 1px solid transparent;
+  background: color-mix(in srgb, var(--paper) 86%, var(--fg));
+  color: var(--muted);
+  font-size: 11px;
+  cursor: default;
+  pointer-events: none;
+}
+
+.wd-board strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.wd-board.brief span {
+  display: none;
+}
+
+.wd-board.quiet strong {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* A fold of the works: more of the same, a press away. It is a button, and looks like a sign. */
+.wd-sign.wd-more {
+  min-height: 0;
+  border: 1px dashed var(--line-strong);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.wd-sign.wd-more:hover,
+.wd-sign.wd-more:focus-visible {
+  color: var(--fg);
+}
+
+.wd-sign.wd-more:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* No room for the words: a pin at the thing, in the colour of its kind. */
+.wd-sign.pin,
+.wd-sign.wd-more.pin {
+  width: 8px;
+  height: 8px;
+  max-width: none;
+  padding: 0;
+  border: 1px solid var(--paper);
+  border-radius: 50%;
+  background: var(--k, var(--muted));
+  box-shadow: none;
+  outline: 0;
+  font-size: 0;
+}
+
+.wd-sign.pin > * {
+  display: none;
+}
+
+.wd-board.pin {
+  display: none;
+}
+
+/* Out of the frame or under another sign: not seen, and still there for who listens. */
+.wd-sign.out,
+.wd-sign.wd-more.out {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  transform: none !important;
+  pointer-events: none;
+}
+
+.wd-note {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: 42ch;
+  margin: 0;
+  padding: var(--s4) var(--s5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--paper);
+  font-size: var(--small);
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
+
+/* ----- in place of the world ----- */
+
+.world-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  font-size: var(--small);
+}
+
+.world-hint {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s3) var(--s4);
+  align-items: start;
+  max-width: 62ch;
+  padding: var(--s6);
+}
+
+.world-hint > .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.world-hint p {
+  margin: 0;
+}
+
+.world-ways {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4);
+  margin-top: var(--s2);
+}
+
+.legend-keys {
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wd-sign {
+    transition: none;
+  }
+}

@@ -79,6 +79,15 @@ export interface WorksModel {
   readonly cut: boolean;
 }
 
+/**
+ * Everything a part says, in one line: for a screen reader, and for a pointer that rests on
+ * it. `badge` is what a plan laid over the map would do to it, `deep` that one can look inside.
+ */
+export function partSaid(part: Part, more: { readonly badge?: string; readonly deep?: boolean } = {}): string {
+  const note = part.missing === true ? 'this version does not exist' : part.outdated === true ? `outdated${part.newest === undefined ? '' : `, the newest is ${part.newest}`}` : part.moving === true ? 'its version moves by itself' : '';
+  return [part.title, part.sub, part.foot ?? '', part.blocked === true ? 'blocked' : '', note, part.guessed === true ? 'a guess' : '', part.problems > 0 ? `${part.problems} findings` : '', more.badge ?? '', more.deep === true ? 'press Enter to look inside' : ''].filter((word) => word !== '').join(', ');
+}
+
 export const jobId = (name: string): string => `job:${name}`;
 export const environmentId = (name: string): string => `environment:${name}`;
 

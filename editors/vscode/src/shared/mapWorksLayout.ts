@@ -177,11 +177,14 @@ interface Run {
   readonly unit?: Unit;
 }
 
-function ecosystem(part: Part): string {
+export function ecosystem(part: Part): string {
   // `package:<ecosystem>:<name>` is how the program names a package.
   const parts = part.id.split(':');
   return parts.length >= 3 && parts[0] === 'package' && part.node?.kind === 'package' ? (parts[1] ?? '') : '';
 }
+
+/** What a tray of packages is called: by where its packages come from, if that is known. */
+export const trayName = (name: string): string => (name === '' ? 'Packages' : `Packages \u00b7 ${name}`);
 
 /**
  * How wide a box has to be for the names in it: as wide as the longest needs where the picture
@@ -223,7 +226,7 @@ export function worksLayout(model: WorksModel, options: WorksOptions = {}): Work
   for (const name of unique(packages.map(ecosystem))) {
     const all = packages.filter((block) => ecosystem(block) === name);
     const some = pick(all, most.chips, open.has(`tray:${name}`), keep);
-    unit(`tray:${name}`, 'package', all.map((block) => block.id), some.shown, some.hidden, '', name === '' ? 'Packages' : `Packages \u00b7 ${name}`);
+    unit(`tray:${name}`, 'package', all.map((block) => block.id), some.shown, some.hidden, '', trayName(name));
   }
   const web = pick(model.blocks.filter((block) => block.kind === 'web'), most.web, open.has('blocks:web'), keep);
   web.shown.forEach((block) => unit(block.id, 'blocked', [block.id], [block], 0, block.foot ?? ''));

@@ -33,6 +33,14 @@ Notable changes are listed here. The format follows
   version at every stop.
 - VS Code: questions above the map, such as **How is our image made?** and **What is blocked?**,
   where the map can answer them.
+- VS Code: the map of a repository can be shown as **World**, beside Works, Graph and List: the
+  works once more as a harbour in three dimensions, with a hall for every job, a yard for every
+  registry, an island for every environment, and a ship for a delivery. It shows what the works
+  show and nothing else, keeps what is picked, searched for and narrowed to, and is never what the
+  map opens with. It draws only while something moves, follows the theme as day and night, and
+  gives way to a few words with a button to the works in a theme of high contrast or where the
+  window cannot draw in three dimensions. The library it is drawn with, three.js, comes with the
+  extension as a script that is read only when the world is first chosen.
 
 ### Changed
 
