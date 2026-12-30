@@ -196,7 +196,7 @@ export class StandInSync {
     switch (request.kind) {
       case 'git.pushTag':
         return {
-          preview: make('shared', `Push tag \`${name}\``, 'Push tag', [{ text: `Send the tag \`${name}\` to \`origin\`, if there is none of that name. It names a81c0de000 Retry a payment that timed out (Robin Example). Nothing changes on this machine.`, detail: `git push origin refs/tags/${name}` }], null, [
+          preview: make('shared', `Push tag \`${name}\``, 'Push tag', [{ text: `Send the tag \`${name}\` to \`origin\`. It names a81c0de000 Retry a payment that timed out (Robin Example). The server is asked first: if it has a tag of that name by then, nothing is sent. Nothing changes on this machine.`, detail: `git push origin refs/tags/${name}` }], null, [
             'The pipeline for tags starts by itself. If it publishes something, such as a release or a package, others can use it at once.',
             'Protected on the server. Who may create it: Maintainers. If that leaves you out, the server refuses the push and nothing changes.',
           ]),
@@ -220,8 +220,8 @@ export class StandInSync {
               'safe',
               `Use the server's \`${name}\``,
               'Replace Mine',
-              [{ text: 'Keep the tag as it is here under a name of its own.', detail: null }, { text: `Make \`${name}\` on this machine what \`origin\` has. The server, your branches and your files stay as they are.`, detail: `git fetch origin +refs/tags/${name}:refs/tags/${name}` }],
-              `Set it back: git tag ${name} 0d1ffe2000`,
+              [{ text: 'Keep the tag as it is here under a name of its own.', detail: null }, { text: `Make \`${name}\` on this machine what \`origin\` has. The server, your branches and your files stay as they are. If the server names another commit by then, nothing is done.`, detail: `git fetch origin +refs/tags/${name}:refs/tags/${name}` }],
+              `Set it back: git tag --force ${name} 0d1ffe2000. The kept copy does not expire.`,
               [`Here \`${name}\` names 0d1ffe2000 Fix the rounding of a refund (Robin Example).\nOn the server it names 31ab0c2000 Release 2.7.2 (Kim Sample).`],
             ),
             run: () => {
@@ -231,7 +231,7 @@ export class StandInSync {
           };
         }
         return {
-          preview: make('safe', `Fetch tag \`${name}\``, 'Fetch tag', [{ text: `Take the tag \`${name}\` from \`origin\`. It names b7d4e90000, which was not fetched yet. Your branches and files stay as they are.`, detail: `git fetch origin refs/tags/${name}:refs/tags/${name}` }], `Delete it again: git tag -d ${name}`),
+          preview: make('safe', `Fetch tag \`${name}\``, 'Fetch tag', [{ text: `Take the tag \`${name}\` from \`origin\`. It names b7d4e90000, which was not fetched yet. Your branches and files stay as they are. If the server names another commit by then, nothing is done.`, detail: `git fetch origin refs/tags/${name}:refs/tags/${name}` }], `Delete it again: git tag -d ${name}`),
           run: () => {
             this.notFetched = this.notFetched.filter((tag) => tag !== name);
             return { text: `\`${name}\` is here now.` };
@@ -248,7 +248,7 @@ export class StandInSync {
         };
       case 'git.pushBranch':
         return {
-          preview: make('shared', `Push \`${name}\``, 'Push', [{ text: `Send \`${name}\` to \`origin\`, where there is no such branch yet.`, detail: `git push origin ${name}:${name}` }], 'What is pushed stays on the server. A branch there can be deleted again.', ['The pipeline of this repository may start for it on the server.']),
+          preview: make('shared', `Push \`${name}\``, 'Push', [{ text: `Send \`${name}\` to \`origin\`, where there is no such branch yet.`, detail: `git push origin ${name}:${name}` }], null, ['The pipeline of this repository may start for it on the server.']),
           run: () => {
             this.pushed.add(name);
             return { text: `\`${name}\` is on the server.` };
@@ -256,7 +256,7 @@ export class StandInSync {
         };
       case 'git.forwardBranch':
         return {
-          preview: make('safe', `Catch up \`${name}\``, 'Catch up', [{ text: `Fetch the newest \`${name}\` from \`origin\`.`, detail: `git fetch origin ${name}` }, { text: `Move \`${name}\` forward by ${this.mainBehind} commits, to 5d0f3aa000. Your files and the branch you are on stay as they are.`, detail: `git branch -f ${name} 5d0f3aa000` }], `git branch -f ${name} 31ab0c2000`),
+          preview: make('safe', `Catch up \`${name}\``, 'Catch up', [{ text: `Fetch the newest \`${name}\` from \`origin\`.`, detail: `git fetch origin ${name}` }, { text: `Move \`${name}\` forward by ${this.mainBehind} commits, to 5d0f3aa000. Your files and the branch you are on stay as they are. If the server has moved on by then, nothing is done.`, detail: `git branch -f ${name} 5d0f3aa000` }], `git branch -f ${name} 31ab0c2000`),
           run: () => {
             this.mainBehind = 0;
             return { text: `\`${name}\` is where the server is.` };

@@ -84,6 +84,17 @@ fn is_changed<T: std::fmt::Debug>(result: Result<T, GitError>) {
     }
 }
 
+/// Types the way back exactly as the preview shows it. A sentence may follow the command.
+fn take_back(checkout: &Checkout, undo: Option<&String>) {
+    let undo = undo.expect("a way back");
+    let from = undo
+        .find("git ")
+        .unwrap_or_else(|| panic!("no command: {undo}"));
+    let typed = undo[from + 4..].split(". ").next().unwrap();
+    let arguments: Vec<&str> = typed.split(' ').collect();
+    checkout.git(&arguments);
+}
+
 /// Everything the repository knows, the copies of the server's branches included.
 fn all_refs(checkout: &Checkout) -> String {
     checkout.git(&["for-each-ref"])
@@ -627,4 +638,112 @@ async fn a_branch_deleted_on_the_server_can_be_deleted_here_and_is_kept() {
     let here = row(&sync.branches, "here");
     assert_eq!(here.ways, []);
     assert!(here.note.as_deref().unwrap().contains("Switch"));
+}
+
+#[tokio::test]
+async fn the_way_back_a_tag_step_shows_works_as_typed() {
+    let world = with_tags();
+    let me = &world.me;
+    let missing = |name: &str| me.try_git(&["rev-parse", "--verify", name]).is_err();
+
+    // A tag taken from the server is deleted again.
+    let sync = compared(&world).await;
+    let (kind, action) = way(row(&sync.tags, "0.3.0"), "Fetch");
+    let plan = world.look(&kind, action).await;
+    let undo = plan.preview.undo.clone();
+    plan.run().await.unwrap();
+    take_back(me, undo.as_ref());
+    assert!(missing("refs/tags/0.3.0"));
+
+    // A plain tag that was replaced by the one of the server: the name is taken by then.
+    let mine = me.at("refs/tags/moved");
+    let (kind, action) = way(row(&sync.tags, "moved"), "Use the Server's");
+    let plan = world.look(&kind, action.clone()).await;
+    let undo = plan.preview.undo.clone();
+    plan.run().await.unwrap();
+    assert_ne!(me.at("refs/tags/moved"), mine);
+    take_back(me, undo.as_ref());
+    assert_eq!(me.at("refs/tags/moved"), mine);
+
+    // One with a message of its own comes back as that tag, not as a plain one on its commit.
+    me.git(&["tag", "--force", "--annotate", "--message", "Mine", "moved"]);
+    let (mine, commit) = (me.at("refs/tags/moved"), me.at("moved^{commit}"));
+    assert_ne!(mine, commit);
+    let plan = world.look(&kind, action).await;
+    let undo = plan.preview.undo.clone();
+    plan.run().await.unwrap();
+    take_back(me, undo.as_ref());
+    assert_eq!(me.at("refs/tags/moved"), mine);
+    assert_eq!(
+        me.git(&["tag", "--list", "--format=%(contents:subject)", "moved"]),
+        "Mine"
+    );
+
+    // A deleted tag is made again as it was, with or without a message.
+    me.git(&["tag", "plain"]);
+    for name in ["plain", "1.0.0"] {
+        let before = me.at(&format!("refs/tags/{name}"));
+        let plan = world.look("deleteTag", json!({ "name": name })).await;
+        let undo = plan.preview.undo.clone();
+        plan.run().await.unwrap();
+        assert!(missing(&format!("refs/tags/{name}")));
+        take_back(me, undo.as_ref());
+        assert_eq!(me.at(&format!("refs/tags/{name}")), before, "{name}");
+    }
+    let said = me.git(&["tag", "--list", "--format=%(contents:subject)", "1.0.0"]);
+    assert_eq!(said, "First of all");
+
+    // What went to the server is out in the world: no way back is promised.
+    let plan = world.look("pushTag", json!({ "name": "1.0.0" })).await;
+    assert_eq!(plan.preview.undo, None);
+}
+
+#[tokio::test]
+async fn the_way_back_a_branch_step_shows_works_as_typed() {
+    let world = World::new();
+    let me = &world.me;
+    world
+        .colleague
+        .git(&["push", "-q", "origin", "main:refs/heads/other"]);
+    me.git(&["fetch", "-q"]);
+    me.git(&["branch", "-q", "--track", "other", "origin/other"]);
+    let old = me.head();
+    world.colleague_pushes("main", "a.txt", "a\n");
+    world
+        .colleague
+        .git(&["push", "-q", "origin", "HEAD:refs/heads/other"]);
+    world.colleague_pushes("theirs", "t.txt", "t\n");
+    me.write("base.txt", "one\ntwo\nthree\nfour\nmine\n");
+    let sync = compared(&world).await;
+
+    // A branch taken from the server is deleted again, and nothing else with it.
+    let (kind, action) = way(row(&sync.branches, "theirs"), "Fetch");
+    let plan = world.look(&kind, action).await;
+    let undo = plan.preview.undo.clone();
+    plan.run().await.unwrap();
+    take_back(me, undo.as_ref());
+    assert!(me
+        .try_git(&["rev-parse", "--verify", "refs/heads/theirs"])
+        .is_err());
+
+    // Caught up and back, for a branch that is not checked out and for the one that is.
+    me.git(&["fetch", "-q"]);
+    let sync = compared(&world).await;
+    for name in ["other", "main"] {
+        let (kind, action) = way(row(&sync.branches, name), "Catch Up");
+        let plan = world.look(&kind, action).await;
+        let undo = plan.preview.undo.clone();
+        plan.run().await.unwrap();
+        assert_ne!(me.at(&format!("refs/heads/{name}")), old);
+        take_back(me, undo.as_ref());
+        assert_eq!(me.at(&format!("refs/heads/{name}")), old, "{name}");
+    }
+    assert_eq!(me.branch(), "main");
+    assert_eq!(me.read("base.txt"), "one\ntwo\nthree\nfour\nmine\n");
+    assert!(!me.has("a.txt"));
+
+    // What went to the server is out in the world: no way back is promised.
+    me.git(&["branch", "-q", "mine"]);
+    let plan = world.look("pushBranch", json!({ "name": "mine" })).await;
+    assert_eq!(plan.preview.undo, None);
 }

@@ -120,6 +120,32 @@ pub(super) struct Forward {
     is_current: bool,
 }
 
+impl ForwardBranch {
+    /// The commit to move to: the one the server was shown to have, if it is on this machine,
+    /// else what was fetched last.
+    async fn target(&self, desk: &Desk, remote: &str, there: &str) -> Result<String, GitError> {
+        let name = &self.name;
+        match &self.to {
+            Some(to) if !is_commit_id(to) => Err(GitError::Invalid(format!(
+                "`{}` is not a commit",
+                to.escape_debug()
+            ))),
+            Some(to) if desk.repo.known(&[to]).await?.contains(to) => Ok(to.clone()),
+            Some(_) => Err(GitError::Blocked(format!(
+                "The server has commits of `{name}` that were not fetched yet. Fetch first."
+            ))),
+            None => {
+                let fetched = desk.refs.tracking(remote, there);
+                fetched.map(|one| one.commit.clone()).ok_or_else(|| {
+                    GitError::Blocked(format!(
+                        "`{name}` has no branch on the server, as far as this machine knows."
+                    ))
+                })
+            }
+        }
+    }
+}
+
 impl Change for ForwardBranch {
     type Found = Forward;
 
@@ -137,26 +163,7 @@ impl Change for ForwardBranch {
             Some((remote, there, _)) if remote == main => (remote, there),
             _ => (main, name.clone()),
         };
-        let fetched = desk.refs.tracking(&remote, &there);
-        let target = match &self.to {
-            Some(to) if !is_commit_id(to) => {
-                return Err(GitError::Invalid(format!(
-                    "`{}` is not a commit",
-                    to.escape_debug()
-                )))
-            }
-            Some(to) if desk.repo.known(&[to]).await?.contains(to) => to.clone(),
-            Some(_) => {
-                return Err(GitError::Blocked(format!(
-                    "The server has commits of `{name}` that were not fetched yet. Fetch first."
-                )))
-            }
-            None => fetched.map(|one| one.commit.clone()).ok_or_else(|| {
-                GitError::Blocked(format!(
-                    "`{name}` has no branch on the server, as far as this machine knows."
-                ))
-            })?,
-        };
+        let target = self.target(desk, &remote, &there).await?;
         let is_current = desk.stand.branch.as_ref() == Some(name);
         let mut preview = Preview::new(format!("Catch up `{name}`"), Care::Safe, "Catch up");
         let behind = if target == here {
@@ -185,7 +192,7 @@ impl Change for ForwardBranch {
             preview.step(
                 format!(
                     "Move `{name}` and its files forward by {by}, to {short}. Your uncommitted \
-                     changes stay."
+                     changes stay. If the server has moved on by then, nothing is done."
                 ),
                 Some(command(&["merge", "--ff-only", short])),
             );
@@ -202,7 +209,8 @@ impl Change for ForwardBranch {
             preview.step(
                 format!(
                     "Move `{name}` forward by {by}, to {short}. Your files and the branch you \
-                     are on stay as they are."
+                     are on stay as they are. If the server has moved on by then, nothing is \
+                     done."
                 ),
                 Some(command(&["branch", "-f", name, short])),
             );

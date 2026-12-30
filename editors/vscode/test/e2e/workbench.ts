@@ -613,6 +613,9 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the preview of the push', async () => /Push tag/.test(await text('.sync-group.of-tag.onlyHere .change')));
   assert.match(await text('.sync-group.of-tag.onlyHere .change'), /The pipeline for tags starts by itself/);
   assert.match(await text('.sync-group.of-tag.onlyHere .change'), /Who may create it: Maintainers/);
+  // The server was asked a moment ago and is asked again when it runs: nothing here goes by the last fetch.
+  assert.match(await text('.sync-group.of-tag.onlyHere .change'), /The server is asked first/);
+  assert.equal(await count('.sync-group.of-tag.onlyHere .change .change-age'), 0);
   assert.equal(await read<boolean>(`doc.querySelector('.sync-group.of-tag.onlyHere .change').contains(doc.activeElement)`), true, 'the preview takes the focus');
   await syncShot('sync-preview', '.sync-group.of-tag.differs');
   const pushes = (): number => standin.calls.filter((call) => call.method === 'actions/run').length;
@@ -629,6 +632,8 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await press("Use the Server's", '.sync-group.of-tag.differs');
   await until('both commits in the preview', async () => /On the server it names/.test(await text('.sync-group.of-tag.differs .change')));
   assert.match(await text('.sync-group.of-tag.differs .change'), /Keep the tag as it is here/);
+  assert.match(await text('.sync-group.of-tag.differs .change'), /git tag --force 2\.7\.2 0d1ffe2000/, 'the way back works with the tag in place');
+  assert.equal(await count('.sync-group.of-tag.differs .change .change-age'), 0);
   await syncShot('sync-differs', '.sync-group.of-branch.gone');
   await press('Cancel', '.sync-group.of-tag.differs .change');
   await press('Replace on the Server\u2026', '.sync-group.of-tag.differs');

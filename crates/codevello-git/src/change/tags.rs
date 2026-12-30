@@ -41,14 +41,15 @@ async fn line(desk: &Desk, commit: &str) -> Result<String, GitError> {
     }
 }
 
-/// How to make the tag `name` again as it was.
-fn again(tag: &Tag) -> String {
-    let full = format!("refs/tags/{}", tag.name);
-    if tag.object == tag.commit {
-        command(&["tag", &tag.name, &tag.commit[..10]])
+/// How to make a tag again as it was, by hand. `over` says that a tag of that name will be in
+/// the way by then. A tag with a message of its own is more than the commit it names, so the
+/// way back names the tag itself and not its commit: Git then points the name at it as before.
+fn again(tag: &Tag, over: bool) -> String {
+    let what = &tag.object[..10];
+    if over {
+        command(&["tag", "--force", &tag.name, what])
     } else {
-        // A tag with a message of its own is more than the commit it names.
-        command(&["update-ref", &full, &tag.object[..10]])
+        command(&["tag", &tag.name, what])
     }
 }
 
@@ -81,8 +82,9 @@ impl Change for PushTag {
         let full = format!("refs/tags/{name}");
         preview.step(
             format!(
-                "Send the tag `{name}` to `{remote}`, if there is none of that name. It names {}. \
-                 Nothing changes on this machine.",
+                "Send the tag `{name}` to `{remote}`. It names {}. The server is asked first: if \
+                 it has a tag of that name by then, nothing is sent. Nothing changes on this \
+                 machine.",
                 line(desk, &tag.commit).await?
             ),
             Some(command(&["push", &remote, &full])),
@@ -160,6 +162,17 @@ pub(super) struct Incoming {
     old: Option<Tag>,
 }
 
+impl FetchTag {
+    /// What holds when it runs: the look itself does not ask the server.
+    fn asked_again(&self) -> &'static str {
+        if self.commit.is_some() {
+            "If the server names another commit by then, nothing is done."
+        } else {
+            "If the server has no such tag by then, nothing is done."
+        }
+    }
+}
+
 impl Change for FetchTag {
     type Found = Incoming;
 
@@ -199,18 +212,23 @@ impl Change for FetchTag {
                 preview.step(
                     format!(
                         "Make `{name}` on this machine what `{remote}` has. The server, your \
-                         branches and your files stay as they are."
+                         branches and your files stay as they are. {}",
+                        self.asked_again()
                     ),
                     Some(command(&["fetch", &remote, &spec])),
                 );
-                preview.undo = Some(format!("Set it back: {}", again(old)));
+                preview.undo = Some(format!(
+                    "Set it back: {}. The kept copy does not expire.",
+                    again(old, true)
+                ));
             }
             (None, _) => {
                 let spec = format!("{full}:{full}");
                 preview.step(
                     format!(
                         "Take the tag `{name}` from `{remote}`. It names {there}. Your branches \
-                         and files stay as they are."
+                         and files stay as they are. {}",
+                        self.asked_again()
                     ),
                     Some(command(&["fetch", &remote, &spec])),
                 );
@@ -316,7 +334,7 @@ impl Change for DeleteTag {
         );
         preview.undo = Some(format!(
             "Create it again: {}. The kept copy does not expire.",
-            again(&tag)
+            again(&tag, false)
         ));
         Ok(Look {
             preview,

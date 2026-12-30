@@ -2,7 +2,7 @@
 // the program's words, and one button does exactly that. The page writes none of the words
 // that decide something; it only lays them out, and says in place how it went.
 
-import type { ActionRequest, Outcome, Place, Prepared, Task } from '../../shared/workbench';
+import type { ActionKind, ActionRequest, Outcome, Place, Prepared, Task } from '../../shared/workbench';
 import { aheadOf, type Failure, type Handed, handedOf } from '../../shared/workbenchMessages';
 import { outcome as readOutcome, prepared as readPrepared } from '../../shared/workbenchRead';
 import { plural, tasksAhead, tasksSaid } from '../../shared/workbenchWords';
@@ -14,6 +14,11 @@ import { ahead as askAhead, Asks, calledOff, failureOf, run as askRun } from './
 const FEW_STEPS = 3;
 /** Up to this many tasks are open at once. More are a line each, and open in full when asked. */
 const FEW_TASKS = 2;
+/**
+ * Changes whose look does not rest on what was fetched last: they fetch or ask the server
+ * themselves when they run, or touch this machine alone.
+ */
+const NOT_BY_LAST_FETCH: ReadonlySet<ActionKind> = new Set<ActionKind>(['git.fetch', 'git.abort', 'git.saveStrategy', 'git.pushTag', 'git.fetchTag', 'git.deleteTag', 'git.fetchBranch', 'git.forwardBranch']);
 
 /** The last piece of a folder's path: what it is called. */
 function folderName(path: string): string {
@@ -430,10 +435,12 @@ export class Change {
   /**
    * A look at a change of branches never asks the server: it goes by what was fetched last,
    * and says so in its steps. This is the quiet way to ask first, and then look again.
+   * Not where that would be false: a change that asks the server itself when it runs, and
+   * says so in its steps, or one the server plays no part in.
    */
   private fetchFirst(): HTMLElement | false {
     const kind = this.request.kind;
-    if (!kind.startsWith('git.') || kind === 'git.fetch' || kind === 'git.abort' || kind === 'git.saveStrategy') {
+    if (!kind.startsWith('git.') || NOT_BY_LAST_FETCH.has(kind)) {
       return false;
     }
     const { request, slot, host, done, from } = this;
