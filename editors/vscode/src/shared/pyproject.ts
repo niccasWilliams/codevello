@@ -370,6 +370,16 @@ export const HELD_WORDS: Readonly<Record<Held, string>> = {
   unknown: '',
 };
 
+/** The few words that stand beside a sign where the signs are explained. */
+export const HELD_LEGEND: Readonly<Record<Held, string>> = {
+  fixed: 'one version',
+  bounded: 'a range',
+  open: 'this or newer',
+  any: 'any version',
+  elsewhere: 'not by version',
+  unknown: '',
+};
+
 /** The same for whoever rests on the word. */
 export const HELD_HELP: Readonly<Record<Held, string>> = {
   fixed: 'Exactly this version is installed, until somebody changes the line.',

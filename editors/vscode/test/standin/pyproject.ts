@@ -1,9 +1,9 @@
 // What the program answers about a pyproject.toml, for the page outside the editor and for
-// tests without a program. These are answers the codevello program gave to `repo/pyproject`
-// for the files below, in a made-up folder `/work` that also holds the repositories
-// `sdk/python-sdk` (which publishes `acme-sdk`, newest 1.3.0) and `platform/tools`
-// (tags v1.0.0 and v1.5.0). Nothing here reads a file: what the program would say for another
-// text is not known.
+// tests without a program. Written by scripts/pyproject-standin.mjs, never by hand: these are
+// the answers the codevello program gave to `repo/pyproject` for the files below, in a made-up
+// folder `/work` that also holds the repositories of `NEIGHBOURS`. Nothing here reads a file:
+// what the program would say for another text is not known. The test of the view in the editor
+// builds the same project and holds these answers against the program.
 
 /** The file the answers are about. A test in the editor has the real program read the same text. */
 export const FILE = `[project]
@@ -153,8 +153,42 @@ name = "mypy"
 version = "1.11.2"
 `;
 
+/** The project as GitLab names it, and the folder it has in the answers. */
+export const PROJECT = "shop/storefront";
+export const FOLDER = "/work/shop/storefront";
+
+/** The repositories beside it: one publishes a package the project pins, one is named by a tag it does not have. */
+export const NEIGHBOURS: readonly { readonly project: string; readonly files: Readonly<Record<string, string>>; readonly tags: readonly string[] }[] = [
+  {
+    "project": "sdk/python-sdk",
+    "files": {
+      "pyproject.toml": "[project]\nname = \"acme-sdk\"\n[build-system]\nrequires = []\n",
+      ".gitlab-ci.yml": "publish:\n  script: [uv publish]\n  rules:\n    - if: $CI_COMMIT_TAG\n"
+    },
+    "tags": [
+      "v1.2.0",
+      "v1.3.0"
+    ]
+  },
+  {
+    "project": "platform/tools",
+    "files": {
+      "README.md": "Tools.\n"
+    },
+    "tags": [
+      "v1.0.0",
+      "v1.5.0"
+    ]
+  }
+];
+
 /** What signs in somewhere in `FILE`. None of it may ever be shown. */
-export const SECRETS: readonly string[] = ['s3cr3t-value', 'glpat-0123456789abcdefghij', 'hunter2-hunter2', 'reader:', 'deploy:'];
+export const SECRETS: readonly string[] = ["s3cr3t-value","glpat-0123456789abcdefghij","hunter2-hunter2","reader:","deploy:"];
+
+/** How `FILE` reads while its version is half typed. */
+export function halfTyped(text: string): string {
+  return text.replace('version = "2.4.0"', 'version = ');
+}
 
 const ANSWERS = {
   "full": {

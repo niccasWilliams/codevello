@@ -278,9 +278,12 @@ A `pyproject.toml` has a button in its title bar, **Open Preview to the Side** (
 Markdown). It opens a page beside the text that says what the file means, most important first:
 
 - the project: name, version, description and the Python it needs, in words;
-- the dependencies by group and optional part, each with its constraint in words (`~=0.27.0` is
-  "0.27.0 or newer, below 0.28") and whether it is pinned, a range or open, with the version the
-  lock file holds and the index, repository or folder it comes from;
+- the dependencies by group and optional part, each in two lines: its name with the version the
+  lock file holds, and its constraint in words (`~=0.27.0` is "0.27.0 or newer, below 0.28") with
+  the index, repository or folder it comes from. A small sign says whether the version is pinned,
+  a range, open or any, and what is written in the file is said to whoever rests on the entry;
+- what needs a look, at the top and at its entry: a version that is behind or does not exist,
+  with a button that leads to the versions of the workbench;
 - the sources, the commands the project installs and the named tasks;
 - every tool with what is set, in one sentence, and all its settings to unfold;
 - the build system, and what the jobs of the GitLab pipeline use of the file: which one installs

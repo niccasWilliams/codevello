@@ -104,9 +104,17 @@ body.pyproject-page {
   border-color: var(--vscode-inputValidation-errorBorder, var(--err));
 }
 
-.findings-line {
-  margin: var(--s5) 0 0;
-  padding: 0 var(--s4);
+/* What needs a look, at the top: a rule in the colour of its sign, and the sign itself. */
+.pyproject .findings-line {
+  margin: var(--s3) 0 var(--s2);
+  padding: var(--s3) var(--s4);
+  border-left: 2px solid var(--warn);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--tint);
+}
+
+.pyproject .findings-line.err {
+  border-left-color: var(--err);
 }
 
 /* ----- an entry that leads to its line ----- */
@@ -227,15 +235,11 @@ body.pyproject-page {
 
 .jump.fact {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) auto auto;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
   column-gap: var(--s5);
 }
 
 .fact-label {
-  color: var(--muted);
-}
-
-.fact-written {
   color: var(--muted);
 }
 
@@ -373,14 +377,33 @@ body.pyproject-page {
   color: var(--ok);
 }
 
+/* A dependency is two lines: its sign, name and what is installed, then what the line means.
+   What is written stands in the text beside the page, and is said to whoever rests here. */
 .jump.dep-main {
   display: grid;
-  grid-template-columns: minmax(0, 10fr) minmax(0, 6fr) minmax(0, 19fr) auto;
-  column-gap: var(--s5);
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  column-gap: var(--s4);
+  align-items: baseline;
+}
+
+.held {
+  grid-area: 1 / 1;
+  align-self: center;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.held.fixed {
+  color: var(--fg);
+}
+
+.pyproject .held-sign {
+  width: 14px;
+  height: 14px;
 }
 
 .dep-name {
-  grid-area: 1 / 1;
+  grid-area: 1 / 2;
   min-width: 0;
 }
 
@@ -388,68 +411,93 @@ body.pyproject-page {
   color: var(--muted);
 }
 
-.dep-written {
-  grid-area: 1 / 2;
-  min-width: 0;
-  color: var(--muted);
+.dep-installed {
+  grid-area: 1 / 3;
+  font-size: var(--small);
+  white-space: nowrap;
 }
 
-.dep-means {
-  grid-area: 1 / 3;
-  display: flex;
-  align-items: baseline;
-  gap: var(--s4);
-  min-width: 0;
+.dep-installed-word {
+  color: var(--muted);
 }
 
 .dep-main .line-no {
   grid-area: 1 / 4;
 }
 
-.dep-notes {
-  grid-area: 2 / 3;
-  font-size: var(--small);
-}
-
-/* How firmly a version is held: a word in a column of its own, so the eye can run down it. */
-.held {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: none;
-  width: 80px;
-  font-size: var(--micro);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.held .icon {
-  width: 11px;
-  height: 11px;
-}
-
-.held.fixed {
-  color: var(--fg);
-}
-
-.means-words {
+.dep-means {
+  grid-area: 2 / 2 / 3 / 4;
   min-width: 0;
+  font-size: var(--small);
   overflow-wrap: anywhere;
 }
 
+.dep-note {
+  color: var(--muted);
+}
+
+/* The signs of the part, said once. */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  padding: 0 var(--s4) var(--s2);
+  font-size: var(--small);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  white-space: nowrap;
+}
+
+/* An entry that needs a look: a rule in the colour of its sign runs down both of its lines. */
+.dep.has-finding {
+  position: relative;
+}
+
+.dep.has-finding::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--warn);
+}
+
+.dep.has-finding.err::before {
+  background: var(--err);
+}
+
+.dep.has-finding .dep-name {
+  font-weight: 600;
+}
+
+/* The sign stays beside its words, which break in their own room if the page is narrow. */
 .finding {
   display: flex;
   align-items: center;
   gap: var(--s4);
-  padding: 0 var(--s4) var(--s3) var(--s6);
-  font-size: var(--small);
+  padding: 0 var(--s4) var(--s3) calc(var(--s4) + 16px + var(--s4));
+}
+
+.finding > .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 .finding > span {
+  flex: 0 1 auto;
   min-width: 0;
+}
+
+.finding > button {
+  flex: none;
 }
 
 /* ----- sources, commands, settings ----- */
@@ -574,9 +622,13 @@ body.pyproject-page {
   border-radius: var(--radius);
 }
 
-.tool-head {
-  flex-wrap: wrap;
-  row-gap: 0;
+/* What a tool does breaks in its own room, so the line number keeps its place. */
+.tool-head > .tool-name {
+  flex: none;
+}
+
+.tool-head > .tool-does {
+  min-width: 0;
 }
 
 .tool-says {
@@ -739,55 +791,66 @@ body.pyproject-page {
 
 /* ----- a narrow tab: every entry under its name ----- */
 
+/* Beside the text the page has about half the window. An entry then says in its first line
+   what it is, and below it the rest: never a column for every word. */
 @media (max-width: 620px) {
   .pyproject {
     padding: var(--s4) var(--s4) 56px;
   }
 
-  .jump.dep-main,
   .jump.cmd-main,
   .use-main,
-  .jump.src,
-  .jump.fact,
-  .jump.setting {
-    grid-template-columns: minmax(0, 1fr) auto;
+  .jump.src {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--s4);
   }
 
-  .dep-main > *,
-  .cmd-main > *,
-  .use-main > *,
-  .src > *,
-  .fact > *,
-  .setting > * {
-    grid-area: auto / 1;
+  .cmd-main > .cmd-name,
+  .use-main > .use-job,
+  .src > .src-kind {
+    grid-area: 1 / 1;
   }
 
-  .use-main > .use-runs,
-  .use-main > .certainty,
-  .use-main > .use-from,
-  .src > .src-name,
-  .src > .src-address,
-  .src > .src-hidden,
-  .src > .src-says {
-    grid-column: 1;
-  }
-
-  .dep-main > .line-no,
-  .cmd-main > .line-no,
-  .use-main > .line-no,
-  .src > .line-no,
-  .fact > .line-no,
-  .setting > .line-no {
+  .cmd-main > .cmd-kind,
+  .use-main > .use-does,
+  .src > .src-name {
     grid-area: 1 / 2;
   }
 
-  .dep-means {
-    flex-wrap: wrap;
-    gap: 0 var(--s4);
+  .cmd-main > .line-no,
+  .use-main > .line-no,
+  .src > .line-no {
+    grid-area: 1 / 3;
   }
 
-  .held {
-    width: auto;
+  .cmd-main > .cmd-runs,
+  .cmd-main > .cmd-says,
+  .use-main > .use-says,
+  .use-main > .use-runs,
+  .use-main > .certainty,
+  .use-main > .use-from,
+  .src > .src-address,
+  .src > .src-hidden,
+  .src > .src-says {
+    grid-area: auto / 1 / auto / 3;
+  }
+
+  .cmd-main > .cmd-runs {
+    color: var(--muted);
+  }
+
+  .src > .src-kind {
+    align-self: baseline;
+    min-height: 0;
+  }
+
+  /* A further use of the job above has no name to keep a place for. */
+  .use.again .use-job {
+    display: none;
+  }
+
+  .use.again .use-does {
+    grid-area: 1 / 1 / 2 / 3;
   }
 
   .notice {
@@ -798,11 +861,6 @@ body.pyproject-page {
   .parts-bar {
     flex-wrap: wrap;
     overflow-x: visible;
-  }
-
-  .finding {
-    flex-wrap: wrap;
-    padding-left: var(--s4);
   }
 }
 

@@ -14,7 +14,9 @@ import {
   type FromPyproject,
   type Group,
   GROUP_WORDS,
+  type Held,
   HELD_HELP,
+  HELD_LEGEND,
   HELD_WORDS,
   type JobUse,
   type PartKind,
@@ -161,7 +163,27 @@ function usedBy(users: Users, kind: PartKind, name: string): HTMLElement | undef
 function fact(label: string, told: Told, written?: string): HTMLElement {
   const value = h('span', { class: 'fact-value' });
   value.append(...worded(told.says ?? told.text));
-  return jump(told.line, 'fact', h('span', { class: 'fact-label' }, label), value, written === undefined ? undefined : mono(written, 'fact-written'));
+  const entry = jump(told.line, 'fact', h('span', { class: 'fact-label' }, label), value, written === undefined ? undefined : h('span', { class: 'visually-hidden' }, `, written ${written}`));
+  if (written !== undefined) {
+    // The text is right beside the page: what is written there is said, not drawn a second time.
+    entry.title = `Written ${written}. Go to line ${told.line}`;
+  }
+  return entry;
+}
+
+/** The tools that manage the project; a standard it follows is no tool. */
+function managed(writtenFor: readonly string[]): HTMLElement | undefined {
+  const standards = writtenFor.filter((name) => name.startsWith('PEP '));
+  const tools = writtenFor.filter((name) => !name.startsWith('PEP '));
+  if (tools.length === 0 && standards.length === 0) {
+    return undefined;
+  }
+  const words = tools.length > 0 ? `Managed with ${tools.length === 1 ? (tools[0] ?? '') : `${tools.slice(0, -1).join(', ')} and ${tools.at(-1) ?? ''}`}.` : 'Written the standard way, for no tool in particular.';
+  const said = h('span', { class: 'managed' }, words);
+  if (standards.length > 0) {
+    said.title = `The project is described as ${standards.join(' and ')} say, the standard every tool reads.`;
+  }
+  return said;
 }
 
 function head(answer: Pyproject): HTMLElement {
@@ -183,18 +205,21 @@ function head(answer: Pyproject): HTMLElement {
     facts.append(fact(more.text, { ...more, text: more.says ?? '', ...(more.says === undefined ? {} : { says: more.says }) }));
   }
   const meta = h('p', { class: 'meta muted' });
-  if (answer.writtenFor.length > 0) {
-    meta.append(`Written for ${answer.writtenFor.join(', ')}.`);
+  const by = managed(answer.writtenFor);
+  if (by !== undefined) {
+    meta.append(by);
   }
   if (answer.lock !== undefined) {
     const lock = answer.lock;
-    meta.append(' The versions that are installed are held in ', button(lock.name, { class: 'link mono' }, () => post({ type: 'openPlace', path: lock.place.path })), '.');
+    meta.append(' Installed versions are held in ', button(lock.name, { class: 'link mono' }, () => post({ type: 'openPlace', path: lock.place.path })), '.');
   }
   return h(
     'header',
     { class: 'head' },
     title,
     about.description === undefined ? undefined : jump(about.description.line, 'description', h('span', {}, exact(about.description.text))),
+    // What needs a look comes before everything that is merely so.
+    findingsLine(answer),
     facts.childElementCount > 0 ? facts : undefined,
     meta.childNodes.length > 0 ? meta : undefined,
   );
@@ -202,31 +227,68 @@ function head(answer: Pyproject): HTMLElement {
 
 // ----- dependencies -----
 
+/** How firmly a version is held, as a sign: a point, a stretch with two ends, one that runs on, anything. */
+const HELD_SIGNS: Readonly<Record<Held, readonly [string, boolean]>> = {
+  fixed: ['M8 5a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', true],
+  bounded: ['M3 4.5v7M13 4.5v7M3 8h10', false],
+  open: ['M3 4.5v7M3 8h10.5M10 4.5 13.5 8 10 11.5', false],
+  any: ['M8 3v10M3.7 5.5l8.6 5M12.3 5.5l-8.6 5', false],
+  elsewhere: ['M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5 7.5 8.5', false],
+  unknown: ['M6 6.2a2 2 0 1 1 3 1.7c-.7.4-1 .9-1 1.6M8 12.3v.2', false],
+};
+
+function heldSign(held: Held): SVGSVGElement {
+  const [d, filled] = HELD_SIGNS[held];
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('class', `icon held-sign ${held}`);
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', d);
+  path.setAttribute('fill', filled ? 'currentColor' : 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.5');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(path);
+  return svg;
+}
+
+/** The sign with its word for whoever rests on it, and for a screen reader. */
+function heldMark(held: Held): HTMLElement {
+  const word = HELD_WORDS[held];
+  return h('span', { class: `held ${held}`, title: word === '' ? HELD_HELP[held] : `${word}. ${HELD_HELP[held]}` }, heldSign(held), word === '' ? undefined : h('span', { class: 'visually-hidden' }, `${word}: `));
+}
+
+/** What the signs of a part mean, once, for the ones that occur in it. */
+function legend(groups: readonly Group[]): HTMLElement | undefined {
+  const order: readonly Held[] = ['fixed', 'bounded', 'open', 'any', 'elsewhere'];
+  const held = new Set(groups.flatMap((entry) => entry.items.map((item) => item.held)));
+  const shown = order.filter((one) => held.has(one));
+  if (shown.length === 0) {
+    return undefined;
+  }
+  return h('p', { class: 'legend muted', 'aria-hidden': 'true' }, ...shown.map((one) => h('span', { class: 'legend-item', title: HELD_HELP[one] }, heldSign(one), HELD_LEGEND[one])));
+}
+
 function dependency(entry: Dependency): HTMLElement {
   const name = h('span', { class: 'dep-name' }, mono(entry.name), entry.extras.length > 0 ? h('span', { class: 'extras mono', title: 'Optional parts of the package that are asked for' }, `[${entry.extras.join(', ')}]`) : undefined);
   const means = h('span', { class: 'dep-means' });
-  const held = HELD_WORDS[entry.held];
-  if (held !== '') {
-    means.append(h('span', { class: `held ${entry.held}`, title: HELD_HELP[entry.held] }, entry.held === 'fixed' ? icon('pin') : undefined, held));
-  }
-  const words = h('span', { class: 'means-words' });
-  words.append(...worded(entry.means));
-  means.append(words);
-  const notes: Child[][] = [];
+  means.append(...worded(entry.means));
   if (entry.only !== undefined) {
-    notes.push(worded(entry.only));
+    means.append(h('span', { class: 'dep-note' }, ' \u00b7 ', ...worded(entry.only)));
   }
-  if (entry.from !== undefined) {
-    notes.push(['from ', mono(entry.from)]);
+  // A repository is named by what the line means already.
+  if (entry.from !== undefined && entry.from !== 'Git') {
+    means.append(h('span', { class: 'dep-note' }, ' \u00b7 from ', mono(entry.from)));
   }
-  if (entry.locked !== undefined) {
-    notes.push(['installed: ', mono(entry.locked)]);
+  const installed = entry.locked === undefined ? undefined : h('span', { class: 'dep-installed', title: 'The version the lock file holds: what is installed' }, h('span', { class: 'visually-hidden' }, ', '), h('span', { class: 'dep-installed-word' }, 'installed '), mono(entry.locked));
+  const written = entry.written === undefined ? undefined : h('span', { class: 'visually-hidden' }, `, written ${entry.written}, `);
+  const main = jump(entry.line, 'dep-main', heldMark(entry.held), name, installed, written, means);
+  if (entry.written !== undefined) {
+    // The text is right beside the page: what is written there is said, not drawn a second time.
+    main.title = `Written ${entry.written}. Go to line ${entry.line}`;
   }
-  const noted = h('span', { class: 'dep-notes muted' });
-  notes.forEach((note, index) => {
-    noted.append(...(index === 0 ? [] : [' \u00b7 ']), ...note.filter((piece): piece is Node | string => piece !== undefined && piece !== false));
-  });
-  const main = jump(entry.line, 'dep-main', name, entry.written === undefined ? h('span', { class: 'dep-written' }) : mono(entry.written, 'dep-written'), means, notes.length > 0 ? noted : undefined);
   const found = findingWords(entry);
   const row = h('div', { class: `dep${found === undefined ? '' : ` has-finding ${found.tone}`}`, role: 'listitem' }, main);
   if (found !== undefined) {
@@ -439,7 +501,7 @@ function parts(answer: Pyproject): { readonly nav: Named[]; readonly sections: H
     sections.push(section);
   };
   const total = answer.groups.reduce((sum, entry) => sum + entry.items.length + entry.more, 0);
-  add('dependencies', 'Dependencies', part('dependencies', 'Dependencies', 'box', total, ...(answer.groups.length > 0 ? answer.groups.map((entry) => group(entry, users)) : [h('p', { class: 'muted empty' }, 'The file names no dependencies.')])), total);
+  add('dependencies', 'Dependencies', part('dependencies', 'Dependencies', 'box', total, legend(answer.groups), ...(answer.groups.length > 0 ? answer.groups.map((entry) => group(entry, users)) : [h('p', { class: 'muted empty' }, 'The file names no dependencies.')])), total);
   if (answer.sources.length > 0) {
     add('sources', 'Sources', part('sources', 'Sources', 'globe', answer.sources.length, h('p', { class: 'muted lead' }, 'Where packages come from, if not from PyPI alone.'), h('div', { class: 'rows', role: 'list' }, ...answer.sources.map((entry) => h('div', { role: 'listitem' }, source(entry))))), answer.sources.length);
   }
@@ -562,7 +624,7 @@ function content(): Child[] {
     { class: 'parts-bar', 'aria-label': 'Parts of the file' },
     ...nav.map((entry) => button(entry.title, { class: 'ghost small' }, () => focusFirst(document.getElementById(entry.id)), h('span', {}, entry.title), entry.count === undefined ? undefined : h('span', { class: 'count' }, String(entry.count)))),
   );
-  return [file, top, h('div', { class: `sheet${broken === undefined ? '' : ' is-old'}` }, head(good), findingsLine(good), bar, ...sections)];
+  return [file, top, h('div', { class: `sheet${broken === undefined ? '' : ' is-old'}` }, head(good), bar, ...sections)];
 }
 
 /** The entries that lead to a line of the file itself, in the order they stand. */

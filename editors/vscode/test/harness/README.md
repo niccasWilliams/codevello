@@ -5,7 +5,9 @@ scripts/bundle.mjs --tests` writes `out/harness/`; open `out/harness/workbench.h
 `out/harness/strip.html`, `out/harness/chat.html` or `out/harness/pyproject.html` in a browser. The page is the one the extension
 ships. In place of the program stands `test/standin/workbench.ts`, which answers from an invented
 repository; the chat plays a scene of `test/harness/chatScenes.ts`, and the page beside a
-`pyproject.toml` shows answers the program gave once, kept in `test/standin/pyproject.ts`.
+`pyproject.toml` shows answers the program gave once, kept in `test/standin/pyproject.ts`. That
+file is written by `node scripts/pyproject-standin.mjs <path of the program>`, and the test of the
+view in the editor holds it against what the program says for the same project.
 
 What the stand-in is like is said in the address:
 

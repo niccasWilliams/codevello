@@ -1,14 +1,16 @@
 // The view beside a pyproject.toml in the editor, with the program itself reading a file
 // made here: it opens beside the text, follows what is typed before it is saved, keeps the
-// last state while the text is broken, and leads from an entry to its line.
+// last state while the text is broken, leads from an entry to its line, and from a version
+// that is behind to the workbench. The project is the one of the stand-in, so what the
+// program says here is held against the answers the stand-in keeps.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
-import { FILE, LOCK, PIPELINE, SECRETS } from '../standin/pyproject';
+import { answerOf, FILE, FOLDER, halfTyped, LOCK, NEIGHBOURS, PIPELINE, PROJECT, SECRETS } from '../standin/pyproject';
 import type { Tools as Base } from './gitlab';
 
 export interface Tools extends Base {
@@ -19,6 +21,8 @@ export interface Tools extends Base {
   readonly click: (selector: string) => Promise<unknown>;
   /** What an expression yields in the page, with `doc` and `win` naming it. */
   readonly read: <T>(expression: string) => Promise<T>;
+  /** The same in the page of the workbench. */
+  readonly readWorkbench: <T>(expression: string) => Promise<T>;
 }
 
 const SIZE = { width: 1440, height: 900, scale: 2, withoutTitle: true };
@@ -46,16 +50,32 @@ export async function pyproject(api: TestApi, tools: Tools): Promise<void> {
     return '[data-e2e="hit"]';
   };
 
-  const git = (...args: string[]): void => {
-    execFileSync('git', ['-c', 'user.name=Robin Example', '-c', 'user.email=robin@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: tools.project, stdio: 'ignore' });
+  const gitIn = (folder: string, ...args: string[]): void => {
+    execFileSync('git', ['-C', folder, '-c', 'user.name=Robin Example', '-c', 'user.email=robin@example.com', '-c', 'commit.gpgsign=false', ...args], { stdio: 'ignore' });
   };
+  const repository = (folder: string, project: string, files: Readonly<Record<string, string>>, tags: readonly string[]): void => {
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(folder, name)), { recursive: true });
+      writeFileSync(join(folder, name), content);
+    }
+    gitIn(folder, 'init', '-q', '-b', 'main');
+    gitIn(folder, 'remote', 'add', 'origin', `git@git.example.com:${project}.git`);
+    gitIn(folder, 'add', '--', ...Object.keys(files));
+    gitIn(folder, 'commit', '-q', '-m', 'Start');
+    for (const tag of tags) {
+      gitIn(folder, 'tag', tag);
+    }
+  };
+  // Beside the project are the repositories of the stand-in: one publishes a newer version of
+  // a package the project pins, the other has no tag of the name the project asks for.
+  const beside = join(dirname(tools.project), 'repos');
+  for (const neighbour of NEIGHBOURS) {
+    repository(join(beside, neighbour.project), neighbour.project, neighbour.files, neighbour.tags);
+  }
   const path = join(tools.project, 'pyproject.toml');
-  writeFileSync(path, FILE);
-  writeFileSync(join(tools.project, '.gitlab-ci.yml'), PIPELINE);
-  writeFileSync(join(tools.project, 'uv.lock'), LOCK);
-  git('init', '-q', '-b', 'main');
-  git('add', '.');
-  git('commit', '-q', '-m', 'Start');
+  repository(tools.project, PROJECT, { 'pyproject.toml': FILE, '.gitlab-ci.yml': PIPELINE, 'uv.lock': LOCK }, []);
+  const settings = vscode.workspace.getConfiguration('codevello.gitlab');
+  await settings.update('roots', [beside], vscode.ConfigurationTarget.Global);
 
   // The button in the title bar of the file runs this command with the file.
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
@@ -73,7 +93,26 @@ export async function pyproject(api: TestApi, tools: Tools): Promise<void> {
   assert.match(await text('.head .version'), /^2\.4\.0/);
   assert.match(await text('.facts'), /Python 3\.11 or newer, below 3\.14/);
   assert.match(await text('#dependencies'), /0\.27\.0 or newer, below 0\.28/);
-  assert.match(await text('#dependencies'), /installed: 0\.115\.2/, 'what the lock file holds is told');
+  assert.match(await text('#dependencies'), /installed 0\.115\.2/, 'what the lock file holds is told');
+  // Beside the text the page is narrow: an entry is its name and what it means, and what is
+  // written stays for whoever rests on it.
+  assert.equal(await read<string>(`[...doc.querySelectorAll('.jump.dep-main')].find((el) => el.textContent.includes('httpx'))?.title ?? ''`), `Written ~=0.27.0. Go to line ${lineOf(FILE, '"httpx[http2]')}`);
+  assert.ok((await read<number>(`Math.max(...[...doc.querySelectorAll('.jump.dep-main')].map((el) => el.getBoundingClientRect().height))`)) <= 60, 'no dependency takes more than two lines');
+  assert.match(await text('.head .meta'), /^Managed with uv\./);
+  assert.ok((await count('.legend .legend-item')) >= 3, 'the signs are said once');
+
+  // What needs a look is said at the top and at its entry.
+  assert.match(await text('.head .findings-line'), /2 dependencies need a look: acme-sdk, tools\./);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.dep.has-finding')].map((el) => el.querySelector('.finding > span')?.textContent ?? '')`), ['Behind: 1.3.0 is published.', 'This version does not exist. The newest is v1.5.0.']);
+
+  // The stand-in keeps answers of the program for this very project. They are still what it says.
+  const here = [realpathSync(tools.project), tools.project];
+  const asWork = (answer: unknown): unknown => JSON.parse(here.reduce((json, folder) => json.split(JSON.stringify(folder).slice(1, -1)).join(FOLDER), JSON.stringify(answer)));
+  const asked = (typed: string): Promise<unknown> => api.controller.call('repo/pyproject', { cwd: tools.project, path, text: typed, roots: [beside] }, false);
+  const hint = 'Write the stand-in anew: node scripts/pyproject-standin.mjs';
+  assert.deepEqual(asWork(await asked(FILE)), answerOf('full'), hint);
+  assert.deepEqual(asWork(await asked(halfTyped(FILE))), answerOf('broken'), hint);
+  assert.deepEqual(asWork(await asked('')), answerOf('empty'), hint);
   assert.match(await text('#tools'), /Codevello does not know this tool/);
   assert.match(await text('#rest'), /custom/);
   // What signs in is told to be there, and is not shown.
@@ -113,7 +152,8 @@ export async function pyproject(api: TestApi, tools: Tools): Promise<void> {
 
   // An entry leads to its line.
   const httpx = lineOf(FILE, '"httpx[http2]');
-  await click(await entry('.dep-main', 'httpx'));
+  // An entry begins with how firmly its version is held, said to a screen reader.
+  await click(await entry('.dep-main', 'Range: httpx'));
   await until('the cursor at the dependency', () => vscode.window.activeTextEditor?.document === document && vscode.window.activeTextEditor.selection.active.line === httpx - 1);
   // And the page shows where the cursor is.
   const ruff = lineOf(FILE, '[tool.ruff]');
@@ -137,4 +177,20 @@ export async function pyproject(api: TestApi, tools: Tools): Promise<void> {
   // The file is as it was: nothing of all this wrote to it.
   await vscode.commands.executeCommand('workbench.action.files.revert');
   assert.equal(document.getText(), FILE);
+
+  // A version that is behind leads to the workbench, which has the versions to choose from
+  // and marks the one that was asked about. Nothing is changed by going there.
+  await until('the page of the saved file', async () => /^2\.4\.0/.test(await text('.head .version')) && (await count('.dep.has-finding.warn .finding button')) === 1);
+  await entry('.dep-main', 'Pinned: acme-sdk');
+  await shot('pyproject-finding-dark', SIZE);
+  await click('.dep.has-finding.warn .finding button');
+  await until('the workbench', () => api.workbench.isLoaded, 30_000);
+  const sdk = 'package|pyproject.toml|acme-sdk|==1.2.0|1';
+  await until('the version that was asked about, marked in the workbench', async () => (await tools.readWorkbench<string>(`doc.querySelector('.use.asked')?.dataset.id ?? ''`)) === sdk, 60_000);
+  assert.match(await tools.readWorkbench<string>(`doc.querySelector('.use.asked')?.textContent ?? ''`), /acme-sdk/);
+  assert.match(await tools.readWorkbench<string>(`doc.querySelector('.use.asked')?.textContent ?? ''`), /1\.3\.0/, 'the newer version is there to choose');
+  await shot('pyproject-change-dark', SIZE);
+  assert.equal(document.getText(), FILE);
+  assert.equal(document.isDirty, false);
+  await settings.update('roots', undefined, vscode.ConfigurationTarget.Global);
 }
