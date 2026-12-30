@@ -220,7 +220,7 @@ fn package(value: &Value) -> Option<Package> {
     })
 }
 
-fn protection(
+pub(crate) fn protection(
     rules: Option<&[Value]>,
     tag: &str,
     project: &Project,

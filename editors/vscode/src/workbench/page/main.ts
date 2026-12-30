@@ -2,10 +2,10 @@
 // between, and one place where GitLab is signed in to. Each part reads only while it is in
 // sight; what changed elsewhere reaches it as "stale", and it looks again when shown.
 
-import type { ActionRequest, GitlabStatus, Outcome, Overview, Place, Terraform } from '../../shared/workbench';
+import type { ActionRequest, GitlabStatus, Outcome, Overview, Place, SyncAnswer, Terraform } from '../../shared/workbench';
 import { type Intent, isPart, partOfAction, type ToWorkbench, WORKBENCH_PARTS, type WorkbenchPart, type WorkbenchState } from '../../shared/workbenchMessages';
-import { gitlabStatus, overview as readOverview, terraform as readTerraform } from '../../shared/workbenchRead';
-import { CERTAINTY_WORDS, plural } from '../../shared/workbenchWords';
+import { gitlabStatus, overview as readOverview, syncAnswer, terraform as readTerraform } from '../../shared/workbenchRead';
+import { CERTAINTY_WORDS, differWords, plural } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set, whenReleased } from '../../webview/dom';
 import { status } from '../../webview/parts';
 import { BranchesPart } from './branches';
@@ -57,6 +57,12 @@ const KIND_WORDS: Readonly<Record<Overview['kind'], string>> = {
 
 const INTERNET_WORDS: Readonly<Record<'yes' | 'no' | 'proxy', string>> = { yes: 'Jobs reach the internet', no: 'No internet in jobs', proxy: 'Internet through a proxy' };
 
+/**
+ * How long an answer about the server is good for while only files change. Every look asks
+ * the server, and a save in the editor is no reason to ask it again at once.
+ */
+const SYNC_REST = 15_000;
+
 /** Why a read failed, where that means that what was shown before no longer holds. */
 const GONE: ReadonlySet<string> = new Set(['unsupported', 'no_git', 'no_repository', 'untrusted', 'stopped']);
 
@@ -69,10 +75,16 @@ class Workbench implements Shell {
   private waiting: { part?: WorkbenchPart; intent?: Intent } | undefined;
   /** What the head asks. Asked again, the read before is called off: its answer would be the older one. */
   private readonly headAsks = new Asks();
+  private readonly syncAsks = new Asks();
   private headSeq = 0;
   private headRead: Promise<void> = Promise.resolve();
   /** The Terraform of repositories, by folder; `''` is this one. Forgotten when something changes. */
   private readonly terraforms = new Map<string, Promise<Terraform>>();
+  /** How the checkout stands against its server, and when that was asked. */
+  private synced: { readonly at: number; readonly read: Promise<SyncAnswer> } | undefined;
+  private syncTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Names that are not as on the server, as far as the server said so. */
+  private differ = 0;
   private parts: Readonly<Record<WorkbenchPart, Part>>;
   /** The repository the page shows, by where it lies. */
   private at: string | undefined;
@@ -92,7 +104,7 @@ class Workbench implements Shell {
     'header',
     { class: 'wb-head' },
     h('div', { class: 'wb-title' }, h('h1', {}, icon('repo'), this.name), this.facts),
-    h('div', { class: 'wb-side' }, this.chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(), icon('refresh'))),
+    h('div', { class: 'wb-side' }, this.chip, button('Look again', { class: 'icon-btn', title: 'Read everything again' }, () => this.staleAll(true), icon('refresh'))),
   );
   private readonly notes = h('div', { class: 'wb-notes' });
   private readonly chats = h('div', { class: 'wb-chats' });
@@ -110,7 +122,7 @@ class Workbench implements Shell {
     (now) => {
       this.server = now;
       this.drawHead();
-      this.staleAll();
+      this.staleAll(true);
     },
   );
   private readonly root = h('div', { class: 'wb' });
@@ -147,6 +159,7 @@ class Workbench implements Shell {
     this.parts = this.partsAnew();
     this.about = undefined;
     this.server = undefined;
+    this.forgetSync();
   }
 
   // ----- what the parts ask of the shell -----
@@ -168,7 +181,7 @@ class Workbench implements Shell {
   }
 
   moved(): void {
-    this.staleAll();
+    this.staleAll(true);
   }
 
   open(place: Place): void {
@@ -218,6 +231,44 @@ class Workbench implements Shell {
       }
     });
     return asked;
+  }
+
+  sync(again = false): Promise<SyncAnswer> {
+    if (again) {
+      this.forgetSync();
+    }
+    const known = this.synced;
+    if (known !== undefined) {
+      return known.read;
+    }
+    const read = this.syncAsks.read('git/sync').then(syncAnswer);
+    const asked = { at: Date.now(), read };
+    this.synced = asked;
+    read.then(
+      (answer) => {
+        if (this.synced === asked) {
+          this.differ = answer.differences;
+          this.drawTabs();
+        }
+      },
+      () => {
+        // What failed is asked again the next time, not remembered as the answer.
+        if (this.synced === asked) {
+          this.synced = undefined;
+          this.differ = 0;
+          this.drawTabs();
+        }
+      },
+    );
+    return read;
+  }
+
+  /** What was known about the server counts no more. A look that is under way is called off. */
+  private forgetSync(): void {
+    clearTimeout(this.syncTimer);
+    this.syncTimer = undefined;
+    this.synced = undefined;
+    this.syncAsks.drop();
   }
 
   go(part: WorkbenchPart, intent?: Intent): void {
@@ -308,6 +359,8 @@ class Workbench implements Shell {
       }
       this.at = state.path;
       this.terraforms.clear();
+      this.forgetSync();
+      this.differ = 0;
       // A program that came up anew may know what the one before did not, and what was asked
       // of the one before is answered by nobody: every part reads again when it is shown.
       for (const each of WORKBENCH_PARTS) {
@@ -327,6 +380,9 @@ class Workbench implements Shell {
         // The program may have gone away again meanwhile: then nothing is asked of it until it is back.
         if (this.visible && this.state?.usable === true) {
           this.parts[this.current].show();
+        }
+        if (this.state?.usable === true) {
+          this.sync().catch(() => undefined);
         }
         if (next?.intent !== undefined) {
           this.go(part, next.intent);
@@ -405,15 +461,32 @@ class Workbench implements Shell {
     }
   }
 
-  private staleAll(): void {
+  /**
+   * `sure` says that something changed for certain: a change made from here, a sign-in, or
+   * the user asking. Then the server is asked again as well. Otherwise it is left in peace
+   * for a moment and asked once that is over.
+   */
+  private staleAll(sure = false): void {
     if (this.state?.usable !== true) {
       return;
     }
     void this.refresh();
     this.terraforms.clear();
+    const rest = this.synced === undefined || sure ? 0 : SYNC_REST - (Date.now() - this.synced.at);
+    if (rest <= 0) {
+      this.forgetSync();
+    } else if (this.syncTimer === undefined) {
+      this.syncTimer = setTimeout(() => {
+        this.forgetSync();
+        this.parts.branches.stale();
+        this.sync().catch(() => undefined);
+      }, rest);
+    }
     for (const part of WORKBENCH_PARTS) {
       this.parts[part].stale();
     }
+    // The head says whether something differs, whichever part is in sight.
+    this.sync().catch(() => undefined);
   }
 
   /**
@@ -537,10 +610,14 @@ class Workbench implements Shell {
           tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         }
       }
-      const words = part === 'versions' && counts !== undefined && counts.outdated > 0 ? `${counts.outdated} behind` : '';
+      const words = part === 'versions' && counts !== undefined && counts.outdated > 0 ? `${counts.outdated} behind` : part === 'branches' ? differWords(this.differ) : '';
       if (badge.textContent !== words) {
         badge.textContent = words;
         badge.hidden = words === '';
+        // The name of the tab is what is read out, so what the badge says goes into it.
+        const said = part === 'branches' && words !== '' ? `${PART_NAME[part][0]}, ${words} from the server` : PART_NAME[part][0];
+        tab.setAttribute('aria-label', said);
+        tab.title = said;
       }
     }
   }

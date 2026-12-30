@@ -1,7 +1,7 @@
 //! Its branches: `codevello_git` finds out and acts, this passes it on.
 
 use super::actions::{Care, Prepared, Preview, Step};
-use super::{actions, guide, say, unknown};
+use super::{actions, gitlab, guide, say, unknown};
 use crate::rpc::RpcError;
 use crate::server::{Host, Server};
 use codevello_core::SecretRedactor;
@@ -20,13 +20,19 @@ pub(super) async fn handle(
     if action == "strategy/plan" {
         return guide::answer(server, root, request).await;
     }
-    if !["status", "branches", "strategy"].contains(&action) {
+    if !["status", "branches", "strategy", "sync"].contains(&action) {
         return Err(unknown("git", action));
     }
     let desk = open(server, root).await?;
     let answer = match action {
         "status" => desk.status().await.map(|status| json!(status)),
         "branches" => desk.branches().await.map(|branches| json!(branches)),
+        "sync" => {
+            // Git looks at the checkout, the server is asked by whoever holds the sign-in.
+            let address = desk.server().map(|(_, address)| address.to_owned());
+            let seen = gitlab::seen(server, address.as_deref()).await;
+            desk.sync(seen).await.map(|sync| json!(sync))
+        }
         _ => desk.strategy().await.map(|strategy| json!(strategy)),
     };
     answer.map_err(|error| refused(&server.host.redactor, &error))

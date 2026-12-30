@@ -50,6 +50,12 @@ import type {
   Strategy,
   StrategyAnswer,
   StrategyPlan,
+  SyncAnswer,
+  SyncEntry,
+  SyncGroup,
+  SyncSide,
+  SyncState,
+  SyncWay,
   Task,
   TemplateAnswer,
   TemplateName,
@@ -853,6 +859,73 @@ export function branches(value: unknown): Branch[] {
           ...optional('author', text(entry['author'])),
         };
   });
+}
+
+const SYNC_STATES = ['same', 'onlyHere', 'onlyThere', 'differs', 'ahead', 'behind', 'diverged', 'unfetched', 'gone', 'unknown'] as const satisfies readonly SyncState[];
+/** Rows of one group that are drawn. The program sends no more than a hundred. */
+const MAX_SYNC_ROWS = 200;
+
+function syncSide(value: unknown): SyncSide | undefined {
+  const entry = record(value);
+  const commit = text(entry['commit']);
+  return commit === undefined ? undefined : { commit, ...optional('subject', text(entry['subject'])), ...optional('date', text(entry['date'])) };
+}
+
+/** A way without a change the page knows is no way: it is left out, never shown as a dead button. */
+function syncWay(value: unknown): SyncWay | undefined {
+  const entry = record(value);
+  const label = text(entry['label']);
+  const action = actionRequest(entry['action']);
+  return label === undefined || label === '' || action === undefined ? undefined : { label, about: text(entry['about']) ?? label, action };
+}
+
+function syncEntry(value: unknown): SyncEntry | undefined {
+  const entry = record(value);
+  const name = text(entry['name']);
+  return name === undefined
+    ? undefined
+    : {
+        name,
+        ...optional('here', syncSide(entry['here'])),
+        ...optional('there', syncSide(entry['there'])),
+        ahead: whole(entry['ahead']),
+        behind: whole(entry['behind']),
+        current: entry['current'] === true,
+        ...optional('protected', text(entry['protected'])),
+        ...optional('note', text(entry['note'])),
+        ways: many(entry['ways'], syncWay, 4),
+      };
+}
+
+function syncGroup(value: unknown): SyncGroup | undefined {
+  const entry = record(value);
+  const state = SYNC_STATES.find((known) => known === entry['state']);
+  const said = text(entry['text']);
+  if (state === undefined || said === undefined) {
+    return undefined;
+  }
+  // Only the program says that nothing is to be put right. A state it calls the same is believed
+  // to be quiet; anything else stays in sight unless it says otherwise.
+  return { state, text: said, quiet: entry['quiet'] === true, ...optional('way', syncWay(entry['way'])), entries: many(entry['entries'], syncEntry, MAX_SYNC_ROWS), more: whole(entry['more']) };
+}
+
+/** What `git/sync` answers. An answer that does not say what it rests on rests on nothing. */
+export function syncAnswer(value: unknown): SyncAnswer {
+  const entry = record(value);
+  const unseen = record(entry['unseen']);
+  const reason = text(unseen['reason']);
+  const basis = oneOf(['server', 'lastFetch', 'none'] as const, entry['basis'], 'none');
+  return {
+    ...optional('remote', text(entry['remote'])),
+    basis,
+    ...(reason === undefined ? {} : { unseen: { reason, message: text(unseen['message']) ?? '' } }),
+    ...optional('lastFetch', text(entry['lastFetch'])),
+    tags: many(entry['tags'], syncGroup, 12),
+    branches: many(entry['branches'], syncGroup, 12),
+    // Without the server nothing is known to differ, whatever the answer counts.
+    differences: basis === 'server' ? whole(entry['differences']) : 0,
+    notes: texts(entry['notes']).slice(0, 10),
+  };
 }
 
 export function gitlabStatus(value: unknown): GitlabStatus {

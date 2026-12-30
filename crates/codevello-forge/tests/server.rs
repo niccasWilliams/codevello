@@ -558,3 +558,120 @@ async fn a_change_is_sent_once_even_if_the_server_asks_to_wait() {
     assert_eq!(error.reason(), "rate_limited");
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn branches_and_tags_are_listed_with_their_commits_and_asked_anew_every_time() {
+    let tagged = Arc::new(AtomicBool::new(false));
+    let now = tagged.clone();
+    let fake = Fake::start(move |request| match request.what().as_str() {
+        "GET /projects/7/repository/branches" => ok(json!([
+            { "name": "main", "protected": true, "can_push": false,
+              "commit": { "id": OLD, "title": "Start", "committed_date": "2031-03-01T08:00:00Z" } },
+            { "name": "feature/a", "protected": false, "can_push": true, "commit": { "id": NEW } },
+            { "name": "broken" },
+        ])),
+        "GET /projects/7/repository/tags" if now.load(Ordering::SeqCst) => ok(json!([
+            { "name": "v1.5.0", "target": NEW, "commit": { "id": NEW } },
+            // A tag with a message of its own: `target` is the tag, `commit` what it names.
+            { "name": "v1.4.0", "target": "cccccccccccccccccccccccccccccccccccccccc",
+              "commit": { "id": OLD, "title": "Start" }, "protected": true },
+        ])),
+        "GET /projects/7/repository/tags" => ok(json!([
+            { "name": "v1.4.0", "target": "cccccccccccccccccccccccccccccccccccccccc",
+              "commit": { "id": OLD, "title": "Start" }, "protected": true },
+        ])),
+        "GET /projects/7/protected_branches" => ok(json!([
+            { "name": "main", "push_access_levels": [{ "access_level": 0,
+                                                       "access_level_description": "No one" }] },
+            { "name": "release/*", "push_access_levels": [{ "access_level": 40,
+                                                            "access_level_description": "Maintainers" }] },
+        ])),
+        "GET /projects/7/protected_tags" => ok(json!([{ "name": "v*",
+            "create_access_levels": [{ "access_level": 40,
+                                       "access_level_description": "Maintainers" }] }])),
+        _ => not_found(),
+    });
+    let client = client(&fake);
+    let developer = Project {
+        level: Some(30),
+        ..project()
+    };
+    let listing = client.listing(&developer, Some(3)).await.unwrap();
+    let names: Vec<&str> = (listing.branches.iter())
+        .map(|one| one.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["main", "feature/a"],
+        "a branch without a commit is no branch"
+    );
+    let main = &listing.branches[0];
+    assert_eq!(
+        (main.commit.as_str(), main.title.as_deref()),
+        (OLD, Some("Start"))
+    );
+    let guard = main.protection.as_ref().unwrap();
+    assert_eq!(
+        (guard.who.as_deref(), guard.allowed),
+        (Some("No one"), Some(false))
+    );
+    assert_eq!(listing.branches[1].protection, None);
+    // The commit a tag names, not the tag itself.
+    assert_eq!(listing.tags[0].commit, OLD);
+    let guard = listing.tags[0].protection.as_ref().unwrap();
+    assert_eq!(
+        (guard.who.as_deref(), guard.allowed),
+        (Some("Maintainers"), Some(false))
+    );
+    // A rule with a wildcard holds for a name that is not on the server yet.
+    let new_tag = listing.tag_protection("v2.0.0").unwrap();
+    assert_eq!(new_tag.allowed, Some(false));
+    assert_eq!(listing.tag_protection("nightly"), None);
+    let new_branch = listing.branch_protection("release/2").unwrap();
+    assert_eq!(
+        (new_branch.who.as_deref(), new_branch.allowed),
+        (Some("Maintainers"), None)
+    );
+    assert_eq!(listing.branch_protection("feature/b"), None);
+    assert!(!listing.more_branches && !listing.more_tags);
+
+    // A tag pushed a moment ago shows at once: no answer from before is taken for it.
+    tagged.store(true, Ordering::SeqCst);
+    let listing = client.listing(&developer, Some(3)).await.unwrap();
+    let names: Vec<&str> = listing.tags.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["v1.5.0", "v1.4.0"]);
+    assert_eq!(fake.count("GET /projects/7/repository/tags"), 2);
+    assert_eq!(fake.changes(), [""; 0]);
+}
+
+#[tokio::test]
+async fn rules_nobody_shows_do_not_hide_the_list_and_refuse_nothing() {
+    let fake = Fake::start(|request| match request.what().as_str() {
+        "GET /projects/7/repository/branches" => ok(json!([
+            { "name": "main", "protected": true, "commit": { "id": OLD } },
+        ])),
+        "GET /projects/7/repository/tags" => ok(json!([
+            { "name": "v1.4.0", "target": OLD, "protected": true },
+        ])),
+        "GET /projects/7/protected_branches" | "GET /projects/7/protected_tags" => {
+            Answer::Json(403, json!({ "message": "403 Forbidden" }))
+        }
+        _ => not_found(),
+    });
+    let listing = client(&fake).listing(&project(), None).await.unwrap();
+    let main = listing.branches[0].protection.as_ref().unwrap();
+    assert_eq!((main.who.as_deref(), main.allowed), (None, None));
+    let tag = &listing.tags[0];
+    assert_eq!(
+        tag.commit, OLD,
+        "without the commit, what the tag points at"
+    );
+    let guard = tag.protection.as_ref().unwrap();
+    assert_eq!((guard.who.as_deref(), guard.allowed), (None, None));
+    assert_eq!(listing.tag_protection("v2.0.0"), None);
+
+    // A server that cannot list the branches is an error, never an empty list.
+    let fake = Fake::start(|_| Answer::Json(500, json!({ "message": "500" })));
+    let error = client(&fake).listing(&project(), None).await.unwrap_err();
+    assert_ne!(error.reason(), "");
+}

@@ -1,0 +1,312 @@
+/* Here and on the server: rows with both sides next to each other. A side that has the name
+   is a box with a solid line, one that has not is an empty box with a dashed line, so that
+   where something lies shows without reading and without colour. */
+
+.sync-place:empty {
+  display: none;
+}
+
+.sync-place > .block {
+  gap: var(--s5);
+}
+
+.sync-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.sync-top > p {
+  font-size: var(--small);
+  max-width: 76ch;
+}
+
+.sync-unseen {
+  align-self: flex-start;
+}
+
+/* Name, here, server, what to do: the same four columns in every row. */
+.sync-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.8fr);
+  column-gap: var(--s5);
+}
+
+/* ----- a group: one sentence, then its rows ----- */
+
+.sync-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.sync-group-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+}
+
+/* Larger than anything around it: the sentence is what one reads first. */
+.block h4.sync-said {
+  font-size: 1.15em;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fg);
+}
+
+.sync-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sync-row {
+  align-items: stretch;
+  padding: var(--s3) 0;
+  min-width: 0;
+}
+
+.sync-row:first-child {
+  padding-top: 0;
+}
+
+.sync-row + .sync-row,
+.sync-row-more {
+  border-top: 1px solid var(--line);
+}
+
+.sync-row-more {
+  padding: var(--s3) 0;
+  font-size: var(--small);
+}
+
+.sync-name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.sync-row.current .row-name {
+  color: var(--vscode-textLink-foreground);
+}
+
+.sync-row-note {
+  font-size: var(--small);
+  max-width: 60ch;
+}
+
+.sync-name .lock-words {
+  align-items: flex-start;
+  color: var(--muted);
+}
+
+.sync-name .lock-words .icon {
+  flex: none;
+  margin-top: 3px;
+}
+
+/* ----- one side of a row ----- */
+
+.sync-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  min-height: 42px;
+  padding: var(--s2) var(--s4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font-size: var(--small);
+}
+
+.sync-side.has {
+  background: var(--tint);
+}
+
+.sync-side.none {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+/* The side that has commits the other lacks is the one to look at. */
+.sync-side.more {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--line-strong));
+}
+
+.sync-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  min-width: 0;
+}
+
+/* The first line of a commit stays one line and gives way to its age. */
+.sync-about {
+  flex-wrap: nowrap;
+}
+
+/* Where this is. The same small capitals as the headings of the page, with a sign of its own. */
+.sync-where {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  align-self: center;
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sync-where .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.sync-line code {
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+}
+
+.sync-more {
+  margin-left: auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sync-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-age {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--micro);
+  white-space: nowrap;
+}
+
+.sync-ways {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+}
+
+.sync-ways button {
+  white-space: nowrap;
+}
+
+.sync-group > .change-slot,
+.sync-fold > .change-slot,
+.sync-top > .change-slot {
+  margin-top: var(--s3);
+}
+
+/* ----- what is the same: one line that opens ----- */
+
+.sync-fold > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s2) var(--s1) 0;
+  border-radius: 2px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.sync-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.sync-fold > summary:hover {
+  color: var(--fg);
+}
+
+.sync-fold > summary .icon {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--fast) var(--ease);
+}
+
+.sync-fold[open] > summary .icon {
+  transform: rotate(90deg);
+}
+
+.sync-fold[open] > summary {
+  margin-bottom: var(--s2);
+}
+
+.sync-fold + .sync-fold {
+  margin-top: calc(var(--s3) * -1);
+}
+
+.sync-note {
+  font-size: var(--small);
+  max-width: 76ch;
+}
+
+/* ----- narrow: the two sides stay next to each other, the rest goes above and below ----- */
+
+@media (max-width: 760px) {
+  .sync-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: var(--s3);
+  }
+
+  .sync-name,
+  .sync-ways {
+    grid-column: 1 / -1;
+  }
+
+  .sync-ways {
+    justify-content: flex-start;
+  }
+}
+
+/* Too narrow for two boxes side by side: one under the other. */
+@media (max-width: 420px) {
+  .sync-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* High contrast: lines carry what tints carry elsewhere. */
+.vscode-high-contrast .sync-side.has {
+  background: transparent;
+  border-color: var(--vscode-contrastBorder);
+}
+
+.vscode-high-contrast .sync-side.none {
+  border-color: var(--vscode-contrastBorder);
+}
+
+.vscode-high-contrast .sync-side.more {
+  border-width: 2px;
+  border-color: var(--vscode-contrastActiveBorder, var(--accent));
+  padding: calc(var(--s2) - 1px) calc(var(--s4) - 1px);
+}
+
+.vscode-high-contrast .sync-row.current .row-name {
+  color: inherit;
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-fold > summary .icon {
+    transition: none;
+  }
+}

@@ -12,11 +12,13 @@ use super::{actions, say, unknown};
 use crate::protocol::params;
 use crate::rpc::RpcError;
 use crate::server::Server;
+use codevello_forge::replace::Protection;
 use codevello_forge::{
-    features_without_token, Address, BranchRef, Client, Feature, ForgeError, PlansOf, Project,
-    READ, WRITE,
+    features_without_token, Address, BranchRef, Client, Feature, ForgeError, Listed, PlansOf,
+    Project, READ, WRITE,
 };
 use codevello_git::guide;
+use codevello_git::sync::{self, Seen};
 use codevello_gitlab::git::Git;
 use codevello_gitlab::repos::Repo;
 use serde::{Deserialize, Serialize};
@@ -193,6 +195,68 @@ async fn place(server: &Arc<Server>, root: &Path) -> Result<Place, RpcError> {
     let project = client.project(&path).await;
     let project = project.map_err(|error| refused(&error))?;
     Ok(Place { client, project })
+}
+
+/// What the server behind the remote at `address` has right now, to compare a checkout with.
+/// Only this one remote counts, so that the answer is about the server Git pushes to. The token
+/// goes where the user signed in by name, and only if the remote is a project there.
+pub(super) async fn seen(server: &Arc<Server>, address: Option<&str>) -> Seen {
+    match listed(server, address).await {
+        Ok(listed) => Seen::Now(listed),
+        Err(error) => Seen::Not {
+            reason: error.reason().unwrap_or("failed").to_owned(),
+            message: error.message,
+        },
+    }
+}
+
+async fn listed(server: &Arc<Server>, address: Option<&str>) -> Result<sync::Server, RpcError> {
+    let Some(remote) = address.and_then(servers::remote_at) else {
+        let why = "The remote of this repository is not a project on a server.";
+        return Err(RpcError::refused("no_remote", why));
+    };
+    let host = remote.host.clone();
+    let Some((client, path)) = servers::matching(server, &[remote]).await? else {
+        let why = format!("You are not signed in to {host}, so the server was not asked.");
+        return Err(RpcError::refused("signed_out", why));
+    };
+    let project = client.project(&path).await;
+    let project = project.map_err(|error| refused(&error))?;
+    let who = client.sign_in().await.ok();
+    let user = who.as_ref().and_then(|who| who.user_id);
+    let may_replace = who.is_some_and(|who| {
+        let mut features = who.features.iter();
+        features.any(|feature| feature.id == "replaceVersion" && feature.available)
+    });
+    let listing = client.listing(&project, user).await;
+    let listing = Arc::new(listing.map_err(|error| refused(&error))?);
+    let guard = |found: Protection| sync::Guard {
+        who: found.who,
+        allowed: found.allowed,
+    };
+    let there = |one: &Listed| sync::There {
+        name: one.name.clone(),
+        commit: one.commit.clone(),
+        subject: one.title.clone(),
+        date: one.date.clone(),
+        guard: one.protection.clone().map(guard),
+    };
+    let rules = listing.clone();
+    Ok(sync::Server {
+        branches: listing.branches.iter().map(there).collect(),
+        tags: listing.tags.iter().map(there).collect(),
+        more_branches: listing.more_branches,
+        more_tags: listing.more_tags,
+        guards: Box::new(move |tag, name| {
+            let found = if tag {
+                rules.tag_protection(name)
+            } else {
+                rules.branch_protection(name)
+            };
+            found.map(guard)
+        }),
+        replaces_tags: may_replace,
+    })
 }
 
 /// The server of the repository at `root`, if the user signed in to it. Reads files only.

@@ -8,6 +8,23 @@ Notable changes are listed here. The format follows
 
 ### Added
 
+- `git/sync` compares the branches and tags of a checkout with the ones its server has right now:
+  the same, only here, only on the server, the same name with another commit, ahead, behind, both,
+  or deleted on the server. It asks the API of the server with the token of the sign-in and only
+  where the remote is a project there, changes nothing in the repository, and never calls anything
+  the same without having asked: signed out, offline or without a remote it says so, with the age
+  of what this machine fetched last.
+- Actions that put one difference right, each with a preview: `git.pushTag`, `git.fetchTag`,
+  `git.deleteTag`, `git.fetchBranch`, `git.pushBranch` and `git.forwardBranch`. A tag is pushed only
+  where the server has none of that name, and its preview says that a pipeline may start. A tag or
+  branch of this machine is never replaced or deleted without a copy under `refs/codevello/backup/`,
+  and uncommitted work stays. Nothing is forced, and nothing is deleted on the server.
+- VS Code: **Here and on the server** in the Branches part says what differs in a sentence, such as
+  "1 tag is only here", with both sides next to each other in every row and the step that settles
+  it. What is the same is folded away. The tab says how many names differ.
+- VS Code: where a version is chosen to be replaced, one that names another commit on this machine
+  says so.
+
 - `repo/map` says what the jobs of a repository have to do with it, in `works`: the component or
   repository a job comes from, the image it runs in, the images it builds and pushes and what those
   start from, the packages it fetches, the stack it delivers to and the repository it starts a

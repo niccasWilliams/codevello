@@ -238,7 +238,9 @@ the same.
   only from a log or only as numbers, or of another commit. Codevello never applies.
 - **Branches**: the way of this repository to its main branch, where your branch has arrived on
   it, and what to do next: a new branch from a fresh state, an update, a push, a merge request, a
-  version tag. A planner leads to a protected main branch in small steps.
+  version tag. It also says which branches and tags are not the same here and on the server,
+  such as a tag that was never pushed, with the step that settles each. A planner leads to a
+  protected main branch in small steps.
 - **Versions**: what is outdated, does not exist or moves without a change of yours, with the way
   to change it, Terraform modules and providers included. A broken version is mended by a new
   one, or replaced step by step.

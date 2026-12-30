@@ -51,12 +51,17 @@ pub(super) struct Remote {
 pub(super) fn remotes(root: &Path) -> Vec<Remote> {
     let git = Git::open(root).or_else(|| Repo::around(root).map(|repo| repo.git));
     let remotes = git.map(|git| git.remotes()).unwrap_or_default();
-    let remote = |url: &str| {
-        let Project { host, path } = Project::from_address(url)?;
-        let is_ssh = !url.trim_start().to_ascii_lowercase().starts_with("http");
-        Some(Remote { host, path, is_ssh })
-    };
-    remotes.iter().filter_map(|one| remote(&one.url)).collect()
+    remotes
+        .iter()
+        .filter_map(|one| remote_at(&one.url))
+        .collect()
+}
+
+/// Where the address of a remote leads, if it names a project on a server.
+pub(super) fn remote_at(url: &str) -> Option<Remote> {
+    let Project { host, path } = Project::from_address(url)?;
+    let is_ssh = !url.trim_start().to_ascii_lowercase().starts_with("http");
+    Some(Remote { host, path, is_ssh })
 }
 
 fn read(dir: &Path) -> Record {

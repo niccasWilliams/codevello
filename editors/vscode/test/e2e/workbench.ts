@@ -125,6 +125,10 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: tools.project, encoding: 'utf8' }).trim(), named.trim(), 'the branch is the one that was shown');
   await until('the page to show the new branch', async () => (await text('.path-name')) === named.trim());
   await shot('workbench-real-branches-dark', SIZE);
+  // The real program compares the checkout with its server. This one has none, and says so.
+  await until('the comparison of the real program', async () => /no server yet/.test(await text('.sync-top')));
+  assert.equal(await count('.sync-group, .sync-fold'), 0);
+  assert.equal(await text('#wb-tab-branches .wb-badge'), '');
 
   // A plan for another way of working, made by the real program. Looking changes nothing;
   // the plan is kept and forgotten through the same preview as every other change.
@@ -563,6 +567,89 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
     await shot(`workbench-map-${name}`, SIZE);
   }
   await theme('Default Dark Modern');
+
+  // ----- here and on the server: what differs is said first, and put right by a click -----
+
+  const SYNC_SIZE = { width: 1280, height: 800, scale: 1, sideBar: 300 };
+  /** Brings `anchor` to the top of the panel. Only the panel scrolls: the head and the tabs stay. */
+  const toTop = (anchor: string): Promise<boolean> =>
+    read<boolean>(`(() => { const panel = doc.querySelector('.wb-panel'); panel.scrollTop += doc.querySelector(${quoted(anchor)}).getBoundingClientRect().top - panel.getBoundingClientRect().top - 12; return true; })()`);
+  const syncShot = async (name: string, anchor = '.sync-place'): Promise<void> => {
+    await toTop(anchor);
+    await pause(200);
+    await shot(`${name}-dark`, SYNC_SIZE);
+    await theme('Default Light Modern');
+    await shot(`${name}-light`, SYNC_SIZE);
+    await theme('Default Dark Modern');
+    // The window goes back to its own size after a picture. What follows waits for that.
+    await pause(1_500);
+  };
+  const badge = (): Promise<string> => text('#wb-tab-branches .wb-badge');
+  await tab('Branches');
+  await until('what differs from the server', async () => (await text('.sync-group.of-tag.onlyHere .sync-said')) === '1 tag is only here');
+  assert.equal(await badge(), '6 differ', 'the head hints at it, and no more');
+  assert.equal(await read<string>(`doc.querySelector('#wb-tab-branches').getAttribute('aria-label')`), 'Branches, 6 differ from the server', 'and whoever does not see the page hears it');
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-group .sync-said')].map((el) => el.textContent)`), ['1 branch is ahead of the server', '1 branch is behind the server', '1 branch was deleted on the server', '1 tag names another commit on the server', '1 tag is only here', '1 tag is only on the server']);
+  assert.equal(await read<boolean>(`[...doc.querySelectorAll('.sync-fold')].some((fold) => fold.open)`), false, 'what is the same is folded away');
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-group.of-tag.onlyHere .sync-side')].map((el) => el.classList.contains('has') ? 'has' : 'none')`), ['has', 'none'], 'here it is, on the server it is not');
+  assert.equal(await text('.sync-group.of-tag.onlyHere .sync-side.none'), 'ServerNo such tag', 'said in words, not by the dashes alone');
+  assert.equal(await count('.sync-place [style]'), 0, 'nothing is drawn by a style of its own, which the page is not allowed');
+  assert.equal(await read<string>(`doc.querySelector('.sync-group.of-tag.onlyHere .sync-ways button').getAttribute('aria-label')`), 'Push the tag 2.9.0 to the server', 'a button says what it is about without its row');
+  assert.equal(await read<boolean>(`doc.querySelector('.wb-panel').scrollWidth <= doc.querySelector('.wb-panel').clientWidth`), true, 'the rows fit beside the side bar');
+  await syncShot('sync');
+
+  // What is the same opens with the keyboard, and stays open when the page looks again.
+  await read(`doc.querySelector('.sync-fold.of-tag.same summary').focus()`);
+  await tools.key('Enter');
+  await until('the tags that are the same', async () => (await count('.sync-fold.of-tag.same[open] .sync-row')) === 2);
+  await click('.wb-side .icon-btn');
+  await pause(1_200);
+  assert.equal(await count('.sync-fold.of-tag.same[open] .sync-row'), 2, 'what was opened stays open');
+  await read(`(() => { doc.querySelector('.sync-fold.of-tag.same').open = false; return true; })()`);
+
+  // A tag that is only here is pushed: shown first, with what it sets off.
+  await toTop('.sync-group.of-tag.differs');
+  await press('Push', '.sync-group.of-tag.onlyHere');
+  await until('the preview of the push', async () => /Push tag/.test(await text('.sync-group.of-tag.onlyHere .change')));
+  assert.match(await text('.sync-group.of-tag.onlyHere .change'), /The pipeline for tags starts by itself/);
+  assert.match(await text('.sync-group.of-tag.onlyHere .change'), /Who may create it: Maintainers/);
+  assert.equal(await read<boolean>(`doc.querySelector('.sync-group.of-tag.onlyHere .change').contains(doc.activeElement)`), true, 'the preview takes the focus');
+  await syncShot('sync-preview', '.sync-group.of-tag.differs');
+  const pushes = (): number => standin.calls.filter((call) => call.method === 'actions/run').length;
+  const pushed = pushes();
+  await click('.sync-group.of-tag.onlyHere .change button.primary');
+  await until('the tag to be on the server', async () => (await count('.sync-group.of-tag.onlyHere')) === 0 && (await badge()) === '5 differ', 15_000);
+  assert.equal(pushes(), pushed + 1);
+  assert.match(await text('.sync-place .change-done'), /2\.9\.0 is on the server/, 'what was done stays in sight');
+
+  // The same name with another commit: both are shown, and nothing is replaced without a choice.
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-group.of-tag.differs .sync-ways button')].map((el) => el.textContent)`), ["Use the Server's", 'Replace on the Server\u2026']);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-group.of-tag.differs .sync-side code')].map((el) => el.textContent)`), ['0d1ffe20', '31ab0c20']);
+  await toTop('.sync-group.of-branch.gone');
+  await press("Use the Server's", '.sync-group.of-tag.differs');
+  await until('both commits in the preview', async () => /On the server it names/.test(await text('.sync-group.of-tag.differs .change')));
+  assert.match(await text('.sync-group.of-tag.differs .change'), /Keep the tag as it is here/);
+  await syncShot('sync-differs', '.sync-group.of-branch.gone');
+  await press('Cancel', '.sync-group.of-tag.differs .change');
+  await press('Replace on the Server\u2026', '.sync-group.of-tag.differs');
+  await until('the strictest look', async () => (await count('.sync-group.of-tag.differs .change .change-typed')) === 1);
+  await press('Cancel', '.sync-group.of-tag.differs .change');
+  assert.equal(pushes(), pushed + 1, 'looking replaced nothing');
+
+  // Signed out, nothing is called the same and nothing is offered: it says how old its knowledge is.
+  standin.set({ signedIn: false });
+  await click('.wb-side .icon-btn');
+  await until('the server not asked', async () => /not signed in/.test(await text('.sync-unseen')));
+  assert.match(await text('.sync-unseen'), /when it last fetched/);
+  assert.equal(await count('.sync-ways button'), 0, 'nothing is put right on old knowledge');
+  assert.equal(await count('.sync-group.of-tag, .sync-fold.of-tag'), 0, 'tags are not compared with a guess');
+  assert.equal(await read<boolean>(`[...doc.querySelectorAll('.sync-said, .sync-fold summary')].some((el) => /the same here/.test(el.textContent))`), false);
+  assert.equal(await badge(), '', 'and the head hints at nothing it does not know');
+  await syncShot('sync-signed-out');
+  standin.set({ signedIn: true });
+  await click('.wb-side .icon-btn');
+  await until('the server asked again', async () => (await badge()) === '5 differ');
+  await read(`doc.querySelector('.wb-panel').scrollTo(0, 0)`);
 
   // The strip above the chat, opened from the title of the view.
   await vscode.commands.executeCommand('codevello.showOverview');

@@ -11,6 +11,7 @@ import { field, input, segmented, status as statusLine, toggle } from '../../web
 import { Asks, calledOff, failureOf } from './host';
 import { Planner } from './plan';
 import { block, Drawn, nothing, type Part, partHead, reading, runState, type Shell, tag, unread } from './shell';
+import { SyncView } from './sync';
 
 type Form = 'branch' | 'request' | 'tag';
 
@@ -78,11 +79,14 @@ export class BranchesPart implements Part {
   private readonly body = h('div', { class: 'branch-body' });
 
   private readonly asks = new Asks();
+  /** What is not the same here and on the server. It asks and draws by itself, and holds nothing up. */
+  private readonly sync: SyncView;
   /** The plan for another way of working: a page of its own within this part. */
   private readonly planner: Planner;
   private planOpen = false;
 
   constructor(private readonly shell: Shell) {
+    this.sync = new SyncView(shell, (request, slot) => this.shell.change(request, slot));
     this.planner = new Planner(
       shell,
       () => {
@@ -192,6 +196,7 @@ export class BranchesPart implements Part {
     this.old = false;
     // The plan is read beside the rest and holds nothing up: it says by itself when it is there.
     this.planner.refresh();
+    this.sync.refresh();
     if (this.status === undefined && !this.planOpen) {
       set(this.element, this.head(), reading('the branches'));
     }
@@ -568,6 +573,7 @@ export class BranchesPart implements Part {
       );
     set(this.body, 
       block('Where you are', status.stages.length > 0 || status.branch !== undefined ? this.path(status) : false, this.next(status), this.working(status)),
+      this.sync.element,
       block(`Branches (${this.branches.length})`, this.branches.length === 0 ? nothing('branch', 'No branches could be read.') : h('ul', { class: 'rows' }, ...this.branches.map((branch) => this.branchRow(branch, status, status.stages.some((stage) => stage.branch === branch.name)))), refs?.unknown !== undefined && h('p', { class: 'muted' }, ...worded(refs.unknown))),
       block(
         'Versions',

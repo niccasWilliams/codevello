@@ -51,6 +51,7 @@ export const READ_METHODS = [
   'git/strategy',
   'git/strategy/plan',
   'git/branches',
+  'git/sync',
   'gitlab/status',
   'gitlab/pipelines',
   'gitlab/pipeline',

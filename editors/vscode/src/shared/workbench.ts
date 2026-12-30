@@ -609,6 +609,58 @@ export interface Branch {
   readonly author?: string;
 }
 
+// git/sync
+/** How a branch or a tag here stands against the one on the server. */
+export type SyncState = 'same' | 'onlyHere' | 'onlyThere' | 'differs' | 'ahead' | 'behind' | 'diverged' | 'unfetched' | 'gone' | 'unknown';
+export interface SyncSide {
+  readonly commit: string;
+  readonly subject?: string;
+  readonly date?: string;
+}
+/** Something to do about a difference: `action` goes to `actions/preview`, like any other change. */
+export interface SyncWay {
+  readonly label: string;
+  /** The same with the name in it, for whoever does not see the row. */
+  readonly about: string;
+  readonly action: ActionRequest;
+}
+export interface SyncEntry {
+  readonly name: string;
+  readonly here?: SyncSide;
+  readonly there?: SyncSide;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly current: boolean;
+  /** What protects it on the server, in a sentence. */
+  readonly protected?: string;
+  /** Why no way is offered, or what to know before taking one. */
+  readonly note?: string;
+  readonly ways: readonly SyncWay[];
+}
+export interface SyncGroup {
+  readonly state: SyncState;
+  /** `1 tag is only here` */
+  readonly text: string;
+  /** Nothing to put right: the same on both sides, or a branch of somebody else. */
+  readonly quiet: boolean;
+  readonly way?: SyncWay;
+  readonly entries: readonly SyncEntry[];
+  /** How many more there are than `entries` lists. */
+  readonly more: number;
+}
+export interface SyncAnswer {
+  readonly remote?: string;
+  /** `lastFetch`: the server was not asked, and nothing is known to be the same. */
+  readonly basis: 'server' | 'lastFetch' | 'none';
+  readonly unseen?: { readonly reason: string; readonly message: string };
+  readonly lastFetch?: string;
+  readonly tags: readonly SyncGroup[];
+  readonly branches: readonly SyncGroup[];
+  /** Names that are not as on the server. Zero unless the server was asked. */
+  readonly differences: number;
+  readonly notes: readonly string[];
+}
+
 // gitlab/status, gitlab/signIn { host, token }, gitlab/signOut { host }
 export interface GitlabStatus {
   readonly host?: string;
@@ -756,6 +808,7 @@ export const ACTIONS = [
   'repo.saveTemplate', 'repo.keepDifference', 'repo.addInclude', 'repo.install', 'repo.align', 'repo.startFromTemplate',
   'git.fetch', 'git.newBranch', 'git.switchBranch', 'git.updateBranch', 'git.push', 'git.openMergeRequest',
   'git.takeRemote', 'git.deleteBranch', 'git.newTag', 'git.saveStrategy', 'git.savePlan', 'git.abort',
+  'git.pushTag', 'git.fetchTag', 'git.deleteTag', 'git.fetchBranch', 'git.pushBranch', 'git.forwardBranch',
   'gitlab.retryJob', 'gitlab.runManualJob', 'gitlab.cancelPipeline', 'gitlab.createMergeRequest', 'gitlab.replaceVersion',
 ] as const;
 export type ActionKind = (typeof ACTIONS)[number];
