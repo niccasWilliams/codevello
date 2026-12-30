@@ -1,11 +1,13 @@
 //! From the bytes of a log to its lines, as GitLab shows them.
 //!
 //! Terminals overwrite, colour and fold; a runner adds markers for sections and, since 18.7 by
-//! default, a time and a stream in front of every line. All that goes, the text stays.
+//! default, a time and a stream in front of every line. All that goes, the text stays. What a
+//! colour was is kept beside the text, as numbers, and which section a line was written in.
 
 use super::secrets;
 use codevello_core::SecretRedactor;
 use regex::Regex;
+use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::LazyLock;
@@ -25,7 +27,7 @@ static STAMP: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?\x00*Z [0-9a-fA-F]{2}[OE]([+ ]|$)")
 });
 static MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?:\x1b\[0K)?section_(start|end):\d+:([\w.\-]+)(?:\[[^\]\r]*\])?(?:\r(?:\x1b\[0K)?)?")
+    regex(r"(?:\x1b\[0K)?section_(start|end):(\d+):([\w.\-]+)(?:\[[^\]\r]*\])?(?:\r(?:\x1b\[0K)?)?")
 });
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[()][0-9A-B]|[@-Z\\^_=>78])")
@@ -82,6 +84,124 @@ impl Part {
     }
 }
 
+/// A colour of a terminal: one of the sixteen every theme names, or one given in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Colour {
+    /// 0 to 7 are black, red, green, yellow, blue, magenta, cyan and white; 8 to 15 the bright ones.
+    Named(u8),
+    Rgb([u8; 3]),
+}
+
+impl Colour {
+    /// One of the 256 colours of a terminal.
+    fn indexed(index: u8) -> Self {
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        match index {
+            0..=15 => Self::Named(index),
+            16..=231 => {
+                let cube = usize::from(index - 16);
+                Self::Rgb([LEVELS[cube / 36], LEVELS[cube / 6 % 6], LEVELS[cube % 6]])
+            }
+            _ => Self::Rgb([8 + 10 * (index - 232); 3]),
+        }
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "the way serde asks")]
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
+/// How a terminal would draw a piece of text.
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Style {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<Colour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<Colour>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub dim: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub underline: bool,
+}
+
+impl Style {
+    /// Takes in what follows `ESC [` and ends with `m`.
+    fn apply(&mut self, codes: &str) {
+        let mut codes = codes.split([';', ':']).map(|code| code.parse::<u8>().ok());
+        while let Some(code) = codes.next() {
+            // A code that is left out or not a number stands for the reset.
+            match code.unwrap_or(0) {
+                0 => *self = Self::default(),
+                1 => self.bold = true,
+                2 => self.dim = true,
+                3 => self.italic = true,
+                4 => self.underline = true,
+                22 => (self.bold, self.dim) = (false, false),
+                23 => self.italic = false,
+                24 => self.underline = false,
+                code @ 30..=37 => self.fg = Some(Colour::Named(code - 30)),
+                38 => self.fg = long_colour(&mut codes).or(self.fg),
+                39 => self.fg = None,
+                code @ 40..=47 => self.bg = Some(Colour::Named(code - 40)),
+                48 => self.bg = long_colour(&mut codes).or(self.bg),
+                49 => self.bg = None,
+                code @ 90..=97 => self.fg = Some(Colour::Named(code - 90 + 8)),
+                code @ 100..=107 => self.bg = Some(Colour::Named(code - 100 + 8)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The colour after `38` or `48`: `5;n` is one of 256, `2;r;g;b` is given in full.
+fn long_colour(codes: &mut impl Iterator<Item = Option<u8>>) -> Option<Colour> {
+    match codes.next()?? {
+        5 => Some(Colour::indexed(codes.next()??)),
+        2 => Some(Colour::Rgb([
+            codes.next()??,
+            codes.next()??,
+            codes.next()??,
+        ])),
+        _ => None,
+    }
+}
+
+/// A piece of a line that is drawn in one way. `from` and `to` count UTF-16 units of the text,
+/// as an editor counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Run {
+    pub from: usize,
+    pub to: usize,
+    #[serde(flatten)]
+    pub style: Style,
+}
+
+/// A section of the log as the runner marks it: one of its own, or one a script opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Marked {
+    pub name: String,
+    /// The number of its first line, which is its heading.
+    pub first: usize,
+    /// The number of its last line; `None` while it is still written.
+    pub last: Option<usize>,
+    pub seconds: Option<u64>,
+    started: u64,
+}
+
+/// The beginning or the end of a section, with the time the runner gives it.
+struct Mark {
+    start: bool,
+    at: u64,
+    name: String,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Line {
     pub text: String,
@@ -90,20 +210,68 @@ pub(super) struct Line {
     pub part: Part,
     /// The runner shows the command it is about to run.
     pub command: bool,
+    /// How the text was coloured. Empty once the text is no longer what was written.
+    pub runs: Vec<Run>,
 }
 
 /// One raw line taken apart.
 struct Decoded {
     text: String,
+    runs: Vec<Run>,
     command: bool,
     /// Goes on with the line before.
     append: bool,
     /// Replaces what the line before showed, because it began with a carriage return.
     overwrite: bool,
     part: Option<Part>,
+    marks: Vec<Mark>,
 }
 
-fn decode(raw: &[u8]) -> Decoded {
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The text of `piece` as a terminal shows it, and the pieces of it that are drawn in a way of
+/// their own. `style` is what holds when it begins, and afterwards what holds at its end.
+fn painted(piece: &str, style: &mut Style) -> (String, Vec<Run>) {
+    let (mut text, mut runs) = (String::new(), Vec::<Run>::new());
+    let mut at = 0;
+    let mut write = |chunk: &str, style: Style| {
+        let from = units(&text);
+        text.extend(chunk.chars().filter(|c| *c == '\t' || !c.is_control()));
+        let to = units(&text);
+        if to == from || style == Style::default() {
+            return;
+        }
+        match runs.last_mut() {
+            Some(last) if last.to == from && last.style == style => last.to = to,
+            _ => runs.push(Run { from, to, style }),
+        }
+    };
+    for escape in ESCAPE.find_iter(piece) {
+        write(&piece[at..escape.start()], *style);
+        at = escape.end();
+        let code = escape.as_str();
+        if let Some(codes) = code
+            .strip_prefix("\x1b[")
+            .and_then(|code| code.strip_suffix('m'))
+        {
+            style.apply(codes);
+        }
+    }
+    write(&piece[at..], *style);
+    // Blanks at the end are not part of the line, whatever their colour.
+    text.truncate(text.trim_end().len());
+    let end = units(&text);
+    runs.retain_mut(|run| {
+        run.to = run.to.min(end);
+        run.from < run.to
+    });
+    (text, runs)
+}
+
+/// `style` is how the terminal draws when the line begins, and is moved on to its end.
+fn decode(raw: &[u8], style: &mut Style) -> Decoded {
     let raw = String::from_utf8_lossy(raw);
     let mut raw: Cow<str> = raw;
     let mut append = false;
@@ -113,37 +281,51 @@ fn decode(raw: &[u8]) -> Decoded {
         raw = Cow::Owned(rest);
     }
     let mut part = None;
+    let mut marks = Vec::new();
     for marker in MARKER.captures_iter(&raw) {
-        let of_section = Part::of_section(&marker[2]);
-        part = match &marker[1] {
-            "start" => of_section.or(part),
+        let of_section = Part::of_section(&marker[3]);
+        let start = &marker[1] == "start";
+        part = if start {
+            of_section.or(part)
+        } else {
             // What follows a script without a section of its own is no longer the script.
-            _ => of_section.map(|_| Part::Closing).or(part),
+            of_section.map(|_| Part::Closing).or(part)
         };
+        marks.push(Mark {
+            start,
+            at: marker[2].parse().unwrap_or(0),
+            name: marker[3].to_owned(),
+        });
     }
     let raw = MARKER.replace_all(&raw, "");
     let raw = raw.trim_end_matches('\r');
     // What a terminal would show last: a later part overwrites an earlier one.
-    let mut parts = raw.split('\r').rev();
-    let shown = parts.find(|part| !ESCAPE.replace_all(part, "").trim().is_empty());
-    let shown = shown.unwrap_or_default();
+    let pieces: Vec<&str> = raw.split('\r').collect();
+    let says = |piece: &&str| !ESCAPE.replace_all(piece, "").trim().is_empty();
+    let shown_at = pieces.iter().rposition(says);
+    let shown = shown_at.map_or("", |at| pieces[at]);
     let shown = STAMP.replace(shown, "");
     let coloured = shown
         .trim_start_matches("\x1b[0;m")
         .trim_start_matches("\x1b[0K");
     let echoed = coloured.starts_with("\x1b[32;1m$ ");
-    let text: String = ESCAPE
-        .replace_all(&shown, "")
-        .chars()
-        .filter(|c| *c == '\t' || !c.is_control())
-        .collect();
-    let text = text.trim_end().to_owned();
+    // A colour that was set in a part nobody sees holds for what comes after it all the same.
+    let (mut text, mut runs) = (String::new(), Vec::new());
+    for (at, piece) in pieces.iter().enumerate() {
+        if Some(at) == shown_at {
+            (text, runs) = painted(&shown, style);
+        } else {
+            painted(piece, style);
+        }
+    }
     Decoded {
         command: echoed || text.starts_with("$ "),
         part: part.or_else(|| Part::of_heading(&text)),
         overwrite: raw.contains('\r'),
         append,
         text,
+        runs,
+        marks,
     }
 }
 
@@ -165,6 +347,10 @@ pub(super) struct Reader {
     bytes: u64,
     dropped: bool,
     done: bool,
+    /// How the terminal draws at the end of the last whole line.
+    style: Style,
+    /// The sections that are not inside another one. Only the last can be open.
+    marked: Vec<Marked>,
 }
 
 impl Reader {
@@ -183,6 +369,8 @@ impl Reader {
             bytes: 0,
             dropped: false,
             done: false,
+            style: Style::default(),
+            marked: Vec::new(),
         }
     }
 
@@ -249,6 +437,11 @@ impl Reader {
         self.total + usize::from(self.open_line().is_some())
     }
 
+    /// The sections that are not inside another one, in order.
+    pub fn marked(&self) -> &[Marked] {
+        &self.marked
+    }
+
     /// All lines that are kept, in order. Between the beginning and the end some may be missing.
     pub fn lines(&self) -> Vec<Cow<'_, Line>> {
         let kept = self.head.iter().chain(&self.tail).map(Cow::Borrowed);
@@ -260,23 +453,70 @@ impl Reader {
         if self.open.is_empty() {
             return None;
         }
-        let line = decode(&self.open);
-        (!line.text.is_empty() && !line.append).then(|| Line {
-            // It could be the middle of a key.
-            text: if self.in_key {
-                "[REDACTED]".into()
-            } else {
-                self.shortened(line.text)
-            },
+        let line = decode(&self.open, &mut self.style.clone());
+        if line.text.is_empty() || line.append {
+            return None;
+        }
+        // It could be the middle of a key.
+        let (text, runs) = if self.in_key {
+            ("[REDACTED]".into(), Vec::new())
+        } else {
+            self.kept(&line.text.clone(), line.text, line.runs)
+        };
+        Some(Line {
+            text,
+            runs,
             number: self.total + 1,
             part: line.part.unwrap_or(self.part),
             command: line.command,
         })
     }
 
+    /// `text` as it is kept, with its colours if it is still what `written` was.
+    fn kept(&self, written: &str, text: String, runs: Vec<Run>) -> (String, Vec<Run>) {
+        let text = self.shortened(text);
+        let runs = if text == written { runs } else { Vec::new() };
+        (text, runs)
+    }
+
+    /// Notes where sections begin and end. `next` is the number of the line the marks stand in.
+    fn mark(&mut self, marks: Vec<Mark>, next: usize) {
+        for mark in marks {
+            let open = self.marked.last().filter(|open| open.last.is_none());
+            // A section of the runner is never inside another one, whatever was lost before it.
+            // One that a script opens inside another is part of that one.
+            if mark.start && (open.is_none() || Part::of_section(&mark.name).is_some()) {
+                self.close(next - 1, None);
+                self.marked.push(Marked {
+                    name: mark.name,
+                    first: next,
+                    last: None,
+                    seconds: None,
+                    started: mark.at,
+                });
+            } else if !mark.start && open.is_some_and(|open| open.name == mark.name) {
+                self.close(next - 1, Some(mark.at));
+            }
+        }
+    }
+
+    /// Ends the section that is open, if one is.
+    fn close(&mut self, last: usize, at: Option<u64>) {
+        if let Some(open) = self.marked.last_mut().filter(|open| open.last.is_none()) {
+            open.last = Some(last.max(open.first));
+            open.seconds = at.map(|at| at.saturating_sub(open.started));
+        }
+    }
+
     fn push(&mut self, raw: &[u8]) {
-        let line = decode(raw);
+        let mut line = decode(raw, &mut self.style);
         self.part = line.part.unwrap_or(self.part);
+        let joins = line.append && self.total > 0;
+        self.mark(
+            std::mem::take(&mut line.marks),
+            self.total + usize::from(!joins),
+        );
+        let written = line.text.clone();
         let text = self.without_key(line.text);
         if line.append {
             let last = self.tail.back_mut().or(self.head.last_mut());
@@ -287,17 +527,26 @@ impl Reader {
                     last.text.push_str(&text);
                 }
                 last.text = shortened(&self.redactor, std::mem::take(&mut last.text));
+                // Where the colours of the two halves lie is no longer known.
+                last.runs.clear();
                 return;
             }
         }
         self.total += 1;
+        let runs = if text == written {
+            line.runs
+        } else {
+            Vec::new()
+        };
+        let (text, runs) = self.kept(&text.clone(), text, runs);
         let line = Line {
-            text: self.shortened(text),
+            text,
+            runs,
             number: self.total,
             part: self.part,
             command: line.command,
         };
-        let size = line.text.len() + LINE_OVERHEAD;
+        let size = line.text.len() + LINE_OVERHEAD + line.runs.len() * size_of::<Run>();
         if self.tail.is_empty() && self.head_bytes + size <= MAX_HEAD_BYTES {
             self.head_bytes += size;
             self.head.push(line);
@@ -309,7 +558,8 @@ impl Reader {
             let Some(old) = self.tail.pop_front() else {
                 break;
             };
-            self.tail_bytes -= (old.text.len() + LINE_OVERHEAD).min(self.tail_bytes);
+            let size = old.text.len() + LINE_OVERHEAD + old.runs.len() * size_of::<Run>();
+            self.tail_bytes -= size.min(self.tail_bytes);
             self.dropped = true;
         }
     }
@@ -391,6 +641,83 @@ mod tests {
                 "last"
             ]
         );
+    }
+
+    fn read(log: &str) -> Reader {
+        let mut reader = Reader::new(SecretRedactor::new());
+        for piece in log.as_bytes().chunks(5) {
+            reader.feed(piece);
+        }
+        reader
+    }
+
+    #[test]
+    fn colours_stay_beside_the_text_as_places_in_it() {
+        let log = "\x1b[32;1m$ make\x1b[0;m\n\
+                   plain \x1b[31mred \x1b[1mbold\x1b[0m end\n\
+                   \x1b[38;5;208morange\x1b[0m \x1b[38;2;1;2;3mexact\x1b[0m\n\
+                   \x1b[33mheld\nover\x1b[0m\n\
+                   \u{e4}\x1b[4m\u{1f600}x\x1b[24m  \n";
+        let reader = read(log);
+        let lines = reader.lines();
+        let shown: Vec<(&str, String)> = lines
+            .iter()
+            .map(|line| {
+                let runs = serde_json::to_string(&line.runs).unwrap();
+                (line.text.as_str(), runs)
+            })
+            .collect();
+        let expected = [
+            ("$ make", r#"[{"from":0,"to":6,"fg":2,"bold":true}]"#),
+            (
+                "plain red bold end",
+                r#"[{"from":6,"to":10,"fg":1},{"from":10,"to":14,"fg":1,"bold":true}]"#,
+            ),
+            (
+                "orange exact",
+                r#"[{"from":0,"to":6,"fg":[255,135,0]},{"from":7,"to":12,"fg":[1,2,3]}]"#,
+            ),
+            // A colour holds until it is taken back, across lines.
+            ("held", r#"[{"from":0,"to":4,"fg":3}]"#),
+            ("over", r#"[{"from":0,"to":4,"fg":3}]"#),
+            // Places count as an editor counts: the face takes two.
+            (
+                "\u{e4}\u{1f600}x",
+                r#"[{"from":1,"to":4,"underline":true}]"#,
+            ),
+        ];
+        for (shown, (text, runs)) in shown.iter().zip(expected) {
+            assert_eq!((shown.0, shown.1.as_str()), (text, runs));
+        }
+        assert_eq!(shown.len(), expected.len());
+    }
+
+    #[test]
+    fn sections_of_the_runner_are_kept_with_their_lines_and_how_long_they_took() {
+        let log = "Running with gitlab-runner\n\
+                   \x1b[0Ksection_start:100:prepare_executor\r\x1b[0K\x1b[36;1mPreparing\x1b[0;m\n\
+                   Using image\n\
+                   \x1b[0Ksection_end:103:prepare_executor\r\x1b[0K\x1b[0Ksection_start:103:step_script\r\x1b[0K\x1b[36;1mExecuting\x1b[0;m\n\
+                   $ make\n\
+                   \x1b[0Ksection_start:104:mine[collapsed=true]\r\x1b[0KMy own part\n\
+                   inside\n\
+                   \x1b[0Ksection_end:105:mine\r\x1b[0K\n\
+                   still the script\n";
+        let reader = read(log);
+        let told: Vec<_> = reader
+            .marked()
+            .iter()
+            .map(|one| (one.name.as_str(), one.first, one.last, one.seconds))
+            .collect();
+        // What a script opens inside the script is part of it, and the script is still going on.
+        assert_eq!(
+            told,
+            [
+                ("prepare_executor", 2, Some(3), Some(3)),
+                ("step_script", 4, None, None)
+            ]
+        );
+        assert_eq!(reader.total(), 9);
     }
 
     #[test]

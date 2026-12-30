@@ -18,6 +18,10 @@ What the stand-in is like is said in the address:
 | `workbench.html?standin={"huge":300}` | a folder with 300 repositories |
 | `workbench.html?standin={"resources":2000}` | about 2000 Terraform resources in `shop/infrastructure`, beside the usual 45 of the checkout service |
 | `workbench.html?standin={"noTerraform":true}` | no Terraform anywhere, and no job that plans with it |
+| `workbench.html?part=pipeline&standin={"newRun":true}` | somebody else has started a pipeline; `harness.standin.set({ newRun: true })` in the console starts it while the page is open |
+| `workbench.html?part=pipeline&standin={"holds":true}` | the running pipeline stays as it is; `looks` says how far it has come, from 2 on it has failed |
+| `workbench.html?part=pipeline&standin={"parallel":3}` | the job `unit` runs three times side by side |
+| `workbench.html?part=pipeline&standin={"role":"reporter"}` | a role that may not start, retry or cancel jobs |
 | `workbench.html?standin={"jobs":60}` | a pipeline with 60 jobs in 9 stages, more registries, images, packages and components |
 | `workbench.html?standin={"template":"none"}` | nobody named a template; also `own` (the repository is the template) and `missing` (the one named is not on this machine) |
 | `workbench.html?state=noFolder` | no folder open; also `starting`, `untrusted` |

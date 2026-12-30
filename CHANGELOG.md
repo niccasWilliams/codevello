@@ -25,6 +25,28 @@ Notable changes are listed here. The format follows
   version at every stop.
 - VS Code: questions above the map, such as **How is our image made?** and **What is blocked?**,
   where the map can answer them.
+- A job log comes with what an editor needs to draw it: `steps`, the parts the runner marks, each
+  with a title in plain words and how long it took; and beside every line what it is (`command`,
+  `error`, `warning`) and the colours it was written in, as numbers and places in the line. No
+  escape sequence leaves the program, and a line that lost a secret has no colours left.
+- `gitlab/log` takes `find` and gives the lines that have that text, from the whole log. It looks
+  through what is shown and never through what was hidden.
+- A job that has not run says why: it waits for somebody to start it, for a runner or for a stage
+  before it, or it was skipped after a failure, with the jobs that failed. A run says what started
+  it and who.
+- `gitlab/pipeline` says in `cannotRun` why the user may not start, retry or cancel jobs, where that
+  is so: the token lacks the scope, or the role in the project is below Developer. The previews of
+  those changes refuse for the same reason.
+- VS Code: the pipeline part follows by itself while its tab is in sight. A new run is told above
+  the stages with its branch, who started it and when, and takes nobody away from what they read;
+  when the server was asked last stands beside the run. Nothing is asked with the tab covered, and
+  the wait grows while the server fails or asks for a pause.
+- VS Code: a job that waits for a press says so and has the button **Start…**, a failed one **Run
+  Again…**, and above the stages stands how many jobs wait for you, or why you cannot start them.
+- VS Code: a job log in the colours of the terminal theme, with errors, warnings and commands told
+  apart, the steps of the runner to fold with how long each took, line numbers, and **Find** through
+  the whole log. The likely cause of a failure and the lines that say it come first. A log that is
+  still written is followed at its end until you scroll up.
 
 ### Changed
 
@@ -32,6 +54,10 @@ Notable changes are listed here. The format follows
   entries of the kind `artifact` any more: the files a job hands on are said with the job.
 - VS Code: the graph of every connection and the list are still there, under **Graph** and **List**.
   Many jobs, images or repositories fold and unfold; no picture is shrunk to fit.
+- VS Code: the pipeline part shows jobs as rows in the column of their stage, with a sign and a word
+  for the state, how long a job took or since when it runs. Jobs that ran side by side with
+  `parallel` or a matrix are one group, many jobs in a stage fold, and a press on a job opens it
+  beside the stages with its log.
 
 ## [0.4.1] - 2026-12-29
 

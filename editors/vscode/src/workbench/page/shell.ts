@@ -131,6 +131,12 @@ export function certaintyMark(certainty: Certainty): HTMLElement {
   return h('span', { class: `certainty ${certainty}` }, icon(sign), h('span', {}, CERTAINTY_WORDS[certainty]));
 }
 
+/** The sign of a state alone, for a row that says the word elsewhere. */
+export function runSign(state: RunState | undefined): HTMLElement {
+  const sign = state === undefined ? 'minus' : RUN_SIGN[state];
+  return h('span', { class: `run-sign ${state ?? 'none'}`, 'aria-hidden': 'true' }, sign === 'spin' ? h('span', { class: 'spin' }) : icon(sign));
+}
+
 /** A place in a file as a link that opens it there. */
 export function placeLink(shell: Shell, place: Place, label?: string): HTMLButtonElement {
   const name = place.path.split(/[\\/]/).pop() ?? place.path;

@@ -231,8 +231,12 @@ the same.
   the modules it calls, and which stack reads the state of which, across repositories. **Look
   Inside** goes from the stack to its groups and on to every resource, with what it hangs on.
   **Plan…** lays what a merge request or a pipeline run planned over all of it.
-- **Pipeline**: stages and jobs as the files say, and how the last run went, with the log of a
-  job. What can be run again or stopped has a button. **What Would Change?** reads the Terraform
+- **Pipeline**: stages and jobs as the files say, and how a run goes, followed live while the
+  tab is in sight. A pipeline somebody has just started is told above the stages, with who started
+  it and on which branch. A job that waits for a press has the button **Start…** and a failed one
+  **Run Again…**; if you may not start jobs, the reason stands there. A press on a job opens its
+  log in the colours of your terminal theme, with the likely cause of a failure first, the steps of
+  the runner to fold, and **Find** through the whole log. **What Would Change?** reads the Terraform
   plans of a run: one sentence with the numbers, then what would lose data, then the rest by
   group, with the setting that forces a replacement. It says when a plan is incomplete, known
   only from a log or only as numbers, or of another commit. Codevello never applies.

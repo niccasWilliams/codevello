@@ -85,6 +85,12 @@ pub struct PipelineRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     pub url: String,
+    /// What started it, as GitLab names it: `push`, `web`, `schedule`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Who started it. GitLab says so only for a single pipeline, not in a list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,8 +123,14 @@ pub struct JobRun {
     pub allow_failure: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
+    /// When it began to run, for a job that still does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// Why it has not run, as far as the other jobs of the pipeline tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
     pub artifacts: Vec<String>,
@@ -136,6 +148,8 @@ pub(crate) fn run(value: &Value) -> Option<PipelineRun> {
         created: text(value, "/created_at").unwrap_or_default(),
         seconds: seconds(value, "/duration"),
         url: text(value, "/web_url").unwrap_or_default(),
+        source: text(value, "/source"),
+        by: text(value, "/user/name").or_else(|| text(value, "/user/username")),
     })
 }
 
@@ -151,9 +165,11 @@ fn job(value: &Value) -> Option<JobRun> {
         state,
         allow_failure: flag(value, "/allow_failure"),
         seconds: seconds(value, "/duration"),
+        started: text(value, "/started_at").filter(|_| state == RunState::Running),
         failure: reason
             .filter(|_| state == RunState::Failed)
             .map(|reason| failure_text(&reason)),
+        why: None,
         runner,
         artifacts: artifacts.filter_map(|one| text(one, "/filename")).collect(),
         url: text(value, "/web_url").unwrap_or_default(),
@@ -225,7 +241,56 @@ fn stages(jobs: &[Value]) -> Vec<Stage> {
             }),
         }
     }
+    explain(&mut stages);
     stages
+}
+
+/// Says of every job that has not run why that is, from the jobs of the stages before it. With
+/// `needs` a job may wait for less than a whole stage, so this names what is in its way at
+/// most, never something that is not.
+fn explain(stages: &mut [Stage]) {
+    for at in 0..stages.len() {
+        let (before, rest) = stages.split_at_mut(at);
+        let earlier = || before.iter().flat_map(|stage| &stage.jobs);
+        let stops = |job: &&JobRun| !job.allow_failure;
+        let in_state = |state: RunState| {
+            let names = earlier().filter(|job| job.state == state).filter(stops);
+            let names: Vec<&str> = names.map(|job| job.name.as_str()).collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        };
+        let at_work = |stage: &&Stage| {
+            let moves = |job: &JobRun| !job.state.is_over() && job.state != RunState::Manual;
+            stage.jobs.iter().any(moves)
+        };
+        let failed = in_state(RunState::Failed);
+        let waits_for_click = in_state(RunState::Manual);
+        let canceled = earlier().any(|job| job.state == RunState::Canceled);
+        let going = before.iter().rev().find(at_work).map(|stage| &stage.name);
+        for job in &mut rest[0].jobs {
+            job.why = match job.state {
+                RunState::Manual => Some("Waits for somebody to start it.".to_owned()),
+                RunState::Pending => Some("Waits for a runner.".to_owned()),
+                RunState::Waiting => Some(
+                    "Waits for its time, or for something only one job may use at once.".to_owned(),
+                ),
+                RunState::Skipped => match (&failed, canceled) {
+                    (Some(names), _) => {
+                        Some(format!("Skipped after a failure before it: {names}."))
+                    }
+                    (None, true) => {
+                        Some("Skipped: the pipeline was canceled before it.".to_owned())
+                    }
+                    (None, false) => None,
+                },
+                RunState::Created => match (&waits_for_click, going) {
+                    (Some(names), _) => Some(format!("Waits for {names} to be started by hand.")),
+                    (None, Some(stage)) => Some(format!("Waits for the stage {stage}.")),
+                    (None, None) => None,
+                },
+                _ => None,
+            };
+        }
+    }
 }
 
 /// `group/project` from the address of a pipeline: `https://host/group/project/-/pipelines/5`.
@@ -365,6 +430,8 @@ mod tests {
             job(10, "build", "build", "failed"),
         ];
         let stages = stages(&jobs);
+        let waits = &stages[2].jobs[0].why;
+        assert_eq!(waits.as_deref(), Some("Waits for somebody to start it."));
         let shape: Vec<_> = stages
             .iter()
             .map(|stage| {
@@ -380,6 +447,58 @@ mod tests {
                 ("deploy", vec![(13, "deploy")]),
             ]
         );
+    }
+
+    #[test]
+    fn a_job_that_has_not_run_says_what_is_in_its_way() {
+        let job = |id: u64, stage: &str, name: &str, status: &str, allowed: bool| json!({ "id": id, "stage": stage, "name": name, "status": status, "allow_failure": allowed });
+        let why = |jobs: &[Value]| -> Vec<(String, Option<String>)> {
+            let stages = stages(jobs);
+            let jobs = stages.iter().flat_map(|stage| &stage.jobs);
+            jobs.map(|job| (job.name.clone(), job.why.clone()))
+                .collect()
+        };
+        let told = why(&[
+            job(1, "build", "compile", "success", false),
+            job(2, "test", "unit", "failed", false),
+            job(3, "test", "flaky", "failed", true),
+            job(4, "test", "slow", "pending", false),
+            job(5, "deploy", "ship", "skipped", false),
+        ]);
+        let of = |name: &str| told.iter().find(|(job, _)| job == name).unwrap().1.clone();
+        assert_eq!(of("compile"), None);
+        assert_eq!(of("unit"), None);
+        assert_eq!(of("slow").as_deref(), Some("Waits for a runner."));
+        // What is allowed to fail stops nothing, and is not named as the reason.
+        let skipped = "Skipped after a failure before it: unit.";
+        assert_eq!(of("ship").as_deref(), Some(skipped));
+
+        let told = why(&[
+            job(1, "build", "compile", "running", false),
+            job(2, "approve", "release", "manual", false),
+            job(3, "approve", "preview", "manual", true),
+            job(4, "deploy", "ship", "created", false),
+            job(5, "test", "unit", "created", false),
+        ]);
+        let of = |name: &str| told.iter().find(|(job, _)| job == name).unwrap().1.clone();
+        // Stages are in the order their first jobs were created: build, approve, deploy, test.
+        let by_hand = "Waits for release to be started by hand.";
+        assert_eq!(of("ship").as_deref(), Some(by_hand));
+        assert_eq!(
+            of("release").as_deref(),
+            Some("Waits for somebody to start it.")
+        );
+        assert_eq!(of("compile"), None);
+    }
+
+    #[test]
+    fn who_and_what_started_a_pipeline_is_read_where_gitlab_says_it() {
+        let listed =
+            json!({ "id": 7, "status": "running", "ref": "main", "sha": "abc", "source": "push" });
+        let listed = run(&listed).unwrap();
+        assert_eq!((listed.source.as_deref(), listed.by), (Some("push"), None));
+        let one = json!({ "id": 7, "status": "running", "source": "web", "user": { "name": "Robin Example", "username": "robin" } });
+        assert_eq!(run(&one).unwrap().by.as_deref(), Some("Robin Example"));
     }
 
     #[test]

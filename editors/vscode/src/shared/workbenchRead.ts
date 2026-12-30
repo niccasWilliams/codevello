@@ -20,6 +20,10 @@ import type {
   GroupKind,
   JobLink,
   JobLog,
+  LogColour,
+  LogMark,
+  LogRun,
+  LogStep,
   JobRun,
   MapEdge,
   MapNode,
@@ -888,6 +892,8 @@ function pipelineRun(value: unknown): PipelineRun | undefined {
         created: text(entry['created']) ?? '',
         ...optional('seconds', count(entry['seconds'])),
         url: text(entry['url']) ?? '',
+        ...optional('source', text(entry['source'])),
+        ...optional('by', text(entry['by'])),
       };
 }
 
@@ -906,7 +912,9 @@ function jobRun(value: unknown): JobRun | undefined {
         state: runState(entry['state']),
         allowFailure: entry['allowFailure'] === true,
         ...optional('seconds', count(entry['seconds'])),
+        ...optional('started', text(entry['started'])),
         ...optional('failure', text(entry['failure'])),
+        ...optional('why', text(entry['why'])),
         ...optional('runner', text(entry['runner'])),
         artifacts: texts(entry['artifacts']),
         url: text(entry['url']) ?? '',
@@ -929,7 +937,39 @@ export function pipelineDetail(value: unknown): PipelineDetail | undefined {
           const project = text(record(down)['project']);
           return one === undefined || project === undefined ? undefined : { ...one, project };
         }, 50),
+        ...optional('cannotRun', text(entry['cannotRun'])),
       };
+}
+
+/** A colour of a log: one of sixteen, or red, green and blue. Anything else is no colour. */
+function logColour(value: unknown): LogColour | undefined {
+  const byte = (one: unknown): one is number => typeof one === 'number' && Number.isInteger(one) && one >= 0 && one <= 255;
+  if (byte(value)) {
+    return value < 16 ? value : undefined;
+  }
+  return Array.isArray(value) && value.length === 3 && byte(value[0]) && byte(value[1]) && byte(value[2]) ? [value[0], value[1], value[2]] : undefined;
+}
+
+/** The pieces of a line of `length` that have a look of their own, in order and inside the line. */
+function logRuns(value: unknown, length: number): LogRun[] {
+  let end = 0;
+  return many(value, (run) => {
+    const one = record(run);
+    const [from, to] = [count(one['from']), count(one['to'])];
+    if (from === undefined || to === undefined || from < end || to <= from || to > length) {
+      return undefined;
+    }
+    end = to;
+    const flag = (name: 'bold' | 'dim' | 'italic' | 'underline'): object => (one[name] === true ? { [name]: true } : {});
+    return { from, to, ...optional('fg', logColour(one['fg'])), ...optional('bg', logColour(one['bg'])), ...flag('bold'), ...flag('dim'), ...flag('italic'), ...flag('underline') };
+  }, 200);
+}
+
+function logMark(value: unknown, line: string): LogMark {
+  const one = record(value);
+  const kind = oneOf(['command', 'error', 'warning', ''] as const, one['kind'], '');
+  const runs = logRuns(one['runs'], line.length);
+  return { ...(kind === '' ? {} : { kind }), ...(runs.length === 0 ? {} : { runs }) };
 }
 
 export function jobLog(value: unknown): JobLog {
@@ -937,6 +977,11 @@ export function jobLog(value: unknown): JobLog {
   const diagnosis = record(entry['diagnosis']);
   const [said, at] = [text(diagnosis['text']), count(diagnosis['line'])];
   let kept = 0;
+  const steps = many(entry['steps'], (step): LogStep | undefined => {
+    const one = record(step);
+    const [name, first, lines] = [text(one['name']), count(one['firstLine']), count(one['lines'])];
+    return name === undefined || first === undefined || first < 1 || lines === undefined || lines < 1 ? undefined : { name, title: text(one['title']) ?? name, firstLine: first, lines, ...optional('seconds', count(one['seconds'])) };
+  }, 200);
   return {
     job: whole(entry['job']),
     totalLines: whole(entry['totalLines']),
@@ -945,11 +990,22 @@ export function jobLog(value: unknown): JobLog {
       const one = record(section);
       const lines = texts(one['lines']).slice(0, Math.max(0, MAX_LOG_LINES - kept));
       kept += lines.length;
+      const marked = Array.isArray(one['marks']) ? one['marks'] : [];
+      // A mark belongs to the line at its place: a list of another length says nothing about any.
+      const marks = marked.length === texts(one['lines']).length ? lines.map((line, index) => logMark(marked[index], line)) : [];
       return lines.length === 0
         ? undefined
-        : { title: text(one['title']) ?? '', reason: oneOf(['error', 'command', 'end', 'asked'] as const, one['reason'], 'asked'), firstLine: Math.max(1, whole(one['firstLine'])), lines };
-    }, 100),
+        : {
+            title: text(one['title']) ?? '',
+            reason: oneOf(['error', 'command', 'end', 'asked', 'found'] as const, one['reason'], 'asked'),
+            firstLine: Math.max(1, whole(one['firstLine'])),
+            lines,
+            ...(marks.some((mark) => mark.kind !== undefined || mark.runs !== undefined) ? { marks } : {}),
+          };
+    }, 300),
     ...(said === undefined ? {} : { diagnosis: { text: said, line: Math.max(1, whole(at)) } }),
+    ...(steps.length === 0 ? {} : { steps }),
+    ...optional('found', count(entry['found'])),
   };
 }
 

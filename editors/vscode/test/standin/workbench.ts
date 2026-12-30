@@ -16,6 +16,8 @@ import type {
   JobLink,
   JobLog,
   JobRun,
+  LogMark,
+  LogStep,
   MapEdge,
   MapNode,
   MergeRequest,
@@ -72,6 +74,14 @@ export interface StandInOptions {
   readonly halfway?: boolean;
   /** How far the running pipeline has come already: from 2 on it has failed. */
   readonly looks?: number;
+  /** Somebody else has just started a pipeline on `dev`: it is the newest run from now on. */
+  readonly newRun?: boolean;
+  /** The running pipeline stays where it is, however often it is looked at. */
+  readonly holds?: boolean;
+  /** The role in the project. A reporter sees the jobs and may not start, retry or cancel them. */
+  readonly role?: 'developer' | 'reporter';
+  /** The job `unit` runs this many times side by side, as with `parallel`. */
+  readonly parallel?: number;
   /** The time it is, in milliseconds. Without it, the morning all dates in here are written for. */
   readonly now?: number;
   /** A plan was saved three days ago, and things have happened since. */
@@ -184,14 +194,31 @@ interface Job {
   readonly terraform?: true;
 }
 
+/** The run somebody else starts with `newRun`. */
+const NEW_RUN = 8131;
+
+const TESTS = ['a cart keeps its lines', 'a voucher is taken off once', 'tax is rounded per line', 'an empty cart cannot be paid', 'a payment is tried again', 'a refund names its payment', 'an address without a country is refused'];
+
+/** A line of a log nobody wrote down: what a test runner says, one test after the other. */
+function madeUpLine(number: number): string {
+  if (number % 23 === 0) {
+    return `npm warn deprecated left-shim@1.${number % 9}.0: use the platform instead`;
+  }
+  return `ok ${number} - ${TESTS[number % TESTS.length] ?? 'a test'} (${(number * 7) % 41} ms)`;
+}
+
+function madeUpMark(number: number): LogMark {
+  return number % 23 === 0 ? { kind: 'warning', runs: [{ from: 4, to: 8, fg: 3, bold: true }] } : { runs: [{ from: 0, to: 2, fg: 2 }] };
+}
+
 /** The newest version of the build component there is. */
 const NEWEST_BUILD = '1.6.0';
 
 const JOBS: readonly Job[] = [
   { id: 9101, name: 'compile', stage: 'build', states: ['success'] },
   { id: 9102, name: 'lint', stage: 'build', states: ['success'] },
-  { id: 9103, name: 'unit', stage: 'test', states: ['running', 'running', 'failed'], failure: 'script_failure' },
-  { id: 9104, name: 'contract', stage: 'test', states: ['pending', 'running', 'failed'], failure: 'runner_system_failure' },
+  { id: 9103, name: 'unit', stage: 'test', states: ['running', 'running', 'failed'], failure: 'A command in the script failed.' },
+  { id: 9104, name: 'contract', stage: 'test', states: ['pending', 'running', 'failed'], failure: 'The runner could not set up the job.' },
   { id: 9105, name: 'browser', stage: 'test', states: ['manual'] },
   { id: 9106, name: 'build-image', stage: 'package', states: ['created', 'created', 'skipped'] },
   { id: 9107, name: 'deploy-dev', stage: 'deploy', states: ['created', 'created', 'skipped'] },
@@ -214,6 +241,8 @@ export class StandIn {
   private behind = 2;
   private unpushed = 3;
   private looks = 0;
+  /** Lines the running job has written since its log was looked at first. */
+  private logLines = 0;
   private serial = 0;
   private extraBranches: string[] = [];
   private tags = ['2.8.0', '2.7.3', '2.7.2'];
@@ -269,6 +298,7 @@ export class StandIn {
     }
     if (options.looks !== undefined) {
       this.looks = options.looks;
+      this.logLines = 0;
     }
     if (options.branch !== undefined) {
       this.branch = options.branch;
@@ -368,7 +398,7 @@ export class StandIn {
       }
       case 'gitlab/log':
         this.server('read_api');
-        return this.log(Number(params['job']), typeof params['from'] === 'number' ? params['from'] : undefined, typeof params['lines'] === 'number' ? params['lines'] : 40);
+        return this.log(Number(params['job']), typeof params['from'] === 'number' ? params['from'] : undefined, typeof params['lines'] === 'number' ? params['lines'] : 40, typeof params['find'] === 'string' && params['find'] !== '' ? params['find'] : undefined);
       case 'gitlab/refs':
         this.server('read_api');
         return this.refs();
@@ -1004,11 +1034,20 @@ export class StandIn {
   private runs(): PipelineRun[] {
     const state = this.pipelineState();
     return [
-      { id: 8124, state, ref: BRANCH, tag: false, commit: 'a41c9e7', title: 'Retry a payment that timed out', created: '2031-03-04T08:42:00Z', ...(state === 'running' ? {} : { seconds: 341 }), url: `https://${HOST}/${PROJECT}/-/pipelines/8124` },
-      { id: 8102, state: 'success', ref: 'dev', tag: false, commit: '77b02d1', title: 'Merge branch fix/SHOP-398-rounding into dev', created: '2031-03-04T07:55:00Z', seconds: 512, url: `https://${HOST}/${PROJECT}/-/pipelines/8102` },
-      { id: 8067, state: 'success', ref: '2.8.0', tag: true, commit: '5d0f3aa', title: 'Release 2.8.0', created: '2031-02-27T10:05:00Z', seconds: 731, url: `https://${HOST}/${PROJECT}/-/pipelines/8067` },
-      { id: 8011, state: 'canceled', ref: 'test', tag: false, commit: '19e7c44', title: 'Merge dev into test', created: '2031-02-25T16:10:00Z', seconds: 64, url: `https://${HOST}/${PROJECT}/-/pipelines/8011` },
+      ...(this.options.newRun === true ? [{ id: NEW_RUN, state: 'running' as const, ref: 'dev', tag: false, commit: 'c08d2b4', title: 'Merge branch feature/SHOP-420-gift-cards into dev', created: '2031-03-04T09:19:00Z', source: 'web', url: `https://${HOST}/${PROJECT}/-/pipelines/${NEW_RUN}` }] : []),
+      { id: 8124, state, ref: BRANCH, tag: false, commit: 'a41c9e7', title: 'Retry a payment that timed out', created: '2031-03-04T08:42:00Z', ...(state === 'running' ? {} : { seconds: 341 }), source: 'push', url: `https://${HOST}/${PROJECT}/-/pipelines/8124` },
+      { id: 8102, state: 'success', ref: 'dev', tag: false, commit: '77b02d1', title: 'Merge branch fix/SHOP-398-rounding into dev', created: '2031-03-04T07:55:00Z', seconds: 512, source: 'push', url: `https://${HOST}/${PROJECT}/-/pipelines/8102` },
+      { id: 8067, state: 'success', ref: '2.8.0', tag: true, commit: '5d0f3aa', title: 'Release 2.8.0', created: '2031-02-27T10:05:00Z', seconds: 731, source: 'push', url: `https://${HOST}/${PROJECT}/-/pipelines/8067` },
+      { id: 8011, state: 'canceled', ref: 'test', tag: false, commit: '19e7c44', title: 'Merge dev into test', created: '2031-02-25T16:10:00Z', seconds: 64, source: 'schedule', url: `https://${HOST}/${PROJECT}/-/pipelines/8011` },
     ];
+  }
+
+  /** Why starting, retrying and canceling jobs is not for this user, where it is not. */
+  private cannotRun(): string | undefined {
+    if (this.signedIn === 'read') {
+      return 'The token may only read. Starting, retrying and canceling jobs needs the scope `api`.';
+    }
+    return this.options.role === 'reporter' ? `Your role in ${PROJECT} is Reporter. Starting, retrying and canceling jobs takes the role Developer: ask a maintainer of the project.` : undefined;
   }
 
   private jobState(job: Job): RunState {
@@ -1024,48 +1063,154 @@ export class StandIn {
     if (run === undefined) {
       throw refused('other', `There is no pipeline ${id} in this project.`);
     }
+    const stages = this.hasTerraform() ? ['build', 'plan', 'test', 'package', 'deploy'] : ['build', 'test', 'package', 'deploy'];
+    const stateOf = (job: Job): RunState => {
+      if (id === 8124) {
+        return this.jobState(job);
+      }
+      if (id === NEW_RUN) {
+        // A run that has only just begun: its first stage runs, the rest waits for it.
+        return job.stage === 'build' ? 'running' : job.states[0] === 'manual' ? 'manual' : 'created';
+      }
+      return job.states[0] === 'manual' ? 'manual' : run.state === 'canceled' ? 'canceled' : 'success';
+    };
+    // What stands in the way of a job that has not run, as the program says it.
+    const why = (job: Job, state: RunState): string | undefined => {
+      const before = stages[stages.indexOf(job.stage) - 1];
+      switch (state) {
+        case 'manual':
+          return 'Waits for somebody to start it.';
+        case 'pending':
+          return 'Waits for a runner.';
+        case 'skipped':
+          return 'Skipped after a failure before it: unit, contract.';
+        case 'created':
+          return before === undefined ? undefined : `Waits for the stage ${before}.`;
+        default:
+          return undefined;
+      }
+    };
+    const copies = Math.max(1, Math.floor(this.options.parallel ?? 1));
     const jobs = (stage: string): JobRun[] =>
-      JOBS.filter((job) => job.stage === stage && (job.terraform !== true || this.hasTerraform())).map((job) => {
-        const state = id === 8124 ? this.jobState(job) : job.states[0] === 'manual' ? 'manual' : run.state === 'canceled' ? 'canceled' : 'success';
-        return {
+      JOBS.filter((job) => job.stage === stage && (job.terraform !== true || this.hasTerraform())).flatMap((job) => {
+        const state = stateOf(job);
+        const said = why(job, state);
+        const one: JobRun = {
           id: job.id + (id === 8124 ? 0 : id),
           name: job.name,
           state,
           allowFailure: job.allowFailure === true,
           ...(state === 'success' || state === 'failed' ? { seconds: 20 + (job.id % 7) * 31 } : {}),
           ...(state === 'failed' && job.failure !== undefined ? { failure: job.failure } : {}),
+          ...(state === 'running' ? { started: id === NEW_RUN ? '2031-03-04T09:19:20Z' : '2031-03-04T09:17:50Z' } : {}),
+          ...(said === undefined ? {} : { why: said }),
           runner: 'shared-docker-3',
           artifacts: job.name === 'compile' ? ['dist/'] : job.stage === 'plan' ? ['infra/plan.json'] : [],
           url: `https://${HOST}/${PROJECT}/-/jobs/${job.id}`,
         };
+        if (job.name !== 'unit' || copies === 1) {
+          return [one];
+        }
+        // Side by side, as `parallel` makes them: the first goes as the one job does, the others pass.
+        return Array.from({ length: copies }, (_, index): JobRun =>
+          index === 0
+            ? { ...one, name: `unit 1/${copies}` }
+            : { id: one.id + index * 100_000, name: `unit ${index + 1}/${copies}`, state: 'success', allowFailure: false, seconds: 171 + index * 9, runner: 'shared-docker-3', artifacts: [], url: one.url },
+        );
       });
-    const stages = this.hasTerraform() ? ['build', 'plan', 'test', 'package', 'deploy'] : ['build', 'test', 'package', 'deploy'];
     // The stacks everything else stands on are planned in their own project.
     const downstream: PipelineDetail['downstream'] =
       id === 8124 && this.hasTerraform() ? [{ id: DOWNSTREAM_PIPELINE, project: 'shop/infrastructure', state: 'success', ref: 'main', tag: false, commit: '6b2e91f', title: 'Plan what the checkout service reads', created: '2031-03-04T08:44:00Z', seconds: 187, url: `https://${HOST}/shop/infrastructure/-/pipelines/${DOWNSTREAM_PIPELINE}` }] : [];
-    const detail: PipelineDetail = { ...run, stages: stages.map((name) => ({ name, jobs: jobs(name) })), downstream };
-    if (id === 8124) {
+    const cannot = this.cannotRun();
+    const detail: PipelineDetail = { ...run, by: id === NEW_RUN ? 'Sam Example' : 'Robin Example', stages: stages.map((name) => ({ name, jobs: jobs(name) })), downstream, ...(cannot === undefined ? {} : { cannotRun: cannot }) };
+    if (id === 8124 && this.options.holds !== true) {
       // Each look is a moment later: the jobs go on, as on a server.
       this.looks += 1;
     }
     return detail;
   }
 
-  private log(job: number, from: number | undefined, lines: number): JobLog {
-    const base = job > 9200 ? job - Math.floor(job / 1000) * 1000 + 9000 : job;
-    if (from !== undefined) {
-      const first = Math.max(1, Math.floor(from));
-      return { job, totalLines: 412, complete: true, sections: [{ title: `Lines ${first} to ${first + lines - 1}`, reason: 'asked', firstLine: first, lines: Array.from({ length: lines }, (_, index) => `    at step ${first + index}: resolved dependency ${(first + index) * 7 % 97} of 97`) }] };
+  private log(job: number, from: number | undefined, lines: number, find?: string): JobLog {
+    const whole = this.wholeLog(job);
+    if (find !== undefined) {
+      // Looked for in what is shown of the log, which has no hidden value in it any more.
+      const needle = find.toLowerCase();
+      const hits = whole.sections.flatMap((section) => section.lines.map((line, index) => ({ line, number: section.firstLine + index, mark: section.marks?.[index] ?? {} }))).filter((hit) => hit.line.toLowerCase().includes(needle));
+      return { job, totalLines: whole.totalLines, complete: whole.complete, sections: hits.map((hit) => ({ title: '', reason: 'found', firstLine: hit.number, lines: [hit.line], marks: [hit.mark] })), ...(whole.steps === undefined ? {} : { steps: whole.steps }), found: hits.length };
     }
-    if (base === 9104) {
+    if (from === undefined) {
+      return whole;
+    }
+    const first = Math.max(1, Math.floor(from));
+    const amount = Math.max(0, Math.min(lines, whole.totalLines - first + 1));
+    const known = new Map(whole.sections.flatMap((section) => section.lines.map((line, index): [number, { line: string; mark: LogMark }] => [section.firstLine + index, { line, mark: section.marks?.[index] ?? {} }])));
+    const numbers = Array.from({ length: amount }, (_, index) => first + index);
+    // What a log most likely died of is said about the whole of it, not about some lines.
+    return {
+      job,
+      totalLines: whole.totalLines,
+      complete: whole.complete,
+      ...(whole.steps === undefined ? {} : { steps: whole.steps }),
+      sections: amount === 0 ? [] : [{ title: `Lines ${first} to ${first + amount - 1}`, reason: 'asked', firstLine: first, lines: numbers.map((number) => known.get(number)?.line ?? madeUpLine(number)), marks: numbers.map((number) => known.get(number)?.mark ?? madeUpMark(number)) }],
+    };
+  }
+
+  /** What a job wrote, as the program gives it without being asked for certain lines. */
+  private wholeLog(job: number): JobLog {
+    const preparing: LogStep[] = [
+      { name: 'prepare_executor', title: 'Preparing the runner', firstLine: 1, lines: 6, seconds: 3 },
+      { name: 'prepare_script', title: 'Preparing the environment', firstLine: 7, lines: 3, seconds: 1 },
+      { name: 'get_sources', title: 'Getting the sources', firstLine: 10, lines: 9, seconds: 4 },
+      { name: 'restore_cache', title: 'Restoring the cache', firstLine: 19, lines: 5, seconds: 6 },
+      { name: 'download_artifacts', title: 'Downloading artifacts', firstLine: 24, lines: 4, seconds: 2 },
+    ];
+    // Only the jobs of the run that goes on have a story; every other job went well.
+    const runs = JOBS.find((candidate) => candidate.id === job);
+    if (job === 9103 && runs !== undefined && this.jobState(runs) === 'running') {
+      // Still running: every look finds a few lines more.
+      this.logLines += 3;
+      const total = 63 + this.logLines;
+      const numbers = Array.from({ length: Math.min(40, total - 60) }, (_, index) => total - Math.min(40, total - 60) + 1 + index);
+      return {
+        job,
+        totalLines: total,
+        complete: false,
+        sections: [{ title: 'The end of the log', reason: 'end', firstLine: numbers[0] ?? 61, lines: numbers.map(madeUpLine), marks: numbers.map(madeUpMark) }],
+        steps: [...preparing, { name: 'step_script', title: 'The script', firstLine: 28, lines: total - 27 }],
+      };
+    }
+    if (job === 9104) {
+      const lines = ['Using Docker executor with image python:3.12 ...', 'Pulling docker image python:3.12 ...', 'WARNING: Failed to pull image with policy "always": Error response from daemon: Get "https://registry-1.docker.io/v2/": dial tcp: lookup registry-1.docker.io: no such host', 'ERROR: Job failed: failed to pull image "python:3.12" with specified policies [always]'];
       return {
         job,
         totalLines: 38,
         complete: true,
         sections: [
-          { title: 'Preparing the environment', reason: 'error', firstLine: 9, lines: ['Using Docker executor with image python:3.12 ...', 'Pulling docker image python:3.12 ...', 'WARNING: Failed to pull image with policy "always": Error response from daemon: Get "https://registry-1.docker.io/v2/": dial tcp: lookup registry-1.docker.io: no such host', 'ERROR: Job failed: failed to pull image "python:3.12" with specified policies [always]'] },
+          {
+            title: 'Preparing the environment',
+            reason: 'error',
+            firstLine: 9,
+            lines,
+            marks: [{}, {}, { kind: 'warning', runs: [{ from: 0, to: lines[2]?.length ?? 0, fg: 11, bold: true }] }, { kind: 'error', runs: [{ from: 0, to: lines[3]?.length ?? 0, fg: 9, bold: true }] }],
+          },
         ],
+        steps: [{ name: 'prepare_executor', title: 'Preparing the runner', firstLine: 1, lines: 38, seconds: 41 }],
         diagnosis: { text: 'The image `python:3.12` comes from docker.io, which runners here do not reach. Use it from `registry.example.com/docker` instead.', line: 11 },
+      };
+    }
+    if (job !== 9103) {
+      // A job that went well: its end, and nothing to worry about.
+      const name = JOBS.find((candidate) => candidate.id === job % 100_000 || candidate.id === (job % 100_000) - 8102 || candidate.id === (job % 100_000) - 8067 || candidate.id === (job % 100_000) - 8011 || candidate.id === (job % 100_000) - NEW_RUN)?.name ?? 'job';
+      const end = ['Uploading artifacts for successful job', 'Cleaning up project directory and file based variables', 'Job succeeded'];
+      return {
+        job,
+        totalLines: 96,
+        complete: true,
+        sections: [
+          { title: `The script of ${name}`, reason: 'command', firstLine: 28, lines: [`$ make ${name.replace(/[^a-z-]/g, '-')}`], marks: [{ kind: 'command', runs: [{ from: 0, to: 7 + name.length, fg: 10, bold: true }] }] },
+          { title: 'The end of the log', reason: 'end', firstLine: 94, lines: end, marks: [{ runs: [{ from: 0, to: end[0]?.length ?? 0, fg: 14, bold: true }] }, { runs: [{ from: 0, to: end[1]?.length ?? 0, fg: 14, bold: true }] }, { runs: [{ from: 0, to: 13, fg: 10, bold: true }] }] },
+        ],
+        steps: [...preparing, { name: 'step_script', title: 'The script', firstLine: 28, lines: 62, seconds: 20 + (job % 7) * 31 }, { name: 'upload_artifacts_on_success', title: 'Uploading artifacts', firstLine: 90, lines: 5, seconds: 2 }, { name: 'cleanup_file_variables', title: 'Cleaning up', firstLine: 95, lines: 1, seconds: 1 }],
       };
     }
     return {
@@ -1073,7 +1218,7 @@ export class StandIn {
       totalLines: 412,
       complete: true,
       sections: [
-        { title: 'npm test', reason: 'command', firstLine: 61, lines: ['$ npm test', '> checkout-service@2.8.0 test', '> node --test'] },
+        { title: 'npm test', reason: 'command', firstLine: 61, lines: ['$ npm test', '> checkout-service@2.8.0 test', '> node --test'], marks: [{ kind: 'command', runs: [{ from: 0, to: 10, fg: 10, bold: true }] }, {}, {}] },
         {
           title: 'The first failure',
           reason: 'error',
@@ -1088,9 +1233,17 @@ export class StandIn {
             '    async Test.run (node:internal/test_runner/test:1054:7)',
             '  ...',
           ],
+          marks: [{ kind: 'error', runs: [{ from: 0, to: 9, fg: 1, bold: true }] }, {}, { runs: [{ from: 9, to: 58, fg: 3 }] }, { runs: [{ from: 8, to: 23, fg: 3 }] }, {}, { runs: [{ from: 4, to: 54, dim: true }] }, { runs: [{ from: 4, to: 55, dim: true }] }, {}],
         },
-        { title: 'The end of the log', reason: 'end', firstLine: 406, lines: ['# tests 52', '# pass 51', '# fail 1', 'npm error Test failed.  See above for more details.', 'Cleaning up project directory and file based variables', 'ERROR: Job failed: exit code 1'] },
+        {
+          title: 'The end of the log',
+          reason: 'end',
+          firstLine: 407,
+          lines: ['# tests 52', '# pass 51', '# fail 1', 'npm error Test failed.  See above for more details.', 'Cleaning up project directory and file based variables', 'ERROR: Job failed: exit code 1'],
+          marks: [{}, { runs: [{ from: 0, to: 9, fg: 2 }] }, { runs: [{ from: 0, to: 8, fg: 1 }] }, { kind: 'error', runs: [{ from: 0, to: 3, fg: 15 }, { from: 4, to: 9, fg: 1 }] }, { runs: [{ from: 0, to: 54, fg: 14, bold: true }] }, { kind: 'error', runs: [{ from: 0, to: 30, fg: 9, bold: true }] }],
+        },
       ],
+      steps: [...preparing, { name: 'step_script', title: 'The script', firstLine: 28, lines: 383, seconds: 214 }, { name: 'cleanup_file_variables', title: 'Cleaning up', firstLine: 411, lines: 1, seconds: 1 }],
       diagnosis: { text: 'One test failed: `a payment that timed out is tried again three times` expected 3 and got 2, in `test/retry.test.ts` line 41.', line: 318 },
     };
   }
@@ -1288,10 +1441,15 @@ export class StandIn {
       case 'gitlab.retryJob':
       case 'gitlab.runManualJob': {
         this.server('api');
-        const job = JOBS.find((candidate) => candidate.id === Number(request['job']));
+        const job = JOBS.find((candidate) => candidate.id === Number(request['job']) % 100_000);
         const again = request.kind === 'gitlab.retryJob';
+        const cannot = this.cannotRun();
+        if (cannot !== undefined) {
+          return this.keep(cwd, request, { ...shared(again ? `Run the job ${job?.name ?? ''} again` : `Start the job ${job?.name ?? ''}`, again ? 'Run Again' : 'Start Job', [], null, []), blocked: cannot }, () => ({ text: '' }));
+        }
         return this.keep(cwd, request, shared(again ? `Run the job ${job?.name ?? ''} again` : `Start the job ${job?.name ?? ''}`, again ? 'Run Again' : 'Start Job', [{ text: `${again ? 'Start' : 'Run'} \`${job?.name ?? ''}\` in pipeline #8124${again ? ' once more, with the same commit' : ''}.`, detail: `POST /projects/${PROJECT}/jobs/${job?.id ?? 0}/${again ? 'retry' : 'play'}` }], 'A job that runs can be canceled.', ['It uses minutes of a shared runner.']), () => {
           this.looks = 0;
+          this.logLines = 0;
           return { text: `\`${job?.name ?? ''}\` is running.` };
         });
       }

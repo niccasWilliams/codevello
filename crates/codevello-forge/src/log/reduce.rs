@@ -1,7 +1,7 @@
 //! Which lines of a log matter.
 
 use super::read::{Line, Part};
-use super::{Reason, Section};
+use super::{Kind, Mark, Reason, Section};
 use crate::pipelines::RunState;
 use regex::Regex;
 use std::borrow::Cow;
@@ -88,6 +88,13 @@ static WEAK: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The runner's own last word, which belongs to the end.
 static VERDICT: LazyLock<Regex> = LazyLock::new(|| regex(r"^ERROR: Job failed"));
+/// Says of itself that it warns.
+static WARNING: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?x) ^\s*(?:\S+\s)?\[?(?i:warn(?:ing)?)\b\s*[:!\]]
+        | \bWARNING\b | Warning: | ^npm\s(?:warn|WARN)\b",
+    )
+});
 static PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"(?x) (?:^|\s)\d{1,3}(?:\.\d+)?\s?%
@@ -141,6 +148,21 @@ pub(super) fn weight(line: &Line) -> u8 {
         STRONG_WEIGHT
     } else {
         WEAK_WEIGHT
+    }
+}
+
+/// What a line is, for whoever draws it. An error is a line that reports one, not one that
+/// only mentions the word.
+pub(super) fn kind(line: &Line) -> Option<Kind> {
+    let text = line.text.as_str();
+    if line.command {
+        Some(Kind::Command)
+    } else if VERDICT.is_match(text) || weight(line) >= STRONG_WEIGHT {
+        Some(Kind::Error)
+    } else if WARNING.is_match(text) {
+        Some(Kind::Warning)
+    } else {
+        None
     }
 }
 
@@ -397,6 +419,7 @@ impl Chosen<'_, '_> {
             last = Some((at, why));
             if let (true, Some(section)) = (joins, sections.last_mut()) {
                 section.lines.push(line.text.clone());
+                section.marks.push(Mark::of(line));
                 continue;
             }
             let (title, reason) = why.title(failed);
@@ -405,6 +428,7 @@ impl Chosen<'_, '_> {
                 reason,
                 first_line: line.number,
                 lines: vec![line.text.clone()],
+                marks: vec![Mark::of(line)],
             });
         }
         sections
