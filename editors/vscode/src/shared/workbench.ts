@@ -62,6 +62,61 @@ export interface Environment {
   readonly layers: readonly { readonly folder: string; readonly origin: Origin; readonly rules: EnvironmentRules }[];
   /** Values read from the files that nobody confirmed, to fill the questions with. */
   readonly suggested: EnvironmentRules;
+  /** What the files name around the jobs. Absent from a program that does not tell it yet. */
+  readonly around?: Around;
+}
+/**
+ * What lies around the jobs of a repository, read from its files. No server is asked: whether a
+ * runner with a tag exists, or a variable is set on the server, is not known and never said.
+ */
+export interface Around {
+  /** Registries, package indexes and addresses on the web that the files name; out of reach first. */
+  readonly places: readonly AroundPlace[];
+  /** The tags jobs ask a runner for. */
+  readonly runners: readonly { readonly tag: string; readonly jobs: readonly string[]; readonly more: number }[];
+  /** Jobs that ask for no tag. */
+  readonly untagged: number;
+  /** Where jobs deliver to, and the environments Terraform is run for. */
+  readonly targets: readonly AroundTarget[];
+  /** Variables the commands of jobs use, by name. There is never a value. */
+  readonly variables: readonly AroundVariable[];
+  /** Jobs that cannot run as the rules are, each with the change that settles it. */
+  readonly findings: readonly Finding[];
+  readonly jobs: number;
+  /** An include could not be read, so there may be more of everything. */
+  readonly incomplete: boolean;
+}
+export interface AroundPlace {
+  /** A `registry` keeps images, packages come from an `index`, the server fetches a file of the pipeline from the `web`. */
+  readonly kind: 'registry' | 'index' | 'web';
+  readonly name: string;
+  /** Whether jobs get there, as the rules have it. `unknown` where no rule says. */
+  readonly reach: 'yes' | 'no' | 'unknown';
+  readonly why: string;
+  /** What is taken from there, as written. `blocked`: the rules keep jobs from this one. */
+  readonly takes: readonly { readonly name: string; readonly blocked: boolean; readonly place?: Place }[];
+  readonly more: number;
+}
+export interface AroundTarget {
+  readonly name: string;
+  readonly jobs: readonly string[];
+  readonly more: number;
+  /** The folders Terraform is run in for it. */
+  readonly stacks: readonly string[];
+  readonly certainty: Certainty;
+}
+export interface AroundVariable {
+  readonly name: string;
+  /**
+   * `nowhere`: no file gives it a value, so it has to come from outside the files, such as the
+   * settings of the project on the server. `settings`: the user entered it as one the server sets.
+   */
+  readonly given: 'nowhere' | 'settings' | 'file';
+  /** The jobs that use it; with `nowhere`, only those for which no file gives it a value. */
+  readonly jobs: readonly string[];
+  readonly more: number;
+  readonly place?: Place;
+  readonly certainty: Certainty;
 }
 /** `private` lies in the user's own settings, `shared` in a file of the repository. */
 export type Origin = 'private' | 'shared' | 'guessed';

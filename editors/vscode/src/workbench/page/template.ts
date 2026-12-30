@@ -1,25 +1,24 @@
-// The template: the repository that shows how others of its kind should look, and how far
-// this one is from it. Few differences, the most useful first, each with what stands on both
-// sides and a way to the place. A difference is settled, or declared as meant to be so; both
-// go through the look at what would happen, and bringing in line is a task an agent gets.
+// The template: the repository that others of its kind are modelled on, and how this one
+// stands to it. First one sentence, then the way from the template to this repository as a
+// picture: what is the same, what is not here yet, what is done differently, and what differs on
+// purpose. Below it every difference is a short row with the one thing to do about it; what
+// stands on both sides is behind a fold. A difference is settled, or declared as meant; both go
+// through the look at what would happen, and bringing in line is a task an agent gets.
 
-import type { Difference, Distance, NamedTemplate, Overview, TemplateAnswer, TemplateName } from '../../shared/workbench';
+import type { Difference, Distance, NamedTemplate, TemplateAnswer, TemplateName } from '../../shared/workbench';
 import type { Failure, Intent } from '../../shared/workbenchMessages';
 import { distance as readDistance, templateAnswer } from '../../shared/workbenchRead';
+import { KIND_PLURAL, type Lane, LANE_WORDS, type Lanes, LANES, lanes as lanesOf, openLanes, templateSaid } from '../../shared/tabWords';
 import { CERTAINTY_WORDS, ORIGIN_WORDS, plural } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set, worded } from '../../webview/dom';
 import { openMenu, picker } from '../../webview/menu';
-import { field, fold, input, status } from '../../webview/parts';
+import { field, input, status } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
-import { Drawn, nothing, type Part, partHead, placeLink, reading, type Shell, tag, unread } from './shell';
+import { Drawn, type Part, placeLink, reading, type Shell, tag, unread } from './shell';
+import { folded, group, guess, reveal, tabHead } from './tabs';
 
-const KIND_WORD: Readonly<Record<Overview['kind'], string>> = {
-  application: 'applications',
-  library: 'libraries',
-  component: 'component repositories',
-  infrastructure: 'infrastructure repositories',
-  unknown: 'repositories of an unknown kind',
-};
+const KIND_WORD = KIND_PLURAL;
+const ABOUT = 'A template is the repository that others of its kind are modelled on. Here is how this one stands to it.';
 
 const STATE: Readonly<Record<Difference['state'], readonly [IconName, string]>> = {
   missing: ['minus', 'Missing here'],
@@ -28,6 +27,8 @@ const STATE: Readonly<Record<Difference['state'], readonly [IconName, string]>> 
 };
 
 const USE: Readonly<Record<Difference['use'], string>> = { high: 'Helps a lot', medium: 'Helps', low: 'Helps a little' };
+
+const LANE_SIGN: Readonly<Record<Lane, IconName>> = { new: 'plus', differs: 'diff', purpose: 'pin', same: 'check' };
 
 /** What a difference is about, as a word above it. A name the page does not know yet is shown as it is. */
 function aspectWord(aspect: string): string {
@@ -49,6 +50,8 @@ export class TemplatePart implements Part {
   private trial: { readonly folder: string; readonly label: string; readonly name: TemplateName } | undefined;
   /** The differences chosen to bring in line. */
   private readonly chosen = new Set<string>();
+  /** Whether the ticks were set from a distance yet. Where no template was named there was nothing to tick. */
+  private ticked = false;
   private form: 'start' | 'name' | undefined;
   private naming: { name: TemplateName; label: string } | undefined;
   private loaded = false;
@@ -92,8 +95,8 @@ export class TemplatePart implements Part {
     }
   }
 
-  private head(...actions: (Node | false)[]): HTMLElement {
-    return partHead('Template', 'The repository that shows how others of its kind should look, and how far this one is from it.', ...actions);
+  private head(): HTMLElement {
+    return tabHead('Template', ABOUT, undefined);
   }
 
   private async load(): Promise<void> {
@@ -141,7 +144,7 @@ export class TemplatePart implements Part {
       }
       [this.answer, this.distance, this.distanceFailure] = [answer, distance, distanceFailure];
       const known = new Set((this.distance?.differences ?? []).map((difference) => difference.id));
-      if (!this.loaded || [...this.chosen].some((id) => !known.has(id))) {
+      if (!this.loaded || !this.ticked || [...this.chosen].some((id) => !known.has(id))) {
         // What the template calls optional is not asked for unless somebody ticks it.
         this.chosen.clear();
         for (const difference of this.distance?.differences ?? []) {
@@ -149,6 +152,8 @@ export class TemplatePart implements Part {
             this.chosen.add(difference.id);
           }
         }
+        // A template that is named later starts with its ticks set, as one that was there from the start.
+        this.ticked = this.distance !== undefined;
       }
       this.loaded = true;
       this.draw();
@@ -209,7 +214,7 @@ export class TemplatePart implements Part {
     return h(
       'section',
       { class: 'branch-form template-form', 'aria-label': 'Name the template' },
-      h('h3', {}, 'Take ', h('code', {}, exact(naming.label)), ` as the template for ${KIND_WORD[answer.kind]}`),
+      h('h3', {}, 'Use ', h('code', {}, exact(naming.label)), ` as the template for ${KIND_WORD[answer.kind]}`),
       layers.length > 1 && field('Holds for', holds, 'Kept in a file in that folder, so it holds for every repository of this kind below it.'),
       h(
         'div',
@@ -224,54 +229,50 @@ export class TemplatePart implements Part {
     );
   }
 
-  private candidates(answer: TemplateAnswer, title: string): HTMLElement | false {
+  private candidates(answer: TemplateAnswer, title: string, open: boolean): HTMLElement | false {
     const current = answer.template;
     const others = answer.candidates.filter((candidate) => candidate.folder !== current?.folder);
     if (others.length === 0) {
       return false;
     }
-    return h(
-      'section',
-      { class: 'block template-candidates' },
-      h('h3', {}, title),
-      h('p', { class: 'muted' }, 'Found on this machine. A guess at what could be one, not a choice: nothing holds until you name it.'),
-      h(
-        'ul',
-        { class: 'rows' },
-        ...others.map((candidate) =>
+    const rows = h(
+      'ul',
+      { class: 'rows' },
+      ...others.map((candidate) =>
+        h(
+          'li',
+          { class: 'row' },
+          h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, icon('repo'), h('span', { class: 'row-name' }, exact(candidate.label)), candidate.version !== undefined && h('code', {}, exact(candidate.version))), h('div', { class: 'row-facts muted' }, h('span', {}, ...worded(candidate.why)))),
           h(
-            'li',
-            { class: 'row' },
-            h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, icon('repo'), h('span', { class: 'row-name' }, exact(candidate.label)), candidate.version !== undefined && h('code', {}, exact(candidate.version))), h('div', { class: 'row-facts muted' }, h('span', { class: 'certainty guessed' }, icon('question'), h('span', {}, ...worded(candidate.why))))),
-            h(
-              'div',
-              { class: 'row-ways' },
-              button(
-                `Compare with ${candidate.label}`,
-                { class: 'link' },
-                () => {
-                  this.trial = { folder: candidate.folder, label: candidate.label, name: candidate.name };
-                  this.loaded = false;
-                  void this.load();
-                },
-                'Compare',
-              ),
-              button(
-                `Take ${candidate.label} as the template`,
-                { class: 'secondary small' },
-                () => {
-                  this.naming = { name: candidate.name, label: candidate.label };
-                  this.form = 'name';
-                  this.draw();
-                  this.forms.querySelector<HTMLElement>('button, input')?.focus();
-                },
-                'Take as Template\u2026',
-              ),
+            'div',
+            { class: 'row-ways' },
+            button(
+              `Compare with ${candidate.label}`,
+              { class: 'link', title: 'Shows what differs. Nothing is named by it.' },
+              () => {
+                this.trial = { folder: candidate.folder, label: candidate.label, name: candidate.name };
+                this.loaded = false;
+                void this.load();
+              },
+              'Compare',
+            ),
+            button(
+              `Use ${candidate.label} as the template`,
+              { class: 'secondary small' },
+              () => {
+                this.naming = { name: candidate.name, label: candidate.label };
+                this.form = 'name';
+                this.draw();
+                this.forms.querySelector<HTMLElement>('button, input')?.focus();
+              },
+              'Use as Template\u2026',
             ),
           ),
         ),
       ),
     );
+    const about = h('span', {}, guess('Guesses'), ' Found on this machine. Nothing holds until you name one.');
+    return open ? group('template-candidates', title, others.length, about, rows) : folded('template-candidates', title, others.length, about, false, rows);
   }
 
   // ----- a new repository from it -----
@@ -308,11 +309,82 @@ export class TemplatePart implements Part {
     );
   }
 
-  // ----- the distance -----
+  // ----- the way from the template to here -----
+
+  /** One of the two ends of the way: the template, or this repository. */
+  private station(side: 'from' | 'to', above: string, name: string, ...more: (Node | string | false | undefined)[]): HTMLElement {
+    return h('div', { class: `route-station route-${side}` }, h('span', { class: 'eyebrow' }, above), h('strong', { class: 'route-name' }, exact(name)), ...more);
+  }
+
+  /** Forgets which repository is the template. Not offered for one that is only a guess: there is nothing to forget. */
+  private stop(template: NamedTemplate, answer: TemplateAnswer): HTMLElement | false {
+    return template.origin !== 'guessed' && button('Stop Using It\u2026', { class: 'link', title: `Forgets the choice: ${KIND_WORD[answer.kind]} have no template then.` }, () => this.change({ kind: 'repo.saveTemplate', folder: this.where(answer), for: answer.kind, template: null }));
+  }
+
+  /**
+   * The picture: the template on the left, this repository on the right, and between them one
+   * lane for every way a part can stand. A lane leads to its rows. Without `all` there is
+   * nothing to compare, and the lanes say why.
+   */
+  private way(template: NamedTemplate, answer: TemplateAnswer, all: Lanes | undefined, without = ''): HTMLElement {
+    const folder = template.folder;
+    const trial = this.trial;
+    const from = this.station(
+      'from',
+      trial !== undefined ? 'Compared with' : 'Template',
+      template.label,
+      template.version !== undefined && h('code', {}, exact(template.version)),
+      h('span', { class: 'muted route-sub' }, trial !== undefined ? 'not named as the template' : `${ORIGIN_WORDS[template.origin]}, for ${KIND_WORD[answer.kind]}`),
+      h(
+        'span',
+        { class: 'route-ways' },
+        folder !== undefined && !template.own && button('Open the template in a new window', { class: 'link' }, () => this.shell.open({ path: folder }), 'Open'),
+        trial !== undefined &&
+          button('Use as Template\u2026', { class: 'link' }, () => {
+            this.naming = { name: trial.name, label: trial.label };
+            this.form = 'name';
+            this.draw();
+          }),
+        trial !== undefined &&
+          button('Stop Comparing', { class: 'link' }, () => {
+            this.trial = undefined;
+            this.loaded = false;
+            void this.load();
+          }),
+        trial === undefined && this.stop(template, answer),
+      ),
+    );
+    const path = this.shell.path();
+    const to = this.station('to', 'This repository', path === undefined ? 'this repository' : folderName(path), h('span', { class: 'muted route-sub' }, `one of the ${KIND_WORD[answer.kind]}${answer.kindCertainty === 'guessed' ? ', by a guess' : ''}`));
+    const tracks =
+      all === undefined
+        ? h('p', { class: 'route-lanes route-none muted' }, h('span', {}, without))
+        : h(
+            'ul',
+            { class: 'route-lanes' },
+            ...LANES.map((lane) => {
+              const amount = all[lane].length;
+              const words = LANE_WORDS[lane];
+              return h(
+                'li',
+                {},
+                button(
+                  `${amount} ${words.short}. ${words.about}${amount === 0 ? '' : ' Show them.'}`,
+                  { class: `route-lane lane-${lane}`, disabled: amount === 0, 'data-lane': lane },
+                  () => reveal(this.element, `lane-${lane}`),
+                  h('span', { class: 'lane-track', 'aria-hidden': 'true' }),
+                  h('span', { class: 'lane-label' }, icon(LANE_SIGN[lane]), h('strong', {}, String(amount)), h('span', {}, words.short)),
+                ),
+              );
+            }),
+          );
+    return h('div', { class: all === undefined ? 'route alone' : 'route', role: 'group', 'aria-label': trial !== undefined ? 'From the repository compared with to this one' : 'From the template to this repository' }, from, tracks, to);
+  }
+
+  // ----- the differences -----
 
   private row(difference: Difference): HTMLElement {
     const [sign, word] = STATE[difference.state];
-    const guessed = difference.certainty === 'guessed';
     const evidence = (title: string, side: Difference['there']): HTMLElement =>
       h('div', { class: 'evidence-side' }, h('span', { class: 'eyebrow' }, title), h('span', { class: side.text === '' ? 'muted' : 'evidence-text' }, ...(side.text === '' ? ['Nothing'] : worded(side.text))), side.place !== undefined && placeLink(this.shell, side.place));
     const reason = input('', { placeholder: 'Why it is meant to differ (optional)', 'aria-label': 'Why it is meant to differ' });
@@ -320,9 +392,9 @@ export class TemplatePart implements Part {
       'div',
       { class: 'keep-form', hidden: true },
       reason,
-      button('Declare as Meant to Be So', { class: 'secondary small' }, () => this.change({ kind: 'repo.keepDifference', difference: difference.id, ...(reason.value.trim() === '' ? {} : { reason: reason.value.trim() }) })),
+      button('Keep It Different', { class: 'secondary small' }, () => this.change({ kind: 'repo.keepDifference', difference: difference.id, ...(reason.value.trim() === '' ? {} : { reason: reason.value.trim() }) })),
     );
-    const keep = button('Meant to Be So\u2026', { class: 'link', 'aria-expanded': 'false', title: 'Declares it as intended: it is no longer counted, here or in the chat.' }, () => {
+    const keep = button('Keep It Different\u2026', { class: 'link', 'aria-expanded': 'false', title: 'Says that it is meant to differ. It is no longer counted, here or in the chat.' }, () => {
       keepForm.hidden = !keepForm.hidden;
       keep.setAttribute('aria-expanded', String(!keepForm.hidden));
       if (!keepForm.hidden) {
@@ -330,8 +402,12 @@ export class TemplatePart implements Part {
       }
     });
     const fix = difference.fix;
+    const settle =
+      fix !== undefined
+        ? button(fix.label, { class: 'secondary small', title: 'One exact change to a file. You see it before it is made.' }, () => this.change(fix))
+        : button(`${difference.text}: hand to an agent`, { class: 'secondary small', title: 'An agent makes the change in a chat of its own. You read the whole task first.' }, () => this.change({ kind: 'repo.align', differences: [difference.id], ...(this.trial === undefined ? {} : { with: this.trial.folder }) }), 'Hand to an Agent\u2026');
     const box = button(
-      `${difference.text}: bring in line`,
+      `${difference.text}: choose for the agent`,
       { class: 'tick-row bare', role: 'checkbox', 'aria-checked': String(this.chosen.has(difference.id)) },
       () => {
         if (this.chosen.has(difference.id)) {
@@ -354,63 +430,44 @@ export class TemplatePart implements Part {
         h(
           'div',
           { class: 'difference-title' },
-          h('span', { class: `diff-state ${difference.state}` }, icon(sign), h('span', {}, word)),
           h('span', { class: 'difference-text' }, ...worded(difference.text)),
-          h('span', { class: `use use-${difference.use}`, title: 'What one has from settling it' }, h('span', { class: 'use-bars', 'aria-hidden': 'true' }, h('i', {}), h('i', {}), h('i', {})), USE[difference.use]),
-          difference.optional && tag('optional in the template'),
-          guessed && h('span', { class: 'certainty guessed', title: CERTAINTY_WORDS.guessed }, icon('question'), h('span', {}, 'A guess')),
+          h('span', { class: `use use-${difference.use}`, title: 'How much settling it helps' }, h('span', { class: 'use-bars', 'aria-hidden': 'true' }, h('i', {}), h('i', {}), h('i', {})), USE[difference.use]),
         ),
-        h('p', { class: 'muted difference-why' }, h('span', { class: 'eyebrow' }, aspectWord(difference.aspect)), ' ', ...worded(difference.why)),
-        h('div', { class: 'evidence-pair' }, evidence('In the template', difference.there), evidence('Here', difference.here)),
-        difference.comment !== undefined && h('p', { class: 'difference-comment' }, icon('chat'), h('span', {}, 'The comment above it here: ', h('q', {}, exact(difference.comment)))),
-        h('div', { class: 'difference-ways' }, fix !== undefined && button(fix.label, { class: 'secondary small', title: 'One exact change to a file, without an agent. Shown first.' }, () => this.change(fix)), keep),
+        h(
+          'p',
+          { class: 'muted difference-why' },
+          h('span', { class: `diff-state ${difference.state}` }, icon(sign), h('span', {}, word)),
+          h('span', {}, ...worded(difference.why)),
+          difference.optional && tag('optional in the template'),
+          difference.certainty === 'guessed' && guess('A guess', CERTAINTY_WORDS.guessed),
+        ),
+        h('div', { class: 'difference-ways' }, settle, keep),
         keepForm,
+        h(
+          'details',
+          { class: 'fold-part both-sides' },
+          h('summary', {}, icon('chevron'), h('span', {}, 'What stands on both sides')),
+          h('div', { class: 'fold-body' }, h('div', { class: 'evidence-pair' }, evidence('In the template', difference.there), evidence('Here', difference.here)), difference.comment !== undefined && h('p', { class: 'difference-comment' }, icon('chat'), h('span', {}, 'The comment above it here: ', h('q', {}, exact(difference.comment))))),
+        ),
       ),
     );
   }
 
+  /** The one thing to do on this page: hand what is ticked to an agent. */
   private drawAlign(): void {
     const all = this.distance?.differences ?? [];
     const chosen = all.filter((difference) => this.chosen.has(difference.id));
-    if (all.length === 0) {
+    if (all.length === 0 || this.distanceFailure !== undefined) {
       this.align.replaceChildren();
       return;
     }
     const every = chosen.length === all.length;
     set(
       this.align,
-      button(chosen.length === 0 ? 'Bring in Line\u2026' : `Bring ${every ? `All ${chosen.length}` : chosen.length} in Line\u2026`, { class: 'primary', disabled: chosen.length === 0, 'aria-describedby': 'align-how' }, () =>
+      button(chosen.length === 0 ? 'Hand to an Agent\u2026' : `Hand ${every ? `All ${chosen.length}` : chosen.length} to an Agent\u2026`, { class: 'primary', disabled: chosen.length === 0, 'aria-describedby': 'align-how' }, () =>
         this.change({ kind: 'repo.align', ...(every ? {} : { differences: chosen.map((difference) => difference.id) }), ...(this.trial === undefined ? {} : { with: this.trial.folder }) }),
       ),
-      h('span', { class: 'muted', id: 'align-how' }, chosen.length === 0 ? 'Tick the differences to settle.' : 'An agent does it in a chat of its own. You read every word it is told first.'),
-    );
-  }
-
-  private templateLine(template: NamedTemplate, answer: TemplateAnswer): HTMLElement {
-    const folder = template.folder;
-    return h(
-      'div',
-      { class: 'template-line' },
-      icon('template'),
-      h('div', { class: 'template-name' }, h('strong', {}, exact(template.label)), template.version !== undefined && h('code', {}, exact(template.version)), h('span', { class: 'muted' }, this.trial !== undefined ? 'compared with, not named as the template' : `${ORIGIN_WORDS[template.origin]} \u00b7 the template for ${KIND_WORD[answer.kind]}${answer.kindCertainty === 'guessed' ? ', which this is by a guess' : ''}`)),
-      h('span', { class: 'spacer' }),
-      folder !== undefined && button('Open the template in a new window', { class: 'link' }, () => this.shell.open({ path: folder }), 'Open'),
-      this.trial !== undefined &&
-        button('Take as Template\u2026', { class: 'secondary small' }, () => {
-          const trial = this.trial;
-          if (trial !== undefined) {
-            this.naming = { name: trial.name, label: trial.label };
-            this.form = 'name';
-            this.draw();
-          }
-        }),
-      this.trial !== undefined &&
-        button('Stop Comparing', { class: 'quiet small' }, () => {
-          this.trial = undefined;
-          this.loaded = false;
-          void this.load();
-        }),
-      this.trial === undefined && template.origin !== 'guessed' && button('Forget\u2026', { class: 'quiet small', title: 'This kind of repository has no template then.' }, () => this.change({ kind: 'repo.saveTemplate', folder: this.where(answer), for: answer.kind, template: null })),
+      h('span', { class: 'muted', id: 'align-how' }, chosen.length === 0 ? 'Tick what an agent should bring in line with the template.' : 'An agent brings what is ticked in line with the template, in a chat of its own. You read the whole task first.'),
     );
   }
 
@@ -420,7 +477,22 @@ export class TemplatePart implements Part {
       return false;
     }
     const part = (title: string, patterns: readonly string[]): HTMLElement | false => patterns.length > 0 && h('p', {}, h('span', { class: 'muted' }, `${title} `), ...patterns.flatMap((pattern, index) => [index > 0 && ' ', h('code', {}, exact(pattern))]));
-    return fold('What the template says about itself', standard.notes !== undefined && h('p', {}, ...worded(standard.notes)), part('Only these count:', standard.parts), part('Meant to differ everywhere:', standard.differs), part('Optional:', standard.optional));
+    return folded('template-standard', 'What the template says about itself', undefined, undefined, false, standard.notes !== undefined && h('p', {}, ...worded(standard.notes)), part('Only these are compared:', standard.parts), part('Meant to differ everywhere:', standard.differs), part('Optional:', standard.optional));
+  }
+
+  /** Starting a new repository from the template: not what one comes here for, so it stands last. */
+  private startOffer(): HTMLElement {
+    return h(
+      'div',
+      { class: 'template-more' },
+      button('Start a New Repository from It\u2026', { class: 'secondary' }, () => {
+        this.form = this.form === 'start' ? undefined : 'start';
+        this.draw();
+        this.forms.scrollIntoView({ block: 'nearest' });
+        this.forms.querySelector<HTMLElement>('input')?.focus();
+      }),
+      h('span', { class: 'muted' }, 'An agent builds it in a folder of its own. You read the whole task first.'),
+    );
   }
 
   private draw(): void {
@@ -430,71 +502,63 @@ export class TemplatePart implements Part {
     }
     const template = this.distance?.template ?? answer.template;
     const usable = template !== undefined && (this.trial !== undefined || (template.folder !== undefined && answer.problem === undefined));
-    const start =
-      usable &&
-      button('Start a New Repository from It\u2026', { class: 'secondary' }, () => {
-        this.form = this.form === 'start' ? undefined : 'start';
-        this.draw();
-        this.forms.querySelector<HTMLElement>('input')?.focus();
-      });
     set(this.forms, this.form === 'start' && this.startForm(template, answer), this.form === 'name' && this.nameForm(answer));
     const body: (Node | false)[] = [];
     if (template === undefined) {
-      body.push(
-        nothing('template', `No template is named for ${KIND_WORD[answer.kind]} here.`, h('p', { class: 'muted' }, 'A template is a repository that shows how others of its kind should look: its checks, its pipeline, its releases. Once one is named, this page shows how far this repository is from it.')),
-        this.candidates(answer, 'Repositories that could be one'),
-        answer.candidates.length === 0 && h('p', { class: 'muted' }, 'None was found on this machine. Check one out next to this repository and it appears here.'),
-      );
+      body.push(this.candidates(answer, 'Repositories that could be the template', true));
     } else if (template.own && this.trial === undefined) {
-      body.push(this.templateLine(template, answer), h('div', { class: 'notice' }, status('ok', `This repository is the template for ${KIND_WORD[answer.kind]} itself.`), h('p', { class: 'muted' }, 'Others are compared with it. What it calls optional, or meant to differ, is read from its file ', h('code', {}, '.codevello/repository.json'), '.')), this.standard(template));
+      // The template and this repository are one: a way between them would show the same thing twice.
+      body.push(h('p', { class: 'template-own muted' }, `${ORIGIN_WORDS[template.origin]}. `, this.stop(template, answer)), this.standard(template), this.startOffer());
     } else if (!usable) {
-      body.push(this.templateLine(template, answer), h('div', { class: 'notice' }, status('warn', ...worded(answer.problem ?? 'The template is not on this machine, so there is nothing to compare with.')), h('p', { class: 'muted' }, 'Check it out on this machine, or name another one.')), this.candidates(answer, 'Others that could be one'));
+      body.push(this.way(template, answer, undefined, 'Not on this machine: nothing to compare.'), this.candidates(answer, 'Others that could be the template', true));
     } else {
-      body.push(this.templateLine(template, answer), ...this.distanceBody(), this.standard(template), this.trial === undefined && this.candidates(answer, 'Others that could be one'));
+      body.push(...this.distanceBody(template, answer), this.standard(template), this.trial === undefined && this.candidates(answer, 'Others that could be the template', false), this.startOffer());
     }
-    set(this.element, this.head(start), this.forms, this.slot, ...body);
+    const said = templateSaid(answer, this.distanceFailure === undefined ? this.distance : undefined, this.trial?.label);
+    set(this.element, tabHead('Template', ABOUT, said, this.align), this.forms, this.slot, ...body);
     this.drawAlign();
   }
 
-  private distanceBody(): (Node | false)[] {
+  private laneRows(lane: 'new' | 'differs', differences: readonly Difference[]): HTMLElement {
+    const words = LANE_WORDS[lane];
+    return group(`lane-${lane}`, words.title, differences.length, words.about, h('ol', { class: 'differences', 'aria-label': `${words.title}, the most useful first` }, ...differences.map((difference) => this.row(difference))));
+  }
+
+  private distanceBody(template: NamedTemplate, answer: TemplateAnswer): (Node | false)[] {
     const failure = this.distanceFailure;
     if (failure !== undefined) {
-      return [failure.reason === 'blocked' ? h('div', { class: 'notice' }, status('info', ...worded(failure.message))) : unread(this.shell, failure, () => void this.load(), 'the distance to the template')];
+      return [this.way(template, answer, undefined, 'Could not be compared.'), failure.reason === 'blocked' ? h('div', { class: 'notice' }, status('info', ...worded(failure.message))) : unread(this.shell, failure, () => void this.load(), 'the differences from the template')];
     }
     const distance = this.distance;
     if (distance === undefined) {
-      return [reading('the distance')];
+      return [reading('the differences')];
     }
-    const differences = distance.differences;
-    const high = differences.filter((difference) => difference.use === 'high').length;
-    const sentence = differences.length === 0 ? 'Nothing differs from the template.' : `${plural(differences.length, 'difference')}${high > 0 ? `, ${high} of them ${high === 1 ? 'helps' : 'help'} a lot to settle` : ''}.`;
+    const all = lanesOf(distance);
     return [
-      h(
-        'div',
-        { class: 'distance-head' },
-        h('p', { class: `distance-sentence${differences.length === 0 ? ' ok' : ''}` }, differences.length === 0 && icon('check'), h('strong', {}, sentence), h('span', { class: 'muted' }, [distance.alike.length > 0 ? `${distance.alike.length} alike` : '', distance.intended.length > 0 ? `${distance.intended.length} meant to be different` : ''].filter((part) => part !== '').join(' \u00b7 '))),
-        this.align,
-      ),
-      differences.length > 0 && h('ol', { class: 'differences', 'aria-label': 'Differences, the most useful first' }, ...differences.map((difference) => this.row(difference))),
+      this.way(template, answer, all),
       distance.unseen.length > 0 && h('div', { class: 'notice distance-unseen' }, status('warn', `${plural(distance.unseen.length, 'thing')} could not be compared, so there may be more:`), h('ul', {}, ...distance.unseen.map((line) => h('li', {}, ...worded(line))))),
-      distance.intended.length > 0 &&
-        fold(
-          `${plural(distance.intended.length, 'difference')} meant to be so`,
+      ...openLanes(all).map((lane) => this.laneRows(lane, all[lane])),
+      all.purpose.length > 0 &&
+        folded(
+          'lane-purpose',
+          LANE_WORDS.purpose.title,
+          all.purpose.length,
+          LANE_WORDS.purpose.about,
+          false,
           h(
             'ul',
             { class: 'rows' },
-            ...distance.intended.map((difference) =>
+            ...all.purpose.map((difference) =>
               h(
                 'li',
                 { class: 'row' },
                 h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, icon(STATE[difference.state][0]), h('span', { class: 'row-name words' }, ...worded(difference.text))), h('div', { class: 'row-facts muted' }, h('span', {}, ORIGIN_WORDS[difference.origin]), difference.reason !== undefined && h('q', {}, exact(difference.reason)), difference.here.place !== undefined && placeLink(this.shell, difference.here.place))),
-                h('div', { class: 'row-ways' }, button('Count It Again\u2026', { class: 'link', title: 'Takes back that it is meant to be so.' }, () => this.change({ kind: 'repo.keepDifference', difference: difference.id, keep: false }))),
+                h('div', { class: 'row-ways' }, button('Count It Again\u2026', { class: 'link', title: 'Takes back that it is meant to differ.' }, () => this.change({ kind: 'repo.keepDifference', difference: difference.id, keep: false }))),
               ),
             ),
           ),
         ),
-      distance.alike.length > 0 &&
-        fold(`${plural(distance.alike.length, 'thing')} as in the template`, h('ul', { class: 'alike' }, ...distance.alike.map((one) => h('li', {}, icon('check'), h('span', { class: 'eyebrow' }, aspectWord(one.aspect)), h('span', {}, ...worded(one.text)), one.place !== undefined && placeLink(this.shell, one.place))))),
+      all.same.length > 0 && folded('lane-same', LANE_WORDS.same.title, all.same.length, LANE_WORDS.same.about, false, h('ul', { class: 'alike' }, ...all.same.map((one) => h('li', {}, icon('check'), h('span', { class: 'eyebrow' }, aspectWord(one.aspect)), h('span', {}, ...worded(one.text)), one.place !== undefined && placeLink(this.shell, one.place))))),
     ];
   }
 }

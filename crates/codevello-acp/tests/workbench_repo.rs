@@ -117,6 +117,12 @@ async fn an_editor_saves_rules_sees_the_error_and_settles_it() {
     assert!(done["text"].as_str().unwrap().contains("saved"));
     let environment = editor.ask("repo/environment", json!({})).await.unwrap();
     assert_eq!(environment["rules"], rules);
+    // Beside the rules: what the files name around the jobs, and what the rules make of it.
+    let hub = &environment["around"]["places"][0];
+    assert_eq!(hub["name"], "docker.io");
+    assert_eq!(hub["reach"], "no");
+    let failing = &environment["around"]["findings"][0];
+    assert_eq!(failing["id"], "image-not-reachable");
     // The same again has nothing to do, and cannot be run.
     let again = editor.act(save).await.unwrap_err();
     assert_eq!(again["data"]["reason"], "blocked");

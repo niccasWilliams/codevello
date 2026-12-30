@@ -208,7 +208,12 @@ pub(super) async fn handle(
             ));
         }
         if action == "environment" {
-            return answer(environment(&private, &INDEX.own(&cwd)));
+            // The rules, and beside them what the files name around the jobs they hold for.
+            let snapshot = look(&cwd, asked.roots, &private);
+            let here = environment(&private, snapshot.own());
+            let mut said = answer(&here)?;
+            said["around"] = answer(codevello_repo::around(&INDEX, &snapshot, &here))?;
+            return Ok(said);
         }
         let snapshot = look(&cwd, asked.roots, &private);
         let here = environment(&private, snapshot.own());

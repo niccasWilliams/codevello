@@ -58,6 +58,38 @@ the user, the nearest included: a value that allows more is left out and named i
 is a file that is a link. Under "no internet", a registry of the internet such as `docker.io` and a
 `reachable` host count only if the user's own rules name them.
 
+## What lies around the jobs
+
+`repo/environment` answers with the rules that hold, where each value comes from (`origins`), the
+`layers` they are put together from, what the files suggest (`suggested`), and `around`: what the
+files name around the jobs, measured against those rules. It is read from the files alone. No server
+is asked.
+
+| Field of `around` | What it says |
+|---|---|
+| `places` | The registries images are taken from, the package indexes the files name, and the hosts a file of the pipeline is fetched from. Each has a `kind` (`registry`, `index`, `web`), a `reach` (`yes`, `no`, `unknown`), a sentence `why`, and for a registry the images taken from it, each `blocked` or not. Out of reach comes first |
+| `runners`, `untagged` | The tags jobs ask a runner for, with the jobs that ask, and how many jobs ask for none. Which runners there are is not known |
+| `targets` | The environments jobs deliver to and the ones Terraform is run for, with the jobs and folders. `guessed` where only a name says so |
+| `variables` | The names of variables the commands of jobs use. `given` says where a value comes from: `file` (the pipeline files, with the place), `settings` (the user entered it as one the server sets) or `nowhere`. There is never a value, only a name. Always `guessed`: a command is read as text, not run |
+| `findings` | The jobs that cannot get their image as the rules are, each with the change that settles it |
+| `jobs`, `incomplete` | How many jobs were read, and whether an include could not be read, so that there may be more |
+
+`reach` is `unknown` wherever no rule says: without rules nothing is called out of reach. A variable
+with `given: nowhere` has to come from outside the files, such as the settings of the project on the
+server or the image. Whether it is set there is not known here, and it is never reported as an error.
+What a runner or a shell sets itself is left out, as is what a script sets before it reads it.
+
+### In the editor
+
+**Environment** begins with one sentence about the state: a job that cannot get its image comes
+first, with the one change that settles it. Below it is a picture in the signs and colours of the
+map: on the left what is within reach, with the jobs, the registries and the package indexes; a red
+border with the rule about the internet written on it; behind the border, hatched, what jobs do not
+reach, with the images that are blocked; and, dashed, what no rule says anything about. Then the
+tags jobs ask a runner for and the variables no file gives a value, by name. The questions the rules
+come from are folded away once they are answered. Where nobody answered yet they are open, and what
+the files suggest can be confirmed with one button, after a look at what would be saved.
+
 ## A repository as template
 
 One repository can show how the others of its kind should look. It is named for a folder and a kind
@@ -110,6 +142,16 @@ Terraform is compared only where the repository runs any, and never which resour
 difference as intended. It then moves to `intended` and stays there, but speaks up again if it becomes
 another one: a component that is meant to be missing and later is there in an old version. There is no
 score.
+
+#### In the editor
+
+**Template** begins with one sentence: how many things differ from which template, or why there is
+nothing to compare. Below it is the way from the template to the repository, with one lane for each
+way a part can stand: not here yet (the template has it, here it is missing or older), done
+differently, different on purpose, and the same. A lane leads to its rows. A row says what differs
+and what settling it is good for, and offers the change that settles it or a task for an agent, and
+a way to declare it as meant. What stands on both sides is behind a fold of the row; what is the
+same and what is meant to differ are folded as a whole.
 
 ### A change or a task
 

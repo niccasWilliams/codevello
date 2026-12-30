@@ -7,9 +7,9 @@
 mod common;
 
 use codevello_repo::{
-    change_version, environment, map, overview, pipeline, private_rules, rules_from, save_rules,
-    share_profile, versions, Also, Error, Index, Look, NewVersion, RepoMap, Scope, Snapshot, To,
-    PRIVATE_FILE, SHARED_FILE,
+    around, change_version, environment, map, overview, pipeline, private_rules, rules_from,
+    save_rules, share_profile, versions, Also, Error, Index, Look, NewVersion, RepoMap, Scope,
+    Snapshot, To, PRIVATE_FILE, SHARED_FILE,
 };
 use common::{git, repo, write};
 use serde_json::{json, Value};
@@ -431,6 +431,107 @@ fn a_pipeline_is_told_as_written() {
         read(world.at("shop/storefront").join(".gitlab-ci.yml")),
         after
     );
+}
+
+const COURIER: &str = r#"variables:
+  REGION: eu-central
+
+build:
+  image: registry.example.com/base/node:22
+  tags: [docker]
+  script:
+    - npm ci
+    - echo "$REGION $CI_COMMIT_SHA"
+
+deliver:
+  image: alpine:3.20
+  tags: [docker, deploy]
+  environment: production
+  script:
+    - TARGET=prod
+    - curl --oauth2-bearer "$DEPLOY_TOKEN" "$API_URL/$TARGET"
+
+report:
+  script: [echo done]
+"#;
+
+#[test]
+fn what_lies_around_the_jobs_is_read_from_the_files() {
+    let world = World::new();
+    let indexes = "registry=https://npm.example.com/\n@open:registry=https://registry.npmjs.org/\n";
+    let files = [(".gitlab-ci.yml", COURIER), (".npmrc", indexes)];
+    repo(&world.work(), "shop/courier", &files, &[]);
+    let said = |world: &World| {
+        let snapshot = world.look("shop/courier");
+        let here = environment(&private_rules(&world.config()), snapshot.own());
+        json!(around(&world.index, &snapshot, &here))
+    };
+    let place = |answer: &Value, name: &str| {
+        let places = answer["places"].as_array().unwrap();
+        let found = places.iter().find(|place| place["name"] == name);
+        found
+            .unwrap_or_else(|| panic!("{name} is not among {places:?}"))
+            .clone()
+    };
+
+    // Before anybody said anything, nothing is called out of reach and nothing fails.
+    let open = said(&world);
+    assert_eq!(place(&open, "docker.io")["reach"], "unknown");
+    assert_eq!(open["findings"], json!([]));
+
+    world.close();
+    let answer = said(&world);
+    assert_eq!(answer["jobs"], 3);
+    // What is out of reach comes first, with what is taken from there.
+    let hub = &answer["places"][0];
+    assert_eq!(
+        (&hub["kind"], &hub["name"]),
+        (&json!("registry"), &json!("docker.io"))
+    );
+    assert_eq!(hub["reach"], "no");
+    assert_eq!(hub["takes"][0]["name"], "alpine:3.20");
+    assert_eq!(hub["takes"][0]["blocked"], true);
+    assert_eq!(place(&answer, "registry.example.com")["reach"], "yes");
+    // A public index is behind the border; one of the company nobody named is not known.
+    let public = place(&answer, "registry.npmjs.org");
+    assert_eq!(
+        (&public["kind"], &public["reach"]),
+        (&json!("index"), &json!("no"))
+    );
+    assert_eq!(place(&answer, "npm.example.com")["reach"], "unknown");
+    world.save(
+        &world.at("shop/courier"),
+        &json!({ "reachable": ["npm.example.com"] }),
+    );
+    assert_eq!(place(&said(&world), "npm.example.com")["reach"], "yes");
+
+    // What jobs ask of a runner, and where they deliver to.
+    let tags: Vec<_> = answer["runners"].as_array().unwrap().iter().collect();
+    assert_eq!(tags[0]["tag"], "deploy");
+    assert_eq!(tags[0]["jobs"], json!(["deliver"]));
+    assert_eq!(tags[1]["jobs"], json!(["build", "deliver"]));
+    assert_eq!(answer["untagged"], 1);
+    assert_eq!(answer["targets"][0]["name"], "production");
+    assert_eq!(answer["targets"][0]["jobs"], json!(["deliver"]));
+    assert_eq!(answer["targets"][0]["certainty"], "read");
+
+    // Variables by name: those no file gives a value first, as a guess, and never a value.
+    let variables = answer["variables"].as_array().unwrap();
+    let names: Vec<_> = variables.iter().map(|one| &one["name"]).collect();
+    assert_eq!(names, ["API_URL", "DEPLOY_TOKEN", "REGION"]);
+    assert_eq!(variables[1]["given"], "nowhere");
+    assert_eq!(variables[1]["jobs"], json!(["deliver"]));
+    assert_eq!(variables[1]["certainty"], "guessed");
+    assert_eq!(variables[2]["given"], "file");
+    assert_eq!(variables[2]["place"]["line"], 2);
+    assert!(!answer.to_string().contains("eu-central"), "{answer}");
+
+    // The job that cannot get its image is named, as in the pipeline.
+    assert_eq!(answer["findings"][0]["id"], "image-not-reachable");
+    assert!(answer["findings"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("deliver"));
 }
 
 #[test]

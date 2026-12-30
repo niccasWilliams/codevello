@@ -78,6 +78,10 @@ Notable changes are listed here. The format follows
 - VS Code: a button in the title bar of a `pyproject.toml` opens that view beside the text. It
   follows the file while it is typed, leads from every entry to its line, and keeps the last state
   that could be read while the text is broken.
+- `repo/environment` says what the files name around the jobs, in `around`: the registries and
+  package indexes with whether the rules let a job get there, the tags jobs ask a runner for, where
+  jobs deliver to, and the names of variables no file gives a value. It is read from the files, no
+  server is asked, and there is never the value of a variable.
 
 ### Changed
 
@@ -99,6 +103,14 @@ Notable changes are listed here. The format follows
   Many jobs, images or repositories fold and unfold.
 - VS Code: the map has no heading above its tools any more, and the tools are one line: the
   environments are a list to open, so that the picture has the height.
+- VS Code: **Environment** shows where jobs run instead of asking first: one sentence about the
+  state, the change that settles a failing job, and a picture of what is within reach and what lies
+  behind the border, in the signs and colours of the map. The questions about the rules are folded
+  away once they are answered, and what the files suggest can be confirmed with one button.
+- VS Code: **Template** shows the way from the template to the repository: what is not here yet,
+  what is done differently, what differs on purpose and what is the same. A difference is a short
+  row with the one thing to do about it; what stands on both sides is behind a fold. **Bring in
+  Line** is now **Hand to an Agent**, and **Meant to Be So** is **Keep It Different**.
 
 ### Fixed
 

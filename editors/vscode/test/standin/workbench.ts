@@ -7,6 +7,8 @@
 
 import type {
   ActionRequest,
+  Around,
+  AroundPlace,
   Branch,
   Environment,
   EnvironmentRules,
@@ -84,6 +86,8 @@ export interface StandInOptions {
   readonly noTerraform?: boolean;
   /** About this many resources in `shop/infrastructure`, up to 5000, for a view that has to stay quick. */
   readonly resources?: number;
+  /** Nobody said yet what jobs reach: no rule is saved, for the repository or a folder around it. */
+  readonly unanswered?: boolean;
   /** `none`: nobody named a template. `own`: the repository is the template. `missing`: the one that is named is not on this machine. */
   readonly template?: TemplateOption;
 }
@@ -246,6 +250,9 @@ export class StandIn {
     this.branch = options.branch ?? BRANCH;
     this.looks = options.looks ?? 0;
     this.template = templateState(options.template);
+    if (options.unanswered === true) {
+      this.rules = {};
+    }
     if (options.planSaved === true) {
       this.plan = { answers: { role: 'shared', review: 'own' }, choice: 'versions', done: [], savedAt: '2031-03-01T09:20:00Z' };
     }
@@ -456,6 +463,9 @@ export class StandIn {
 
   private environment(cwd: string): Environment {
     const outer = cwd.replace(/[\\/][^\\/]+$/, '');
+    if (this.options.unanswered === true && Object.keys(this.rules).length === 0) {
+      return { rules: {}, origins: {}, layers: [], suggested: { registries: ['registry.example.com/docker'], internet: 'no' }, around: this.around(cwd) };
+    }
     return {
       rules: { ...this.rules, reachable: this.rules.reachable ?? ['npm.example.com'] },
       origins: { name: 'private', internet: 'private', registries: this.shared ? 'shared' : 'private', reachable: this.rules.reachable === undefined ? 'guessed' : 'private' },
@@ -464,6 +474,56 @@ export class StandIn {
         { folder: cwd, origin: this.shared ? 'shared' : 'private', rules: { registries: this.rules.registries ?? [] } },
       ],
       suggested: { registries: ['registry.example.com/docker'], reachable: ['npm.example.com'], internet: 'no' },
+      around: this.around(cwd),
+    };
+  }
+
+  /** What the files name around the jobs, and whether the rules let a job get there. */
+  private around(cwd: string): Around {
+    if (this.options.empty === true) {
+      return { places: [], runners: [], untagged: 0, targets: [], variables: [], findings: [], jobs: 0, incomplete: false };
+    }
+    const { internet, registries } = this.rules;
+    const reachable = this.rules.reachable ?? (this.options.unanswered === true ? [] : ['npm.example.com']);
+    const open: Pick<AroundPlace, 'reach' | 'why'> =
+      internet === 'yes'
+        ? { reach: 'yes', why: 'Jobs here reach the internet.' }
+        : internet === 'proxy'
+          ? { reach: 'unknown', why: 'Jobs here go through a proxy. Whether it lets this through is not known.' }
+          : internet === 'no'
+            ? { reach: 'unknown', why: 'Jobs here do not reach the internet, and nobody said whether this is inside your network.' }
+            : { reach: 'unknown', why: 'Nobody said yet what jobs here reach.' };
+    const listed = (host: string): boolean => (registries ?? []).some((entry) => entry === host || entry.startsWith(`${host}/`));
+    const failing = this.findings(cwd).filter((finding) => finding.id === 'image-not-reachable' && (registries !== undefined || internet === 'no'));
+    const outside = failing.length > 0;
+    const places: AroundPlace[] = [
+      { kind: 'registry', name: 'docker.io', ...(outside ? { reach: 'no' as const, why: registries !== undefined ? 'It is not among the registries images may come from.' : 'It is on the internet, which jobs here do not reach.' } : open), takes: [{ name: 'python:3.12', blocked: outside, place: this.place(cwd, 33) }], more: 0 },
+      { kind: 'registry', name: 'registry.example.com', ...(listed('registry.example.com') ? { reach: 'yes' as const, why: 'It is among the registries images may come from.' } : registries !== undefined ? { reach: 'no' as const, why: 'It is not among the registries images may come from.' } : open), takes: [{ name: 'registry.example.com/docker/node:22', blocked: false, place: this.place(cwd, 12) }], more: 0 },
+      { kind: 'index', name: 'npm.example.com', ...(reachable.includes('npm.example.com') ? { reach: 'yes' as const, why: 'It is among the hosts jobs reach.' } : open), takes: [], more: 0 },
+      { kind: 'index', name: 'pypi.org', ...(reachable.includes('pypi.org') ? { reach: 'yes' as const, why: 'It is among the hosts jobs reach.' } : internet === 'no' ? { reach: 'no' as const, why: 'It is a package index on the internet, which jobs here do not reach.' } : open), takes: [], more: 0 },
+      { kind: 'web', name: 'templates.example.com', reach: 'unknown', why: 'The server fetches a file of the pipeline from there, not a job. The rules for jobs say nothing about it.', takes: [], more: 0 },
+    ];
+    const order = { no: 0, unknown: 1, yes: 2 };
+    return {
+      places: places.sort((one, other) => order[one.reach] - order[other.reach]),
+      runners: [{ tag: 'docker', jobs: ['build-image'], more: 0 }],
+      untagged: this.hasTerraform() ? 12 : 8,
+      targets: [
+        { name: 'dev', jobs: ['deploy-dev'], more: 0, stacks: this.hasTerraform() ? ['infra/stacks/dev'] : [], certainty: 'read' },
+        { name: 'test', jobs: ['deploy-test'], more: 0, stacks: this.hasTerraform() ? ['infra/stacks/test'] : [], certainty: 'read' },
+        { name: 'production', jobs: ['deploy-production'], more: 0, stacks: [], certainty: 'read' },
+        ...(this.hasTerraform() ? [{ name: 'prod', jobs: ['apply:prod'], more: 0, stacks: ['infra/stacks/prod'], certainty: 'guessed' as const }] : []),
+      ],
+      // Names only. A stand-in has no values either: nothing here could show one.
+      variables: [
+        { name: 'DEPLOY_TOKEN', given: 'nowhere', jobs: ['deploy-dev', 'deploy-test', 'deploy-production'], more: 0, certainty: 'guessed' },
+        { name: 'SONAR_HOST_URL', given: 'nowhere', jobs: ['lint'], more: 0, certainty: 'guessed' },
+        { name: 'NODE_ENV', given: 'file', jobs: ['compile', 'unit'], more: 0, place: this.place(cwd, 8), certainty: 'guessed' },
+        { name: 'REPORT_DIR', given: 'file', jobs: ['unit'], more: 0, place: this.place(cwd, 9), certainty: 'guessed' },
+      ],
+      findings: failing,
+      jobs: this.hasTerraform() ? 13 : 9,
+      incomplete: false,
     };
   }
 
