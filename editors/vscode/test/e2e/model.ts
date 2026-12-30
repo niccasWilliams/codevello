@@ -35,6 +35,15 @@ export const PROMPTS = {
   background: 'Start the watcher and leave it running.',
   picture: 'What is in this picture?',
   question: 'Set up a database for the tests, and ask me which one first.',
+  long: 'Try the health route five times.',
+} as const;
+
+/** A file of one line, wider than any view, and the one value far inside it that `PROMPTS.long` changes. */
+export const ROUTES = {
+  file: 'routes.json',
+  before: '"path":"/health","tries":2',
+  after: '"path":"/health","tries":5',
+  text: `[${Array.from({ length: 40 }, (_, index) => `{"path":"/${index === 30 ? 'health' : `service-${index + 1}`}","tries":2}`).join(',')}]\n`,
 } as const;
 
 /** What the model asks for `PROMPTS.question`, and the answers it offers. */
@@ -63,6 +72,7 @@ const KNOWN = {
   background: 'leave it running',
   picture: 'in this picture',
   question: 'ask me which one',
+  long: 'health route',
   edit: 'timeout',
 } as const;
 
@@ -250,6 +260,9 @@ function reply(messages: readonly Message[]): string[] | undefined {
   }
   if (asked.includes(KNOWN.background)) {
     return call('run_shell', { command: WATCH, background: true });
+  }
+  if (asked.includes(KNOWN.long)) {
+    return call('edit_file', { path: ROUTES.file, old_text: ROUTES.before, new_text: ROUTES.after });
   }
   if (asked.includes(KNOWN.restore)) {
     return call('edit_file', { path: GUIDE, old_text: AFTER, new_text: BEFORE });

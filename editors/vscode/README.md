@@ -87,8 +87,9 @@ file. A file in the list opens its own diff.
 A step that changed a file opens to the lines it changed, right in the chat: what went and
 what came, each with its sign and its line number, a few lines around every place, and the
 part of a line that differs set off. A change that waits for your answer shows them without
-being asked. Of a large change the first lines are shown and the rest is counted; **Open
-diff** has all of it in the editor.
+being asked, and wraps the lines that changed: what you allow is in sight without moving
+anything, and of a very long line it is the part with the change. Of a large change the
+first lines are shown and the rest is counted; **Open diff** has all of it in the editor.
 
 **Undo** beside it takes the changes of that answer back. You are first shown what happens to
 each file, and only your yes starts it. A file goes back only while it holds exactly what the

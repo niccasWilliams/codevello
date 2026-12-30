@@ -5,7 +5,10 @@
 import { plural } from './format';
 import { highlight, type TokenKind } from './highlight';
 
-/** A part of a line that differs from the line it replaced: where it starts and ends in the text. */
+/**
+ * A part of a line that differs from the line it replaced: where it starts and ends in the
+ * text. One of no length says where something stood, or came to stand, in the other line.
+ */
 export type Mark = readonly [from: number, to: number];
 
 export interface DiffRow {
@@ -14,6 +17,8 @@ export interface DiffRow {
   readonly line: number;
   readonly text: string;
   readonly marks?: readonly Mark[];
+  /** How many characters of a long line are left out before the text: what changed in it lies further in. */
+  readonly skipped?: number;
   /** How many characters of a long line are left out at its end. */
   readonly cut?: number;
   /** The file ends with this line and without a line break after it. */
@@ -52,8 +57,12 @@ export const MAX_LINE_CHARS = 1000;
 export const CLIP_SLACK = 4;
 /** How many edits are looked for before a text counts as replaced as a whole. */
 const MAX_EDITS = 1000;
-/** Longer lines are not compared word by word. */
+/** Longer lines are not compared word by word: there what differs is all between where they begin and end alike. */
 const MAX_MARKED_CHARS = 400;
+/** Fewer characters than these are shown rather than counted as left out. */
+const NOT_WORTH_SAYING = 12;
+/** How many lines of a view a line that changed may take where it is wrapped. */
+export const LINES_OF_A_ROW = 6;
 /** Lines that share less than this of their words are two lines, not one that changed. */
 const ALIKE = 0.35;
 /** How far below its place a removed line looks for the line that replaced it. */
@@ -186,7 +195,8 @@ const isSpace = (word: string): boolean => /^\s+$/.test(word);
  */
 function marksOf(before: string, after: string): readonly [Mark[], Mark[]] | undefined {
   if (before.length > MAX_MARKED_CHARS || after.length > MAX_MARKED_CHARS) {
-    return undefined;
+    const [start, end] = sharedEnds(before, after);
+    return sameEnds(before, after) ? [[[start, before.length - end]], [[start, after.length - end]]] : undefined;
   }
   const [a, b] = [before.match(WORDS) ?? [], after.match(WORDS) ?? []];
   const ops = edits(a, b, 200);
@@ -230,8 +240,8 @@ function marksOf(before: string, after: string): readonly [Mark[], Mark[]] | und
   return [said(before, marks[0]), said(after, marks[1])];
 }
 
-/** Two lines begin and end alike for a good part of their length, as a line does whose name or value was changed. */
-function sameEnds(before: string, after: string): boolean {
+/** How many characters two lines share where they begin, and how many of the rest where they end. */
+function sharedEnds(before: string, after: string): readonly [start: number, end: number] {
   const shorter = Math.min(before.length, after.length);
   let start = 0;
   while (start < shorter && before[start] === after[start]) {
@@ -241,16 +251,41 @@ function sameEnds(before: string, after: string): boolean {
   while (end < shorter - start && before[before.length - 1 - end] === after[after.length - 1 - end]) {
     end += 1;
   }
+  return [start, end];
+}
+
+/** Two lines begin and end alike for a good part of their length, as a line does whose name or value was changed. */
+function sameEnds(before: string, after: string): boolean {
+  const [start, end] = sharedEnds(before, after);
   const shared = before.slice(0, start).trim().length + (end === 0 ? 0 : before.slice(-end).trim().length);
   return shared / Math.max(before.trim().length, after.trim().length, 1) >= 0.5;
 }
 
+/**
+ * The part of a text that is shown where only `room` characters of it are: what changed in
+ * it, with some of what stands before, or its beginning if nothing in it is marked.
+ */
+export function around(text: string, marks: readonly Mark[] | undefined, room: number): readonly [from: number, to: number] {
+  if (text.length <= room) {
+    return [0, text.length];
+  }
+  const lead = (marks?.[0]?.[0] ?? 0) - Math.floor(room / 4);
+  const last = text.length - room;
+  let from = lead < NOT_WORTH_SAYING ? 0 : last - lead < NOT_WORTH_SAYING ? last : lead;
+  let to = from + room;
+  // A sign made of two halves is not cut between them.
+  const half = (at: number, low: number): boolean => text.charCodeAt(at) >= low && text.charCodeAt(at) < low + 0x400;
+  from += from > 0 && half(from, 0xdc00) ? 1 : 0;
+  to -= to < text.length && half(to - 1, 0xd800) ? 1 : 0;
+  return [from, to];
+}
+
+/** A row while it is put together: with its whole line, in which the marks are looked for. */
 interface Built {
   kind: DiffRow['kind'];
   line: number;
   text: string;
   marks?: readonly Mark[];
-  cut?: number;
   open?: true;
 }
 
@@ -287,9 +322,22 @@ function markRuns(rows: Built[]): void {
   }
 }
 
-/** The rows as plain data, without what is empty. */
+/**
+ * The rows as plain data, without what is empty. Of a line longer than a view should hold,
+ * the part with what changed is kept, and the rest is counted on both sides of it.
+ */
 function finished(rows: readonly Built[]): DiffRow[] {
-  return rows.map(({ marks, ...row }) => (marks === undefined || marks.length === 0 ? row : { ...row, marks }));
+  return rows.map(({ marks, text, ...row }) => {
+    const [from, to] = around(text, marks, MAX_LINE_CHARS);
+    const kept = (marks ?? []).filter(([start, end]) => end >= from && start <= to).map(([start, end]): Mark => [Math.max(start, from) - from, Math.min(end, to) - from]);
+    return {
+      ...row,
+      text: text.slice(from, to),
+      ...(kept.length === 0 ? {} : { marks: kept }),
+      ...(from === 0 ? {} : { skipped: from }),
+      ...(to === text.length ? {} : { cut: text.length - to }),
+    };
+  });
 }
 
 /**
@@ -307,12 +355,8 @@ export function inlineDiff(before: string | undefined, after: string, rows = MAX
   const strip = [before ?? '', after].filter((text) => text !== '').every(windows);
   const shown = (line: string, kind: Built['kind'], number: number): Built => {
     const broken = line.endsWith('\n');
-    const body = broken ? line.slice(0, strip && line.endsWith('\r\n') ? -2 : -1) : line;
-    // A sign made of two halves is not cut between them.
-    const last = body.charCodeAt(MAX_LINE_CHARS - 1);
-    const whole = last >= 0xd800 && last <= 0xdbff ? MAX_LINE_CHARS - 1 : MAX_LINE_CHARS;
-    const cut = Math.max(0, body.length - whole);
-    return { kind, line: number, text: cut > 0 ? body.slice(0, whole) : body, ...(cut > 0 ? { cut } : {}), ...(broken || kind === 'same' ? {} : { open: true }) };
+    const text = broken ? line.slice(0, strip && line.endsWith('\r\n') ? -2 : -1) : line;
+    return { kind, line: number, text, ...(broken || kind === 'same' ? {} : { open: true }) };
   };
   const ops = edits(a, b);
   // Which steps are shown: every one that changes something, and the lines around it.
@@ -370,14 +414,16 @@ export function rowCount(diff: InlineDiff): number {
  * rows more than that are shown rather than hidden, and a few less where the rows would
  * otherwise end in the middle of what changed.
  */
-export function clipped(diff: InlineDiff, rows: number): InlineDiff {
-  if (rowCount(diff) <= rows + CLIP_SLACK) {
+export function clipped(diff: InlineDiff, rows: number, slack = CLIP_SLACK): InlineDiff {
+  if (rowCount(diff) <= rows + slack) {
     return diff;
   }
   const all = diff.hunks.flatMap((hunk) => hunk.rows);
   const clean = (at: number): boolean => all[at - 1]?.kind === 'same' || all[at]?.kind === 'same';
+  // Something that changed is shown in any case: a view never ends before the first of it.
+  const least = all.findIndex((row) => row.kind !== 'same') + 1;
   let room = rows;
-  for (let at = rows; at > 0 && at >= rows - CLEAN_CUT; at -= 1) {
+  for (let at = rows; at >= least && at >= rows - CLEAN_CUT; at -= 1) {
     if (clean(at)) {
       room = at;
       break;
@@ -398,6 +444,34 @@ export function clipped(diff: InlineDiff, rows: number): InlineDiff {
     }
   }
   return { state: diff.state, hunks, left };
+}
+
+/**
+ * How many rows of a change take `lines` lines in a view that is `columns` characters wide
+ * and wraps the lines that changed, each to no more than a few lines. The first line that
+ * changed and the one after it are among them in any case, and a few lines more are taken
+ * for all rows, or to end between two places.
+ */
+export function fitting(diff: InlineDiff, lines: number, columns: number): number {
+  const all = diff.hunks.flatMap((hunk) => hunk.rows);
+  const takes = (row: DiffRow): number => (row.kind === 'same' ? 1 : Math.min(LINES_OF_A_ROW, Math.max(1, Math.ceil(row.text.length / columns))));
+  if (all.reduce((sum, row) => sum + takes(row), 0) <= lines + CLIP_SLACK) {
+    return all.length;
+  }
+  const least = all.findIndex((row) => row.kind !== 'same') + 2;
+  let [rows, taken, fits] = [0, 0, 0];
+  for (const row of all) {
+    taken += takes(row);
+    if (taken > lines + CLIP_SLACK && rows >= least) {
+      break;
+    }
+    rows += 1;
+    // A few lines over the room are taken where the rows then end between two places and not inside one.
+    if (taken <= lines || rows <= least || row.kind === 'same' || all[rows]?.kind === 'same') {
+      fits = rows;
+    }
+  }
+  return fits;
 }
 
 /** What is left out, in words: `212 more lines are not shown: 150 added, 62 removed.` */
@@ -454,6 +528,20 @@ function marked(pieces: readonly Piece[], marks: readonly Mark[]): Piece[] {
       out.push({ ...piece, text: piece.text.slice(from - at, to - at), ...(inside ? { marked: true as const } : {}) });
     });
     at = end;
+  }
+  return out;
+}
+
+/** The pieces of a line between two places in its text. */
+export function between(pieces: readonly Piece[], from: number, to: number): Piece[] {
+  const out: Piece[] = [];
+  let at = 0;
+  for (const piece of pieces) {
+    const text = piece.text.slice(Math.max(0, from - at), Math.max(0, to - at));
+    if (text !== '') {
+      out.push({ ...piece, text });
+    }
+    at += piece.text.length;
   }
   return out;
 }

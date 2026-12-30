@@ -757,6 +757,47 @@ button.row-head:hover {
   user-select: none;
 }
 
+.diff-aside.before {
+  margin: 0 1.5ch 0 0;
+}
+
+/* Where a change waits for its answer, a line that changed is read whole and without a hand:
+   it wraps, and goes on a little further in, below its number and sign. The lines around
+   it are cut where the room ends; nothing moves sideways. */
+.diff.wraps .diff-scroll {
+  overflow-x: hidden;
+}
+
+.diff.wraps .diff-lines {
+  width: 100%;
+}
+
+/* A cell this narrow by its own word takes the room that is left and no more. */
+.diff.wraps .diff-text {
+  width: 99%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diff.wraps .diff-row:not(.same) > .diff-text {
+  padding-left: 2ch;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Of a line that is shown in part, every line of the view is filled: it has few places to break. */
+.diff.wraps .diff-row.cut > .diff-text {
+  word-break: break-all;
+}
+
+/* What is said of the rest of a line stays in one piece. */
+.diff.wraps .diff-aside {
+  display: inline-block;
+  text-indent: 0;
+}
+
 .diff-gap > td {
   padding: 1px 0;
   color: var(--muted);

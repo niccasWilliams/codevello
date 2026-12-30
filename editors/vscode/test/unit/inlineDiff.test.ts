@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { languageOf } from '../../src/shared/highlight';
-import { CLIP_SLACK, clipped, type DiffRow, type InlineDiff, inlineDiff, leftWords, MAX_DIFF_ROWS, MAX_LINE_CHARS, painted, rowCount, spoken } from '../../src/shared/inlineDiff';
+import { around, between, CLIP_SLACK, clipped, type DiffRow, fitting, type InlineDiff, inlineDiff, leftWords, LINES_OF_A_ROW, MAX_DIFF_ROWS, MAX_LINE_CHARS, painted, rowCount, spoken } from '../../src/shared/inlineDiff';
 
 const rows = (diff: InlineDiff): DiffRow[] => diff.hunks.flatMap((hunk) => hunk.rows);
 /** Each row as its sign, its number and its text: `-2 old`. */
@@ -184,6 +184,70 @@ test('a line longer than a view should hold is cut, and says by how much', () =>
   // A sign that is two halves is not cut between them.
   const sign = rows(inlineDiff(undefined, `${'x'.repeat(MAX_LINE_CHARS - 1)}\u{1f600}tail\n`))[0];
   assert.deepEqual([sign?.text.length, sign?.cut], [MAX_LINE_CHARS - 1, 6]);
+});
+
+test('of a line too long to hold, the part that changed is kept and what stands before and after it is counted', () => {
+  const table = (tries: number): string => `[${Array.from({ length: 80 }, (_, index) => `{"path":"/route-${index}","retries":${index === 40 ? tries : 1}}`).join(',')}]`;
+  const [old, now] = rows(inlineDiff(`${table(2)}\n`, `${table(5)}\n`));
+  assert.ok(old !== undefined && now !== undefined);
+  assert.deepEqual([marked(old), marked(now)], [['2'], ['5']]);
+  assert.equal(old.text.length, MAX_LINE_CHARS);
+  assert.ok((old.skipped ?? 0) > 0 && (old.cut ?? 0) > 0, 'the change is far in, and the line goes on after it');
+  assert.equal(table(2).slice(old.skipped, (old.skipped ?? 0) + old.text.length), old.text, 'the text is the line from there on');
+  assert.equal((old.skipped ?? 0) + old.text.length + (old.cut ?? 0), table(2).length, 'nothing of the line is unaccounted for');
+  assert.deepEqual([now.skipped, now.cut], [old.skipped, old.cut], 'both lines show the same part');
+  // Where something was only put in, the line that went is shown at the place it came to stand.
+  const [gone, come] = rows(inlineDiff(`${'a'.repeat(1500)}${'b'.repeat(900)}\n`, `${'a'.repeat(1500)} put in ${'b'.repeat(900)}\n`));
+  assert.deepEqual(marked(come), [' put in ']);
+  assert.deepEqual(marked(gone), ['']);
+  assert.equal(gone?.skipped, come?.skipped);
+  assert.ok((gone?.skipped ?? 0) > 1000);
+  // Two long lines with nothing in common are two lines: each is shown from its beginning.
+  const [one, other] = rows(inlineDiff(`${'x'.repeat(1200)}\n`, `${'y'.repeat(1200)}\n`));
+  assert.deepEqual([one?.marks, one?.skipped, other?.marks, other?.skipped], [undefined, undefined, undefined, undefined]);
+});
+
+test('where only so much of a line has room, it is the part with the change, and a few characters are not left out for their own sake', () => {
+  const text = 'x'.repeat(100);
+  assert.deepEqual(around('short', undefined, 40), [0, 5]);
+  assert.deepEqual(around(text, undefined, 40), [0, 40], 'nothing is marked: the beginning');
+  assert.deepEqual(around(text, [[50, 52]], 40), [40, 80], 'a quarter of the room stands before the change');
+  assert.deepEqual(around(text, [[15, 16]], 40), [0, 40], 'near the beginning it is the beginning');
+  assert.deepEqual(around(text, [[80, 82]], 40), [60, 100], 'near the end it is the end, and the room is used');
+  assert.deepEqual(around(text, [[66, 67]], 40), [60, 100], 'four characters at the end are shown instead of counted');
+  // A sign that is two halves is not cut between them, on either side.
+  const signs = `${'x'.repeat(39)}\u{1f600}${'x'.repeat(39)}\u{1f600}${'x'.repeat(40)}`;
+  assert.deepEqual(around(signs, [[50, 51]], 40), [41, 80]);
+});
+
+test('the pieces of a line between two places are its text between them, in the same colours', () => {
+  const pieces = [{ text: 'const', kind: 'keyword' as const }, { text: ' a = ' }, { text: '12', kind: 'number' as const, marked: true as const }, { text: ';' }];
+  assert.deepEqual(between(pieces, 3, 11), [{ text: 'st', kind: 'keyword' }, { text: ' a = ' }, { text: '1', kind: 'number', marked: true }]);
+  assert.deepEqual(between(pieces, 0, 13), pieces);
+  assert.deepEqual(between(pieces, 12, 12), []);
+});
+
+test('where lines that changed wrap, fewer rows fit the same room, and the first that changed is shown in any case', () => {
+  const long = (word: string): string => Array.from({ length: 6 }, (_, index) => `${word} ${index} ${'x'.repeat(90)}`).join('\n');
+  const diff = inlineDiff(`a\nb\nc\n${long('old')}\nd\n`, `a\nb\nc\n${long('new')}\nd\n`);
+  assert.equal(rowCount(diff), 16);
+  assert.equal(fitting(diff, 16, 1000), 16, 'no line wraps: a row is a line');
+  // Three lines around, then rows of four lines each: 3 + 4 + 4 + 4 is 15, and the next would be too much.
+  assert.equal(fitting(diff, 16, 25), 6);
+  assert.equal(fitting(diff, 2, 25), 5, 'the first line that changed and the one after it');
+  // A line that would take more lines than a row gets counts as that many.
+  assert.equal(fitting(diff, 3 + 2 * LINES_OF_A_ROW, 5), 5);
+  // A few lines more than the room are shown rather than hidden behind a button.
+  assert.equal(fitting(diff, 3 + 12 * 4 + 1 - CLIP_SLACK, 25), 16);
+  // A few lines over the room are taken to end after a place rather than inside it.
+  const places = inlineDiff(`a\nb\nc\n${'old '.repeat(20)}\nd\ne\nf\ng\nh\ni\nj\nk\n`, `a\nb\nc\n${'new '.repeat(20)}\nd\ne\nf\ng\nh\ni\nJ\nk\n`);
+  assert.equal(rows(places).map((row) => row.kind[0]).join(''), 'sssrassssssras');
+  assert.equal(fitting(places, 10, 25), 8, 'three lines, two rows of four and the three lines after them: fourteen lines where ten have room');
+  assert.equal(fitting(places, 7, 25), 5, 'more than a few lines over are not taken');
+  // What is shown never ends before something that changed, though it would end more cleanly there.
+  const few = clipped(diff, fitting(diff, 2, 25), 0);
+  assert.deepEqual(rows(few).map((row) => row.kind), ['same', 'same', 'same', 'removed', 'removed']);
+  assert.deepEqual(few.left, { rows: 11, added: 6, removed: 4 });
 });
 
 test('the rows of a place are coloured as the text they are of, line by line and with their marks', () => {

@@ -8,7 +8,7 @@ import { sameFileNote } from '../shared/openChats';
 import { goingOn, spanned, stepsLine } from '../shared/steps';
 import { send } from './api';
 import { pictureUrl } from './attach';
-import { diffBlock } from './diffView';
+import { columnsOf, diffBlock, showChange } from './diffView';
 import { add, button, copyText, h, icon, iconButton, type IconName, worded } from './dom';
 import { showPicture } from './lightbox';
 import { exact, grown, pathParts, Prose } from './render';
@@ -141,6 +141,10 @@ export class TranscriptView {
   private readonly diffWaits = new Map<number, string>();
   /** The changes the host said something new of since their lines were asked for. */
   private readonly diffStale = new Set<string>();
+  /** How many characters a line of a change holds where it waits and its lines wrap, once one was laid out. */
+  private columns: number | undefined;
+  /** How wide the chat was when that was last looked at. */
+  private width = 0;
   private readonly stale = new Set<string>();
   /** The text of answers and thoughts on screen, each of which grows in place. */
   private readonly prose = new Map<string, Prose>();
@@ -216,6 +220,15 @@ export class TranscriptView {
     // out of sight has only an estimated height until it is drawn, and grows then. Without
     // this an approval could stay below the edge, where its buttons do not act.
     this.room = new ResizeObserver(() => {
+      if (this.element.clientWidth !== this.width) {
+        // A change that waits is wrapped to the width there is now.
+        this.width = this.element.clientWidth;
+        for (const [id, node] of this.nodes) {
+          if (node.querySelector('.diff.wraps') !== null) {
+            this.fit(id);
+          }
+        }
+      }
       if (this.pinned) {
         this.follow();
         this.held = false;
@@ -517,7 +530,7 @@ export class TranscriptView {
     const focused = old.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['focus'] : undefined;
     const hadFocus = old === document.activeElement;
     // How far the lines of a change were moved sideways, which a new drawing would forget.
-    const moved = old.querySelector('.diff-scroll')?.scrollLeft ?? 0;
+    const moved = old.querySelector('.diff-scroll')?.scrollLeft;
     const node = this.draw(item);
     for (const kept of ['last-answer', 'current']) {
       node.classList.toggle(kept, old.classList.contains(kept));
@@ -527,7 +540,11 @@ export class TranscriptView {
       this.current = node;
     }
     old.replaceWith(node);
-    if (moved > 0) {
+    const lines = node.querySelector('.diff');
+    if (moved === undefined && lines !== null) {
+      // Lines that were not there before begin at what they are about.
+      showChange(lines);
+    } else if (moved !== undefined && moved > 0) {
       node.querySelector('.diff-scroll')?.scrollTo({ left: moved });
     }
     if (focused !== undefined) {
@@ -912,8 +929,14 @@ export class TranscriptView {
     if (known === null) {
       return h('p', { class: 'diff-note' }, 'The lines of this change cannot be shown right now.');
     }
+    if (waits) {
+      // How much fits a line is only known once the lines are laid out.
+      requestAnimationFrame(() => this.fit(item.id));
+    }
     const name = `diff:${item.id}`;
     return diffBlock(known, {
+      wraps: waits,
+      columns: this.columns,
       label: item.diff.label,
       rows,
       all: this.expanded.has(name),
@@ -921,12 +944,42 @@ export class TranscriptView {
         if (!this.expanded.delete(name)) {
           this.expanded.add(name);
         }
+        const follow = this.pinned;
         this.redraw(item.id);
-        this.folded();
+        // A change that waits keeps its answers in sight while all of it has room. Beyond
+        // that, whoever asked for more reads on where the lines go on.
+        if (waits && this.hasRoom(item.id)) {
+          this.settleScroll(follow);
+        } else {
+          this.folded();
+        }
       },
       // Where a change waits, the way to the editor stands below its lines in any case.
       open: waits ? undefined : () => send({ type: 'openDiff', id: item.id }),
     });
+  }
+
+  /** An item and all that stands below it can be in sight at once. */
+  private hasRoom(id: string): boolean {
+    const node = this.nodes.get(id);
+    const top = node === undefined ? 0 : node.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top + this.scroller.scrollTop;
+    return node !== undefined && this.scroller.scrollHeight - top <= this.scroller.clientHeight;
+  }
+
+  /**
+   * Draws a change that waits once more if its lines hold another number of characters than
+   * it was drawn for: which of a long line is shown, and how many rows, goes by that.
+   */
+  private fit(id: string): void {
+    const block = this.nodes.get(id)?.querySelector('.diff.wraps');
+    const columns = block === null || block === undefined ? undefined : columnsOf(block);
+    if (columns === undefined || columns === this.columns) {
+      return;
+    }
+    this.columns = columns;
+    const follow = this.pinned;
+    this.redraw(id);
+    this.settleScroll(follow);
   }
 
   /** The host answers with the lines of a change, or without any where it has none. */

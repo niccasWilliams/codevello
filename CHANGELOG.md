@@ -11,8 +11,9 @@ Notable changes are listed here. The format follows
 - VS Code: a step that changed a file opens to the lines it changed, in the chat: removed and added
   lines with their sign and line number, a few lines around every place, the colours of the language,
   and the part of a line that differs set off. A change that waits for an answer shows them at once,
-  above its answers. Of a large change the first lines are shown and the rest is counted; **Open
-  diff** still opens the whole of it in the editor.
+  above its answers, with the lines that changed wrapped so that nothing of them has to be moved
+  into sight; of a very long line the part with the change is shown. Of a large change the first
+  lines are shown and the rest is counted; **Open diff** still opens the whole of it in the editor.
 
 ## [0.4.1] - 2026-12-29
 

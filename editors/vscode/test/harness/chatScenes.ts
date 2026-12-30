@@ -165,6 +165,11 @@ const GUIDE_AFTER = GUIDE.split('\n')
   .map((line, index) => (index % 3 === 1 ? line.replace('guide to payments', 'handbook for payments') : line))
   .join('\n');
 
+/** Lines wider than any side bar: one a view can wrap, and a table in one line, each with a small change far in. */
+const table = (tries: number): string => JSON.stringify(Array.from({ length: 24 }, (_, index) => ({ path: `/service-${index + 1}`, target: `service-${index + 1}.internal.example`, retries: index === 17 ? tries : 1 })));
+const routes = (tries: number): string =>
+  ['/** Where requests go, and how often each is tried. */', `export const HEALTH = { path: '/health', target: 'https://health.internal.example/v1/status', timeoutMs: 2_000, retries: ${tries}, expect: 200 };`, '', `export const TABLE = JSON.parse('${table(tries)}');`, ''].join('\n');
+
 const TEST_OUTPUT = ['> checkout-service@2.4.0 test', '> node --test', '', '\u2714 a payment is retried twice (12 ms)', '\u2714 the third failure is reported (3 ms)', '\u2139 tests 2', '\u2139 pass 2'].join('\n');
 
 function finished(): Item[] {
@@ -266,6 +271,7 @@ function changed(): Item[] {
     changes('Edit docs/payments.md', GUIDE, GUIDE_AFTER),
     changes('Write src/payment/legacy.ts', 'export const LEGACY = true;\n', ''),
     step('edit', 'Edit src/payment/keys.ts', { diff: { label: 'src/payment/keys.ts', additions: 2, deletions: 2, canOpen: false } }),
+    changes('Edit config/routes.ts', routes(2), routes(5)),
     says('The loop now stops after three attempts, the waiting has a file of its own, and the guide says handbook throughout.'),
   ];
 }
@@ -416,6 +422,7 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   // The lines of a change, in the step that made it and where one waits for its answer.
   changes: scene(changed()),
   'approval-change': scene([user('The loop runs once too often.'), says('The bound is one too high. I will fix it.'), asksChange('Edit src/payment/charge.ts', CHARGE_RETRIED, CHARGE_FIXED)], { running: true, runningSince: NOW - 6000 }),
+  'approval-long': scene([user('Try the health check and the reports more often.'), says('Both are tried twice today. I will raise them to five.'), asksChange('Edit config/routes.ts', routes(2), routes(5))], { running: true, runningSince: NOW - 6000 }),
   'approval-large': scene([user('Retry a failed payment.'), says('I will wrap the charge in a loop.'), asksChange('Edit src/payment/charge.ts', CHARGE, CHARGE_RETRIED)], { running: true, runningSince: NOW - 6000 }),
   risky: scene(risky(), { running: true, runningSince: NOW - 9000, ...(FRAME.mode === undefined ? {} : { mode: { ...FRAME.mode, current: 'auto' } }) }),
   question: scene(questions(), { running: true, runningSince: NOW - 30_000 }),
