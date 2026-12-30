@@ -221,7 +221,7 @@ impl BuiltinTool {
 
     /// The page of `text` the call asks for, where `text` is what an editor shows of the file and
     /// has not saved. `None` for anything but a call that reads a file.
-    pub fn read_unsaved(&self, text: &str) -> Option<FileExcerpt> {
+    pub fn read_unsaved(&self, policy: &PolicyEngine, text: &str) -> Option<FileExcerpt> {
         let Self::ReadFile {
             path,
             start_line,
@@ -231,7 +231,7 @@ impl BuiltinTool {
             return None;
         };
         let (start, lines) = (start_line.unwrap_or(1), max_lines.unwrap_or(MAX_READ_LINES));
-        Some(read_unsaved(path, text, start, lines))
+        Some(read_unsaved(policy, path, text, start, lines))
     }
 
     /// Runs everything that has no side effect and returns what is left to approve and apply.

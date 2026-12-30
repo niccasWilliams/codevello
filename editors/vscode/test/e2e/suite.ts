@@ -11,6 +11,7 @@ import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
 import type { Item } from '../../src/shared/model';
 import { cursorInPrompt, inView, page, pause, type, until } from './asking';
+import { elsewhere, type Tools as ElsewhereTools } from './elsewhere';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
 import { StandIn } from '../standin/workbench';
@@ -2938,8 +2939,22 @@ const VIEW_STATE = `(async () => {
   });
 })()`;
 
+async function inOtherRepositories(api: TestApi): Promise<void> {
+  await theme('Default Dark Modern');
+  await openView(api);
+  await ready(api);
+  const behavior = async (): Promise<void> => {
+    await vscode.commands.executeCommand('codevello.openSettings');
+    await until('the page of the settings', () => page('readSettings', 'true').then(() => true, () => false));
+    await page('clickSettings', '#tab-behavior');
+    await saidInSettings('the list of folders', 'Always readable');
+  };
+  const tools: ElsewhereTools = { shot, asked, idle, lastText, behavior, project: PROJECT };
+  await elsewhere(api, tools);
+}
+
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, elsewhere: inOtherRepositories, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

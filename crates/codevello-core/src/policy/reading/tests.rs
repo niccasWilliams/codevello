@@ -354,6 +354,19 @@ fn a_folder_taken_out_of_the_settings_or_the_editor_is_closed_again() {
 }
 
 #[test]
+fn an_editor_is_asked_only_about_the_folders_it_has_open() {
+    let mut machine = machine(AskOnWrite);
+    let file = machine.home.join("work/sdk/src/lib.rs");
+    machine.policy.allow_reading(&machine.sdk());
+    machine.policy.note_readable(&machine.sdk());
+    assert!(!machine.policy.is_in_the_editor(&file));
+    machine.policy.set_open_folders(&[machine.sdk().root]);
+    assert!(machine.policy.is_in_the_editor(&file));
+    let own = machine.home.join("work/app/src/main.rs");
+    assert!(machine.policy.is_in_the_editor(&own));
+}
+
+#[test]
 fn a_folder_that_depends_on_the_project_opens_nothing() {
     let mut machine = machine(AskOnWrite);
     let relative = ["../sdk", "sdk", ".", ""].map(str::to_owned);

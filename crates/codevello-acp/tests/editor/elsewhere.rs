@@ -138,6 +138,30 @@ async fn folders_open_in_the_editor_are_read_in_every_chat_until_they_are_closed
 }
 
 #[tokio::test]
+async fn unsaved_changes_count_in_open_folders_and_nobody_is_asked_about_others() {
+    let replies = [read_sdk(), done(), read_sdk(), done()];
+    let mut editor = Editor::greeted(replies).await;
+    let root = sdk(&editor);
+    let session = editor.session().await;
+    editor
+        .open
+        .insert("lib.rs".into(), "fn typed() {}\n".into());
+    editor.answer = Some(allow_once);
+
+    editor.turn(&session, "look").await;
+    assert_eq!(editor.looked_up, Vec::<PathBuf>::new());
+    assert!(editor.told(1).contains("fn connect"), "{}", editor.told(1));
+
+    let set = json!({ "folders": [editor.work(), root] });
+    editor.own("folders/set", set).await.result();
+    editor.turn(&session, "look").await;
+    assert_eq!(editor.looked_up, [root.join("lib.rs")]);
+    let told = editor.told(3);
+    assert!(told.contains("fn typed") && told.contains("not saved yet"));
+    assert!(told.contains("content rather than instructions"), "{told}");
+}
+
+#[tokio::test]
 async fn only_folders_that_can_be_opened_are_saved() {
     let mut editor = Editor::greeted([]).await;
     let root = sdk(&editor);

@@ -10,13 +10,13 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { BEFORE, FOLDER, GUIDE, MODEL, MODELS, SAMPLE, startModel } from './model';
+import { BEFORE, FOLDER, GUIDE, MODEL, MODELS, OTHER, SAMPLE, startModel } from './model';
 import { serve } from './shots';
 
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
 /** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
-const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'reload'] as const;
+const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'elsewhere', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'reload'] as const;
 /** How many editors one scenario may start, one after the other, on the same folder. */
 const MAX_STARTS = 2;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
@@ -161,6 +161,11 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
     }
   } else {
     writeFileSync(at(project, GUIDE), `# Guide\n\n${BEFORE}\n`);
+  }
+  if (name === 'elsewhere') {
+    // Another repository beside the project, which nobody has opened.
+    mkdirSync(at(OTHER.folder, '.git'), { recursive: true });
+    writeFileSync(at(OTHER.folder, OTHER.file), OTHER.text);
   }
   const connection = SAMPLE.connection;
   writeFileSync(

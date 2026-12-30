@@ -279,6 +279,8 @@ struct Editor {
     answer: Answer,
     /// Files with unsaved changes, by name.
     open: BTreeMap<String, String>,
+    /// The files the agent asked the editor for.
+    looked_up: Vec<PathBuf>,
     /// No connection can be opened, as with a key that is missing.
     refuse_connection: Arc<AtomicBool>,
 }
@@ -378,6 +380,7 @@ impl Editor {
             told: Vec::new(),
             answer: Some(deny),
             open: BTreeMap::new(),
+            looked_up: Vec::new(),
             refuse_connection,
         }
     }
@@ -505,6 +508,7 @@ impl Editor {
         let path = message["params"]["path"].as_str().unwrap();
         let name = Path::new(path).file_name().unwrap().to_str().unwrap();
         assert_ne!(name, ".env", "a protected file was asked for");
+        self.looked_up.push(path.into());
         let text = self.open.get(name).cloned();
         let answer = match text.or_else(|| fs::read_to_string(path).ok()) {
             Some(text) => {

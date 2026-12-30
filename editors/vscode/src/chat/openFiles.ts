@@ -20,6 +20,17 @@ async function real(file: string): Promise<string> {
   }
 }
 
+async function isIn(file: string, folders: readonly string[]): Promise<boolean> {
+  const wanted = await real(file);
+  for (const folder of folders) {
+    const inside = path.relative(await real(folder), wanted);
+    if (inside !== '' && !inside.startsWith('..') && !path.isAbsolute(inside)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The document with unsaved changes to `file`, if there is one. */
 export async function unsaved(file: string): Promise<vscode.TextDocument | undefined> {
   const edited = vscode.workspace.textDocuments.filter((document) => document.isDirty && document.uri.scheme === 'file');
@@ -37,18 +48,17 @@ export async function unsaved(file: string): Promise<vscode.TextDocument | undef
 
 /**
  * The answer to `fs/read_text_file`. A file nobody has unsaved changes to is read only in the
- * project, as the program can do that for itself just as well.
+ * folders that are open, as the program can do that for itself just as well.
  */
-export async function readOpenFile(file: string, project: string): Promise<{ content: string }> {
+export async function readOpenFile(file: string, folders: readonly string[]): Promise<{ content: string }> {
   const edited = await unsaved(file);
   if (edited !== undefined) {
     const content = edited.getText();
     // Too long to be sent, it must still not pass for the saved file.
     return { content: content.length <= MAX_TEXT_CHARS ? content : `${content.slice(0, MAX_TEXT_CHARS)}\n[The rest of this unsaved file is not shown.]\n` };
   }
-  const inside = path.relative(await real(project), await real(file));
-  if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) {
-    throw new RpcError(ErrorCode.InvalidParams, 'The file is not in the project.');
+  if (!(await isIn(file, folders))) {
+    throw new RpcError(ErrorCode.InvalidParams, 'The file is in no folder that is open.');
   }
   let content: string;
   try {

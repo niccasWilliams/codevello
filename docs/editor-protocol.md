@@ -930,7 +930,8 @@ Takes changes back, by their `id`. Several of one file are taken back together. 
 
 An editor that sets `clientCapabilities.fs.readTextFile` is asked with `fs/read_text_file` for each
 file the agent reads, is given as `@file` or is about to change, after the rules for files allowed
-it. Answer with the text as it is in the editor. Searching and listing go by what is saved.
+it. Answer with the text as it is in the editor. Outside the project, only files in the folders
+named with [`_codevello/folders/set`](#_codevellofoldersset) are asked for. Searching and listing go by what is saved.
 
 If the text is not the saved one, the agent reads the text in the editor, and does not change the
 file: it asks first, in every mode, also in `auto`.

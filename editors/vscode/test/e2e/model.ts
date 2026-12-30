@@ -34,6 +34,7 @@ export const PROMPTS = {
   taken: 'Which of your changes did I undo?',
   background: 'Start the watcher and leave it running.',
   picture: 'What is in this picture?',
+  elsewhere: 'How does the payment SDK connect?',
   question: 'Set up a database for the tests, and ask me which one first.',
 } as const;
 
@@ -62,6 +63,7 @@ const KNOWN = {
   taken: 'did I undo',
   background: 'leave it running',
   picture: 'in this picture',
+  elsewhere: 'payment SDK',
   question: 'ask me which one',
   edit: 'timeout',
 } as const;
@@ -80,6 +82,9 @@ export const CHECK = 'cd docs; echo checked; sleep 1';
 export const STATUS = 'git status --short';
 /** The folder of the project, which is what the view calls it. */
 export const FOLDER = 'checkout-service';
+
+/** A repository beside the project, and the file of it that `PROMPTS.elsewhere` is about. */
+export const OTHER = { folder: 'payment-sdk', file: 'README.md', text: '# Payment SDK\n\nCall `connect()` once and keep the client.\n' } as const;
 
 /** The first paragraph of a streamed answer, which is complete while the rest still grows. */
 export const STREAM_OPENING = 'A first paragraph that is complete.';
@@ -221,6 +226,9 @@ function reply(messages: readonly Message[]): string[] | undefined {
   }
   if (asked.includes(KNOWN.read)) {
     return steps === 0 ? call('read_file', { path: GUIDE }) : text(String(last?.content));
+  }
+  if (asked.includes(KNOWN.elsewhere)) {
+    return steps === 0 ? call('read_file', { path: `../${OTHER.folder}/${OTHER.file}` }) : text(String(last?.content));
   }
   if (asked.includes(KNOWN.question)) {
     return steps === 0 ? call('ask_user', QUESTION) : text(ANSWERS.chosen(typeof last?.content === 'string' ? last.content : ''));

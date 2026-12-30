@@ -252,6 +252,13 @@ impl PolicyEngine {
         self.display_path(resolved).is_none()
     }
 
+    /// Whether an editor may have unsaved changes to a resolved file: one of the project, of
+    /// the knowledge folder or of a folder that is open there. Of others it is not asked.
+    pub fn is_in_the_editor(&self, resolved: &Path) -> bool {
+        let opened = |dir: &PathBuf| resolved.starts_with(dir);
+        !self.is_elsewhere(resolved) || self.reading.open.iter().any(opened)
+    }
+
     /// The name a resolved file goes by in tool output: that of [`Self::display_path`], and the
     /// whole path for one outside the project, so that nobody takes it for one of its files.
     pub fn shown_path(&self, resolved: &Path) -> String {

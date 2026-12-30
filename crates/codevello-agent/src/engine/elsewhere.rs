@@ -36,10 +36,10 @@ impl AgentEngine {
             };
             // Before it is read: what is written in between has then not been seen.
             self.saw(&policy, path, shown.as_deref(), |text| {
-                tool.read_unsaved(text)
+                tool.read_unsaved(&policy, text)
                     .map_or_else(Vec::new, |page| page.whole)
             });
-            if let Some(page) = shown.and_then(|text| tool.read_unsaved(&text)) {
+            if let Some(page) = shown.and_then(|text| tool.read_unsaved(&policy, &text)) {
                 return ToolOutcome::ok(page.output.content, page.output.summary);
             }
         }

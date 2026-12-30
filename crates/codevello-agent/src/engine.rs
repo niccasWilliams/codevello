@@ -310,10 +310,10 @@ impl AgentEngine {
             }
             // `@docs/…` is a workspace file first and a knowledge document second. A mention
             // that cannot be read stays plain text; the model can still ask for it.
-            let shown = |text: &str| read_unsaved(path, text, 1, MENTION_MAX_LINES).whole;
+            let shown = |text: &str| read_unsaved(&policy, path, text, 1, MENTION_MAX_LINES).whole;
             let excerpt = if let Some(text) = self.unsaved_text(path).await {
                 self.saw(&policy, path, Some(&text), shown);
-                read_unsaved(path, &text, 1, MENTION_MAX_LINES)
+                read_unsaved(&policy, path, &text, 1, MENTION_MAX_LINES)
             } else {
                 let read = |path: &str| read_file(&policy, path, 1, MENTION_MAX_LINES);
                 // Before it is read: what is written in between has then not been seen.
@@ -371,7 +371,9 @@ impl AgentEngine {
         path: &str,
     ) -> Option<String> {
         let resolved = policy.resolve_readable(std::path::Path::new(path)).ok()?;
-        let resolved = (!policy.is_protected_file(&resolved)).then_some(resolved)?;
+        if policy.is_protected_file(&resolved) || !policy.is_in_the_editor(&resolved) {
+            return None;
+        }
         open_files::unsaved(open, &resolved).await
     }
 

@@ -1024,7 +1024,8 @@ export class ChatController {
       const file = text(record(params)['path']);
       const root = this.folder?.uri.fsPath;
       if (file !== undefined && root !== undefined) {
-        return readOpenFile(file, root);
+        const open = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file').map((folder) => folder.uri.fsPath);
+        return readOpenFile(file, [root, ...open]);
       }
     }
     if (method === 'session/request_permission' && forThisSession) {
