@@ -7,6 +7,15 @@ import type { FromView, ToView } from '../../src/shared/messages';
 import { answerTo, type Scene, SCENES, WELCOME } from './chatScenes';
 
 const asked = new URLSearchParams(location.search);
+// `?theme=light` or `?theme=hc`: the colours of another theme, with the class an editor gives the page.
+const theme = asked.get('theme');
+if (theme === 'light' || theme === 'hc') {
+  document.documentElement.classList.add(theme);
+  document.addEventListener('DOMContentLoaded', () => {
+    document.body.classList.remove('vscode-dark');
+    document.body.classList.add(...(theme === 'hc' ? ['vscode-high-contrast'] : ['vscode-light']));
+  });
+}
 const scene: Scene = SCENES[asked.get('scene') ?? ''] ?? WELCOME;
 /** What the page asked of the host, for whoever looks at the page from outside. */
 const sent: FromView[] = [];

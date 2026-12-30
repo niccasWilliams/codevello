@@ -131,6 +131,23 @@ export function languageLabel(lang: string): string {
   return lang === '' ? 'text' : lang.toLowerCase();
 }
 
+/** Endings of file names that are not themselves the name of a language here. */
+const ENDINGS: Readonly<Record<string, string>> = { mts: 'ts', cts: 'ts', hpp: 'cpp', hh: 'cpp', cxx: 'cpp', htm: 'html', xsd: 'xml', bash: 'sh', psm1: 'ps1', sass: 'scss', pyi: 'py', mk: 'makefile', cfg: 'ini', conf: 'ini', lock: 'toml' };
+
+/** The language a file is written in, by its name: for colouring its lines. Empty where the name does not say. */
+export function languageOf(path: string): string {
+  const name = (path.split(/[\\/]/).pop() ?? '').toLowerCase();
+  if (/^(?:dockerfile|containerfile)(?:\.|$)/.test(name) || /^(?:gnu)?makefile$/.test(name)) {
+    return name.includes('makefile') ? 'makefile' : 'dockerfile';
+  }
+  if (/^\.env(?:\.|$)/.test(name)) {
+    return 'env';
+  }
+  const ending = /\.([a-z0-9+]+)$/.exec(name)?.[1] ?? '';
+  const lang = ENDINGS[ending] ?? ending;
+  return Object.hasOwn(LANGUAGES, lang) || MARKUP.has(lang) ? lang : '';
+}
+
 function push(out: Token[], text: string, kind?: TokenKind): void {
   if (text === '') {
     return;

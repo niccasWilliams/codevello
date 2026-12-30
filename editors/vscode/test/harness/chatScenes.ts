@@ -1,6 +1,7 @@
 // Scenes for the chat outside the editor: an invented conversation in each of the states
 // the view has to draw. Nothing here is a real project, model or person.
 
+import { inlineDiff } from '../../src/shared/inlineDiff';
 import type { FromView, ToView } from '../../src/shared/messages';
 import type { Frame, Item } from '../../src/shared/model';
 
@@ -70,9 +71,110 @@ const step = (toolKind: string, title: string, more: Partial<Tool> = {}): Tool =
 const reads = (path: string, more: Partial<Tool> = {}): Tool => step('read', `Read ${path}`, { detail: '42 lines', ...more });
 const runs = (command: string, more: Partial<Tool> = {}): Tool => step('execute', `$ ${command}`, { detail: 'ok', ...more });
 
+/** What a file held before and after the change of a step, by the step. */
+const TEXTS = new Map<string, { readonly before: string | undefined; readonly after: string }>();
+
+/** A step that changed a file, with both texts kept for whoever asks to see its lines. */
+function changes(title: string, before: string | undefined, after: string, more: Partial<Tool> = {}): Tool {
+  const rows = inlineDiff(before, after, Number.MAX_SAFE_INTEGER).hunks.flatMap((hunk) => hunk.rows);
+  const count = (kind: string): number => rows.filter((row) => row.kind === kind).length;
+  const label = title.replace(/^\S+ /, '');
+  const made = step('edit', title, { diff: { label, additions: count('added'), deletions: count('removed'), canOpen: true }, ...more });
+  TEXTS.set(made.id, { before, after });
+  return made;
+}
+
+const CHARGE = `import { provider } from './provider';
+import type { Order } from '../order/order';
+import { report } from './report';
+
+/** Charges what an order costs, in cents. */
+export async function charge(order: Order): Promise<Receipt> {
+  const amount = total(order);
+  if (amount === 0) {
+    return { paid: true, attempts: 0 };
+  }
+  const answer = await provider.charge(order.customer, amount);
+  if (!answer.ok) {
+    report(order, answer.error);
+  }
+  return { paid: answer.ok, attempts: 1 };
+}
+
+function total(order: Order): number {
+  return order.lines.reduce((sum, line) => sum + line.cents * line.count, 0);
+}
+
+export interface Receipt {
+  readonly paid: boolean;
+  readonly attempts: number;
+}
+`;
+
+const CHARGE_RETRIED = CHARGE.replace("import { report } from './report';\n", "import { report } from './report';\nimport { wait } from '../time';\n\n/** How often a payment is tried before the order is cancelled. */\nconst ATTEMPTS = 3;\n")
+  .replace('/** Charges what an order costs, in cents. */', '/** Charges what an order costs, in cents. A payment that fails is tried again. */')
+  .replace(
+    `  const answer = await provider.charge(order.customer, amount);
+  if (!answer.ok) {
+    report(order, answer.error);
+  }
+  return { paid: answer.ok, attempts: 1 };`,
+    `  for (let attempt = 1; attempt <= ATTEMPTS + 1; attempt += 1) {
+    const answer = await provider.charge(order.customer, amount);
+    if (answer.ok) {
+      return { paid: true, attempts: attempt };
+    }
+    report(order, answer.error);
+    await wait(attempt * 500);
+  }
+  return { paid: false, attempts: ATTEMPTS };`,
+  );
+
+const CHARGE_FIXED = CHARGE_RETRIED.replace('attempt <= ATTEMPTS + 1', 'attempt <= ATTEMPTS');
+
+const TIME = `/** Waits, for a retry that should not come at once. */
+export function wait(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+`;
+
+/** A file long enough for two places far apart, one of them with a line wider than any side bar. */
+const REPORT = [
+  "import { log } from '../log';",
+  "import type { Order } from '../order/order';",
+  '',
+  "const ENDPOINT = 'https://alerts.example.com/v2/events';",
+  '',
+  ...Array.from({ length: 24 }, (_, index) => `export const CODE_${index + 1} = 'provider_error_${index + 1}';`),
+  '',
+  '/** Tells the team that a payment failed, with what the provider said. */',
+  'export function report(order: Order, error: string): void {',
+  "  log.warn('payment failed', { order: order.id, error });",
+  '}',
+  '',
+].join('\n');
+
+const REPORT_AFTER = REPORT.replace("const ENDPOINT = 'https://alerts.example.com/v2/events';", "const ENDPOINT = 'https://alerts.example.com/v3/events';\nconst TIMEOUT_MS = 2_000;").replace(
+  "  log.warn('payment failed', { order: order.id, error });",
+  "  log.warn('payment failed', { order: order.id, customer: order.customer, amount: order.lines.reduce((sum, line) => sum + line.cents * line.count, 0), currency: order.currency, error, endpoint: ENDPOINT, timeout: TIMEOUT_MS });",
+);
+
+/** A guide that is written anew from top to bottom: more than a chat shows of one change. */
+const GUIDE = Array.from({ length: 420 }, (_, index) => (index % 12 === 0 ? `## Section ${index / 12 + 1}` : `Line ${index + 1} of the guide to payments.`)).join('\n');
+const GUIDE_AFTER = GUIDE.split('\n')
+  .map((line, index) => (index % 3 === 1 ? line.replace('guide to payments', 'handbook for payments') : line))
+  .join('\n');
+
+/** Lines wider than any side bar: one a view can wrap, and a table in one line, each with a small change far in. */
+const table = (tries: number): string => JSON.stringify(Array.from({ length: 24 }, (_, index) => ({ path: `/service-${index + 1}`, target: `service-${index + 1}.internal.example`, retries: index === 17 ? tries : 1 })));
+const routes = (tries: number): string =>
+  ['/** Where requests go, and how often each is tried. */', `export const HEALTH = { path: '/health', target: 'https://health.internal.example/v1/status', timeoutMs: 2_000, retries: ${tries}, expect: 200 };`, '', `export const TABLE = JSON.parse('${table(tries)}');`, ''].join('\n');
+
 const TEST_OUTPUT = ['> checkout-service@2.4.0 test', '> node --test', '', '\u2714 a payment is retried twice (12 ms)', '\u2714 the third failure is reported (3 ms)', '\u2139 tests 2', '\u2139 pass 2'].join('\n');
 
 function finished(): Item[] {
+  const retried = changes('Edit src/payment/charge.ts', CHARGE, CHARGE_RETRIED);
+  const fixed = changes('Edit src/payment/charge.ts', CHARGE_RETRIED, CHARGE_FIXED);
   return [
     user('A failed payment should be retried twice before the order is cancelled.', ['src/payment/retry.ts']),
     says('I will look at how a payment is charged today and where the retry belongs.'),
@@ -86,14 +188,18 @@ function finished(): Item[] {
     runs('npm test -- payment', { detail: TEST_OUTPUT, durationMs: 9400 }),
     runs('git log --oneline -5 -- src/payment', { detail: 'a1b2c3d Charge in cents\n9f8e7d6 Report the provider error' }),
     says('The charge is made once in `charge.ts`. I will wrap it in a loop that tries three times and leave the cancelling as it is.'),
-    step('edit', 'Edit src/payment/charge.ts', { diff: { label: 'src/payment/charge.ts', additions: 14, deletions: 3, canOpen: true } }),
+    retried,
     step('execute', '$ npm test -- payment', { status: 'failed', note: 'exit code 1', detail: '\u2716 the third failure is reported (4 ms)\n  expected 3 attempts, got 4', durationMs: 8100 }),
     says('One test counts the attempts and expects three. The loop ran once too often; I will fix the bound.'),
-    step('edit', 'Edit src/payment/charge.ts', { diff: { label: 'src/payment/charge.ts', additions: 1, deletions: 1, canOpen: true } }),
+    fixed,
     runs('npm test -- payment', { detail: TEST_OUTPUT, durationMs: 9100 }),
     reads('CHANGELOG.md'),
     says('A failed payment is now tried **three times** in all before the order is cancelled. The tests pass.\n\n- `src/payment/charge.ts` retries in a loop\n- nothing else changed'),
-    { id: id(), kind: 'changes', files: [{ label: 'src/payment/charge.ts', itemId: 'i14', additions: 15, deletions: 4, canOpen: true, canUndo: true }] },
+    {
+      id: id(),
+      kind: 'changes',
+      files: [{ label: 'src/payment/charge.ts', itemId: fixed.id, additions: (retried.diff?.additions ?? 0) + (fixed.diff?.additions ?? 0), deletions: (retried.diff?.deletions ?? 0) + (fixed.diff?.deletions ?? 0), canOpen: true, canUndo: true }],
+    },
   ];
 }
 
@@ -148,6 +254,28 @@ const DENY = { id: 'deny', label: 'Deny', role: 'deny' } as const;
 const asks = (toolKind: string, title: string, approval: Omit<Approval, 'requestId' | 'title'>, more: Partial<Tool> = {}): Tool =>
   step(toolKind, title, { status: 'waiting', ...more, approval: { requestId: `r${nextId}`, title: approval.kind === 'command' ? 'Run a shell command' : title, ...approval } });
 
+/** A change that waits for its answer. */
+function asksChange(title: string, before: string | undefined, after: string): Tool {
+  const made = changes(title, before, after, { status: 'waiting' });
+  return { ...made, approval: { requestId: `r${made.id}`, kind: 'edit', title, body: '', reason: 'The ask mode asks before every change of a file.', choices: [ONCE, DENY] } };
+}
+
+/** Changes of every size, each to be opened where it stands: a word, a new file, two places, a guide written anew. */
+function changed(): Item[] {
+  return [
+    user('Count the attempts right, move the waiting into a helper and bring the guide up to date.'),
+    says('The bound of the loop is one too high. I will fix it, add the helper and go through the guide.'),
+    changes('Edit src/payment/charge.ts', CHARGE_RETRIED, CHARGE_FIXED),
+    changes('Write src/time.ts', undefined, TIME),
+    changes('Edit src/payment/report.ts', REPORT, REPORT_AFTER),
+    changes('Edit docs/payments.md', GUIDE, GUIDE_AFTER),
+    changes('Write src/payment/legacy.ts', 'export const LEGACY = true;\n', ''),
+    step('edit', 'Edit src/payment/keys.ts', { diff: { label: 'src/payment/keys.ts', additions: 2, deletions: 2, canOpen: false } }),
+    changes('Edit config/routes.ts', routes(2), routes(5)),
+    says('The loop now stops after three attempts, the waiting has a file of its own, and the guide says handbook throughout.'),
+  ];
+}
+
 function approvals(): Item[] {
   return [
     user('Run the tests and restart the service on staging.'),
@@ -158,12 +286,7 @@ function approvals(): Item[] {
       reason: 'The ask mode asks before every command.',
       choices: [ONCE, { id: 'allow-session', label: 'Allow this exact command for the session', role: 'session' }, { id: 'allow-alike', label: 'Allow `npm test \u2026` for the session', role: 'session' }, DENY],
     }),
-    asks(
-      'edit',
-      'Edit src/payment/charge.ts',
-      { kind: 'edit', body: '', reason: 'The ask mode asks before every change of a file.', choices: [ONCE, { id: 'allow-session', label: 'Allow this tool for the session', role: 'session' }, DENY] },
-      { diff: { label: 'src/payment/charge.ts', additions: 14, deletions: 3, canOpen: true } },
-    ),
+    asksChange('Edit src/payment/charge.ts', CHARGE, CHARGE_RETRIED),
     asks('other', 'Call create_issue on MCP server tracker', {
       kind: 'mcp',
       body: '{\n  "title": "Retry a failed payment twice",\n  "labels": ["payments"],\n  "body": "The charge is tried three times in all."\n}',
@@ -302,6 +425,11 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   'long-names': scene(longNames(), { running: true, runningSince: NOW - 80_000, context: { file: LONG_PATH } }),
   long: scene(long(150)),
   approvals: scene(approvals(), { running: true, runningSince: NOW - 20_000 }),
+  // The lines of a change, in the step that made it and where one waits for its answer.
+  changes: scene(changed()),
+  'approval-change': scene([user('The loop runs once too often.'), says('The bound is one too high. I will fix it.'), asksChange('Edit src/payment/charge.ts', CHARGE_RETRIED, CHARGE_FIXED)], { running: true, runningSince: NOW - 6000 }),
+  'approval-long': scene([user('Try the health check and the reports more often.'), says('Both are tried twice today. I will raise them to five.'), asksChange('Edit config/routes.ts', routes(2), routes(5))], { running: true, runningSince: NOW - 6000 }),
+  'approval-large': scene([user('Retry a failed payment.'), says('I will wrap the charge in a loop.'), asksChange('Edit src/payment/charge.ts', CHARGE, CHARGE_RETRIED)], { running: true, runningSince: NOW - 6000 }),
   risky: scene(risky(), { running: true, runningSince: NOW - 9000, ...(FRAME.mode === undefined ? {} : { mode: { ...FRAME.mode, current: 'auto' } }) }),
   question: scene(questions(), { running: true, runningSince: NOW - 30_000 }),
   'question-plain': scene(plainQuestion(), { running: true, runningSince: NOW - 5000 }),
@@ -378,6 +506,10 @@ export function answerTo(_scene: Scene, message: FromView): ToView[] {
     case 'getPicture': {
       const shape = SHAPES[message.id];
       return [shape === undefined ? { type: 'picture', id: message.id } : { type: 'picture', id: message.id, mimeType: 'image/bmp', data: bitmap(shape[0], shape[1]) }];
+    }
+    case 'getDiff': {
+      const texts = TEXTS.get(message.id);
+      return [{ type: 'diff', seq: message.seq, id: message.id, ...(texts === undefined ? {} : { diff: inlineDiff(texts.before, texts.after) }) }];
     }
     case 'searchFiles':
       return [{ type: 'files', seq: message.seq, paths: ['src/payment/retry.ts', 'src/payment/charge.ts', 'docs/payments.md'].filter((path) => path.includes(message.query)) }];

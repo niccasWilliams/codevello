@@ -627,6 +627,257 @@ button.row-head:hover {
   padding-left: 26px;
 }
 
+/* ----- the lines a step changed -----
+   Each line says by its sign what happened to it; the colours of the editor's own
+   comparison only repeat that. The ground is the editor's, so the tints read as they do there. */
+
+.diff {
+  --diff-ground: var(--vscode-editor-background);
+  --diff-added: var(--vscode-diffEditor-insertedLineBackground, color-mix(in srgb, var(--added) 16%, transparent));
+  --diff-removed: var(--vscode-diffEditor-removedLineBackground, color-mix(in srgb, var(--removed) 16%, transparent));
+  --diff-added-mark: var(--vscode-diffEditor-insertedTextBackground, color-mix(in srgb, var(--added) 30%, transparent));
+  --diff-removed-mark: var(--vscode-diffEditor-removedTextBackground, color-mix(in srgb, var(--removed) 30%, transparent));
+  min-width: 0;
+  margin: var(--s1) 0 var(--s2) 22px;
+  color: var(--vscode-editor-foreground, var(--fg));
+  background: var(--diff-ground);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* Where a change waits, its lines take the width of the card. */
+.item.approval > .diff,
+.item.approval > .diff-note {
+  margin: 0;
+}
+
+/* A long line moves here, and the page stays where it is. */
+.diff-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* The frame of the block says where the keys go: one around the lines alone would lie beneath the numbers. */
+.diff-scroll:focus-visible {
+  outline: none;
+}
+
+.diff:has(.diff-scroll:focus-visible) {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.diff-lines {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.diff-lines td {
+  padding: 0;
+  vertical-align: top;
+}
+
+/* The number and the sign stay in sight while the line moves beneath them. */
+.diff-gutter {
+  position: sticky;
+  left: 0;
+  width: 1%;
+  color: var(--muted);
+  background: var(--diff-ground);
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.diff-no {
+  display: inline-block;
+  min-width: 3ch;
+  padding-left: var(--s3);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-sign {
+  display: inline-block;
+  width: 2.2ch;
+  font-weight: 600;
+  text-align: center;
+}
+
+.diff-text {
+  padding-right: var(--s5);
+  white-space: pre;
+}
+
+/* An empty line is as high as any other. */
+.diff-code:empty::before {
+  content: '\200b';
+}
+
+.diff-row.added > td {
+  background: linear-gradient(var(--diff-added), var(--diff-added)), var(--diff-ground);
+}
+
+.diff-row.removed > td {
+  background: linear-gradient(var(--diff-removed), var(--diff-removed)), var(--diff-ground);
+}
+
+.diff-row.added .diff-sign {
+  color: var(--added);
+}
+
+.diff-row.removed .diff-sign {
+  color: var(--removed);
+}
+
+/* The part of a line that differs from the one it replaced. */
+.diff-mark {
+  border-radius: 2px;
+}
+
+.diff-row.added .diff-mark {
+  background: var(--diff-added-mark);
+}
+
+.diff-row.removed .diff-mark {
+  background: var(--diff-removed-mark);
+}
+
+/* What is said of a line and is not in the file. */
+.diff-aside {
+  margin-left: 1.5ch;
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+  font-style: italic;
+  user-select: none;
+}
+
+.diff-aside.before {
+  margin: 0 1.5ch 0 0;
+}
+
+/* Where a change waits for its answer, a line that changed is read whole and without a hand:
+   it wraps, and goes on a little further in, below its number and sign. The lines around
+   it are cut where the room ends; nothing moves sideways. */
+.diff.wraps .diff-scroll {
+  overflow-x: hidden;
+}
+
+.diff.wraps .diff-lines {
+  width: 100%;
+}
+
+/* A cell this narrow by its own word takes the room that is left and no more. */
+.diff.wraps .diff-text {
+  width: 99%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diff.wraps .diff-row:not(.same) > .diff-text {
+  padding-left: 2ch;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Of a line that is shown in part, every line of the view is filled: it has few places to break. */
+.diff.wraps .diff-row.cut > .diff-text {
+  word-break: break-all;
+}
+
+/* What is said of the rest of a line stays in one piece. */
+.diff.wraps .diff-aside {
+  display: inline-block;
+  text-indent: 0;
+}
+
+.diff-gap > td {
+  padding: 1px 0;
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+  font-size: var(--micro);
+  background: linear-gradient(var(--tint), var(--tint)), var(--diff-ground);
+  border-block: 1px solid var(--line);
+  user-select: none;
+}
+
+.diff-gap span {
+  position: sticky;
+  left: var(--s4);
+  display: inline-block;
+}
+
+.diff-word {
+  padding: 2px var(--s4);
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.diff-word:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+.diff-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s5);
+  padding: var(--s2) var(--s4);
+  color: var(--muted);
+  font-size: var(--small);
+  border-top: 1px solid var(--line);
+}
+
+.diff-note {
+  margin: var(--s1) 0 var(--s2) 22px;
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+/* High contrast fills nothing: a bar beside the line and a frame around what differs carry
+   it, solid for what came and dashed for what went, as the editor's comparison draws them. */
+.vscode-high-contrast .diff {
+  --diff-added: transparent;
+  --diff-removed: transparent;
+  --diff-added-mark: transparent;
+  --diff-removed-mark: transparent;
+}
+
+.vscode-high-contrast .diff-row.added > .diff-gutter {
+  box-shadow: inset 3px 0 0 var(--added);
+}
+
+.vscode-high-contrast .diff-row.removed > .diff-gutter {
+  background-image: repeating-linear-gradient(to bottom, var(--removed) 0 4px, transparent 4px 7px);
+  background-repeat: no-repeat;
+  background-size: 3px 100%;
+}
+
+.vscode-high-contrast .diff-row.added .diff-mark {
+  outline: 1px solid var(--vscode-diffEditor-insertedTextBorder, var(--added));
+  outline-offset: -1px;
+}
+
+.vscode-high-contrast .diff-row.removed .diff-mark {
+  outline: 1px dashed var(--vscode-diffEditor-removedTextBorder, var(--removed));
+  outline-offset: -1px;
+}
+
+/* In the narrowest side bar the lines begin where the step does. */
+@media (max-width: 340px) {
+  .diff,
+  .diff-note {
+    margin-left: 0;
+  }
+}
+
 .group-body {
   display: flex;
   flex-direction: column;

@@ -21,5 +21,6 @@ What the stand-in is like is said in the address:
 | `workbench.html?standin={"template":"none"}` | nobody named a template; also `own` (the repository is the template) and `missing` (the one named is not on this machine) |
 | `workbench.html?state=noFolder` | no folder open; also `starting`, `untrusted` |
 | `chat.html?scene=steps` | a scene of the chat; the names are the keys of `SCENES` |
+| `chat.html?scene=changes&theme=light` | the steps of a chat that changed files, each of which opens to its lines; `approval-change`, `approval-large` and `approval-long` (lines wider than the view) are changes that wait. The themes are those of the workbench |
 
 All options are in `StandInOptions`. Nothing here is part of the package.

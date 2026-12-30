@@ -35,6 +35,7 @@ import { ConnectionClosed, ErrorCode, RpcError } from '../agent/rpc';
 import type { Pending } from '../shared/attachments';
 import { type ChatEntry, insteadOfLast, RECENT_CHATS, refused, shownTitle } from '../shared/chats';
 import { withRequest } from '../shared/draft';
+import { inlineDiff } from '../shared/inlineDiff';
 import { Latest } from '../shared/latest';
 import type { FromView, HostCommand, ToView } from '../shared/messages';
 import type { ApprovalOutcome, AutoContext, Blocked, Change, Frame, SameFile, Select, SettingsSection, WaitingMessage } from '../shared/model';
@@ -1193,6 +1194,8 @@ export class ChatController {
         return this.answer(message.requestId, undefined, undefined);
       case 'openDiff':
         return this.openDiff(message.id);
+      case 'getDiff':
+        return this.tellDiff(message.seq, message.id);
       case 'proposal': {
         const proposal = this.transcript.proposal(message.id);
         if (proposal !== undefined && !this.host.preview(proposal)) {
@@ -1820,6 +1823,21 @@ export class ChatController {
       // With several chats the tab says whose change it is, where the answer is given.
       await this.diffs.open(diff, waits && this.host.count() > 1 ? `${label} \u00b7 ${this.summary(false).title}` : label, waits ? `${this.key}/${itemId}` : undefined);
     }
+  }
+
+  /**
+   * The lines a step changed, for the chat to show them where the step is. Only the lines
+   * that are shown go to the page: it is told nothing of a file beyond what it draws.
+   */
+  private async tellDiff(seq: number, itemId: string): Promise<void> {
+    const transcript = this.transcript;
+    await this.loadTexts(itemId);
+    if (transcript !== this.transcript) {
+      return;
+    }
+    const diff = transcript.diff(itemId);
+    // An answer to what the page asked: nothing of the chat changed by it.
+    this.post?.({ type: 'diff', seq, id: itemId, ...(diff === undefined ? {} : { diff: inlineDiff(diff.before, diff.after) }) });
   }
 
   /** All changes of an answer in one editor, file below file. */

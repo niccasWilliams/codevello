@@ -8,7 +8,7 @@ import { keepOnly, pictureTold } from './attach';
 import { closePicture } from './lightbox';
 import { Composer } from './composer';
 import { elapsed } from '../shared/steps';
-import { button, exact, h, icon, set } from './dom';
+import { button, exact, h, icon, set, whenReleased } from './dom';
 import { OverviewStrip } from './overview';
 import { blockedPanel, welcome } from './panels';
 import { TranscriptView } from './transcript';
@@ -272,6 +272,9 @@ function receive(message: ToView): void {
       return composer.scale(message.images);
     case 'picture':
       return pictureTold(message.id, message.data);
+    case 'diff':
+      // It draws a step anew at a moment nobody chose: a press that is under way ends first.
+      return whenReleased(() => transcript.diffTold(message.seq, message.diff));
   }
 }
 

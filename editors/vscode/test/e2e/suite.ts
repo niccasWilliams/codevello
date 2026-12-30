@@ -16,7 +16,7 @@ import { gitlab } from './gitlab';
 import { workbench } from './workbench';
 import { StandIn } from '../standin/workbench';
 import { handOver } from './handOver';
-import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, QUESTION, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
+import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, QUESTION, ROUTES, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 
@@ -129,6 +129,28 @@ async function aPlainAnswerIsStreamed(api: TestApi): Promise<void> {
   await shot('light-answer');
 }
 
+/** The lines of a change as the view draws them: each with its sign and its number, and what is set off in them. */
+interface ShownLines {
+  readonly lines: string[];
+  readonly marks: string[];
+  /** A line too long for the view moves in its block: the chat itself is no wider than its room. */
+  readonly pageIsWider: boolean;
+}
+
+const shownLines = (within: string): Promise<ShownLines | null> =>
+  inView<ShownLines | null>(
+    `(() => { const block = doc.querySelector(${JSON.stringify(`${within} .diff`)}); const scroller = doc.querySelector('.scroller'); return block === null ? null : {
+      lines: [...block.querySelectorAll('.diff-row')].map((row) => row.querySelector('.diff-sign > span').textContent + row.querySelector('.diff-no').textContent + ' ' + row.querySelector('.diff-code').textContent),
+      marks: [...block.querySelectorAll('.diff-mark')].map((mark) => mark.textContent),
+      pageIsWider: scroller.scrollWidth > scroller.clientWidth }; })()`,
+  );
+
+/** Back to where the chat goes on, after a step further up was looked at. */
+const toTheEnd = (): Promise<boolean> => inView<boolean>("(() => { const room = doc.querySelector('.scroller'); room.scrollTop = room.scrollHeight; return true; })()");
+
+/** The change of the guide, as its lines read in the chat. */
+const GUIDE_LINES: ShownLines = { lines: ['1 # Guide', '2 ', `\u22123 ${BEFORE}`, `+3 ${AFTER}`], marks: ['30', '60'], pageIsWider: false };
+
 async function anEditWaitsForApprovalAndIsShownAsADiff(api: TestApi): Promise<void> {
   await asked(api, PROMPTS.edit);
   const edit = await waitingEdit(api, 0);
@@ -136,6 +158,13 @@ async function anEditWaitsForApprovalAndIsShownAsADiff(api: TestApi): Promise<vo
   assert.deepEqual(edit.diff, { label: GUIDE, canOpen: true, additions: 1, deletions: 1 });
   // In this mode every change asks, so there is no "for the session" to offer.
   assert.deepEqual(edit.approval?.choices.map((choice) => choice.role), ['once', 'deny']);
+  // The change is in sight where it is asked for, and so are its answers below it.
+  const lines = await until('the lines of the change in its approval', async () => (await shownLines('.item.approval')) ?? undefined);
+  assert.deepEqual(lines, GUIDE_LINES);
+  const answers = await inView<{ below: boolean; inSight: boolean }>(
+    "(() => { const card = doc.querySelector('.item.approval'); const [lines, choices, room] = [card.querySelector('.diff'), card.querySelector('.choices'), doc.querySelector('.scroller')].map((part) => part.getBoundingClientRect()); return { below: choices.top >= lines.bottom, inSight: choices.bottom <= room.bottom && lines.top >= room.top }; })()",
+  );
+  assert.deepEqual(answers, { below: true, inSight: true });
   await shot('light-approval');
   await theme('Default Dark Modern');
   await shot('dark-approval');
@@ -300,6 +329,16 @@ async function allowingOnceWritesTheFile(api: TestApi): Promise<void> {
   assert.equal(tools(api)[1]?.status, 'done');
   assert.equal(lastText(api), ANSWERS.edited);
   await shot('dark-done');
+  // The step opens to the lines it changed, and closes again.
+  const head = '.row.tool[data-status="done"] > .row-line > button.row-head';
+  assert.equal(await shownLines('.row.tool[data-status="done"]'), null, 'closed, a step shows one line');
+  await press(head);
+  const lines = await until('the lines of the change in its step', async () => (await shownLines('.row.tool[data-status="done"]')) ?? undefined);
+  assert.deepEqual(lines, GUIDE_LINES);
+  await shot('dark-done-lines');
+  await press(head);
+  await until('the step to close', async () => (await shownLines('.row.tool[data-status="done"]')) === null);
+  await toTheEnd();
 }
 
 /** The lists above the prompt, as they read: each entry with what stands beside its name. */
@@ -1179,7 +1218,7 @@ const shownChat = (): Promise<Shown> =>
   inView<Shown>(
     `(() => { const scroller = doc.querySelector('.scroller');
       return { items: Number(doc.querySelector('.transcript').dataset.items ?? -1),
-        openDiff: [...doc.querySelectorAll('.transcript button')].filter((entry) => /review diff/i.test(entry.textContent)).length,
+        openDiff: [...doc.querySelectorAll('.transcript button')].filter((entry) => /open diff/i.test(entry.textContent)).length,
         approvals: doc.querySelectorAll('.item.approval, .choices button, .question .options button').length,
         stats: [...doc.querySelectorAll('.stats')].map((entry) => entry.getAttribute('aria-label')),
         viewChanges: doc.querySelectorAll('.item.changes [data-focus="view"]').length,
@@ -1395,6 +1434,13 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
   assert.equal(shown.overflows, true);
   assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
   await shot('chats-reopened');
+  // The lines of a change in a chat that was opened again come from the program when its step is opened.
+  await press('.row.tool[data-status="done"] > .row-line > button.row-head');
+  assert.deepEqual(await until('the lines of the change that was kept', async () => (await shownLines('.row.tool[data-status="done"]')) ?? undefined), GUIDE_LINES);
+  await shot('chats-reopened-lines');
+  await press('.row.tool[data-status="done"] > .row-line > button.row-head');
+  await until('the step to close', async () => (await shownLines('.row.tool[data-status="done"]')) === null);
+  await toTheEnd();
   // The texts come from the program when they are asked for.
   await press('.item.changes [data-focus="view"]');
   await until('all changes in one view', () => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Changes of this answer (1 file)');
@@ -2447,11 +2493,85 @@ async function whatIsNotSavedIsReadAndNeverPassedOver(api: TestApi): Promise<voi
   await vscode.commands.executeCommand('workbench.action.files.revert');
 }
 
+/** What of a change far inside a long line is in sight, where its lines are drawn in `within`. */
+interface LongLine {
+  /** What is set off in the lines, and whether each is in sight without moving anything. */
+  readonly marks: { text: string; inSight: boolean }[];
+  /** The lines could be moved sideways, and how far they are. */
+  readonly moves: boolean;
+  readonly moved: number;
+  /** How many lines of the view each line that changed takes. */
+  readonly takes: number[];
+  /** What is said of the parts of a line that are left out. */
+  readonly asides: string[];
+}
+
+const longLine = (within: string): Promise<LongLine | null> =>
+  inView<LongLine | null>(
+    `(() => { const block = doc.querySelector(${JSON.stringify(`${within} .diff`)}); const lines = block?.querySelector('.diff-scroll'); if (!lines) { return null; }
+      const room = lines.getBoundingClientRect(); const page = doc.querySelector('.scroller').getBoundingClientRect(); const left = room.left + lines.querySelector('.diff-gutter').offsetWidth;
+      const high = parseFloat(win.getComputedStyle(lines.querySelector('.diff-lines')).lineHeight);
+      return { marks: [...block.querySelectorAll('.diff-mark')].map((mark) => { const at = mark.getBoundingClientRect(); return { text: mark.textContent, inSight: at.left >= left && at.right <= room.right && at.top >= page.top && at.bottom <= page.bottom }; }),
+        moves: lines.scrollWidth > lines.clientWidth, moved: Math.round(lines.scrollLeft),
+        takes: [...block.querySelectorAll('.diff-row:not(.same)')].map((row) => Math.round(row.getBoundingClientRect().height / high)),
+        asides: [...block.querySelectorAll('.diff-aside')].map((aside) => aside.textContent) }; })()`,
+  );
+
+/**
+ * A value far inside a line wider than any view. Where the change waits, both lines are
+ * read without moving anything: wrapped, and of so long a line the part with the change.
+ * The step that made it opens at the change.
+ */
+async function aChangeFarInsideALongLineIsInSight(api: TestApi): Promise<void> {
+  writeFileSync(join(PROJECT, ROUTES.file), ROUTES.text);
+  const before = tools(api).length;
+  await asked(api, PROMPTS.long);
+  const edit = await waitingEdit(api, before);
+  assert.equal(edit.diff?.label, ROUTES.file);
+  const readWhereItWaits = async (): Promise<void> => {
+    // Which part of the line is shown is known once the lines are laid out.
+    const waits = await until('the part with the change where it waits', async () => {
+      const seen = await longLine('.item.approval');
+      return seen !== null && seen.asides.length > 0 && seen.marks.every((mark) => mark.inSight) ? seen : undefined;
+    });
+    assert.deepEqual(waits.marks, [{ text: '2', inSight: true }, { text: '5', inSight: true }]);
+    assert.equal(waits.moves, false, 'nothing is left to move sideways');
+    assert.ok(waits.takes.length === 2 && waits.takes.every((lines) => lines > 1 && lines <= 7), `lines taken: ${waits.takes.join(', ')}`);
+    assert.ok(waits.asides.length === 4 && waits.asides.every((aside) => /^[\d,]+ characters before \u2026$|^\u2026 [\d,]+ more characters$/.test(aside)), waits.asides.join(' | '));
+    const answers = await inView<boolean>(
+      "(() => { const [choices, room] = [doc.querySelector('.item.approval .choices'), doc.querySelector('.scroller')].map((part) => part.getBoundingClientRect()); return choices.top >= room.top && choices.bottom <= room.bottom; })()",
+    );
+    assert.equal(answers, true, 'the answers are in sight below the lines');
+  };
+  await readWhereItWaits();
+  // The same in the narrowest side bar there is, where a run takes pictures.
+  for (const [short, long] of [['light', 'Default Light Modern'], ['dark', 'Default Dark Modern']] as const) {
+    await theme(long);
+    await shot(`long-line-waits-${short}`, { width: 900, height: 760, scale: 1, withoutTitle: true, sideBar: 280 });
+  }
+  await readWhereItWaits();
+  assert.ok(edit.approval);
+  await api.controller.receive({ type: 'approve', requestId: edit.approval.requestId, choice: 'allow-once' });
+  await idle(api);
+  assert.ok(readFileSync(join(PROJECT, ROUTES.file), 'utf8').includes(ROUTES.after));
+  // Opened, the step shows its lines as long as they are, moved to what changed in them.
+  const row = `.row.tool[data-status="done"]:has(.row-title[title*="${ROUTES.file}"])`;
+  await press(`${row} > .row-line > button.row-head`);
+  const opened = await until('the lines of the step', async () => {
+    const seen = await longLine(row);
+    return seen !== null && seen.marks.length > 0 ? seen : undefined;
+  });
+  assert.deepEqual(opened.marks, [{ text: '2', inSight: true }, { text: '5', inSight: true }]);
+  assert.ok(opened.moves && opened.moved > 0, `moved by ${opened.moved}`);
+  assert.deepEqual(opened.takes, [1, 1], 'a step that is read later keeps a line a line');
+  await shot('long-line-step');
+}
+
 async function changes(api: TestApi): Promise<void> {
   standInForQuestions();
   await openView(api);
   await ready(api);
-  for (const step of [aFailedRequestIsRepeatedWithAPress, theChangesOfAnAnswerAreTakenBack, whatIsNotSavedIsReadAndNeverPassedOver]) {
+  for (const step of [aFailedRequestIsRepeatedWithAPress, theChangesOfAnAnswerAreTakenBack, whatIsNotSavedIsReadAndNeverPassedOver, aChangeFarInsideALongLineIsInSight]) {
     await step(api);
     console.log(`  ok  ${step.name}`);
   }
