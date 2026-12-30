@@ -4,8 +4,30 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
-## Unreleased
+## 0.5.0
 
+- **The map is drawn as works**: the parts other repositories make at the top, the pipeline below
+  them, a warehouse for every registry at the bottom, and in red what jobs cannot reach. It is
+  fitted into the window. Questions such as **How is our image made?** light up the way, and
+  picking a part says in a sentence what it is.
+- A whole folder is drawn as **Lines**: one line for every component, package, image and module
+  that is shared, with the version at every stop. **World** shows the works in three dimensions,
+  for those who like to look around.
+- **Pipeline** follows by itself while it is in sight. Jobs that wait for a press say so and are
+  started there, and a failed one is run again. Logs have the colours of the terminal, steps to
+  fold and **Find**, and the likely cause of a failure stands first.
+- **Branches** begins with where you are and the one step to do next, and draws every branch
+  against the one new work starts from. **Here and on the server** lists the branches and tags
+  that differ, with the step that settles each. Every step is shown before it is made.
+- **Template** and **Environment** say in one sentence how things stand, with a picture and the
+  one thing to do.
+- **Help in `.gitlab-ci.yml` where nothing is written yet**: the list of what fits opens by itself
+  on a new line, required inputs of a component are filled in with a click, and variables are
+  sorted by what exists at that place, with their meaning and an example.
+- Components that are not on this machine are read from your GitLab server, if you are signed in
+  there. "No local copy was found" for a component that exists is gone.
+- **What a step changed is shown in the chat**, in the colours of the language and with the part
+  of a line that differs set off, also before you allow the change.
 - **Codevello can read in other repositories**, such as the one of a CI component or an SDK. It
   asks once for each, with its name and place: once, for this chat or always. The folders open
   in the window need no question. It never changes anything there, in no mode. **Behavior** in
@@ -20,6 +42,8 @@ version. What changed in the program is in the
 - Every entry leads to its line, the entry the cursor is in is marked, and the page follows the
   text while you type. If the text cannot be read, it says at which line and keeps what it showed.
 - A user, a password or a token in the address of a source is never shown.
+- **What commands print takes less room in the conversation**: colours, progress bars and long rows
+  of passed tests are left out. Failures, warnings and totals stay.
 
 ## 0.4.1
 
