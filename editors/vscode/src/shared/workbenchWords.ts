@@ -2,7 +2,7 @@
 // so that the same fact reads the same in the strip, in the tab and beside a line of code.
 
 import type { Handed } from './workbenchMessages';
-import type { Certainty, Origin, PlanStep, RunState, StrategyPlan, VersionUse } from './workbench';
+import type { Certainty, Origin, PlanStep, RunState, StrategyPlan, SyncAnswer, VersionUse } from './workbench';
 
 /** How a version is held, in words somebody new to pipelines understands. */
 export function pinWords(use: Pick<VersionUse, 'pin' | 'written'> & Partial<Pick<VersionUse, 'kind' | 'locked'>>): string {
@@ -312,4 +312,30 @@ export function tasksAhead(ahead: readonly Handed[]): { readonly go: string | nu
     had > 0 ? (had === all ? 'Each of these tasks has a chat that is open' : `${plural(had, 'task')} ${had === 1 ? 'has' : 'have'} a chat that is open`) : '',
   ].filter((part) => part !== '');
   return { go, text: `${parts.join('. ')}.`, tone };
+}
+
+/**
+ * What the state of a tag means for whoever is about to choose it by name. Empty where it is
+ * as on the server, and where the server was not asked: then nothing is known to differ.
+ */
+export function tagNote(sync: SyncAnswer | undefined, name: string): string {
+  if (sync?.basis !== 'server') {
+    return '';
+  }
+  const group = sync.tags.find((one) => one.entries.some((entry) => entry.name === name));
+  return group?.state === 'differs' ? 'another commit here' : group?.state === 'onlyThere' ? 'not fetched' : '';
+}
+
+/**
+ * How far a branch and the one it goes to are apart, without the words of Git: what the
+ * branch has of its own, and what the other one got since.
+ */
+export function apartWords(own: number, since: number, other: string): string {
+  const mine = own === 0 ? 'Nothing of your own yet' : `${plural(own, 'commit')} of your own`;
+  return since === 0 ? mine : `${mine} \u00b7 ${since} new in ${other}`;
+}
+
+/** What the tab says when names are not as on the server. Empty for none. */
+export function differWords(amount: number): string {
+  return amount <= 0 ? '' : `${amount} ${amount === 1 ? 'differs' : 'differ'}`;
 }

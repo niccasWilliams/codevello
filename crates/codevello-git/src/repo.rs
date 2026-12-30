@@ -9,7 +9,7 @@
 use crate::error::{from_server, said, GitError};
 use crate::names::{is_commit_id, is_ref_name};
 use crate::process::{run, Finished};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -634,6 +634,49 @@ impl Repo {
             .read(&["merge-base", "--is-ancestor", commit, holder])
             .await?;
         Ok(done.ok())
+    }
+
+    /// Which of these commits are in this repository. One that the server names may not have
+    /// been fetched yet.
+    pub(crate) async fn known(&self, commits: &[&str]) -> Result<HashSet<String>, GitError> {
+        let ids = commits.iter().filter(|id| is_commit_id(id));
+        let lines: Vec<String> = ids.map(|id| format!("{id}^{{commit}}\n")).collect();
+        let asked = lines.concat();
+        if asked.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let format = "--batch-check=%(objectname) %(objecttype)";
+        let done = self
+            .read_with(&["cat-file", format], &[], Some(asked.into_bytes()))
+            .await?;
+        let text = done.text();
+        let found = text.lines().filter_map(|line| line.strip_suffix(" commit"));
+        Ok(found.map(str::to_owned).collect())
+    }
+
+    /// The first line and the date of each of these commits, by commit. All of them have to
+    /// be here.
+    pub(crate) async fn described(
+        &self,
+        commits: &[&str],
+    ) -> Result<BTreeMap<String, (String, String)>, GitError> {
+        if commits.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut arguments = vec![
+            "log",
+            "--no-ext-diff",
+            "--no-walk=unsorted",
+            "--format=%H%x00%s%x00%cI",
+        ];
+        arguments.extend(commits);
+        let text = self.ask(&arguments).await?;
+        let one = |line: &str| {
+            let mut fields = line.split('\0');
+            let (id, subject, date) = (fields.next()?, fields.next()?, fields.next()?);
+            Some((id.to_owned(), (subject.to_owned(), date.to_owned())))
+        };
+        Ok(text.lines().filter_map(one).collect())
     }
 
     /// Files that differ between two commits.

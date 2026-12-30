@@ -17,6 +17,7 @@ mod process;
 mod repo;
 mod status;
 mod strategy;
+pub mod sync;
 mod version;
 mod web;
 mod words;

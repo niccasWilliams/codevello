@@ -4,4 +4,6 @@
 @import './terraform.css';
 @import './scene.css';
 @import './tabs.css';
+@import './sync.css';
+@import './branches.css';
 @import './pipeline.css';

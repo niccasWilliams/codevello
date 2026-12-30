@@ -27,6 +27,9 @@ pub struct Branch {
     pub last_commit: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// The branch `ahead` and `behind` are counted against, if it could be found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
 }
 
 struct Found {
@@ -79,6 +82,7 @@ impl Desk {
                 merged,
                 last_commit: one.date,
                 author: (!one.author.is_empty()).then_some(one.author),
+                against: start.is_some().then(|| self.strategy.start_from.clone()),
             });
         }
         Ok(branches)

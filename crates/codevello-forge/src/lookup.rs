@@ -49,30 +49,28 @@ pub struct Lookup {
 pub fn remotes_of(root: &Path) -> Vec<Remote> {
     let repo = Repo::open(root).or_else(|| Repo::around(root));
     let remotes = repo.map(|repo| repo.git.remotes()).unwrap_or_default();
-    let mut found = Vec::new();
-    for remote in &remotes {
-        let Some(Project { host, path }) = Project::from_address(&remote.url) else {
-            continue;
-        };
-        let is_ssh = !remote
-            .url
-            .trim_start()
-            .to_ascii_lowercase()
-            .starts_with("http");
-        // The name may be one only this machine knows. It can also be the one of a server.
-        let behind = is_ssh.then(|| behind_ssh_name(&host)).flatten();
-        found.extend(
-            [Some(host), behind]
-                .into_iter()
-                .flatten()
-                .map(|host| Remote {
-                    host,
-                    path: path.clone(),
-                    is_ssh,
-                }),
-        );
-    }
-    found
+    (remotes.iter())
+        .flat_map(|remote| remotes_at(&remote.url))
+        .collect()
+}
+
+/// Where the address of a remote leads, if it names a project. It is two places if the name of the
+/// server may be one that only this machine knows.
+pub fn remotes_at(url: &str) -> Vec<Remote> {
+    let Some(Project { host, path }) = Project::from_address(url) else {
+        return Vec::new();
+    };
+    let is_ssh = !url.trim_start().to_ascii_lowercase().starts_with("http");
+    // It can also be the name of a server.
+    let behind = is_ssh.then(|| behind_ssh_name(&host)).flatten();
+    let hosts = [Some(host), behind].into_iter().flatten();
+    hosts
+        .map(|host| Remote {
+            host,
+            path: path.clone(),
+            is_ssh,
+        })
+        .collect()
 }
 
 fn refusal(why: String) -> Refusal {

@@ -3,10 +3,10 @@
 // by picking one. Below it: who uses this repository, and the guided way to replace a version
 // that is already out, which first offers the way that breaks nobody.
 
-import type { GitStatus, ProtectedRefs, Versions, VersionUse } from '../../shared/workbench';
+import type { GitStatus, ProtectedRefs, SyncAnswer, Versions, VersionUse } from '../../shared/workbench';
 import type { Intent } from '../../shared/workbenchMessages';
 import { gitStatus, protectedRefs, versions as readVersions } from '../../shared/workbenchRead';
-import { inVariable, moves, pinWords, plural, useStateWords } from '../../shared/workbenchWords';
+import { inVariable, moves, pinWords, plural, tagNote, useStateWords } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, set } from '../../webview/dom';
 import { openMenu } from '../../webview/menu';
 import { field, input, segmented, status } from '../../webview/parts';
@@ -47,6 +47,8 @@ export class VersionsPart implements Part {
   private data: Versions | undefined;
   private refs: ProtectedRefs | undefined;
   private git: GitStatus | undefined;
+  /** How the tags here stand against the server: said next to a version one is about to choose. */
+  private sync: SyncAnswer | undefined;
   private only: 'all' | 'look' = kept()['versionsOnly'] === 'look' ? 'look' : 'all';
   private replacing = false;
   private old = true;
@@ -129,6 +131,15 @@ export class VersionsPart implements Part {
       if (seq !== this.seq) {
         return;
       }
+      // Nothing waits for the comparison with the server: it is read when a version is chosen.
+      this.shell.sync().then(
+        (sync) => {
+          if (seq === this.seq) {
+            this.sync = sync;
+          }
+        },
+        () => undefined,
+      );
       // The same facts again: every row and button stays the one it was.
       if (this.drawn.changed(data, refs, git, this.shell.gitlab())) {
         [this.data, this.refs, this.git] = [data, refs, git];
@@ -217,7 +228,16 @@ export class VersionsPart implements Part {
         label: 'Version to replace',
         anchor: event.currentTarget as HTMLElement,
         search: tags.length > 8,
-        groups: [{ name: 'Published versions', entries: tags.slice(0, 80).map((entry) => ({ value: entry.name, name: entry.name, ...(entry.protected ? { meta: 'protected' } : {}) })) }],
+        groups: [
+          {
+            name: 'Published versions',
+            entries: tags.slice(0, 80).map((entry) => {
+              // A version that is another commit on this machine is said so where it is chosen.
+              const meta = [entry.protected ? 'protected' : '', tagNote(this.sync, entry.name)].filter((part) => part !== '').join(', ');
+              return { value: entry.name, name: entry.name, ...(meta === '' ? {} : { meta }) };
+            }),
+          },
+        ],
         current: chosen,
         onPick: (value) => {
           chosen = value;

@@ -1,0 +1,289 @@
+/* The Branches part: first where one is and the one thing to do next, then the way to the
+   main branch, then every branch as a small picture against the branch new work starts from.
+   Headings are larger here than the small capitals elsewhere: this part is read by people
+   who do not know yet what to look for. */
+
+.branches-part {
+  gap: var(--s7);
+}
+
+/* ----- what is the Branches part's own in the head ----- */
+
+/* A heading of a group here is one of those above, also where the group is drawn by a part
+   that knows only the small capitals. */
+.branch-body .block > h3 {
+  gap: var(--s4);
+  padding-bottom: 0;
+  border-bottom: 0;
+  font-size: 1.25em;
+  line-height: 1.25;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fg);
+}
+
+.tab-said code {
+  font-size: 0.92em;
+}
+
+.tab-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+/* The one step that stands out: the only filled button of the part, and what it does. */
+.branch-next {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+}
+
+.branch-next .muted {
+  flex: 1 1 30ch;
+  max-width: 64ch;
+  font-size: var(--small);
+}
+
+.branch-next-what {
+  color: var(--fg);
+}
+
+.branch-next .primary {
+  min-height: 30px;
+  padding: 0 var(--s6);
+}
+
+/* The way to the main branch, what comes after the next step, and what can be begun. */
+.branch-way {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+}
+
+.branch-starts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  font-size: var(--small);
+}
+
+.branch-starts .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* What comes after it: said, and kept small. */
+.then-steps {
+  gap: 0;
+  font-size: var(--small);
+}
+
+.then-steps li {
+  justify-content: flex-start;
+  padding: var(--s2) 0;
+}
+
+.then-steps li + li {
+  border-top: 0;
+}
+
+/* ----- every branch as a picture ----- */
+
+.lanes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.lanes-lead {
+  max-width: 86ch;
+}
+
+.lane-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s6);
+  margin: 0;
+  font-size: var(--small);
+}
+
+.lane-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.lane-sign {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+/* The name, the picture, what can be done: the same three columns in every row. */
+.branch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 250px 112px;
+  column-gap: var(--s6);
+}
+
+.branch-row .row-ways {
+  justify-content: flex-end;
+}
+
+.lane {
+  flex: none;
+  max-width: 100%;
+  overflow: visible;
+}
+
+/* The other branch is a thin line, the branch itself a strong one. */
+.lane-base {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.lane-fork,
+.lane-base-end {
+  fill: var(--muted);
+}
+
+.lane-own {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.lane-here {
+  fill: var(--fg);
+}
+
+.lane-server {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.5;
+}
+
+/* Commits that are on the server and not here: a line that is not drawn through. */
+.lane-beyond {
+  stroke: var(--fg);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 3;
+}
+
+.row.current .lane-own {
+  stroke: var(--accent);
+}
+
+.row.current .lane-here {
+  fill: var(--accent);
+}
+
+.lane-words {
+  font-size: 11px;
+  fill: var(--muted);
+}
+
+.row.older {
+  justify-content: flex-start;
+  font-size: var(--small);
+}
+
+.fetched {
+  font-size: var(--small);
+}
+
+/* ----- the words of this part, for whoever wants them ----- */
+
+.glossary > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s2) var(--s1) 0;
+  border-radius: 2px;
+  font-size: var(--small);
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.glossary > summary::-webkit-details-marker {
+  display: none;
+}
+
+.glossary > summary:hover {
+  color: var(--fg);
+}
+
+.glossary > summary .icon {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--fast) var(--ease);
+}
+
+.glossary[open] > summary .icon {
+  transform: rotate(90deg);
+}
+
+.glossary dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: var(--s3) 0 0;
+  max-width: 86ch;
+  font-size: var(--small);
+}
+
+.glossary dl > div {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  column-gap: var(--s4);
+}
+
+.glossary dt {
+  font-weight: 600;
+}
+
+.glossary dd {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* ----- narrow: the picture goes under the name ----- */
+
+@media (max-width: 860px) {
+  .branch-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--s2);
+  }
+
+  .branch-row .row-ways {
+    justify-content: flex-start;
+  }
+
+  .glossary dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* High contrast: the line of the branch one is on is the strongest in its picture. */
+.vscode-high-contrast .row.current .lane-own {
+  stroke: var(--fg);
+  stroke-width: 3;
+}
+
+.vscode-high-contrast .row.current .lane-here {
+  fill: var(--fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glossary > summary .icon {
+    transition: none;
+  }
+}

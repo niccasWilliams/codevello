@@ -10,8 +10,6 @@ use crate::version::{next, parse, part_of, series, tags, Tag};
 use crate::words::command;
 use serde::Deserialize;
 
-const PIPELINE: &str = ".gitlab-ci.yml";
-
 #[derive(Deserialize)]
 pub(super) struct NewTag {
     /// Absent or empty: the next version is suggested.
@@ -101,8 +99,7 @@ impl Change for NewTag {
             format!("Push this one tag to `{remote}`."),
             Some(command(&["push", &remote, &full])),
         );
-        let pipeline = format!("{commit}:{PIPELINE}");
-        if desk.repo.read(&["cat-file", "-e", &pipeline]).await?.ok() {
+        if desk.has_pipeline(&commit).await? {
             preview.warn("The pipeline for tags starts by itself. If it publishes something, others can use it at once.");
         }
         desk.mention_hook(&mut preview, "pre-push");

@@ -1,7 +1,7 @@
 // What every part of the workbench shares: the way to the host, the signs for kinds and
 // states, and what stands in place of something that could not be read.
 
-import type { ActionRequest, Certainty, Finding, GitlabStatus, MapNode, Outcome, Overview, Place, RunState, Terraform } from '../../shared/workbench';
+import type { ActionRequest, Certainty, Finding, GitlabStatus, MapNode, Outcome, Overview, Place, RunState, SyncAnswer, Terraform } from '../../shared/workbench';
 import type { Failure, Intent, WorkbenchPart } from '../../shared/workbenchMessages';
 import { CERTAINTY_WORDS, RUN_WORDS } from '../../shared/workbenchWords';
 import { button, exact, h, icon, type IconName, worded } from '../../webview/dom';
@@ -24,6 +24,11 @@ export interface Shell extends ChangeHost {
   terraform(folder?: string): Promise<Terraform>;
   /** Where this repository lies on this machine. */
   path(): string | undefined;
+  /**
+   * How this checkout stands against its server. Asked once and shared by the head and the
+   * parts; `again` asks anew whatever is known.
+   */
+  sync(again?: boolean): Promise<SyncAnswer>;
 }
 
 /**

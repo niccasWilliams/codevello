@@ -156,6 +156,10 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: tools.project, encoding: 'utf8' }).trim(), named.trim(), 'the branch is the one that was shown');
   await until('the page to show the new branch', async () => (await text('.path-name')) === named.trim());
   await shot('workbench-real-branches-dark', SIZE);
+  // The real program compares the checkout with its server. This one has none, and says so.
+  await until('the comparison of the real program', async () => /no server yet/.test(await text('.sync-top')));
+  assert.equal(await count('.sync-row, .sync-fold'), 0);
+  assert.equal(await text('#wb-tab-branches .wb-badge'), '');
 
   // A plan for another way of working, made by the real program. Looking changes nothing;
   // the plan is kept and forgotten through the same preview as every other change.
@@ -795,6 +799,148 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
     await shot(`workbench-map-${name}`, SIZE);
   }
   await theme('Default Dark Modern');
+
+  // ----- here and on the server: what differs is said first, and put right by a click -----
+
+  const SYNC_SIZE = { width: 1280, height: 800, scale: 1, sideBar: 300 };
+  /** Brings `anchor` to the top of the panel. Only the panel scrolls: the head and the tabs stay. */
+  const toTop = (anchor: string): Promise<boolean> =>
+    read<boolean>(`(() => { const panel = doc.querySelector('.wb-panel'); panel.scrollTop += doc.querySelector(${quoted(anchor)}).getBoundingClientRect().top - panel.getBoundingClientRect().top - 12; return true; })()`);
+  const syncShot = async (name: string, anchor = '.sync-place'): Promise<void> => {
+    await toTop(anchor);
+    await pause(200);
+    await shot(`${name}-dark`, SYNC_SIZE);
+    await theme('Default Light Modern');
+    await shot(`${name}-light`, SYNC_SIZE);
+    await theme('Default Dark Modern');
+    // The window goes back to its own size after a picture. What follows waits for that.
+    await pause(1_500);
+  };
+  const badge = (): Promise<string> => text('#wb-tab-branches .wb-badge');
+  await tab('Branches');
+  await until('what differs from the server', async () => (await text('.sync-row.of-tag.onlyHere .sync-state')) === 'Only here');
+  assert.equal(await badge(), '6 differ', 'the head hints at it, and no more');
+  assert.equal(await read<string>(`doc.querySelector('#wb-tab-branches').getAttribute('aria-label')`), 'Branches, 6 differ from the server', 'and whoever does not see the page hears it');
+
+  // The head is built as in the other parts: the name, one line, the state in a sentence, and
+  // one thing to do next with the only button that stands out. The picture follows.
+  assert.equal(await text('.branches-part .tab-name h2'), 'Branches');
+  assert.equal(await text('.branches-part .tab-said strong'), 'You are on feature/SHOP-412-retry-payments.');
+  assert.match(await text('.branches-part .tab-said-more'), /2 changed files and 1 new file not committed yet\./);
+  assert.equal(await read<string>(`doc.querySelector('.branches-part .tab-said').getAttribute('role')`), 'status');
+  assert.match(await text('.branches-part .tab-main'), /Bring 2 new commits of dev into this branch/);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.branches-part button.primary')].map((el) => el.textContent)`), ['Update from dev'], 'one main step, and no second one beside it');
+  assert.deepEqual(await read<string[]>(`[...doc.querySelector('.branches-part').children].slice(0, 2).map((el) => el.className)`), ['tab-head', 'branch-way'], 'the way to the main branch comes right after the head');
+  assert.equal(await read<boolean>(`(() => { const way = doc.querySelector('.branches-part .path').getBoundingClientRect(); const panel = doc.querySelector('.wb-panel').getBoundingClientRect(); return way.bottom <= panel.bottom; })()`), true, 'all of it is in sight without scrolling');
+  // No word of Git where a plain one does: what a branch has of its own, and what the other one got.
+  assert.match(await text('.path-you'), /5 commits of your own \u00b7 2 new in dev/);
+  assert.equal(await read<boolean>(`/\\d+ ahead|\\d+ behind|upstream|rebase/i.test(doc.querySelector('.branches-part').textContent)`), false);
+  // Every branch is a picture against the branch new work starts from, and the picture is read out.
+  assert.equal(await count('.branch-row svg.lane'), 6);
+  assert.equal(await read<string>(`doc.querySelector('.branch-row.current svg.lane').getAttribute('aria-label')`), '5 commits of its own, and dev got 2 since. The server does not have all of it yet.');
+  assert.deepEqual(await read<number[]>(`['.lane-here', '.lane-server'].map((sign) => doc.querySelectorAll('.branch-row.current svg.lane ' + sign).length)`), [1, 1], 'here and on the server, each with a sign of its own');
+  assert.match(await text('.lane-legend'), /on this machine.*on the server/);
+  assert.equal(await read<boolean>(`doc.querySelector('.glossary').open`), false, 'what the words mean is there for whoever asks');
+  assert.equal(await count('.branches-part [style]'), 0, 'nothing is drawn by a style of its own, which the page is not allowed');
+  await read(`doc.querySelector('.wb-panel').scrollTo(0, 0)`);
+  await shot('branches-top-dark', SYNC_SIZE);
+  await theme('Default Light Modern');
+  await shot('branches-top-light', SYNC_SIZE);
+  await theme('Default Dark Modern');
+  await pause(1_500);
+  await syncShot('branches-all', '.lanes');
+
+  // What differs is one list for branches and one for tags, the most pressing first, each row a line.
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-list > .sync-rows > .sync-row')].map((el) => el.querySelector('.sync-state').textContent + ': ' + el.querySelector('.row-name').textContent)`), [
+    'Not pushed yet: feature/SHOP-412-retry-payments',
+    'Server is newer: main',
+    'Deleted on server: fix/SHOP-398-rounding',
+    'Another commit: 2.7.2',
+    'Only here: 2.9.0',
+    'Only on the server: 2.8.1',
+  ]);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-title')].map((el) => el.textContent)`), ['Branches3 differ', 'Tags3 differ']);
+  assert.equal(await read<string>(`doc.querySelector('.sync-row.of-tag.onlyHere .sync-state').title`), '1 tag is only here', 'the whole sentence is a pointer away');
+  assert.equal(await read<boolean>(`[...doc.querySelectorAll('.sync-fold')].some((fold) => fold.open)`), false, 'what is the same is folded away');
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-row.of-tag.onlyHere .sync-side')].map((el) => el.classList.contains('has') ? 'has' : 'none')`), ['has', 'none'], 'here it is, on the server it is not');
+  assert.equal(await text('.sync-row.of-tag.onlyHere .sync-side.none'), 'Server: none', 'said in words, not by the dashes alone');
+  assert.equal(await count('.sync-place [style]'), 0, 'nothing is drawn by a style of its own, which the page is not allowed');
+  assert.equal(await read<string>(`doc.querySelector('.sync-row.of-tag.onlyHere .sync-steps button').getAttribute('aria-label')`), 'Push the tag 2.9.0 to the server', 'a button says what it is about without its row');
+  assert.equal(await read<boolean>(`doc.querySelector('.wb-panel').scrollWidth <= doc.querySelector('.wb-panel').clientWidth`), true, 'the rows fit beside the side bar');
+  // Six differences are a block one sees whole: no taller than the panel of a window of 1280 by 800.
+  assert.equal(await read<number>(`getComputedStyle(doc.querySelector('.sync-row')).gridTemplateColumns.split(' ').length`), 5, 'at this width a row is one line');
+  const tall = await read<number>(`Math.round([...doc.querySelectorAll('.sync-list')].at(-1).getBoundingClientRect().bottom - doc.querySelector('.sync-place').getBoundingClientRect().top)`);
+  assert.ok(tall <= 520, `the block is ${tall} px tall`);
+  // What a row knows beyond its line opens below it, with the keyboard, and is said to be open.
+  await read(`doc.querySelector('.sync-row.of-branch.behind .sync-toggle').focus()`);
+  await tools.key('Enter');
+  await until('what main is on each side', async () => /Release 2\.8\.0/.test(await text('.sync-row.of-branch.behind .sync-detail')));
+  assert.equal(await read<string>(`doc.querySelector('.sync-row.of-branch.behind .sync-toggle').getAttribute('aria-expanded')`), 'true');
+  assert.match(await text('.sync-row.of-branch.behind .sync-detail'), /4 commits that are not here/);
+  assert.match(await text('.sync-row.of-branch.behind .sync-detail'), /Who may push: No one/);
+  await tools.key('Enter');
+  await until('the row to close again', () => read<boolean>(`doc.querySelector('.sync-row.of-branch.behind .sync-detail').hidden`));
+  await syncShot('sync');
+
+  // What is the same opens with the keyboard, and stays open when the page looks again.
+  await read(`doc.querySelector('.sync-fold.of-tag.same summary').focus()`);
+  await tools.key('Enter');
+  await until('the tags that are the same', async () => (await count('.sync-fold.of-tag.same[open] .sync-row')) === 2);
+  await click('.wb-side .icon-btn');
+  await pause(1_200);
+  assert.equal(await count('.sync-fold.of-tag.same[open] .sync-row'), 2, 'what was opened stays open');
+  await read(`(() => { doc.querySelector('.sync-fold.of-tag.same').open = false; return true; })()`);
+
+  // A tag that is only here is pushed: shown first, with what it sets off.
+  await toTop('.sync-row.of-tag.differs');
+  await press('Push', '.sync-row.of-tag.onlyHere');
+  await until('the preview of the push', async () => /Push tag/.test(await text('.sync-row.of-tag.onlyHere .change')));
+  assert.match(await text('.sync-row.of-tag.onlyHere .change'), /The pipeline for tags starts by itself/);
+  assert.match(await text('.sync-row.of-tag.onlyHere .change'), /Who may create it: Maintainers/);
+  // The server was asked a moment ago and is asked again when it runs: nothing here goes by the last fetch.
+  assert.match(await text('.sync-row.of-tag.onlyHere .change'), /The server is asked first/);
+  assert.equal(await count('.sync-row.of-tag.onlyHere .change .change-age'), 0);
+  assert.equal(await read<boolean>(`doc.querySelector('.sync-row.of-tag.onlyHere .change').contains(doc.activeElement)`), true, 'the preview takes the focus');
+  await syncShot('sync-preview', '.sync-row.of-tag.differs');
+  const pushes = (): number => standin.calls.filter((call) => call.method === 'actions/run').length;
+  const pushed = pushes();
+  await click('.sync-row.of-tag.onlyHere .change button.primary');
+  await until('the tag to be on the server', async () => (await count('.sync-row.of-tag.onlyHere')) === 0 && (await badge()) === '5 differ', 15_000);
+  assert.equal(pushes(), pushed + 1);
+  assert.match(await text('.sync-place .change-done'), /2\.9\.0 is on the server/, 'what was done stays in sight');
+
+  // The same name with another commit: both are shown, and nothing is replaced without a choice.
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-row.of-tag.differs .sync-steps button')].map((el) => el.textContent)`), ["Use the Server's", 'Replace on the Server\u2026']);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-row.of-tag.differs .sync-side code')].map((el) => el.textContent)`), ['0d1ffe20', '31ab0c20']);
+  await toTop('.sync-row.of-branch.gone');
+  await press("Use the Server's", '.sync-row.of-tag.differs');
+  await until('both commits in the preview', async () => /On the server it names/.test(await text('.sync-row.of-tag.differs .change')));
+  assert.match(await text('.sync-row.of-tag.differs .change'), /Keep the tag as it is here/);
+  assert.match(await text('.sync-row.of-tag.differs .change'), /git tag --force 2\.7\.2 0d1ffe2000/, 'the way back works with the tag in place');
+  assert.equal(await count('.sync-row.of-tag.differs .change .change-age'), 0);
+  await syncShot('sync-differs', '.sync-row.of-branch.gone');
+  await press('Cancel', '.sync-row.of-tag.differs .change');
+  await press('Replace on the Server\u2026', '.sync-row.of-tag.differs');
+  await until('the strictest look', async () => (await count('.sync-row.of-tag.differs .change .change-typed')) === 1);
+  await press('Cancel', '.sync-row.of-tag.differs .change');
+  assert.equal(pushes(), pushed + 1, 'looking replaced nothing');
+
+  // Signed out, nothing is called the same and nothing is offered: it says how old its knowledge is.
+  standin.set({ signedIn: false });
+  await click('.wb-side .icon-btn');
+  await until('the server not asked', async () => /not signed in/.test(await text('.sync-unseen')));
+  assert.match(await text('.sync-unseen'), /when it last fetched/);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.sync-col')].map((el) => el.textContent)`), ['Here', 'Last fetch'], 'the column is not called the server');
+  assert.match(await text('.lane-legend'), /on the server when last fetched/);
+  assert.equal(await count('.sync-steps button'), 0, 'nothing is put right on old knowledge');
+  assert.equal(await count('.sync-list.of-tag'), 0, 'tags are not compared with a guess');
+  assert.equal(await read<boolean>(`[...doc.querySelectorAll('.sync-fold summary')].every((el) => /when last fetched/.test(el.textContent))`), true, 'what was the same is not said to be the same now');
+  assert.equal(await badge(), '', 'and the head hints at nothing it does not know');
+  await syncShot('sync-signed-out');
+  standin.set({ signedIn: true });
+  await click('.wb-side .icon-btn');
+  await until('the server asked again', async () => (await badge()) === '5 differ');
+  await read(`doc.querySelector('.wb-panel').scrollTo(0, 0)`);
 
   // The strip above the chat, opened from the title of the view.
   await vscode.commands.executeCommand('codevello.showOverview');

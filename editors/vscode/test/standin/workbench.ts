@@ -45,6 +45,7 @@ import type {
   WrittenPipeline,
 } from '../../src/shared/workbench';
 import { branchName } from '../../src/shared/workbenchWords';
+import { StandInSync, type SyncScene } from './sync';
 import { distanceOf, moduleOf, templateAction, templateMap, templateOf, templateState } from './template';
 import type { Here, TemplateOption } from './template';
 import { DOWNSTREAM_PIPELINE, NO_TERRAFORM, PLAN_JOBS, planOf, terraformMap, terraformOf, terraformUses, versionChange, writtenIn } from './terraform';
@@ -264,6 +265,8 @@ export class StandIn {
   /** The plan as it was last saved, and what holds of it: answers, the way chosen, steps said to be done. */
   private plan: { answers: PlanAnswers; choice?: string; done: string[]; savedAt?: string } = { answers: {}, done: [] };
   private strategySaved = false;
+  /** How the checkout stands against the server, and what was put right meanwhile. */
+  private readonly synced = new StandInSync();
   /** The repository beside this one that followed `main` takes a version now. */
   private followerMoved = false;
   /** The methods of requests that were called off while they were answered. */
@@ -381,6 +384,8 @@ export class StandIn {
         return this.planned(cwd, params);
       case 'git/branches':
         return this.branches();
+      case 'git/sync':
+        return this.synced.answer(this.syncScene());
       case 'gitlab/status':
         return this.gitlab();
       case 'gitlab/signIn':
@@ -421,6 +426,19 @@ export class StandIn {
       default:
         throw new Refusal(-32601, `Method not found: _codevello/${area}/${action}`);
     }
+  }
+
+  /** What the comparison with the server rests on. It never refuses: it says why the server was not asked. */
+  private syncScene(): SyncScene {
+    const unseen =
+      this.options.noGitlab === true
+        ? { reason: 'no_remote', message: 'The remote of this repository is not a project on a server.' }
+        : this.options.offline === true
+          ? { reason: 'offline', message: `${HOST} cannot be reached. What is local still works.` }
+          : this.signedIn === false
+            ? { reason: 'signed_out', message: `You are not signed in to ${HOST}, so the server was not asked.` }
+            : undefined;
+    return { host: HOST, branch: this.branch, unpushed: this.unpushed, tags: this.tags, extraBranches: this.extraBranches, empty: this.options.empty === true, ...(unseen === undefined ? {} : { unseen }), acts: this.signedIn === true };
   }
 
   /** Refuses what needs the server when it cannot be reached or the token does not allow it. */
@@ -1054,7 +1072,7 @@ export class StandIn {
 
   private branches(): Branch[] {
     if (this.options.empty === true) {
-      return [{ name: 'main', current: true, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-01T08:00:00Z', author: 'Robin Example' }];
+      return [{ name: 'main', current: true, local: true, remote: true, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-01T08:00:00Z', author: 'Robin Example', against: 'main' }];
     }
     const fixed: Branch[] = [
       { name: BRANCH, current: this.branch === BRANCH, local: true, remote: true, ahead: 5, behind: this.behind, merged: false, lastCommit: '2031-03-04T08:41:00Z', author: 'Robin Example' },
@@ -1064,7 +1082,9 @@ export class StandIn {
       { name: 'fix/SHOP-398-rounding', current: false, local: true, remote: true, ahead: 0, behind: 12, merged: true, lastCommit: '2031-02-20T13:30:00Z', author: 'Robin Example' },
       { name: 'feature/SHOP-377-a-very-long-name-for-a-branch-that-somebody-typed-in-a-hurry-and-never-shortened', current: false, local: false, remote: true, ahead: 9, behind: 40, merged: false, lastCommit: '2031-01-11T09:00:00Z', author: 'Alex Placeholder' },
     ];
-    return [...this.extraBranches.map((name): Branch => ({ name, current: name === this.branch, local: true, remote: false, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-04T09:20:00Z', author: 'Robin Example' })), ...fixed];
+    const all = [...this.extraBranches.map((name): Branch => ({ name, current: name === this.branch, local: true, remote: false, ahead: 0, behind: 0, merged: false, lastCommit: '2031-03-04T09:20:00Z', author: 'Robin Example' })), ...fixed];
+    // Counted against the branch new work starts from, as the program says with every branch.
+    return all.map((branch) => ({ ...branch, against: 'dev' }));
   }
 
   private gitlab(): GitlabStatus {
@@ -1354,7 +1374,19 @@ export class StandIn {
     const word = (key: string, otherwise = ''): string => (typeof request[key] === 'string' ? request[key] : otherwise);
     const safe = (title: string, button: string, steps: Preview['steps'], undo: string | null, warnings: string[] = []): Preview => ({ title, care: 'safe', steps, warnings, blocked: null, undo, button, confirm: null });
     const shared = (title: string, button: string, steps: Preview['steps'], undo: string | null, warnings: string[]): Preview => ({ title, care: 'shared', steps, warnings, blocked: null, undo, button, confirm: null });
+    const settled = this.synced.preview(request, this.syncScene());
+    if (settled !== undefined) {
+      return this.keep(cwd, request, settled.preview, settled.run);
+    }
     switch (request.kind) {
+      case 'git.pushTag':
+      case 'git.fetchTag':
+      case 'git.deleteTag':
+      case 'git.fetchBranch':
+      case 'git.pushBranch':
+      case 'git.forwardBranch':
+        // Answered above, by the part that knows how the checkout stands.
+        throw refused('other', 'There is nothing of that name to put right.');
       case 'git.fetch':
         return this.keep(cwd, request, safe('Look for news on the server', 'Fetch', [{ text: `Fetch all branches and tags from ${HOST}.`, detail: 'git fetch --prune origin' }], 'Nothing of yours changes, so there is nothing to take back.'), () => ({ text: 'Everything is up to date with the server.' }));
       case 'git.newBranch': {
@@ -1435,6 +1467,7 @@ export class StandIn {
         const name = word('name');
         return this.keep(cwd, request, safe(`Delete \`${name}\` on this machine`, 'Delete branch', [{ text: `Delete \`${name}\` here. All of its commits are in \`dev\`. The branch on the server stays.`, detail: `git branch --delete ${name}` }], `git branch ${name} 9c1e77b`, []), () => {
           this.extraBranches = this.extraBranches.filter((branch) => branch !== name);
+          this.synced.deleted(name);
           return { text: `\`${name}\` is deleted.` };
         });
       }

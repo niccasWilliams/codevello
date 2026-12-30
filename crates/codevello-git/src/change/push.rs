@@ -40,20 +40,15 @@ impl Outgoing {
             ));
         };
         let head = desk.head()?.to_owned();
-        let upstream = desk.upstream().map(|(upstream, _)| upstream);
-        // A branch made from `origin/main` may still follow that one. A push of it must not
-        // end up there.
-        let own = upstream.filter(|one| one.branch == branch || !desk.is_long_lived(&one.branch));
-        let pushes_to = desk.repo.push_remote(&branch).map(str::to_owned);
-        let (remote, there, follows) = match (own, pushes_to) {
-            // In a fork the branch comes from one server and goes to another.
-            (Some(own), Some(to)) if own.remote == to => (own.remote, own.branch, true),
-            (_, Some(to)) => (to, branch.clone(), false),
-            (_, None) => {
-                return Err(GitError::Blocked(
-                    "This repository has no server yet. Add one with `git remote add origin <address>`.".into(),
-                ))
-            }
+        Self::of_branch(desk, branch, head).await
+    }
+
+    /// The same for any branch of this machine, which is at `head`.
+    async fn of_branch(desk: &Desk, branch: String, head: String) -> Result<Self, GitError> {
+        let Some((remote, there, follows)) = desk.destination(&branch) else {
+            return Err(GitError::Blocked(
+                "This repository has no server yet. Add one with `git remote add origin <address>`.".into(),
+            ));
         };
         let known = desk
             .refs
@@ -146,14 +141,15 @@ impl Outgoing {
             );
         }
         desk.mention_hook(preview, "pre-push");
-        if !desk.stand.entries.is_empty() {
+        let is_current = desk.stand.branch.as_ref() == Some(&self.branch);
+        if is_current && !desk.stand.entries.is_empty() {
             preview.warn("Your uncommitted changes are not part of it.");
         }
     }
 
     fn facts(&self) -> super::Facts {
         vec![
-            ("the checked out branch", self.branch.clone()),
+            ("the branch to push", self.branch.clone()),
             ("your last commit", self.head.clone()),
             (
                 "the place on the server",
@@ -302,6 +298,75 @@ impl Change for Push {
                 json!({ "kind": "git.openMergeRequest", "to": to }),
             ));
         }
+        Ok(answer)
+    }
+}
+
+/// Sends a branch that is not the checked out one. Never replaces anything on the server.
+#[derive(Deserialize)]
+pub(super) struct PushBranch {
+    name: String,
+    /// What protects the branch on the server, as whoever asked the server was told.
+    protection: Option<String>,
+}
+
+impl Change for PushBranch {
+    type Found = Outgoing;
+
+    const IN_ONE_PIECE: bool = false;
+
+    async fn look(&self, desk: &Desk) -> Result<Look<Outgoing>, GitError> {
+        let name = &self.name;
+        if !is_ref_name(name) {
+            return Err(GitError::Invalid(format!(
+                "`{}` is not a branch",
+                name.escape_debug()
+            )));
+        }
+        let Some(branch) = desk.refs.heads.get(name) else {
+            return Err(GitError::Blocked(format!(
+                "There is no branch `{name}` on this machine."
+            )));
+        };
+        let out = Outgoing::of_branch(desk, name.clone(), branch.commit.clone()).await?;
+        let mut preview = Preview::new(format!("Push `{name}`"), Care::Shared, "Push");
+        let arguments = out.arguments(false, &[]);
+        let detail = command(&arguments.iter().map(String::as_str).collect::<Vec<_>>());
+        out.describe(&mut preview, desk, Some(detail));
+        if out.behind > 0 {
+            preview.block(format!(
+                "The server has {} this branch does not have, {}. Bring it up to date first.",
+                count(out.behind, "commit"),
+                desk.as_fetched()
+            ));
+        } else if out.ahead == 0 && out.known.is_some() {
+            preview.block("The server has all its commits already.");
+        }
+        if desk.is_long_lived(&out.there) {
+            preview.warn(format!(
+                "This goes straight into `{}`, past any review. Others get it with their next update.",
+                out.there
+            ));
+        }
+        if let Some(protection) = &self.protection {
+            preview.warn(format!(
+                "{protection} If that leaves you out, the server refuses the push and nothing changes."
+            ));
+        }
+        if desk.has_pipeline(&out.head).await? {
+            preview.warn("The pipeline of this repository may start for it on the server.");
+        }
+        Ok(Look {
+            preview,
+            facts: out.facts(),
+            found: out,
+        })
+    }
+
+    async fn act(&self, desk: Desk, out: Outgoing) -> Result<Done, GitError> {
+        let done = out.push(&desk, false, &[]).await?;
+        let mut answer = Done::new(format!("`{}` is on the server.", out.there));
+        answer.url = printed(&done.err, false);
         Ok(answer)
     }
 }

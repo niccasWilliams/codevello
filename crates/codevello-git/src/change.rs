@@ -12,9 +12,11 @@ mod branch;
 mod delete;
 mod fetch;
 mod push;
+mod remote_branch;
 mod remote_version;
 mod save;
 mod tag;
+mod tags;
 mod update;
 
 use crate::desk::Desk;
@@ -24,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
+
+const PIPELINE: &str = ".gitlab-ci.yml";
 
 /// How much care a change asks of the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -225,6 +229,12 @@ impl Desk {
             "openMergeRequest" => plan(self, wanted::<push::OpenMergeRequest>(request)?).await?,
             "deleteBranch" => plan(self, wanted::<delete::DeleteBranch>(request)?).await?,
             "newTag" => plan(self, wanted::<tag::NewTag>(request)?).await?,
+            "pushBranch" => plan(self, wanted::<push::PushBranch>(request)?).await?,
+            "fetchBranch" => plan(self, wanted::<remote_branch::FetchBranch>(request)?).await?,
+            "forwardBranch" => plan(self, wanted::<remote_branch::ForwardBranch>(request)?).await?,
+            "pushTag" => plan(self, wanted::<tags::PushTag>(request)?).await?,
+            "fetchTag" => plan(self, wanted::<tags::FetchTag>(request)?).await?,
+            "deleteTag" => plan(self, wanted::<tags::DeleteTag>(request)?).await?,
             "abort" => plan(self, abort::Abort).await?,
             "saveStrategy" => plan(self, wanted::<save::SaveStrategy>(request)?).await?,
             _ => return Ok(None),
@@ -255,6 +265,12 @@ impl Desk {
                 "This repository has a `{name}` hook. It runs, as it would with plain Git."
             ));
         }
+    }
+
+    /// Whether `commit` has a pipeline file, so that a push of it may start something.
+    async fn has_pipeline(&self, commit: &str) -> Result<bool, GitError> {
+        let file = format!("{commit}:{PIPELINE}");
+        Ok(self.repo.read(&["cat-file", "-e", &file]).await?.ok())
     }
 
     fn head(&self) -> Result<&str, GitError> {

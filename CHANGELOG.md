@@ -104,6 +104,30 @@ Notable changes are listed here. The format follows
   apart, the steps of the runner to fold with how long each took, line numbers, and **Find** through
   the whole log. The likely cause of a failure and the lines that say it come first. A log that is
   still written is followed at its end until you scroll up.
+- `git/sync` compares the branches and tags of a checkout with the ones its server has right now:
+  the same, only here, only on the server, the same name with another commit, ahead, behind, both,
+  or deleted on the server. It asks the API of the server with the token of the sign-in and only
+  where the remote is a project there, changes nothing in the repository, and never calls anything
+  the same without having asked: signed out, offline or without a remote it says so, with the age
+  of what this machine fetched last.
+- Actions that put one difference right, each with a preview: `git.pushTag`, `git.fetchTag`,
+  `git.deleteTag`, `git.fetchBranch`, `git.pushBranch` and `git.forwardBranch`. A tag is pushed only
+  where the server has none of that name, and its preview says that a pipeline may start. A tag or
+  branch of this machine is never replaced or deleted without a copy under `refs/codevello/backup/`,
+  and uncommitted work stays. Nothing is forced, and nothing is deleted on the server.
+- VS Code: **Here and on the server** in the Branches part lists what differs, branches and tags
+  apart and the most pressing first. A row is one line: the state as a sign with a word, such as
+  "Only here", both sides next to each other, and the step that settles it. What each side names
+  opens below the row. What is the same is folded away. The tab says how many names differ.
+- VS Code: the Branches part begins with where one is and the one step to do next, with a single
+  button that stands out. Every branch is drawn against the branch new work starts from: what it
+  has of its own, what the other one got since, and where it is on this machine and on the
+  server. The words of Git for that (ahead, behind) are replaced by plain ones, and a short list
+  says what the remaining ones mean.
+- `git/branches` says for each branch what `ahead` and `behind` are counted against, in `against`.
+  Each group of `git/sync` has a `label`, its state in a word or two for a row of a list.
+- VS Code: where a version is chosen to be replaced, one that names another commit on this machine
+  says so.
 
 ### Changed
 

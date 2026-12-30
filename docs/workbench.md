@@ -24,7 +24,7 @@ page is the part of the [editor protocol](editor-protocol.md) under `_codevello/
   is a conclusion. A guess never leads to an error, and never to an action.
 - **Without a server it still works.** Everything under `repo/` and `git/status` is local. A method
   that needs the server says so with the reason `signed_out`, `offline` or `forbidden`, and names
-  the scope that is missing.
+  the scope that is missing. `git/sync` answers all the same, and says what it could not ask.
 - **Never overwrite the work of others.** The only forced push is `--force-with-lease` with the
   commit that was shown, never to a branch of the strategy or one that is protected.
 
@@ -327,6 +327,83 @@ done, `ask` is true, and the user can say so with `done`; what is known wins ove
 
 A plan can be saved and gone on with later. `since` then says what has happened meanwhile.
 
+## Here and on the server
+
+`git/sync` compares the branches and tags of a checkout with the ones its server has. It reads
+only. Nothing in the repository changes by it, not even what the repository remembers of the
+server.
+
+Git itself is not let near a network to look. The program asks the API of the server for its
+branches, its tags and what protects them, with the token of the sign-in, and only if the remote
+Git pushes to is a project on a server the user signed in to by name. A token never goes anywhere
+else, whatever a repository names as its remote.
+
+```json
+{
+  "remote": "origin",
+  "basis": "server",
+  "tags": [
+    {
+      "state": "onlyHere",
+      "text": "1 tag is only here",
+      "label": "Only here",
+      "quiet": false,
+      "entries": [
+        {
+          "name": "1.0.0",
+          "here": { "commit": "…", "subject": "Fix the login", "date": "…" },
+          "ahead": 0, "behind": 0, "current": false,
+          "protected": "Protected on the server. Who may create it: Maintainers.",
+          "ways": [
+            { "label": "Push", "about": "Push the tag 1.0.0 to the server", "action": { "kind": "git.pushTag", "name": "1.0.0" } },
+            { "label": "Delete Here", "about": "Delete the tag 1.0.0 on this machine", "action": { "kind": "git.deleteTag", "name": "1.0.0" } }
+          ]
+        }
+      ],
+      "more": 0
+    }
+  ],
+  "branches": [],
+  "differences": 1,
+  "notes": []
+}
+```
+
+| State | Means |
+|---|---|
+| `same` | the same commit on both sides |
+| `onlyHere`, `onlyThere` | on one side only |
+| `differs` | a tag of this name is on both sides and names another commit |
+| `ahead`, `behind`, `diverged` | a branch with commits the other side lacks |
+| `unfetched` | the server has another commit that was not fetched, so how far apart they are is not known |
+| `gone` | a branch that was on the server and is no longer |
+| `unknown` | the server has more than it listed, so a name missing from the list is not called absent |
+
+- **The server counts, not its copies.** A branch is compared with what the server said, not with
+  `refs/remotes`. A branch that follows one of another name is compared with a branch of its own
+  name, which is where a push would put it.
+- **Never a false "same".** `basis` says what the answer rests on. With `lastFetch` the server was
+  not asked: `unseen` gives the reason, such as `signed_out`, `offline`, `forbidden` or
+  `no_remote`, and `lastFetch` the age of what is known. Branches are then compared with what was
+  fetched last and worded as what was, tags are not compared at all, no way is offered and
+  `differences` is zero. With `none` there is no remote.
+- **How far a branch has come is another question.** `git/branches` answers it from this machine
+  alone: `ahead` and `behind` of every branch are counted against the branch new work starts from,
+  named in `against`, not against the server.
+- **A state has a sentence and a word.** `text` counts the group, `label` says the state for one
+  row in a word or two, without the words of Git: `Not pushed yet`, `Server is newer`,
+  `Both sides changed`. The groups come in the order of what presses most, differences before
+  what is the same.
+- **What needs nothing done is `quiet`:** what is the same, and branches that are only on the
+  server, which belong to somebody else. Those do not count in `differences`.
+- **A way is an action like any other.** `action` goes to `actions/preview` unchanged. Nothing
+  here deletes or replaces anything on the server, with one exception: where a tag differs and the
+  token allows it, the guided `gitlab.replaceVersion` is offered, with its grade `danger`. There is
+  no forced push of a branch and no deleting on the server.
+- **What the server would refuse is not offered.** Where a rule protects a name and leaves the
+  user out, `note` says so instead of a way to push. Where the server does not say who is meant,
+  the way stays and the preview names the rule.
+
 ## What the actions on branches take
 
 Everything is optional unless it says otherwise. No preview asks a server: it says how old its
@@ -342,6 +419,12 @@ knowledge is, and `actions/run` fetches first where it matters.
 | `git.push` | `force` |
 | `git.openMergeRequest` | `to`, `title`, `description`, `draft`, `removeBranch`, `squash`; what is missing comes from the strategy and the last commit |
 | `git.newTag` | `name`, by default the next version; `part`: the next one of a part, such as `sdk` where tags are `sdk/1.2.0`; `on`: a branch or a full commit id; `message` |
+| `git.pushTag` | `name` (needed); `protection`: what protects it on the server, said in the preview. Sent only if the server has no tag of that name, which is looked up again when it runs. The preview says that the pipeline for tags may start |
+| `git.fetchTag` | `name` (needed); `commit`: the commit it names on the server, so that another one by then is refused as `changed`; `replace`: `true` takes the tag of the server where one of that name is here, after keeping the one here under `refs/codevello/backup/` |
+| `git.deleteTag` | `name` (needed). On this machine only; what it named is kept under `refs/codevello/backup/` |
+| `git.fetchBranch` | `name` (needed). Creates the branch here, following the one of the server, without switching to it |
+| `git.pushBranch` | `name` (needed); `protection`. A branch that is not checked out, never forced |
+| `git.forwardBranch` | `name` (needed); `to`: the commit the server has. Moves the branch forward only: refused where it has commits of its own, where it is checked out in another worktree, or where uncommitted or ignored files would be touched |
 | `git.saveStrategy` | `strategy` (`null` forgets the choice), `origin` (needed) |
 | `git.savePlan` | `answers`, `choice`, `done`, or `forget`: `true` |
 
