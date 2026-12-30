@@ -227,6 +227,30 @@ impl Client {
         Ok(answer)
     }
 
+    /// The bytes behind an address of the API. They are not kept here.
+    pub(crate) async fn raw(&self, url: Url) -> Result<Vec<u8>, ForgeError> {
+        let response = self.fetch(url, HeaderMap::new()).await?;
+        self.body(response).await
+    }
+
+    /// Asks a question in GraphQL. It is sent as a `POST`, but a `query` can change nothing.
+    pub(crate) async fn query(
+        &self,
+        query: &'static str,
+        variables: Value,
+    ) -> Result<Value, ForgeError> {
+        debug_assert!(query.starts_with("query"));
+        let request = self.authorized(Method::POST, self.address.graphql())?;
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        let sent = request.timeout(ANSWER_TIMEOUT).json(&body).send().await;
+        let response = sent.map_err(|error| self.offline(&error))?;
+        if !response.status().is_success() {
+            return Err(self.failure(response, false).await);
+        }
+        let body = self.body(response).await?;
+        serde_json::from_slice(&body).map_err(|_| not_gitlab(&self.address))
+    }
+
     /// A `GET` that follows the redirects GitLab sends for a project that has moved. A success
     /// or `304 Not Modified` comes back.
     async fn fetch(&self, mut url: Url, headers: HeaderMap) -> Result<Response, ForgeError> {

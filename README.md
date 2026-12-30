@@ -245,8 +245,9 @@ read, values in them are never shown, and Codevello never applies.
 
 In `.gitlab-ci.yml` and the files it includes, the extension suggests templates, inputs, variables
 and images from all repositories on your machine, shows a job as GitLab puts it together, and says
-what is certain to fail. That works from the files alone, without a model and without the network.
-Other editors can start `codevello gitlab lsp` as a language server.
+what is certain to fail. That works from the files alone, without a model; a version you have not
+fetched is read from your GitLab server. Other editors can start `codevello gitlab lsp` as a
+language server.
 [docs/gitlab.md](docs/gitlab.md) says what is read and what cannot be known this way.
 
 ## Configuration

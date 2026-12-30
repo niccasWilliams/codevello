@@ -14,6 +14,28 @@ Notable changes are listed here. The format follows
   changes anything there, in no mode, and files with credentials stay closed. What you allowed for
   good stands in your settings, `readable_folders` under `[security]`, and is taken back there.
   `allow_other_repositories = false` keeps the agent to the project, and an organisation can pin that.
+- Help with GitLab pipelines reads from the GitLab server what this machine lacks: a component or file
+  in a version that was never fetched, or of a project that is not checked out, by tag, commit,
+  branch, `1.2` or `~latest`. Only the server of the repository is asked, only if you are signed in
+  there, and only to read; no `git fetch` runs. Typing never waits for it, and hints and suggestions
+  are renewed when the answer is there. `codevello.gitlab.askServer` turns it off. See
+  [docs/gitlab.md](docs/gitlab.md#what-is-read-from-the-gitlab-server).
+- VS Code: in pipeline files the list of suggestions opens by itself where nothing is written yet, on
+  a new line in a job, under `rules` or `inputs`, and with a click behind an empty key. It stays
+  closed in scripts and comments, and Enter writes a new line unless something in it was chosen.
+  `codevello.gitlab.openLists` turns it off.
+- A chosen component brings its required inputs along as fields to fill in. Where some are missing, a
+  line above the include names them and a click adds them.
+- Variables behind `$` and `${` are sorted by what fits the place, with their meaning, an example, when
+  they exist and, where it is known, their value here. 46 variables GitLab sets were missing. Names of
+  project and group variables come from the GitLab server; their values are never asked for.
+- The hint `variable-not-yet`: a variable is read before GitLab sets it, such as `CI_JOB_TOKEN` in
+  `rules`.
+- Versions behind the `@` of a component, projects and tags of the GitLab server, and environments
+  are suggested. The light bulb offers other values for what is written, and the nearest one for a
+  mistake.
+- Pointing at an include, a component or `inputs` says what it is, its version and what it takes, and
+  pointing at the value of an input explains the input.
 
 ### Changed
 
@@ -25,11 +47,23 @@ Notable changes are listed here. The format follows
   smaller, in one that mostly reads code about 10 percent.
 - When older results are shortened, a page of a file that was read again later goes with them. The
   newer result stays.
+- A chosen input leads on to its default as well as to its options.
+- The variables GitLab sets are suggested beside the GitLab extension too, which knows them without
+  regard to the place. `codevello.gitlab.predefinedVariables` turns them off.
+- A note about a version that is not on this machine says why the server did not help and what to do.
 
 ### Fixed
 
 - A credential with a colour code in the middle of it is recognised and hidden in the output of a
   command.
+- "No local copy of … was found" for a component that exists: a checkout beside the repository is
+  found without `codevello.gitlab.roots`, one without a remote by its folder, addresses with a name
+  from the SSH configuration, of `url.<base>.insteadOf` or of a GitLab below a path are understood,
+  and a project that is only on the server is read from there. What remains says what
+  `$CI_SERVER_FQDN` stands for and what helps.
+- VS Code: with the YAML extension of Red Hat installed, nobody explained or suggested keywords in
+  `.gitlab-ci.yml` if that extension had no schema for it, for example without access to the internet.
+  Keywords are now left to it only once it has explained one.
 
 ## [0.4.1] - 2026-12-29
 

@@ -71,8 +71,10 @@ test('nothing writes project files, except that the user has the editor save wha
 
 test('code of an answer reaches an editor in one place, as typing would, and is never saved from here', () => {
   const typing = SOURCES.filter((source) => /\beditor\.edit\(|TextEditorEdit|insertSnippet/.test(source.text));
-  assert.deepEqual(typing.map((source) => source.path), ['src/chat/controller.ts']);
+  assert.deepEqual(typing.map((source) => source.path), ['src/chat/controller.ts', 'src/gitlab/help.ts']);
   assert.equal((typing[0]?.text.match(/\beditor\.edit\(/g) ?? []).length, 1);
+  // The help with pipelines writes what the user clicked: a version, a value, missing inputs.
+  assert.deepEqual(typing[1]?.text.match(/\beditor\.edit\(|TextEditorEdit|insertSnippet/g), ['insertSnippet']);
 });
 
 test('the settings page reaches the program only through methods the host lists, and can never say yes for the user', () => {

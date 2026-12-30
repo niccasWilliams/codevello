@@ -100,9 +100,9 @@ impl View {
     pub fn origin(&self, workspace: &Workspace, span: Span) -> Origin {
         let line = workspace.files.get(span.file).position(span.start).line + 1;
         let label = match self.places.get(&span.file) {
-            Some((site, path, _)) => match &site.repo {
-                Some(repo) if site.root != self.site.root => {
-                    format!("{} {path}:{line}", repo.label())
+            Some((site, path, _)) => match site.label() {
+                Some(label) if site.root != self.site.root => {
+                    format!("{label} {path}:{line}")
                 }
                 _ => format!("{path}:{line}"),
             },

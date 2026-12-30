@@ -537,6 +537,7 @@ dependencies = [
  "codevello-acp",
  "codevello-auth",
  "codevello-core",
+ "codevello-forge",
  "codevello-gitlab",
  "codevello-llm",
  "codevello-mcp",
@@ -573,7 +574,9 @@ dependencies = [
 name = "codevello-forge"
 version = "0.4.1"
 dependencies = [
+ "codevello-auth",
  "codevello-core",
+ "codevello-gitlab",
  "codevello-terraform",
  "futures-util",
  "regex",

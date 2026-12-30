@@ -374,11 +374,18 @@ impl Pipeline {
         let known = |gap: &Gap| {
             matches!(
                 gap,
-                Gap::NoFile { certain: true, .. } | Gap::Outside(_) | Gap::Circle(_)
+                Gap::NoFile { certain: true, .. }
+                    | Gap::NotOnServer { .. }
+                    | Gap::Outside(_)
+                    | Gap::Circle(_)
             )
         };
-        let exact =
-            |included: &Included| !matches!(included.located.standing, Standing::Other { .. });
+        let exact = |included: &Included| {
+            !matches!(
+                included.located.standing,
+                Standing::Other { .. } | Standing::Loading { .. }
+            )
+        };
         self.gaps.iter().all(|(_, gap)| known(gap))
             && self.included.iter().all(exact)
             && !self

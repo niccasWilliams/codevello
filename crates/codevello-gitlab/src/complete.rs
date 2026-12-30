@@ -2,12 +2,14 @@
 
 use crate::cursor::{cursor, insertion, Cursor, Insertion, Slot};
 use crate::git::RefKind;
-use crate::include::{Site, Workspace};
+use crate::include::{variables_in, Ask, Component, Site, Standing, Workspace};
 use crate::keywords::{keywords, scope, values, Takes, PIPELINE_SOURCES};
+use crate::offer::{fields, literal};
+use crate::origin::What;
 use crate::pipeline::{parts, Input};
-use crate::predefined::{self, PREDEFINED};
+use crate::predefined::{self, predefined, Phase};
 use crate::source::Source;
-use crate::text::{as_yaml, block, code, plain, short};
+use crate::text::{as_yaml, block, code, plain, set_by_gitlab, set_in_gitlab, short};
 use crate::view::{shown, Level, View};
 use crate::yaml::{FileId, Node};
 use std::collections::{BTreeSet, HashSet};
@@ -46,6 +48,8 @@ pub struct Item {
     pub rank: usize,
     /// There is more to suggest behind it.
     pub again: bool,
+    /// The same with fields to fill in, for an editor that knows snippets.
+    pub snippet: Option<String>,
 }
 
 /// Suggestions in the order of `rank`, for the place of the cursor.
@@ -76,22 +80,59 @@ pub fn complete(workspace: &mut Workspace, view: &View, offset: usize) -> Vec<It
     items
 }
 
+/// Whether a list of suggestions helps at a place where nothing is written yet, before anybody
+/// asked: it is known what belongs there, and it is not between two jobs, where people only want
+/// a line to stay empty.
+pub fn opens_by_itself(workspace: &mut Workspace, view: &View, offset: usize) -> bool {
+    let Some(at) = cursor(&view.source, offset) else {
+        return false;
+    };
+    if at.in_text || !at.prefix.is_empty() || at.path.is_empty() {
+        return false;
+    }
+    let (start, line) = view.source.line_at(offset);
+    let (before, behind) = line.split_at((offset - start).min(line.len()));
+    if !behind.trim().is_empty() {
+        return false;
+    }
+    match at.slot {
+        Slot::Open if ["", "-"].contains(&before.trim()) => {
+            // Another extension may be the one that lists the keywords.
+            keywords(&scope(&at.path)).next().is_some()
+                || !complete(workspace, view, offset).is_empty()
+        }
+        Slot::Value => !complete(workspace, view, offset).is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a key at this place is an input of an included file.
+fn takes_inputs(path: &[String]) -> bool {
+    scope(path) == "include.inputs"
+}
+
 /// In the middle of a key, `$` starts nothing.
 fn is_key_place(at: &Cursor) -> bool {
     at.has_colon && !at.in_text
 }
 
-fn inserted(workspace: &Workspace, view: &View, at: &Cursor, insertion: &Insertion) -> Vec<Item> {
+fn inserted(
+    workspace: &mut Workspace,
+    view: &View,
+    at: &Cursor,
+    insertion: &Insertion,
+) -> Vec<Item> {
     match *insertion {
         Insertion::Variable { start, end, braced } => {
             let closes = braced && !view.source.text[end..].starts_with('}');
             let tail = if closes { "}" } else { "" };
-            let job = at.path.first().map(String::as_str);
-            variables(workspace, view, job)
+            let head = if braced { "${" } else { "$" };
+            variables(workspace, view, &at.path)
                 .into_iter()
                 .map(|item| Item {
-                    insert: format!("{}{tail}", item.insert),
-                    start,
+                    // With the sign, so that the list of another extension does not come first.
+                    insert: format!("{head}{}{tail}", item.insert),
+                    start: start - head.len(),
                     end,
                     ..item
                 })
@@ -134,6 +175,7 @@ fn inserted(workspace: &Workspace, view: &View, at: &Cursor, insertion: &Inserti
                 end,
                 rank,
                 again: false,
+                snippet: None,
             })
             .collect(),
     }
@@ -159,11 +201,133 @@ fn item(label: &str, kind: Kind) -> Item {
         end: 0,
         rank: 0,
         again: false,
+        snippet: None,
     }
 }
 
-/// Every variable once, with the value that counts and where it comes from.
-fn variables(workspace: &Workspace, view: &View, job: Option<&str>) -> Vec<Item> {
+/// From when on a variable has to be known to be of use at a place.
+pub fn phase_at(path: &[String]) -> Phase {
+    let first = path.first().map(String::as_str);
+    if first == Some("include") {
+        return Phase::Before;
+    }
+    let conditions = ["if", "exists", "changes"];
+    let in_condition = path
+        .windows(2)
+        .any(|pair| pair[0] == "rules" && conditions.contains(&pair[1].as_str()));
+    if in_condition || first == Some("workflow") {
+        return Phase::Created;
+    }
+    Phase::Job
+}
+
+/// The variables that are most often what is meant at a place, the likeliest first.
+fn likely(path: &[String]) -> &'static [&'static str] {
+    let is_in = |key: &str| path.iter().any(|part| part == key);
+    if is_in("rules") || is_in("workflow") {
+        return &[
+            "CI_PIPELINE_SOURCE",
+            "CI_COMMIT_BRANCH",
+            "CI_DEFAULT_BRANCH",
+            "CI_COMMIT_TAG",
+            "CI_MERGE_REQUEST_TARGET_BRANCH_NAME",
+            "CI_OPEN_MERGE_REQUESTS",
+            "CI_COMMIT_REF_PROTECTED",
+            "CI_COMMIT_MESSAGE",
+        ];
+    }
+    if is_in("include") {
+        return &[
+            "CI_SERVER_FQDN",
+            "CI_PROJECT_PATH",
+            "CI_PROJECT_NAMESPACE",
+            "CI_PROJECT_ROOT_NAMESPACE",
+            "CI_COMMIT_SHA",
+        ];
+    }
+    if is_in("image") || is_in("services") {
+        return &[
+            "CI_REGISTRY_IMAGE",
+            "CI_REGISTRY",
+            "CI_DEPENDENCY_PROXY_GROUP_IMAGE_PREFIX",
+            "CI_COMMIT_SHORT_SHA",
+            "CI_COMMIT_REF_SLUG",
+            "CI_COMMIT_TAG",
+        ];
+    }
+    if is_in("environment") {
+        return &[
+            "CI_COMMIT_REF_SLUG",
+            "CI_ENVIRONMENT_SLUG",
+            "CI_COMMIT_BRANCH",
+            "CI_MERGE_REQUEST_IID",
+        ];
+    }
+    &[]
+}
+
+/// Behind everything that can be used at a place.
+const NOT_YET: usize = 500;
+
+/// Every variable a place can use, by where it comes from and what it is about. Those that have
+/// no value there yet come last and say so.
+fn variables(workspace: &mut Workspace, view: &View, path: &[String]) -> Vec<Item> {
+    let phase = phase_at(path);
+    let mut items = known_in_files(workspace, view, path.first().map(String::as_str));
+    let mut seen: HashSet<String> = items.iter().map(|item| item.label.clone()).collect();
+    if phase == Phase::Before {
+        // GitLab reads the includes before it reads variables from files.
+        for item in items.iter_mut().filter(|item| item.detail != IN_SETTINGS) {
+            item.rank = NOT_YET;
+            item.detail = String::from("not known in include");
+        }
+    }
+    for one in workspace.variables_of_server(&view.site) {
+        if !seen.insert(one.name.clone()) {
+            continue;
+        }
+        let place = one.group.as_ref();
+        items.push(Item {
+            detail: place.map_or("set for the project".to_owned(), |group| {
+                format!("set for the group {group}")
+            }),
+            about: set_in_gitlab(&one),
+            rank: 2,
+            ..item(&one.name, Kind::Variable)
+        });
+    }
+    if !workspace.settings.predefined_variables {
+        return items;
+    }
+    let likely = likely(path);
+    for one in predefined::all().filter(|one| !seen.contains(one.name)) {
+        let topic = one.topic();
+        let place = likely.iter().position(|name| *name == one.name);
+        let (rank, detail) = if one.phase > phase {
+            (
+                NOT_YET + 1 + topic as usize,
+                "no value yet at this place".to_owned(),
+            )
+        } else {
+            let rank = place.map_or(20 + topic as usize, |place| 3 + place);
+            (rank, format!("GitLab · {}", topic.label()))
+        };
+        let value = workspace.value_of(one.name, &view.site);
+        items.push(Item {
+            detail,
+            about: set_by_gitlab(&one, value.as_deref()),
+            rank,
+            ..item(one.name, Kind::Variable)
+        });
+    }
+    items
+}
+
+const IN_SETTINGS: &str = "GitLab settings";
+
+/// Every variable of the files and the settings once, with the value that counts and where it
+/// comes from.
+fn known_in_files(workspace: &Workspace, view: &View, job: Option<&str>) -> Vec<Item> {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     for variable in workspace.variables(view, job) {
@@ -181,20 +345,11 @@ fn variables(workspace: &Workspace, view: &View, job: Option<&str>) -> Vec<Item>
             about = format!("{about}\n\n{}", variable.level.describe());
         }
         items.push(Item {
-            detail: origin.unwrap_or_else(|| "GitLab settings".to_owned()),
+            detail: origin.unwrap_or_else(|| IN_SETTINGS.to_owned()),
             about: about.trim().to_owned(),
             rank: usize::from(variable.level == Level::Global),
             ..item(&variable.name, Kind::Variable)
         });
-    }
-    if workspace.settings.predefined_variables {
-        let known = PREDEFINED.iter().filter(|(name, _)| !seen.contains(*name));
-        items.extend(known.map(|(name, about)| Item {
-            detail: "set by GitLab".to_owned(),
-            about: format!("{about}\n\n[GitLab documentation]({})", predefined::DOCS),
-            rank: 2,
-            ..item(name, Kind::Variable)
-        }));
     }
     items
 }
@@ -226,16 +381,6 @@ fn input_item(input: &Input) -> Item {
         rank: usize::from(!input.is_required()),
         ..item(&input.name, Kind::Input)
     }
-}
-
-/// The names of the variables in a text.
-fn variables_in(text: &str) -> Vec<&str> {
-    let is_name = |c: char| c == '_' || c.is_ascii_alphanumeric();
-    text.split('$')
-        .skip(1)
-        .map(|part| part.trim_start_matches('{'))
-        .map(|part| part.split(|c| !is_name(c)).next().unwrap_or(""))
-        .collect()
 }
 
 struct Place<'a> {
@@ -275,8 +420,31 @@ impl Place<'_> {
         if self.at.needs_blank {
             item.insert.insert(0, ' ');
         }
+        if self.needs_dash() {
+            item.insert.insert_str(0, "- ");
+        }
         (item.start, item.end) = (self.at.start, self.at.end);
         self.items.push(item);
+    }
+
+    /// Whether the place is on a new line below a key that takes a list, where an item begins
+    /// with a dash.
+    fn needs_dash(&self) -> bool {
+        const LISTS: [&str; 9] = [
+            "rules",
+            "needs",
+            "dependencies",
+            "services",
+            "tags",
+            "stages",
+            "extends",
+            "include",
+            "file",
+        ];
+        let (line_start, line) = self.view.source.line_at(self.offset);
+        let is_first = line[..self.at.start - line_start].trim().is_empty();
+        let takes_list = (self.at.path.last()).is_some_and(|key| LISTS.contains(&key.as_str()));
+        self.at.slot == Slot::Open && is_first && takes_list && self.at.beside.is_empty()
     }
 
     /// Adds a suggestion for a key, with what follows it.
@@ -292,6 +460,9 @@ impl Place<'_> {
             // An editor indents a new line like the current one, which may begin with a dash.
             let further = " ".repeat((self.at.start - line_start).saturating_sub(indent) + 2);
             item.insert.push(':');
+            let dash = if self.needs_dash() { "- " } else { "" };
+            item.insert.insert_str(0, dash);
+            let further = format!("{further}{}", " ".repeat(dash.len()));
             let lines = match takes {
                 Takes::List if !in_brackets => ["\n", &further, "- "],
                 Takes::Keys if !in_brackets => ["\n", &further, ""],
@@ -304,7 +475,7 @@ impl Place<'_> {
 
     fn keys(&mut self, scope: &str) {
         let path = &self.at.path;
-        if path.last().is_some_and(|last| last == "inputs") && scope != "spec.inputs" {
+        if takes_inputs(path) {
             self.inputs();
             return;
         }
@@ -374,10 +545,8 @@ impl Place<'_> {
 
     fn known_variables(&mut self) {
         let job = self.at.path.first().filter(|_| self.at.path.len() > 1);
-        for item in variables(self.workspace, self.view, job.map(String::as_str)) {
-            if item.rank < 2 {
-                self.key(item, Takes::Value);
-            }
+        for item in known_in_files(self.workspace, self.view, job.map(String::as_str)) {
+            self.key(item, Takes::Value);
         }
     }
 
@@ -416,7 +585,7 @@ impl Place<'_> {
             | ("job.needs", "job")
             | ("job.environment", "on_stop") => self.jobs(false),
             ("job", "stage") => self.stages(),
-            ("job" | "default", "tags") => self.tags(),
+            ("job" | "default", "tags") => self.runner_tags(),
             ("" | "job" | "default", "image" | "services") => self.images(),
             (_, "name") if scope.ends_with("image") || scope.ends_with("services") => {
                 self.images();
@@ -424,11 +593,12 @@ impl Place<'_> {
             ("" | "spec" | "job.trigger", "include") | ("include", "local") => self.local_files(),
             ("include", "file") => self.project_files(),
             ("include" | "job.trigger" | "job.needs", "project") => self.projects(),
+            ("job", "environment") | ("job.environment", "name") => self.environments(),
             ("include" | "job.needs", "ref") | ("job.trigger", "branch") => {
                 self.references_of_project();
             }
             ("include", "component") => self.components(),
-            _ if scope.ends_with("inputs") && scope != "spec.inputs" => self.input_values(name),
+            ("include.inputs", _) => self.input_values(name),
             _ => {}
         }
         if self.workspace.settings.keywords {
@@ -498,7 +668,7 @@ impl Place<'_> {
         }
     }
 
-    fn tags(&mut self) {
+    fn runner_tags(&mut self) {
         let mut seen = HashSet::new();
         let mut tags = Vec::new();
         let sections = self
@@ -539,7 +709,7 @@ impl Place<'_> {
             let is_usable = !image.contains("$[[")
                 && variables_in(image)
                     .iter()
-                    .all(|name| known.contains(*name) || predefined::predefined(name).is_some());
+                    .all(|name| known.contains(*name) || predefined(name).is_some());
             if !is_usable || !self.workspace.settings.is_reachable(image) {
                 continue;
             }
@@ -648,11 +818,7 @@ impl Place<'_> {
             self.value(Item {
                 about,
                 rank: usize::from(!likely),
-                detail: site
-                    .repo
-                    .as_ref()
-                    .map(|repo| repo.label())
-                    .unwrap_or_default(),
+                detail: site.label().unwrap_or_default(),
                 ..item(&format!("/{path}"), Kind::File)
             });
         }
@@ -697,51 +863,134 @@ impl Place<'_> {
                 ..item(project, Kind::Project)
             });
         }
+        let root = self.view.site.clone();
+        for project in (self.workspace).names_of_server(&root, None, What::Projects) {
+            if !seen.insert(project.clone()) || is_own(&root, &project) {
+                continue;
+            }
+            self.value(Item {
+                detail: "on the GitLab server".to_owned(),
+                rank: 2,
+                ..item(&project, Kind::Project)
+            });
+        }
+    }
+
+    /// The environments the jobs of this pipeline and the project in GitLab have.
+    fn environments(&mut self) {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for (_, job) in self.view.pipeline.jobs() {
+            let Some(node) = job.get("environment") else {
+                continue;
+            };
+            let Some(name) = node.text().or_else(|| node.get("name")?.text()) else {
+                continue;
+            };
+            if !name.contains("$[[") && seen.insert(name.to_owned()) {
+                let detail = self.view.origin(self.workspace, node.span).label;
+                found.push((name.to_owned(), detail));
+            }
+        }
+        let root = self.view.site.clone();
+        for name in (self.workspace).names_of_server(&root, None, What::Environments) {
+            if seen.insert(name.clone()) {
+                found.push((name, "exists in GitLab".to_owned()));
+            }
+        }
+        for (name, detail) in found {
+            self.value(Item {
+                detail,
+                ..item(&name, Kind::Value)
+            });
+        }
     }
 
     fn references_of_project(&mut self) {
-        let Some(site) = self.project_beside(false) else {
+        let root = self.view.site.clone();
+        let include = self.view.include_at(self.offset);
+        let beside = self.at.beside.get("project").cloned();
+        let project = beside.or_else(|| Some(include?.entry.get("project")?.text()?.to_owned()));
+        let Some(project) = project.and_then(|name| self.workspace.expand(&name, &root).ok())
+        else {
             return;
         };
-        let Some(repo) = site.repo else { return };
-        let mut tags = repo.git.ref_names(RefKind::Tag);
-        // The newest release first, as far as the names can be compared as versions.
-        tags.sort_by_key(|tag| std::cmp::Reverse(version_key(tag)));
+        let count = self.tags(&project, self.at.start);
+        let site = self.project_beside(false);
+        let branches = site.and_then(|site| site.repo);
+        let branches = branches.map(|repo| repo.git.ref_names(RefKind::Branch));
+        for branch in branches.unwrap_or_default() {
+            self.value(Item {
+                detail: "branch".to_owned(),
+                about: "A branch moves on: your pipeline changes when the branch does.".to_owned(),
+                rank: count,
+                ..item(&branch, Kind::Reference)
+            });
+        }
+    }
+
+    /// The tags of a project from `start` on, the newest first. Returns how many there are.
+    fn tags(&mut self, project: &str, start: usize) -> usize {
+        let root = self.view.site.clone();
+        let tags = self.workspace.tags_of(project, &root);
         for (rank, tag) in tags.iter().enumerate() {
             self.value(Item {
-                detail: "tag".to_owned(),
+                detail: if rank == 0 { "newest tag" } else { "tag" }.to_owned(),
                 about:
                     "A tag stays the same, so your pipeline only changes when you change the tag."
                         .to_owned(),
                 rank,
                 ..item(tag, Kind::Reference)
             });
+            if let Some(item) = self.items.last_mut().filter(|item| item.label == *tag) {
+                item.start = start;
+            }
         }
-        for branch in repo.git.ref_names(RefKind::Branch) {
-            self.value(Item {
-                detail: "branch".to_owned(),
-                about: "A branch moves on: your pipeline changes when the branch does.".to_owned(),
-                rank: tags.len(),
-                ..item(&branch, Kind::Reference)
-            });
+        tags.len()
+    }
+
+    /// The versions a component can be included in, behind the `@`.
+    fn component_versions(&mut self, path: &str) {
+        let root = self.view.site.clone();
+        let Ok((path, _)) = self.workspace.component_path(path, &root) else {
+            return;
+        };
+        let address = format!("{path}@x");
+        let Some(component) = Component::parse(&address) else {
+            return;
+        };
+        let start = self.at.start + self.at.prefix.find('@').map_or(0, |at| at + 1);
+        let count = self.tags(component.project, start);
+        if count == 0 {
+            return;
+        }
+        self.value(Item {
+            detail: "moves on with every release".to_owned(),
+            about: "Always the newest release. Your pipeline changes when there is a new one."
+                .to_owned(),
+            rank: count,
+            ..item("~latest", Kind::Reference)
+        });
+        if let Some(item) = self.items.last_mut() {
+            item.start = start;
         }
     }
 
     fn components(&mut self) {
-        let own_host = self
-            .view
-            .site
-            .repo
-            .as_ref()
-            .and_then(|repo| repo.host())
-            .map(str::to_owned);
+        if let Some((path, _)) = self.at.prefix.clone().split_once('@') {
+            self.component_versions(path);
+            return;
+        }
+        let root = self.view.site.clone();
+        let own_host = root.repo.as_ref().and_then(|repo| repo.host());
+        let mut seen = HashSet::new();
         for repo in self.workspace.repos.all().to_vec() {
             let Some(project) = repo.project().map(str::to_owned) else {
                 continue;
             };
-            let same = own_host.is_none() || repo.host() == own_host.as_deref();
-            let is_own = repo.root == self.view.site.root;
-            if !same && repo.named.is_none() {
+            let found = self.workspace.repos.find(&project, own_host, None);
+            let is_other = found.is_none_or(|found| found.other_host);
+            if is_other && repo.named.is_none() || !seen.insert(project.clone()) {
                 continue;
             }
             let site = Site {
@@ -753,28 +1002,100 @@ impl Place<'_> {
             if components.is_empty() {
                 continue;
             }
-            let mut tags = repo.git.ref_names(RefKind::Tag);
-            tags.sort_by_key(|tag| version_key(tag));
-            let newest = tags
-                .pop()
-                .or_else(|| repo.git.default_branch())
-                .unwrap_or_else(|| "main".to_owned());
-            for (name, path) in components {
-                let version = if is_own {
-                    "$CI_COMMIT_SHA".to_owned()
-                } else {
-                    newest.clone()
-                };
-                let about = self.file_about(&site, &path);
-                let address = format!("$CI_SERVER_FQDN/{project}/{name}@{version}");
-                self.value(Item {
-                    label: format!("{project}/{name}"),
-                    detail: version,
-                    about,
-                    ..item(&address, Kind::Component)
-                });
+            let version = if repo.root == root.root {
+                "$CI_COMMIT_SHA".to_owned()
+            } else {
+                let newest = self.workspace.tags_of(&project, &root).into_iter().next();
+                newest
+                    .or_else(|| repo.git.default_branch())
+                    .unwrap_or_else(|| "main".to_owned())
+            };
+            self.components_in(&project, components, &version);
+        }
+        self.components_of_server(&seen);
+    }
+
+    /// Projects that are only on the server, and the components of the one that is written.
+    fn components_of_server(&mut self, here: &HashSet<String>) {
+        let root = self.view.site.clone();
+        let written = self.at.prefix.split_once('/').map(|(_, rest)| rest);
+        let written = written.unwrap_or_default().to_owned();
+        for project in (self.workspace).names_of_server(&root, None, What::Projects) {
+            if here.contains(&project) || is_own(&root, &project) {
+                continue;
+            }
+            if written.starts_with(&format!("{project}/")) {
+                let version = self.workspace.tags_of(&project, &root).into_iter().next();
+                let site = (self.workspace).project(&project, None, version.as_deref(), &root);
+                if let Ok((site, standing)) = site {
+                    let components = self.workspace.components(&site);
+                    let name = match standing {
+                        Standing::Served { name } => Some(name),
+                        _ => None,
+                    };
+                    let version = version.or(name).unwrap_or_else(|| "main".to_owned());
+                    self.components_in(&project, components, &version);
+                }
+                continue;
+            }
+            self.value(Item {
+                label: project.clone(),
+                detail: "project on the GitLab server".to_owned(),
+                rank: 50,
+                again: true,
+                ..item(&format!("$CI_SERVER_FQDN/{project}/"), Kind::Component)
+            });
+        }
+    }
+
+    /// Components with their address, and with fields for what they need.
+    fn components_in(&mut self, project: &str, found: Vec<(String, String)>, version: &str) {
+        const READ_UP_TO: usize = 40;
+        let root = self.view.site.clone();
+        for (name, _) in found {
+            let address = format!("$CI_SERVER_FQDN/{project}/{name}@{version}");
+            let (mut about, mut needed) = (String::new(), Vec::new());
+            if self.items.len() < READ_UP_TO {
+                let ask = Ask::Component(address.clone());
+                let located = self
+                    .workspace
+                    .locate(&ask, &root, &root)
+                    .unwrap_or_default();
+                for one in located {
+                    about = about_file(self.workspace, one.file);
+                    needed = self.workspace.inputs(one.file, &one.site).list;
+                    needed.retain(Input::is_required);
+                }
+            }
+            self.value(Item {
+                label: format!("{project}/{name}"),
+                detail: version.to_owned(),
+                about,
+                ..item(&address, Kind::Component)
+            });
+            let fields = self.fields_below(&needed);
+            if let Some(item) = self.items.last_mut() {
+                item.snippet = fields.map(|fields| literal(&item.insert) + &fields);
             }
         }
+    }
+
+    /// Lines with a field for each input, to follow the line of the cursor. `None` if nothing is
+    /// needed or something else is there already.
+    fn fields_below(&self, needed: &[Input]) -> Option<String> {
+        let (start, line) = self.view.source.line_at(self.offset);
+        let behind = line.get(self.at.end - start..).unwrap_or_default();
+        let is_free = behind.trim_matches(['"', '\'', ' ']).is_empty();
+        let taken = self.at.beside.contains_key("inputs");
+        if needed.is_empty() || !is_free || taken || self.at.quoted || line.contains('{') {
+            return None;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        // An editor indents the new lines like the one of the cursor.
+        let below = " ".repeat(line.find("component")?.checked_sub(indent)?);
+        let needed: Vec<_> = needed.iter().collect();
+        let fields = fields(&needed, &format!("{below}  "));
+        Some(format!("\n{below}inputs:\n{fields}"))
     }
 
     /// The file whose inputs are set at the cursor.
@@ -800,7 +1121,9 @@ impl Place<'_> {
             } else {
                 Takes::Value
             };
-            let again = !input.options.is_empty() || input.kind == "boolean";
+            let has_default = (input.default.as_ref().and_then(|default| default.text()))
+                .is_some_and(|text| !text.is_empty());
+            let again = !input.options.is_empty() || input.kind == "boolean" || has_default;
             self.key(
                 Item {
                     again,
@@ -816,6 +1139,9 @@ impl Place<'_> {
         let Some(input) = inputs.iter().find(|input| input.name == name) else {
             return;
         };
+        if input.options.is_empty() && name.ends_with("stage") {
+            self.stages();
+        }
         let mut choices = input.options.clone();
         if input.kind == "boolean" {
             choices = vec!["true".to_owned(), "false".to_owned()];
@@ -851,6 +1177,11 @@ impl Place<'_> {
     }
 }
 
+fn is_own(root: &Site, project: &str) -> bool {
+    let own = root.repo.as_ref().and_then(|repo| repo.project());
+    own.is_some_and(|own| own.eq_ignore_ascii_case(project))
+}
+
 /// What a file says about itself: the description in its header, or the comment at its top,
 /// and the inputs it takes.
 pub fn about_file(workspace: &Workspace, file: FileId) -> String {
@@ -868,22 +1199,41 @@ pub fn about_file(workspace: &Workspace, file: FileId) -> String {
         text.join("\n").trim().to_owned()
     };
     let mut about = plain(&described.unwrap_or_else(comment));
-    let inputs = declared(source);
+    let mut inputs = declared(source);
+    inputs.sort_by_key(|input| !input.is_required());
     if !inputs.is_empty() {
-        let inputs: Vec<_> = inputs
-            .iter()
-            .map(|input| {
-                let need = if input.is_required() {
-                    " (required)"
-                } else {
-                    ""
-                };
-                format!("- {}{need}", code(&input.name))
-            })
-            .collect();
+        let inputs: Vec<_> = inputs.iter().map(input_line).collect();
         about = format!("{about}\n\nInputs:\n{}", inputs.join("\n"));
     }
     about.trim().to_owned()
+}
+
+/// An input in one line of a list.
+pub fn input_line(input: &Input) -> String {
+    let need = if input.is_required() {
+        ", required".to_owned()
+    } else {
+        let default = input.default.as_ref().and_then(|default| default.text());
+        let default = default.filter(|default| !default.is_empty());
+        default.map_or_else(String::new, |default| {
+            format!(
+                ", {} if not set",
+                code(&short(&shown(&input.name, default)))
+            )
+        })
+    };
+    let about = input.description.as_deref().unwrap_or_default();
+    let about = about.lines().next().unwrap_or_default();
+    let about = if about.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", plain(about))
+    };
+    format!(
+        "- {} ({}{need}){about}",
+        code(&input.name),
+        plain(&input.kind)
+    )
 }
 
 /// Makes `v1.10.0` greater than `v1.9.0`, and everything that is no version smaller than both.

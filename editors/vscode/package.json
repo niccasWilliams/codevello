@@ -538,7 +538,17 @@
         "codevello.gitlab.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Help while writing GitLab pipeline files: suggestions, explanations, links to where something is defined, and hints about what is certain to fail. Works from the files on this machine, without a model and without the network."
+          "markdownDescription": "Help while writing GitLab pipeline files: suggestions, explanations, links to where something is defined, and hints about what is certain to fail. Works from the files on this machine, without a model. What is missing there is read from your GitLab server, see `#codevello.gitlab.askServer#`."
+        },
+        "codevello.gitlab.askServer": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Read from the GitLab server what a pipeline includes and this machine lacks, such as a component in a version that was never fetched. Only the server the repository is on is asked, only if you are signed in there, and nothing is changed: no `git fetch` runs."
+        },
+        "codevello.gitlab.openLists": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the list of suggestions by itself where nothing is written yet and it is known what belongs there: on a new line in a job, under `rules` or `inputs`, and where you click behind a key without a value. Moving with the arrow keys opens nothing, and neither does a place where you closed the list."
         },
         "codevello.gitlab.roots": {
           "type": "array",
@@ -612,7 +622,8 @@
               "unknown-job",
               "unknown-needs",
               "unknown-reference",
-              "unknown-stage"
+              "unknown-stage",
+              "variable-not-yet"
             ]
           },
           "default": [],
@@ -626,7 +637,7 @@
             "off"
           ],
           "enumDescriptions": [
-            "Leave the keywords in files called *.gitlab-ci.yml to the YAML extension, if it is installed, so that nothing is suggested twice",
+            "Leave the keywords in files called *.gitlab-ci.yml to the YAML extension once it explains them there, so that nothing is suggested twice",
             "Always suggest and explain keywords",
             "Never suggest or explain keywords"
           ],
@@ -641,8 +652,8 @@
             "off"
           ],
           "enumDescriptions": [
-            "Leave them to the GitLab extension in files called *.gitlab-ci.yml, if it is installed",
-            "Always suggest them",
+            "Suggest them, sorted by what they are about. If the GitLab extension lists their names as well, these come first",
+            "The same as auto",
             "Never suggest them"
           ],
           "default": "auto",
