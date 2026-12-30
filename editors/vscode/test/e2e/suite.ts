@@ -13,7 +13,7 @@ import type { Item } from '../../src/shared/model';
 import { cursorInPrompt, inView, page, pause, type, until } from './asking';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
-import { StandIn } from '../standin/workbench';
+import { StandIn, type StandInOptions } from '../standin/workbench';
 import { handOver } from './handOver';
 import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, QUESTION, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
 
@@ -37,7 +37,7 @@ const inSettings = <T>(expression: string): Promise<T> => page<T>('readSettings'
 const prompt = (): Promise<string> => inView<string>("doc.querySelector('textarea').value");
 
 /** Asks the launcher for a picture of the window; a run without pictures skips this. */
-async function shot(name: string, size?: { width: number; height: number; scale: number; withoutTitle?: boolean; sideBar?: number }): Promise<void> {
+async function shot(name: string, size?: { width: number; height: number; scale: number; withoutTitle?: boolean; sideBar?: number; say?: string }): Promise<void> {
   if (SHOTS === undefined) {
     return;
   }
@@ -2912,12 +2912,44 @@ async function readme(api: TestApi): Promise<void> {
   // The pointer rests where nothing answers to it, and the tools of the map are the first line.
   await page('clickWorkbench', '.wb-title h1');
   await page('readWorkbench', toTheTools);
-  // The works are larger than their frame, and the frame is larger than the window: both are
-  // moved until the stack is in sight, with the ways that lead to it above.
-  await page('readWorkbench', "(() => { const scene = doc.querySelector('.scene'); const box = doc.querySelector('.works .wk-box.sel'); scene.scrollTo({ left: scene.scrollWidth, top: box.offsetTop - 250, behavior: 'instant' }); const panel = doc.querySelector('.wb-panel'); panel.scrollTop += Math.max(0, box.getBoundingClientRect().bottom + 90 - panel.getBoundingClientRect().bottom); return true; })()");
   await pause(1200);
   await shot('plan', README_WIDE);
   console.log('  ok  readme');
+}
+
+/**
+ * Not a test: pictures of the works for a person to look at, with the side bar open as one
+ * works, in a small and a large window, dark and light, for a small repository, the usual
+ * one and one with sixty jobs. `CODEVELLO_E2E_SHOTS=<folder> npm run test:e2e -- works`
+ * writes them and says for each how small the works were shown and by how much they ran over
+ * their frame. The large window wants a screen of at least 1920 by 1080 pixels.
+ */
+async function works(api: TestApi): Promise<void> {
+  assert.ok(SHOTS, 'name a folder for the pictures in CODEVELLO_E2E_SHOTS');
+  await openView(api);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  await vscode.commands.executeCommand('codevello.openWorkbench');
+  await until('the workbench page', () => api.workbench.isLoaded);
+  const drawn = (selector: string): Promise<number> => page<number>('readWorkbench', `doc.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const state = "(() => { const scene = doc.querySelector('.scene.fits'); return JSON.stringify({ zoom: Number(win.getComputedStyle(scene).getPropertyValue('--z')), over: [scene.scrollWidth - scene.clientWidth, scene.scrollHeight - scene.clientHeight], frame: [scene.clientWidth, scene.clientHeight], jobs: doc.querySelectorAll('.works .wk-job').length, below: Math.round(scene.getBoundingClientRect().bottom - doc.querySelector('.wb-panel').getBoundingClientRect().bottom) }); })()";
+  const repositories: [string, StandInOptions, number][] = [
+    ['small', { small: true }, 4],
+    ['usual', {}, 5],
+    ['large', { jobs: 60 }, 9],
+  ];
+  for (const [name, options, stages] of repositories) {
+    api.workbench.useProgram(new StandIn({ now: Date.now(), ...options }));
+    await until(`the works of the ${name} repository`, async () => (await drawn('.works .wk-l-stage')) === stages, 60_000);
+    for (const [look, colours] of [['dark', 'Default Dark Modern'], ['light', 'Default Light Modern']] as const) {
+      await theme(colours);
+      for (const [width, height] of [[1280, 800], [1920, 1080]] as const) {
+        // The pointer rests where nothing answers to it.
+        await page('clickWorkbench', '.wb-title h1');
+        await shot(`works-${name}-${width}x${height}-${look}`, { width, height, scale: 1, withoutTitle: true, sideBar: 300, say: state });
+      }
+    }
+  }
+  console.log('  ok  works');
 }
 
 
@@ -2935,7 +2967,7 @@ const VIEW_STATE = `(async () => {
 })()`;
 
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, untrusted, noFolder, readme, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, untrusted, noFolder, readme, works, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

@@ -102,19 +102,22 @@ export interface WorksJob {
   readonly needs: readonly string[];
   /** What it hands on that is no image. */
   readonly artifacts: readonly string[];
+  /** Where it delivers to. */
   readonly environment?: string;
+  /** The environment it only plans for: it names it, and what it runs changes nothing there. */
+  readonly plans?: string;
   readonly links: readonly JobLink[];
 }
 /**
  * What a job has to do with a node of the map. `from`: it, or a job it extends, is written in
  * the files of that component or repository. `image`: it runs in it. `service`: the image runs
  * beside it. `base`: the image it builds starts from this one. `installs`: it fetches the
- * package. `deploys`: it delivers to what the stack looks after. `starts`: it starts a pipeline
- * in the repository.
+ * package. `deploys`: it delivers to what the stack looks after. `plans`: it shows what would
+ * change there and changes nothing. `starts`: it starts a pipeline in the repository.
  */
 export interface JobLink {
   readonly to: string;
-  readonly how: 'from' | 'image' | 'service' | 'base' | 'builds' | 'pushes' | 'installs' | 'deploys' | 'starts';
+  readonly how: 'from' | 'image' | 'service' | 'base' | 'builds' | 'pushes' | 'installs' | 'deploys' | 'plans' | 'starts';
   /** The version or tag, as written. */
   readonly label?: string;
   readonly blocked?: boolean;

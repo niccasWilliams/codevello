@@ -254,6 +254,74 @@ pub(crate) fn fetched(lines: &[&str]) -> Vec<Ecosystem> {
     kinds
 }
 
+/// What a command does to where something runs.
+#[derive(PartialEq)]
+enum Reach {
+    /// It shows what would change and changes nothing: a plan, a diff, a dry run.
+    Looks,
+    Changes,
+}
+
+fn reach(words: &[String]) -> Option<Reach> {
+    let name = |word: &String| word.rsplit('/').next().unwrap_or(word).to_owned();
+    let at = words.iter().position(|word| {
+        let name = name(word);
+        let known = [
+            "terraform",
+            "tofu",
+            "terragrunt",
+            "helm",
+            "kubectl",
+            "pulumi",
+        ];
+        known.contains(&name.as_str()) || name == "ansible-playbook"
+    })?;
+    let tool = name(&words[at]);
+    let rest = &words[at + 1..];
+    let has = |option: &str| rest.iter().any(|word| word.starts_with(option));
+    if tool == "ansible-playbook" {
+        let is_dry = has("--check") || has("--syntax-check") || has("--list-");
+        return Some(if is_dry { Reach::Looks } else { Reach::Changes });
+    }
+    // What it is asked to do is the first word that is no option.
+    let asked = rest.iter().find(|word| !word.starts_with('-'))?;
+    let (looks, changes): (&[&str], &[&str]) = match tool.as_str() {
+        "helm" => (
+            &["diff", "template"],
+            &["upgrade", "install", "uninstall", "rollback"],
+        ),
+        "kubectl" => (
+            &["diff"],
+            &[
+                "apply", "create", "delete", "replace", "patch", "set", "rollout", "scale",
+            ],
+        ),
+        "pulumi" => (&["preview"], &["up", "destroy", "refresh", "import"]),
+        _ => (&["plan"], &["apply", "destroy", "import"]),
+    };
+    if looks.contains(&asked.as_str()) {
+        return Some(Reach::Looks);
+    }
+    if !changes.contains(&asked.as_str()) {
+        return None;
+    }
+    Some(if has("--dry-run") {
+        Reach::Looks
+    } else {
+        Reach::Changes
+    })
+}
+
+/// Whether what a job runs only shows what would change where it names an environment. Not so
+/// as soon as one command changes something there, and not if no command says either: a script
+/// of its own may do anything.
+pub(crate) fn only_plans(lines: &[&str]) -> bool {
+    let reaches: Vec<_> = (commands(lines).iter())
+        .filter_map(|words| reach(words))
+        .collect();
+    !reaches.is_empty() && reaches.iter().all(|one| *one == Reach::Looks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +405,25 @@ mod tests {
             fetched(&["npm run build", "yarn test", "echo pip"]),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn a_plan_changes_nothing_where_it_looks() {
+        assert!(only_plans(&[
+            "terraform -chdir=infra plan -out=plan.tfplan"
+        ]));
+        assert!(only_plans(&["cd infra", "tofu init", "tofu plan"]));
+        assert!(only_plans(&["helm diff upgrade shop ./chart"]));
+        assert!(only_plans(&["kubectl apply --dry-run=server -f k8s/"]));
+        assert!(only_plans(&["bin/pulumi preview"]));
+        // One command that changes something, and the job delivers.
+        assert!(!only_plans(&["terraform plan -out=p", "terraform apply p"]));
+        assert!(!only_plans(&["helm upgrade --install shop ./chart"]));
+        assert!(!only_plans(&["ansible-playbook site.yml"]));
+        assert!(only_plans(&["ansible-playbook --check site.yml"]));
+        // A script of its own says neither.
+        assert!(!only_plans(&["./deploy.sh"]));
+        assert!(!only_plans(&["terraform fmt -check", "terraform validate"]));
+        assert!(!only_plans(&[]));
     }
 }

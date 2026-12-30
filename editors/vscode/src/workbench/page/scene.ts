@@ -1,5 +1,5 @@
-// The two pictures of the map that are drawn at their natural size and scrolled: one
-// repository as works with a warehouse, and a whole folder as a network of lines.
+// The two pictures of the map that tell it: one repository as works with a warehouse, which
+// is fitted into the room it has, and a whole folder as a network of lines, which is scrolled.
 //
 // Boxes and words are elements of the page, so a long name is cut by the page and never runs
 // out of its box; the ways between them are one SVG below. Nothing here decides anything: it
@@ -7,7 +7,7 @@
 
 import { type LinesLayout, type LinesModel, type Placed } from '../../shared/mapLines';
 import type { Part as WorksPart } from '../../shared/mapWorks';
-import type { Box, Point, Wire, WorksLayout } from '../../shared/mapWorksLayout';
+import { type Box, DENSEST, type Point, type Wire, type WorksLayout } from '../../shared/mapWorksLayout';
 import { exact, h, icon, type IconName } from '../../webview/dom';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -85,6 +85,8 @@ export interface SceneHost {
   /** Enter, or a double click: one step further in, or to the file. */
   enter(id: string): void;
   search(): void;
+  /** The room around the picture changed: it is to be laid out for it once more. */
+  refit(): void;
 }
 
 export interface Marked {
@@ -177,8 +179,13 @@ abstract class Scene {
     } else if (event.key === '/') {
       event.preventDefault();
       this.host.search();
+    } else if (this.zoomKey(event.key)) {
+      event.preventDefault();
     }
   }
+
+  /** Plus, minus and nought, where a picture can be shown larger and smaller. Says whether the key was one of them. */
+  protected abstract zoomKey(key: string): boolean;
 
   /** Brings what is picked into sight, if it is not. */
   reveal(id: string): void {
@@ -199,19 +206,56 @@ abstract class Scene {
   }
 }
 
-/** One repository: building blocks above, the pipeline in the middle, the warehouses below. */
+/** How small the works are shown by themselves, and how small and large they can be made. */
+const SMALLEST_FIT = 0.75;
+const LARGEST_FIT = 1.25;
+const ZOOM = { least: 0.6, most: 2 } as const;
+
+/**
+ * One repository: building blocks above, the pipeline in the middle, the warehouses below,
+ * and right of the pipeline where it runs.
+ *
+ * It is fitted into the room it has: laid out denser first, then shown smaller, and never so
+ * small that its words drop below eleven pixels. What does not fit then is scrolled inside
+ * its own frame, which ends where the window does.
+ */
 export class WorksView extends Scene {
   private laid: WorksLayout | undefined;
   private readonly boxes = new Map<string, HTMLElement>();
   private readonly labels = new Map<string, HTMLElement>();
   private wires: { readonly wire: Wire; readonly element: SVGGElement; readonly top: SVGGElement }[] = [];
+  /** The sheet is shown at `zoom`; this has the size it takes then, so the frame scrolls that much. */
+  private readonly sizer = h('div', { class: 'scene-sizer' });
+  private zoom = 1;
+  private dense = 0;
+  /** The size was chosen by hand: it stays when the window changes. */
+  private byHand = false;
+  /** The room the picture was last fitted into. */
+  private fitted: { width: number; height: number } | undefined;
+  private readonly watcher = new ResizeObserver(() => this.roomChanged());
 
   constructor(host: SceneHost) {
     super(host);
     this.sheet.classList.add('works');
+    this.element.classList.add('fits');
+    this.sizer.append(this.sheet);
+    this.element.replaceChildren(this.sizer);
     // What the pointer rests on shows its own ways strongly, before anything is picked.
     this.sheet.addEventListener('pointerover', (event) => this.point(event.target instanceof Element ? event.target.closest<HTMLElement>('.wk-box')?.dataset['id'] : undefined));
     this.sheet.addEventListener('pointerleave', () => this.point(undefined));
+    this.element.addEventListener(
+      'wheel',
+      (event) => {
+        // The wheel alone scrolls. With the key that zooms everywhere else, it zooms here.
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          this.zoomBy(Math.exp(-event.deltaY * 0.01));
+        }
+      },
+      { passive: false },
+    );
+    this.watcher.observe(this.element);
+    window.addEventListener('resize', () => this.roomChanged());
   }
 
   private pointed: string | undefined;
@@ -221,26 +265,182 @@ export class WorksView extends Scene {
       return;
     }
     this.pointed = id;
-    for (const { wire, element } of this.wires) {
-      element.classList.toggle('near', id !== undefined && (wire.to === id || wire.from.includes(id)));
+    for (const { wire, element, top } of this.wires) {
+      const near = id !== undefined && (wire.to === id || wire.from.includes(id));
+      element.classList.toggle('near', near);
+      top.classList.toggle('near', near);
+      if (near) {
+        // On top of the ways that stepped back, which would lie across it otherwise.
+        element.parentNode?.appendChild(element);
+      }
     }
   }
 
-  draw(laid: WorksLayout, extra: (part: WorksPart) => Extra, said: string): void {
-    this.laid = laid;
+  /** What was laid out last, for who asks what is in sight. */
+  get layout(): WorksLayout | undefined {
+    return this.laid;
+  }
+
+  /**
+   * How wide and high the picture may be: as wide as its frame, and as high as what is left
+   * of the window below where it starts, so that the page around it need not be scrolled.
+   */
+  private room(): { width: number; height: number } | undefined {
+    // The frame is as wide as what is shown in it. What it may be at most, the block around it says.
+    const around = this.element.parentElement?.parentElement;
+    const panel = this.element.closest<HTMLElement>('.wb-panel');
+    if (around === null || around === undefined || !this.element.isConnected || around.clientWidth === 0) {
+      return undefined;
+    }
+    const width = around.clientWidth - 2;
+    if (panel === null) {
+      return { width, height: Math.max(260, window.innerHeight - 24) };
+    }
+    const [at, outer] = [this.element.getBoundingClientRect(), panel.getBoundingClientRect()];
+    // What stands below the frame in the same block, as the key to the colours, stays in sight too.
+    const block = this.element.closest<HTMLElement>('.map-picture')?.getBoundingClientRect();
+    const below = block === undefined ? 0 : Math.max(0, block.bottom - at.bottom);
+    const top = at.top - outer.top + panel.scrollTop;
+    return { width, height: Math.max(260, Math.floor(panel.clientHeight - top - below - 14)) };
+  }
+
+  private roomChanged(): void {
+    const room = this.room();
+    if (room === undefined || this.laid === undefined) {
+      return;
+    }
+    // A little more width with the same height is what a scroll bar of the page leaves when it
+    // goes: fitting anew then would bring it back, and so on.
+    const grown = this.fitted === undefined ? 0 : room.width - this.fitted.width;
+    const same = this.fitted !== undefined && grown >= 0 && grown < 20 && Math.abs(this.fitted.height - room.height) < 2;
+    if (same) {
+      return;
+    }
+    if (this.byHand) {
+      this.fitted = room;
+      this.show();
+    } else {
+      this.host.refit();
+    }
+  }
+
+  /**
+   * Chooses how dense the picture is laid out and how small it is shown, for the room there
+   * is. A little smaller is better than more folded away, and more folded away is better than
+   * much smaller. Where nothing fits, it is as small as words allow and scrolled: then it is
+   * laid out so that the least of it is out of sight.
+   */
+  private choose(lay: (dense: number) => WorksLayout, room: { width: number; height: number }): { laid: WorksLayout; zoom: number; dense: number } {
+    const tried: { laid: WorksLayout; across: number; down: number; fit: number; dense: number }[] = [];
+    for (let dense = 0; dense <= DENSEST; dense += 1) {
+      const laid = lay(dense);
+      const [across, down] = [room.width / laid.width, room.height / laid.height];
+      tried.push({ laid, across, down, fit: Math.min(across, down), dense });
+    }
+    const fits = tried.find((one) => one.fit >= 0.9) ?? tried.find((one) => one.fit >= SMALLEST_FIT);
+    const hidden = (one: { laid: WorksLayout }): number => Math.max(0, one.laid.width * SMALLEST_FIT - room.width) + Math.max(0, one.laid.height * SMALLEST_FIT - room.height);
+    const chosen = fits ?? tried.reduce<(typeof tried)[number] | undefined>((least, one) => (least === undefined || hidden(one) < hidden(least) ? one : least), undefined);
+    if (chosen === undefined) {
+      return { laid: lay(0), zoom: 1, dense: 0 };
+    }
+    return { laid: chosen.laid, zoom: Math.max(SMALLEST_FIT, Math.min(LARGEST_FIT, Math.floor(chosen.fit * 1000) / 1000)), dense: chosen.dense };
+  }
+
+  /** Whether the picture had to be shown clearly smaller than laid out, or is scrolled: more width would help it. */
+  get cramped(): boolean {
+    const [laid, room] = [this.laid, this.fitted];
+    return laid !== undefined && room !== undefined && (this.zoom < 0.9 || laid.width * this.zoom > room.width + 1);
+  }
+
+  /** Shows the sheet at the size that was chosen, in a frame no higher than the room. */
+  private show(): void {
+    const laid = this.laid;
+    if (laid === undefined) {
+      return;
+    }
+    const zoom = this.zoom;
+    this.element.style.setProperty('--z', String(zoom));
+    this.sheet.style.setProperty('transform', `scale(${zoom})`);
+    put(this.sizer, { width: Math.ceil(laid.width * zoom), height: Math.ceil(laid.height * zoom) });
+    // Below this, a second line of words would not fit its box at a size that can be read.
+    this.element.classList.toggle('far', zoom < SMALLEST_FIT - 0.02);
+    this.element.classList.toggle('tight', zoom < 0.9);
+    if (this.fitted !== undefined) {
+      this.element.style.setProperty('max-height', px(this.fitted.height));
+    }
+  }
+
+  /** Larger or smaller by a factor, around the middle of what is in sight. */
+  zoomBy(factor: number): void {
+    const laid = this.laid;
+    if (laid === undefined) {
+      return;
+    }
+    const next = Math.max(ZOOM.least, Math.min(ZOOM.most, this.zoom * factor));
+    if (Math.abs(next - this.zoom) < 0.001) {
+      return;
+    }
+    const scene = this.element;
+    const middle = { x: (scene.scrollLeft + scene.clientWidth / 2) / this.zoom, y: (scene.scrollTop + scene.clientHeight / 2) / this.zoom };
+    this.zoom = next;
+    this.byHand = true;
+    this.show();
+    scene.scrollTo({ left: middle.x * next - scene.clientWidth / 2, top: middle.y * next - scene.clientHeight / 2, behavior: 'instant' });
+  }
+
+  /** All of it in sight, as far as words stay readable. */
+  fit(): void {
+    this.byHand = false;
+    this.host.refit();
+  }
+
+  protected zoomKey(key: string): boolean {
+    if (key === '+' || key === '=') {
+      this.zoomBy(1.2);
+    } else if (key === '-') {
+      this.zoomBy(1 / 1.2);
+    } else if (key === '0') {
+      this.fit();
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Lays the picture out and draws it. With `fit` it is fitted into its room anew, unless its
+   * size was chosen by hand; without, it keeps how dense and how large it was, so that what
+   * was just unfolded or picked does not move everything else.
+   */
+  draw(lay: (dense: number) => WorksLayout, extra: (part: WorksPart) => Extra, said: string, fit: boolean): void {
+    const room = this.room();
+    // Something came to stand above it, as the plan that lies over the map: the room is another.
+    const moved = room !== undefined && (this.fitted === undefined || Math.abs(room.height - this.fitted.height) >= 2 || room.width < this.fitted.width - 1);
+    if (room !== undefined && (fit || moved) && !this.byHand) {
+      const chosen = this.choose(lay, room);
+      this.laid = chosen.laid;
+      this.zoom = chosen.zoom;
+      this.dense = chosen.dense;
+      this.fitted = room;
+    } else {
+      this.laid = lay(this.dense);
+      if (room !== undefined) {
+        this.fitted = room;
+      }
+    }
+    const laid = this.laid;
     this.boxes.clear();
     this.labels.clear();
     this.element.setAttribute('aria-label', said);
-    this.sheet.style.width = px(laid.width);
-    this.sheet.style.height = px(laid.height);
+    put(this.sheet, { width: laid.width, height: laid.height });
     this.pointed = undefined;
-    // Past this many, the ways are a carpet: they step back until something is picked or pointed at.
-    this.sheet.classList.toggle('dense', laid.wires.length > 40);
     const under = svg('svg', { class: 'wk-wires', width: laid.width, height: laid.height, viewBox: `0 0 ${laid.width} ${laid.height}`, 'aria-hidden': 'true' });
     const over = svg('svg', { class: 'wk-wires over', width: laid.width, height: laid.height, viewBox: `0 0 ${laid.width} ${laid.height}`, 'aria-hidden': 'true' });
-    this.wires = laid.wires.map((wire) => {
-      const element = svg('g', { class: `wk-wire tone-${wire.tone}${wire.guessed ? ' guessed' : ''}` });
-      const top = svg('g', { class: `wk-wire tone-${wire.tone}` });
+    // What is strong at rest is drawn last, so that no faint way lies across it.
+    const rank = (wire: Wire): number => (wire.tone === 'blocked' ? 2 : wire.main ? 1 : 0);
+    this.wires = [...laid.wires].sort((a, b) => rank(a) - rank(b)).map((wire) => {
+      const element = svg('g', { class: `wk-wire tone-${wire.tone}${wire.guessed ? ' guessed' : ''}${wire.main ? ' main' : ''}` });
+      const top = svg('g', { class: `wk-wire tone-${wire.tone}${wire.main ? ' main' : ''}` });
       const [start, end] = [wire.points[0], wire.points[wire.points.length - 1]];
       if (wire.cut === undefined) {
         element.append(svg('path', { class: 'w-line', d: wirePath(wire.points) }));
@@ -249,7 +449,8 @@ export class WorksView extends Scene {
         const stop = wire.points[wire.cut];
         element.append(svg('path', { class: wire.ghost === 'before' ? 'w-ghost' : 'w-line', d: wirePath(first) }), svg('path', { class: wire.ghost === 'after' ? 'w-ghost' : 'w-line', d: wirePath(second) }));
         if (stop !== undefined) {
-          over.append(svg('path', { class: 'w-stop', d: `M${stop.x} ${stop.y - 7}V${stop.y + 7}` }));
+          // Across the way, on the line it does not get over.
+          over.append(svg('path', { class: 'w-stop', d: `M${stop.x - 7} ${stop.y}H${stop.x + 7}` }));
         }
       }
       if (wire.plugged && start !== undefined && end !== undefined) {
@@ -270,49 +471,52 @@ export class WorksView extends Scene {
       return { wire, element, top };
     });
     const children: Node[] = [];
-    if (laid.border !== undefined) {
-      const height = laid.border.bottom - laid.border.top;
-      children.push(put(h('div', { class: 'wk-beyond' }), { x: 0, y: laid.border.top, width: laid.border.x, height }), put(h('div', { class: 'wk-border' }), { x: laid.border.x - 1, y: laid.border.top, height }));
-    }
     for (const frame of laid.frames) {
       children.push(put(h('div', { class: `wk-frame wk-${frame.kind}` }), frame));
+    }
+    if (laid.border !== undefined) {
+      children.push(put(h('div', { class: 'wk-border' }), { x: laid.border.x, y: laid.border.y - 1, width: laid.border.width }));
     }
     children.push(under);
     for (const label of laid.labels) {
       const inner = [h('strong', {}, exact(label.text)), label.sub !== undefined && h('span', {}, exact(label.sub))];
-      const element = label.id === undefined ? h('div', { class: `wk-label wk-l-${label.kind}` }, ...inner) : h('div', { class: `wk-label wk-l-${label.kind} pickable`, role: 'button', 'data-id': label.id, title: `${label.text}${label.sub === undefined ? '' : `: ${label.sub}`}` }, icon('server'), ...inner);
+      const whole = label.said ?? `${label.text}${label.sub === undefined ? '' : `: ${label.sub}`}`;
+      const element = label.id === undefined ? h('div', { class: `wk-label wk-l-${label.kind}`, title: whole }, ...inner) : h('div', { class: `wk-label wk-l-${label.kind} pickable`, role: 'button', 'data-id': label.id, title: whole }, icon('server'), ...inner);
       if (label.id !== undefined) {
         this.name(element);
         this.labels.set(label.id, element);
       }
       children.push(put(element, label));
     }
+    // What stands on the main way is a little stronger itself, so the eye finds the stations of it.
+    const lead = new Set(laid.wires.filter((wire) => wire.main).flatMap((wire) => [...wire.from, wire.to]));
     for (const box of laid.boxes) {
       const element = this.box(box, extra(box.part));
+      element.classList.toggle('lead', lead.has(box.id));
       this.boxes.set(box.id, element);
       children.push(element);
     }
     for (const fold of laid.folds) {
-      children.push(put(h('button', { type: 'button', class: 'wk-fold', 'data-fold': fold.key, 'aria-expanded': String(fold.open), tabindex: '-1' }, fold.text), fold));
+      children.push(put(h('button', { type: 'button', class: 'wk-fold', 'data-fold': fold.key, 'aria-expanded': String(fold.open), 'aria-label': fold.said, title: fold.said, tabindex: '-1' }, fold.text), fold));
     }
     children.push(over);
     this.sheet.replaceChildren(...children);
+    this.show();
   }
 
   private box(box: Box, extra: Extra): HTMLElement {
     const part = box.part;
     const note = part.missing === true ? 'missing' : part.outdated === true ? 'old' : part.moving === true ? 'moves' : '';
     const said = [part.title, part.sub, part.foot ?? '', part.blocked === true ? 'blocked' : '', note === 'old' ? `outdated${part.newest === undefined ? '' : `, the newest is ${part.newest}`}` : note === 'moves' ? 'its version moves by itself' : note === 'missing' ? 'this version does not exist' : '', part.guessed === true ? 'a guess' : '', part.problems > 0 ? `${part.problems} findings` : '', extra.badge?.title ?? '', extra.deep === true ? 'press Enter to look inside' : ''].filter((word) => word !== '').join(', ');
-    const classes = ['wk-box', `wk-${box.shape}`, `kind-${part.kind}`, part.blocked === true ? 'blocked' : '', part.guessed === true ? 'guessed' : '', part.built === true ? 'built' : '', part.job?.manual === true ? 'manual' : '', extra.deep === true ? 'deep' : '', box.tab === undefined ? '' : 'tabbed', part.blocked === true || part.problems > 0 ? 'signed' : '', note === '' ? '' : 'noted'].filter((name) => name !== '').join(' ');
+    const classes = ['wk-box', `wk-${box.shape}`, `kind-${part.kind}`, part.blocked === true ? 'blocked' : '', part.guessed === true ? 'guessed' : '', part.built === true ? 'built' : '', part.job?.manual === true ? 'manual' : '', extra.deep === true ? 'deep' : '', box.tab === undefined ? '' : 'tabbed'].filter((name) => name !== '').join(' ');
     // While a plan lies over the map, what it would change stands where the kind of the part stood.
-    const sub = extra.badge !== undefined ? h('span', { class: `wk-plan ${extra.badge.tone}` }, extra.badge.text) : h('span', { class: 'wk-sub' }, exact(box.shape === 'chip' ? part.sub.replace(/^package,?\s*/, '') || 'no version named' : part.sub));
+    const sub = extra.badge !== undefined ? h('span', { class: `wk-plan ${extra.badge.tone}` }, extra.badge.text) : h('span', { class: 'wk-sub' }, exact(box.shape === 'chip' ? part.sub.replace(/^package,?\s*/, '') || 'no version named' : box.shape === 'block' && part.version !== undefined ? `${part.version} \u00b7 ${part.sub.split(', ')[0] ?? ''}` : part.sub));
+    // What is to be noticed stands in the second line, so that the name has the whole first one.
+    const mark = part.blocked === true ? h('span', { class: 'wk-mark err' }, icon('noEntry')) : note !== '' ? h('span', { class: `wk-mark ${note === 'missing' ? 'err' : 'warn'}` }, note) : part.problems > 0 ? h('span', { class: 'wk-mark warn' }, icon('problem')) : false;
     const element = h(
       'div',
       { class: classes, role: 'button', 'data-id': box.id, 'aria-label': said, title: said },
-      h('span', { class: 'wk-face' }, box.shape === 'chip' || box.shape === 'job' ? false : icon(SIGN[part.kind]), h('span', { class: 'wk-words' }, h('span', { class: 'wk-name' }, exact(part.title)), sub)),
-      part.blocked === true && h('span', { class: 'wk-mark err' }, icon('noEntry')),
-      note !== '' && h('span', { class: `wk-mark ${note === 'missing' ? 'err' : 'warn'}` }, note),
-      part.problems > 0 && part.blocked !== true && note === '' && h('span', { class: 'wk-mark warn' }, icon('problem')),
+      h('span', { class: 'wk-face' }, box.shape === 'chip' || box.shape === 'job' ? false : icon(SIGN[part.kind]), h('span', { class: 'wk-words' }, h('span', { class: 'wk-name' }, exact(part.brief ?? part.title)), h('span', { class: 'wk-second' }, sub, mark))),
       box.tab !== undefined && h('span', { class: 'wk-tab' }, icon('archive'), h('span', {}, exact(box.tab))),
     );
     this.name(element);
@@ -339,6 +543,9 @@ export class WorksView extends Scene {
       const on = focused && marked.path.has(wire.to) && wire.from.some((id) => marked.path.has(id));
       element.classList.toggle('on', on);
       top.classList.toggle('on', on);
+      if (on) {
+        element.parentNode?.appendChild(element);
+      }
     }
     this.active(marked.selected);
   }
@@ -381,6 +588,11 @@ export class LinesView extends Scene {
   constructor(host: SceneHost) {
     super(host);
     this.sheet.classList.add('lines');
+  }
+
+  /** The lines have their size and are scrolled: no key makes them larger or smaller. */
+  protected zoomKey(): boolean {
+    return false;
   }
 
   draw(laid: LinesLayout, model: LinesModel, said: string, home?: string): void {

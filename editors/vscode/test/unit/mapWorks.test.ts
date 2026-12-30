@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { linesAsks, linesLayout, linesModel, linesPath, linesWords } from '../../src/shared/mapLines';
 import { jobId, worksAsks, type WorksModel, worksModel, worksPath, worksWords } from '../../src/shared/mapWorks';
-import { type Rect, worksLayout, type WorksLayout } from '../../src/shared/mapWorksLayout';
+import { DENSEST, type Rect, worksLayout, type WorksLayout } from '../../src/shared/mapWorksLayout';
 import type { RepoMap } from '../../src/shared/workbench';
 import { repoMap } from '../../src/shared/workbenchRead';
 import { StandIn, type StandInOptions } from '../standin/workbench';
@@ -131,11 +131,61 @@ test('the works say what a job has to do with an image, a component and a packag
   assert.match(worksWords(model, 'image:python')?.text ?? '', /The job contract wants this image from docker\.io\. Jobs here cannot reach it/);
   assert.match(worksWords(model, 'component:build')?.text ?? '', /the job build-image is written there, not here\. 1\.6\.0 is the newest\./);
   assert.match(worksWords(model, jobId('deploy-dev'))?.text ?? '', /Delivers to dev\./);
-  // A job that names an environment has one way out: the stack of that name hangs on the environment.
-  assert.deepEqual(model.ways.filter((way) => way.from === jobId('plan:dev')).map((way) => way.to), ['environment:dev']);
+  // A job that delivers has one way out: the stack of that name hangs on the environment.
+  assert.deepEqual(model.ways.filter((way) => way.from === jobId('deploy-dev') && way.how === 'deploys').map((way) => way.to), ['environment:dev']);
   const stack = model.runs.find((run) => run.kind === 'stack');
   assert.ok(stack !== undefined && model.ways.some((way) => way.from === 'environment:dev' && way.to === stack.id && way.certainty === 'guessed'));
-  assert.ok(worksPath(model, stack.id).has(jobId('plan:dev')), 'the jobs that deliver are on the way of the stack');
+  assert.ok(worksPath(model, stack.id).has(jobId('deploy-dev')), 'the jobs that deliver are on the way of the stack');
+});
+
+test('a plan names an environment and delivers nothing to it', async () => {
+  const model = worksModel(await mapOf(), HOME);
+  const stack = model.runs.find((run) => run.kind === 'stack');
+  assert.ok(stack !== undefined);
+  // It has to do with the stack it plans for, and with no environment.
+  assert.deepEqual(model.ways.filter((way) => way.from === jobId('plan:test')).map((way) => [way.to, way.how]), [[stack.id, 'plans']]);
+  assert.ok(!model.parts.has('environment:test'), 'only plans name test, so nothing is said to run there');
+  assert.deepEqual(model.runs.filter((run) => run.kind === 'environment').map((run) => [run.title, run.sub]), [['dev', 'from deploy-dev'], ['prod', 'from apply:prod']]);
+  assert.equal(model.parts.get(jobId('plan:test'))?.sub, 'plans for test');
+  assert.match(worksWords(model, jobId('plan:test'))?.text ?? '', /Shows what would change in test, in .*, and changes nothing there: it delivers nothing\./);
+  assert.match(worksWords(model, stack.id)?.text ?? '', /The jobs plan:dev, plan:test and plan:prod only plan for it and change nothing\./);
+  // Picked, the plan and its stack are lit together. No way is drawn between them, at any density.
+  assert.ok(worksPath(model, jobId('plan:test')).has(stack.id) && worksPath(model, stack.id).has(jobId('plan:test')));
+  for (let dense = 0; dense <= DENSEST; dense += 1) {
+    const laid = worksLayout(model, { dense });
+    assert.deepEqual(laid.wires.filter((wire) => wire.from.some((id) => id.startsWith('job:plan:')) && !wire.to.startsWith('image:')), [], `dense ${dense}`);
+  }
+});
+
+test('at rest only the main way is strong: what is built on, the build, the push, the delivery', async () => {
+  const model = worksModel(await mapOf(), HOME);
+  const laid = worksLayout(model);
+  const main = laid.wires.filter((wire) => wire.main).map((wire) => `${wire.from[0] ?? ''} > ${wire.to}`);
+  assert.deepEqual(main.sort(), ['image:node > job:build-image', 'job:apply:prod > environment:prod', 'job:build-image > image:checkout', 'job:deploy-dev > environment:dev']);
+  assert.ok(laid.wires.length > main.length + 5, 'every other way is there, and steps back');
+  // From the last stage, where it runs is straight across: out of the job, up or down, in.
+  const across = laid.wires.find((wire) => wire.from[0] === jobId('deploy-dev') && wire.to === 'environment:dev');
+  assert.equal(across?.points.length, 4);
+  // What is out of reach ends at the line above its lot.
+  const cut = laid.wires.find((wire) => wire.from[0] === 'image:python');
+  assert.ok(cut?.cut !== undefined && laid.border !== undefined);
+  assert.equal(cut.points[cut.cut]?.y, laid.border.y);
+  assert.equal(cut.ghost, 'after');
+});
+
+test('the usual repository is seen at a glance in an editor with its side bar open', async () => {
+  const model = worksModel(await mapOf(), HOME);
+  // A window 1280 wide leaves about 850 for the picture, and it is shown no smaller than three
+  // quarters: wider than this and it would have to be scrolled.
+  const sizes = [0, 1, 2].map((dense) => worksLayout(model, { dense }));
+  for (const laid of sizes) {
+    assert.ok(laid.width <= 1130, `${laid.width} wide`);
+  }
+  assert.ok((sizes[1]?.height ?? 0) <= 580, `${sizes[1]?.height ?? 0} high without what jobs hand on`);
+  assert.ok((sizes[1]?.height ?? 0) < (sizes[0]?.height ?? 0), 'a denser picture is lower');
+  // The zones carry their names themselves: nothing stands in a column of its own at the left.
+  const left = Math.min(...sizes[0]?.boxes.map((box) => box.x) ?? [0]);
+  assert.ok(left <= 24, `the first box starts at ${left}`);
 });
 
 test('a question is offered only where the map has an answer', async () => {
@@ -155,6 +205,7 @@ test('no way of the works runs through a box or through words, whatever the size
   const cases: [string, StandInOptions][] = [
     ['the usual repository', {}],
     ['without Terraform', { noTerraform: true }],
+    ['a small repository', { small: true }],
     ['an empty repository', { empty: true }],
     ['sixty jobs', { jobs: 60 }],
     ['one hundred and forty jobs', { jobs: 140 }],
@@ -163,6 +214,10 @@ test('no way of the works runs through a box or through words, whatever the size
     const model = worksModel(await mapOf(options), HOME);
     const folded = worksLayout(model);
     assert.deepEqual(faults(folded), [], `${name}, folded`);
+    for (let dense = 1; dense <= DENSEST; dense += 1) {
+      assert.deepEqual(faults(worksLayout(model, { dense })), [], `${name}, denser by ${dense}`);
+      assert.deepEqual(faults(worksLayout(model, { dense, open: everything(worksLayout(model, { dense })) })), [], `${name}, denser by ${dense} and unfolded`);
+    }
     assert.deepEqual(worksLayout(model), folded, `${name}: the same picture twice`);
     const open = worksLayout(model, { open: everything(folded) });
     assert.deepEqual(faults(open), [], `${name}, unfolded`);
@@ -176,7 +231,7 @@ test('no way of the works runs through a box or through words, whatever the size
   }
 });
 
-test('a large repository is folded and unfolded, not shrunk', async () => {
+test('a large repository is folded and unfolded, and its boxes keep their size', async () => {
   const model: WorksModel = worksModel(await mapOf({ jobs: 60 }), HOME);
   const jobs = model.stages.reduce((sum, stage) => sum + stage.jobs.length, 0);
   assert.equal(jobs, 60);
@@ -190,6 +245,11 @@ test('a large repository is folded and unfolded, not shrunk', async () => {
   const widths = new Set(open.boxes.filter((box) => box.shape === 'job').map((box) => box.width));
   assert.equal(widths.size, 1);
   assert.deepEqual([...widths], [...new Set(folded.boxes.filter((box) => box.shape === 'job').map((box) => box.width))]);
+  // Denser, more is folded away, and what counts stays: the jobs that build and deliver.
+  const dense = worksLayout(model, { dense: DENSEST });
+  assert.ok(dense.boxes.filter((box) => box.shape === 'job').length < shown);
+  assert.ok(dense.height < folded.height);
+  assert.ok(dense.boxes.some((box) => box.id === jobId('build-image')) && dense.boxes.some((box) => box.id === jobId('deploy-dev')));
 });
 
 test('a folder is a line for everything shared, with a stop at every repository that uses it', async () => {

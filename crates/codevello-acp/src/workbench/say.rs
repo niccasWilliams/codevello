@@ -371,6 +371,7 @@ fn jobs(page: &mut Page, works: &Works, label: &dyn Fn(&str) -> String, name: Op
                 How::Pushes => "puts into its registry",
                 How::Installs => "fetches",
                 How::Deploys => "delivers to",
+                How::Plans => "only plans for",
                 How::Starts => "starts a pipeline in",
             };
             let mut text = format!("- job {} {how} {to}", job.name);

@@ -219,9 +219,11 @@ the same.
 ![The map of a repository: what its pipelines take from where, and what the build network cannot reach](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/workbench.png)
 
 - **Map**: what the repository takes from where, drawn as works: the components and packages of
-  other repositories above, the pipeline with its jobs in the middle, a warehouse for every
-  registry with its images below, and where it all runs on the right. A component goes into exactly
-  the jobs it brings, and an image that is built here stands in its registry. For a whole folder
+  other repositories at the top, the pipeline with its jobs below them and where it all runs
+  beside it, and at the bottom a warehouse for every registry with its images. A component goes
+  into exactly the jobs it brings, and an image that is built here stands in its registry. The
+  picture is fitted into the window, and at rest only one way is strong: what the image is built
+  on, the build, the push and the delivery. For a whole folder
   every shared part is a line through the repositories that use it, with the version at every stop.
   Pick one to see only its way, its versions, who depends on it, and whether your build network can
   reach it. **Use It in a

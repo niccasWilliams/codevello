@@ -15,7 +15,11 @@ export interface Part {
   readonly id: string;
   readonly kind: PartKind;
   readonly title: string;
+  /** A shorter name for where there is little room, if it still tells it apart from the others. */
+  readonly brief?: string;
   readonly sub: string;
+  /** For a building block: the version that is taken, as written. It is what its box says first. */
+  readonly version?: string;
   /** For a building block: the repository it comes from. */
   readonly foot?: string;
   readonly node?: MapNode;
@@ -103,7 +107,8 @@ function jobSub(job: WorksJob, images: ReadonlyMap<string, MapNode>): string {
   const image = job.links.find((link) => link.how === 'image');
   const node = image === undefined ? undefined : images.get(image.to);
   const where = node === undefined ? '' : `runs in ${imageName(node).split('/').pop() ?? ''}${image?.label === undefined ? '' : `:${image.label}`}`;
-  const what = does ?? (where === '' ? (job.environment === undefined ? 'a job' : `delivers to ${job.environment}`) : where);
+  // A plan says what it is for: that it names an environment is no delivery.
+  const what = job.plans !== undefined ? `plans for ${job.plans}` : (does ?? (where === '' ? (job.environment === undefined ? 'a job' : `delivers to ${job.environment}`) : where));
   return job.manual ? `${what}, by a click` : what;
 }
 
@@ -158,9 +163,9 @@ export function worksModel(map: RepoMap, home: string | undefined): WorksModel {
     if (edge.kind === 'component' && node.kind === 'component') {
       // The repository it comes from stands above it, so its own name is enough.
       const cut = node.label.lastIndexOf('/');
-      blocks.push(add({ id: node.id, kind: 'component', title: node.label.slice(cut + 1), sub: version === '' ? 'component' : `component, ${version}`, foot: from?.label ?? node.label.slice(0, Math.max(0, cut)), node, problems: problems(node), ...versioned(edge) }));
+      blocks.push(add({ id: node.id, kind: 'component', title: node.label.slice(cut + 1), sub: version === '' ? 'component' : `component, ${version}`, ...(version === '' ? {} : { version }), foot: from?.label ?? node.label.slice(0, Math.max(0, cut)), node, problems: problems(node), ...versioned(edge) }));
     } else if (edge.kind === 'includes' && node.kind === 'repository') {
-      blocks.push(add({ id: node.id, kind: 'files', title: node.label.split('/').pop() ?? node.label, sub: version === '' ? 'pipeline files' : `pipeline files, ${version}`, foot: node.label, node, problems: problems(node), ...versioned(edge) }));
+      blocks.push(add({ id: node.id, kind: 'files', title: node.label.split('/').pop() ?? node.label, sub: version === '' ? 'pipeline files' : `pipeline files, ${version}`, ...(version === '' ? {} : { version }), foot: node.label, node, problems: problems(node), ...versioned(edge) }));
     } else if (edge.kind === 'package' && (node.kind === 'package' || node.kind === 'repository')) {
       blocks.push(add({ id: node.id, kind: 'package', title: node.label, sub: version === '' ? 'package' : `package, ${version}`, foot: from?.label ?? (node.kind === 'package' ? (node.detail ?? '') : ''), node, problems: problems(node), ...(edge.certainty === 'guessed' ? { guessed: true } : {}), ...versioned(edge) }));
     } else if (edge.kind === 'reaches' && node.kind === 'internet') {
@@ -177,7 +182,7 @@ export function worksModel(map: RepoMap, home: string | undefined): WorksModel {
       }
       if (!isOwnUnit(called)) {
         if (!parts.has(called.id)) {
-          blocks.push(add({ id: called.id, kind: 'module', title: called.label, sub: edge.label === undefined ? 'Terraform module' : `module, ${edge.label.replace(/^\?ref=/, '')}`, foot: owner(called.id)?.label ?? '', node: called, problems: problems(called), ...versioned(edge) }));
+          blocks.push(add({ id: called.id, kind: 'module', title: called.label, sub: edge.label === undefined ? 'Terraform module' : `module, ${edge.label.replace(/^\?ref=/, '')}`, ...(edge.label === undefined ? {} : { version: edge.label.replace(/^\?ref=/, '') }), foot: owner(called.id)?.label ?? '', node: called, problems: problems(called), ...versioned(edge) }));
         }
         way(called.id, node.id, { how: 'calls', certainty: edge.certainty, ...(edge.label === undefined ? {} : { label: edge.label }), ...(edge.places[0] === undefined ? {} : { place: edge.places[0] }) });
       }
@@ -217,6 +222,11 @@ export function worksModel(map: RepoMap, home: string | undefined): WorksModel {
       way(id, environmentId(job.environment), { how: 'deploys', certainty: 'read' });
     }
     for (const link of job.links) {
+      if (link.how === 'plans') {
+        // Nothing is brought there. The way is kept for what is said and lit, and never drawn.
+        way(id, link.to, { how: 'plans', certainty: link.certainty });
+        continue;
+      }
       if (link.how === 'deploys' && job.environment !== undefined) {
         // The job names an environment, and a stack is for one of that name: the environment
         // stands between them, so the job has one way out and not two.
@@ -240,15 +250,19 @@ export function worksModel(map: RepoMap, home: string | undefined): WorksModel {
     lots.set(id, known);
     return known;
   };
+  // An image is known by the end of its name, as `node` of `docker/node`, where no other ends the same.
+  const ending = (node: MapNode): string => imageName(node).split('/').pop() ?? '';
+  const endings = [...linkedImages.keys()].map((id) => images.get(id)).filter((node): node is MapNode => node !== undefined).map(ending);
   for (const [id, seen] of linkedImages) {
     const node = images.get(id);
     if (node === undefined) {
       continue;
     }
+    const brief = ending(node);
     const reaches = (out.get(id) ?? []).find((edge) => edge.kind === 'reaches');
     const registry = reaches === undefined ? undefined : byId.get(reaches.to);
     const tags = [...seen.tags];
-    const part = add({ id, kind: 'image', title: imageName(node), sub: tags.length === 0 ? (seen.built ? 'built here' : 'no tag: the newest') : listed(tags, 2), node, problems: problems(node), ...(seen.blocked ? { blocked: true } : {}), ...(seen.built ? { built: true } : {}) });
+    const part = add({ id, kind: 'image', title: imageName(node), ...(brief !== '' && brief !== imageName(node) && endings.filter((other) => other === brief).length === 1 ? { brief } : {}), sub: tags.length === 0 ? (seen.built ? 'built here' : 'no tag: the newest') : listed(tags, 2), node, problems: problems(node), ...(seen.blocked ? { blocked: true } : {}), ...(seen.built ? { built: true } : {}) });
     const place = lot(registry, seen.blocked);
     (seen.built ? place.built : place.used).push(part);
   }
@@ -285,7 +299,7 @@ export function worksModel(map: RepoMap, home: string | undefined): WorksModel {
   sortedByLabel(products);
   const runs: Part[] = [];
   for (const [name, jobs] of environments) {
-    runs.push(add({ id: environmentId(name), kind: 'environment', title: name, sub: `environment, ${jobs.length === 1 ? `from the job ${jobs[0] ?? ''}` : `from ${jobs.length} jobs`}`, problems: 0 }));
+    runs.push(add({ id: environmentId(name), kind: 'environment', title: name, sub: jobs.length === 1 ? `from ${jobs[0] ?? ''}` : `from ${jobs.length} jobs`, problems: 0 }));
   }
   const modules: Part[] = [];
   for (const node of map.nodes.filter(isOwnUnit)) {
@@ -308,7 +322,7 @@ export function worksModel(map: RepoMap, home: string | undefined): WorksModel {
   for (const one of ways.filter((known) => known.how === 'starts')) {
     const node = byId.get(one.to);
     if (node !== undefined && !parts.has(node.id)) {
-      runs.push(add({ id: node.id, kind: 'started', title: node.label, sub: 'a pipeline is started there', node, problems: problems(node) }));
+      runs.push(add({ id: node.id, kind: 'started', title: node.label, sub: 'a pipeline starts there', node, problems: problems(node) }));
     }
   }
   // A way to something that is not part of the picture cannot be drawn.
@@ -430,6 +444,7 @@ export function worksWords(model: WorksModel, id: string): { title: string; text
         image?.blocked === true ? `It wants the image ${name(image.from)}, which jobs here cannot reach, so it cannot start.` : image === undefined ? '' : `Runs in the image ${name(image.from)}${image.label === undefined ? '' : `:${image.label}`}.`,
         builds.length > 0 ? `${by(built, 'builds').length > 0 ? 'Builds' : 'Pushes'} the image ${listed(builds)}${base === undefined ? '' : `, starting from ${name(base.from)}`}${by(built, 'builds').length > 0 && by(built, 'pushes').length > 0 ? ', and pushes it to the registry' : ''}.` : '',
         job?.environment === undefined ? '' : `Delivers to ${job.environment}${job.manual ? ', once somebody starts it' : ''}.`,
+        job?.plans === undefined ? '' : `Shows what would change in ${job.plans}${by(from, 'plans').length === 0 ? '' : `, in ${listed(by(from, 'plans').map((way) => name(way.to)))}`}, and changes nothing there: it delivers nothing.`,
         by(from, 'starts').length > 0 ? `Starts a pipeline in ${listed(by(from, 'starts').map((way) => name(way.to)))}.` : '',
         (job?.artifacts.length ?? 0) > 0 ? `Hands on ${listed([...(job?.artifacts ?? [])], 3)}.` : '',
       ].filter((sentence) => sentence !== '');
@@ -475,7 +490,8 @@ export function worksWords(model: WorksModel, id: string): { title: string; text
     case 'stack': {
       const environments = by(to, 'deploys').map((way) => name(way.from));
       const called = by(to, 'calls').map((way) => name(way.from));
-      return { title: part.title, text: `A folder Terraform is run in${part.sub === 'Terraform stack' ? '' : `: ${part.sub}`}.${called.length === 0 ? '' : ` It calls ${listed(called)}.`}${environments.length === 0 ? '' : ` Jobs deliver to ${listed(environments)}, which it is for by its name: a guess.`}` };
+      const planners = by(to, 'plans').map((way) => way.from);
+      return { title: part.title, text: `A folder Terraform is run in${part.sub === 'Terraform stack' ? '' : `: ${part.sub}`}.${called.length === 0 ? '' : ` It calls ${listed(called)}.`}${environments.length === 0 ? '' : ` Jobs deliver to ${listed(environments)}, which it is for by its name: a guess.`}${planners.length === 0 ? '' : ` ${jobs(planners)} only ${planners.length === 1 ? 'plans' : 'plan'} for it and ${planners.length === 1 ? 'changes' : 'change'} nothing.`}` };
     }
     case 'product':
       return { title: part.title, text: `Made in this repository for others to take. ${part.users === undefined || part.users === 0 ? 'No repository on this machine uses it.' : `${part.users === 1 ? 'One repository' : `${part.users} repositories`} on this machine ${part.users === 1 ? 'uses' : 'use'} it.`}` };

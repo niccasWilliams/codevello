@@ -60,6 +60,8 @@ export interface StandInOptions {
   readonly huge?: number;
   /** This many jobs in the pipeline of the map, with images and registries to match: a large repository. */
   readonly jobs?: number;
+  /** A small repository: four jobs in four stages, one image that is built, no Terraform. */
+  readonly small?: boolean;
   /** Areas the program does not have, as an older one: `repo`, `git`, `gitlab`, `actions`. */
   readonly missing?: readonly string[];
   /** The next change is refused once because something moved since it was shown. */
@@ -401,7 +403,7 @@ export class StandIn {
   }
 
   private hasTerraform(): boolean {
-    return this.options.noTerraform !== true && this.options.empty !== true;
+    return this.options.noTerraform !== true && this.options.empty !== true && this.options.small !== true;
   }
 
   private terraformState(): TerraformState {
@@ -562,6 +564,13 @@ export class StandIn {
     // Who makes what this repository takes is on its map too, as far as it is known.
     nodes.push({ id: 'repo:ci-modules', kind: 'repository', label: 'platform/ci-modules', detail: 'Components every pipeline uses.', repositoryKind: 'component', certainty: 'read', findings: [] }, { id: 'repo:orders-sdk', kind: 'repository', label: 'shop/orders-sdk', detail: 'Client for the orders service.', repositoryKind: 'library', certainty: 'read', findings: [] });
     edges.push({ from: 'repo:ci-modules', to: 'component:build', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: 'component:deploy', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:orders-sdk', to: 'package:orders', kind: 'publishes', places: [], certainty: 'guessed' });
+    if (this.options.small === true) {
+      // Nothing that is out of reach, and no other repository that is started.
+      const gone = new Set(['image:python', 'registry:docker', 'internet:pypi', 'repo:deploy-config']);
+      const works = this.works(cwd, nodes, edges);
+      const link = (job: WorksJob): WorksJob => ({ ...job, links: job.links.filter((one) => !gone.has(one.to)) });
+      return { scope: 'repository', nodes: nodes.filter((node) => !gone.has(node.id)), edges: edges.filter((edge) => !gone.has(edge.from) && !gone.has(edge.to)), findings: [], truncated: false, works: { ...works, stages: works.stages.map((stage) => ({ ...stage, jobs: stage.jobs.map(link) })) } };
+    }
     return { scope: 'repository', nodes, edges, findings: this.findings(cwd), truncated: false, works: this.works(cwd, nodes, edges) };
   }
 
@@ -580,7 +589,7 @@ export class StandIn {
           { name: 'lint', place: at(20), does: ['checks the code'], certainty: 'guessed', manual: false, needs: [], artifacts: [], links: [node] },
         ],
       },
-      ...(terraform ? [{ name: 'plan', jobs: ['dev', 'test', 'prod'].map((name): WorksJob => ({ name: `plan:${name}`, does: ['plans with Terraform'], certainty: 'read', manual: false, needs: [], artifacts: ['infra/plan.json'], environment: name, links: [{ to: 'component:deploy', how: 'from', certainty: 'read' }, ...delivers(name)] })) }] : []),
+      ...(terraform ? [{ name: 'plan', jobs: ['dev', 'test', 'prod'].map((name): WorksJob => ({ name: `plan:${name}`, does: ['plans what would change'], certainty: 'read', manual: false, needs: [], artifacts: ['infra/plan.json'], plans: name, links: [{ to: 'component:deploy', how: 'from', certainty: 'read' }, ...(stack === undefined ? [] : [{ to: stack, how: 'plans' as const, certainty: 'guessed' as const }])] })) }] : []),
       {
         name: 'test',
         jobs: [
@@ -662,6 +671,10 @@ export class StandIn {
         }
         stage.jobs.push({ name: `${name}:${tools[tool] ?? 'job'}-${Math.floor(index / tools.length) + 1}`, does: index % 3 === 0 ? ['runs tests'] : [], certainty: 'guessed', manual: index % 17 === 0, needs: [], artifacts: index % 5 === 0 ? ['out/report.xml', 'out/coverage/'] : [], ...(name === 'deploy' ? { environment: ['dev', 'test', 'prod', 'preview'][index % 4] ?? 'dev' } : {}), links });
       }
+    }
+    if (this.options.small === true) {
+      const kept = new Set(['compile', 'unit', 'build-image', 'deploy-dev']);
+      return { entry: at(1), stages: stages.map((stage) => ({ ...stage, jobs: stage.jobs.filter((job) => kept.has(job.name)) })).filter((stage) => stage.jobs.length > 0), incomplete: false, cut: false };
     }
     return { entry: at(1), stages, incomplete: false, cut: false };
   }

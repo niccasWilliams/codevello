@@ -229,6 +229,7 @@ export class MapPart implements Part {
       fold: (key) => this.foldScene(key),
       enter: (id) => this.open(id),
       search: () => this.search.focus(),
+      refit: () => this.drawScene(true),
     };
     this.worksView = new WorksView(scene);
     this.linesView = new LinesView(scene);
@@ -525,6 +526,20 @@ export class MapPart implements Part {
     });
   }
 
+  private chooseEnvironment(anchor: HTMLElement, environments: readonly string[]): void {
+    openMenu({
+      label: 'Which environment stays lit',
+      anchor,
+      current: this.env ?? '',
+      groups: [{ name: 'Environment', entries: [{ value: '', name: 'All environments', description: 'Every stack, whatever it is for' }, ...environments.slice(0, 12).map((name) => ({ value: name, name, description: `Only the stacks for ${name} stay lit` }))] }],
+      onPick: (value) => {
+        this.env = value === '' ? undefined : value;
+        this.frameIn();
+        this.mark();
+      },
+    });
+  }
+
   /** Reads what a pipeline planned and finds the stack of every plan. */
   private async layOver(of: PlanOf, label: string, quiet = false): Promise<void> {
     const seq = ++this.overSeq;
@@ -689,10 +704,11 @@ export class MapPart implements Part {
         h('li', {}, h('i', { class: 'sq tone-package' }), 'package'),
         h('li', {}, h('i', { class: 'sq tone-image' }), 'image'),
         !lines && h('li', {}, h('i', { class: 'sq tone-run' }), 'where it runs'),
+        !lines && h('li', { title: 'What the image is built on, the build, the push into the registry and the delivery are drawn strongly. Every other way steps back until its end is pointed at or picked.' }, h('span', { class: 'legend-line main' }), 'built and delivered'),
         !lines && h('li', {}, h('span', { class: 'legend-line guessed' }), 'a guess'),
-        !lines && this.worksLaid?.border !== undefined && h('li', {}, h('span', { class: 'legend-line blocked' }), 'blocked: stops at the border'),
-        h('li', {}, h('b', { class: 'legend-word' }, 'old'), 'a newer version is there'),
-        h('li', {}, h('b', { class: 'legend-word' }, 'moves'), 'changes without a change here'),
+        !lines && this.worksLaid?.border !== undefined && h('li', {}, h('span', { class: 'legend-line blocked' }), 'blocked'),
+        h('li', { title: 'A newer version is there' }, h('b', { class: 'legend-word' }, 'old'), lines ? 'a newer version is there' : 'newer exists'),
+        h('li', { title: 'The version follows a branch or the newest release: it changes without a change here' }, h('b', { class: 'legend-word' }, 'moves'), lines ? 'changes without a change here' : 'changes by itself'),
         !lines && planned && h('li', {}, h('span', { class: 'legend-plan' }, '+2 ~1'), 'what the plan would do'),
       );
       return;
@@ -748,6 +764,8 @@ export class MapPart implements Part {
     const environments = this.environments();
     const plan = button('Lay what a pipeline planned over the map', { class: 'secondary small with-icon map-plan', 'aria-haspopup': 'listbox' }, () => void this.choosePlan(plan), icon('layers'), h('span', {}, this.over === undefined ? 'Plan\u2026' : `Plan ${this.over.label}`), icon('down'));
     const hasStacks = map.nodes.some((node) => node.kind === 'stack');
+    // One line of tools, so that the picture has the height: the environments are a list to open.
+    const narrow = button('Show only the stacks for one environment', { class: `secondary small with-icon map-env${this.env === undefined ? '' : ' set'}`, 'aria-haspopup': 'listbox' }, () => this.chooseEnvironment(narrow, environments), icon('server'), h('span', {}, this.env ?? 'All environments'), icon('down'));
     const tools = h(
       'div',
       { class: 'map-tools' },
@@ -778,17 +796,10 @@ export class MapPart implements Part {
         this.inside.close();
         void this.load();
       }),
-      !deep &&
-        environments.length > 1 &&
-        segmented('Environment', [{ value: '', name: 'All', description: 'Every stack, whatever it is for' }, ...environments.slice(0, 6).map((name) => ({ value: name, name, description: `Only the stacks for ${name} stay lit` }))], this.env ?? '', (value) => {
-          this.env = value === '' ? undefined : value;
-          this.mark();
-          this.drawList();
-          this.drawReadout();
-        }),
+      !deep && environments.length > 1 && narrow,
+      hasStacks && plan,
       h('label', { class: 'map-find' }, icon('search'), this.search),
       this.found,
-      hasStacks && plan,
       this.mode === 'graph' &&
         !deep &&
         h(
@@ -808,18 +819,32 @@ export class MapPart implements Part {
       return;
     }
     const told = this.mode === 'picture' && !deep;
+    if (!told || this.scope !== 'repository') {
+      delete this.body.dataset['wide'];
+    }
+    // The works are fitted into their room, and can be made larger and smaller like the graph.
+    // The buttons stand below the picture, before the key to it: there they cover nothing of it.
+    const zoom = h(
+      'div',
+      { class: 'map-zoom scene-zoom', role: 'group', 'aria-label': 'Zoom' },
+      iconButton('Zoom out', 'minus', () => this.worksView.zoomBy(1 / 1.2)),
+      iconButton('Zoom in', 'plus', () => this.worksView.zoomBy(1.2)),
+      iconButton('Show everything', 'fit', () => this.worksView.fit()),
+    );
     const view = this.scope === 'repository' ? this.worksView : this.linesView;
     const picture = deep
       ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame deep' }, this.inside.element, this.mode !== 'list' && this.caption), this.mode !== 'list' && this.legend)
       : told
-        ? h('div', { class: 'map-picture told' }, this.story, h('div', { class: 'map-frame scene-frame' }, view.element), this.legend)
+        ? h('div', { class: 'map-picture told' }, this.story, h('div', { class: 'map-frame scene-frame' }, view.element), h('div', { class: 'map-foot' }, this.scope === 'repository' && zoom, this.legend))
         : this.mode === 'graph'
           ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame' }, this.stage, this.caption), this.legend)
           : this.listing;
     set(this.body, picture, this.readout);
     this.body.dataset['mode'] = this.mode;
+    // The picture needs the height: what the part is called stands on its tab, and what it
+    // shows is said to who cannot see it.
     set(this.element, 
-      this.head(),
+      h('h2', { class: 'visually-hidden' }, 'Map: what this repository takes from where, what its pipeline does with it, and where it runs'),
       tools,
       this.slot,
       this.banner,
@@ -832,6 +857,10 @@ export class MapPart implements Part {
     this.mark();
     this.storyDrawn.forget();
     this.drawStory();
+    if (told) {
+      // Now it stands in the page, and how much room it has is known.
+      this.drawScene(true);
+    }
   }
 
   /**
@@ -1410,24 +1439,41 @@ export class MapPart implements Part {
     this.drawScene();
   }
 
-  /** Lays the picture out and draws it: after an answer, a fold, or when something out of sight is picked. */
-  private drawScene(): void {
+  /**
+   * Lays the picture out and draws it: after an answer, a fold, or when something out of sight
+   * is picked. With `fit`, the works are fitted into the room they have: after an answer, and
+   * when that room changes.
+   */
+  private drawScene(fit = false): void {
     const keep = new Set<string>(this.selected === undefined ? [] : [this.selected]);
     if (this.works !== undefined) {
-      this.worksLaid = worksLayout(this.works, { open: this.opened, keep });
-      const jobs = this.works.stages.reduce((sum, stage) => sum + stage.jobs.length, 0);
-      this.worksView.draw(
-        this.worksLaid,
-        (part) => {
-          const planned = part.node === undefined ? undefined : this.over?.byStack.get(part.node.id);
-          const short = planned === undefined ? '' : changed(planned.plan) === 0 ? (planned.plan.complete && planned.plan.source !== 'counts' ? '=' : '?') : countsShort(planned.plan.counts);
-          return {
-            ...(planned === undefined ? {} : { badge: { text: short, tone: planTone(planned.plan), title: changed(planned.plan) === 0 ? 'the plan changes nothing here' : `the plan: ${tallyWords(planned.plan.counts)}${planned.plan.dangers > 0 ? ', data would be lost' : ''}` } }),
-            ...(part.node !== undefined && this.hasInside(part.node.id) ? { deep: true } : {}),
-          };
-        },
-        `The works of this repository: ${plural(jobs, 'job')}, ${plural(this.works.blocks.length, 'building block')}, ${plural(this.works.stores.reduce((sum, store) => sum + store.used.length + store.built.length, 0), 'image')}. Arrow keys move between them, Enter opens or goes inside, Escape lets go. The list shows the same.`,
-      );
+      const works = this.works;
+      const jobs = works.stages.reduce((sum, stage) => sum + stage.jobs.length, 0);
+      const draw = (fitting: boolean): void =>
+        this.worksView.draw(
+          (dense) => worksLayout(works, { open: this.opened, keep, dense }),
+          (part) => {
+            const planned = part.node === undefined ? undefined : this.over?.byStack.get(part.node.id);
+            const short = planned === undefined ? '' : changed(planned.plan) === 0 ? (planned.plan.complete && planned.plan.source !== 'counts' ? '=' : '?') : countsShort(planned.plan.counts);
+            return {
+              ...(planned === undefined ? {} : { badge: { text: short, tone: planTone(planned.plan), title: changed(planned.plan) === 0 ? 'the plan changes nothing here' : `the plan: ${tallyWords(planned.plan.counts)}${planned.plan.dangers > 0 ? ', data would be lost' : ''}` } }),
+              ...(part.node !== undefined && this.hasInside(part.node.id) ? { deep: true } : {}),
+            };
+          },
+          `The works of this repository: ${plural(jobs, 'job')}, ${plural(works.blocks.length, 'building block')}, ${plural(works.stores.reduce((sum, store) => sum + store.used.length + store.built.length, 0), 'image')}. Arrow keys move between them, Enter opens or goes inside, Escape lets go, plus and minus make it larger and smaller, 0 shows everything. The list shows the same.`,
+          fitting,
+        );
+      // In a wide window, what is told about a part stands beside the picture. Where the works
+      // need that width to be read, they get it, and what is told stands below them.
+      if (fit) {
+        delete this.body.dataset['wide'];
+      }
+      draw(fit);
+      if (fit && this.worksView.cramped && getComputedStyle(this.body).display === 'grid') {
+        this.body.dataset['wide'] = 'yes';
+        draw(true);
+      }
+      this.worksLaid = this.worksView.layout;
     } else if (this.lines !== undefined) {
       const home = this.home()?.id;
       this.linesLaid = linesLayout(this.lines, { open: this.opened, keep, ...(home === undefined ? {} : { home }) });
@@ -1479,7 +1525,7 @@ export class MapPart implements Part {
     if (id === undefined || words === undefined) {
       set(
         this.story,
-        h('span', { class: 'muted story-rest' }, this.scope === 'repository' ? 'Pick a part, and only its way stays.' : 'Pick a line or a repository, and only what belongs to it stays.'),
+        h('span', { class: 'muted story-rest' }, this.scope === 'repository' ? (asks.length > 0 ? 'Pick a part, or ask:' : 'Pick a part, and only its way stays.') : 'Pick a line or a repository, and only what belongs to it stays.'),
         asks.length > 0 && h('span', { class: 'story-asks' }, ...asks.map((ask) => button(ask.text, { class: 'secondary small story-ask' }, () => this.select(ask.id, true)))),
       );
       return;
@@ -1515,7 +1561,7 @@ export class MapPart implements Part {
       return [];
     }
     const words = worksWords(works, part.id);
-    const verbs: Readonly<Record<JobLink['how'], string>> = { from: 'written in', image: 'runs in', service: 'runs beside', base: 'builds on', builds: 'builds', pushes: 'pushes', installs: 'installs', deploys: 'delivers to', starts: 'starts a pipeline in' };
+    const verbs: Readonly<Record<JobLink['how'], string>> = { from: 'written in', image: 'runs in', service: 'runs beside', base: 'builds on', builds: 'builds', pushes: 'pushes', installs: 'installs', deploys: 'delivers to', plans: 'only plans for', starts: 'starts a pipeline in' };
     const job: WorksJob | undefined = part.job;
     if (job !== undefined) {
       const stage = works.stages.find((one) => one.jobs.some((other) => other.id === part.id))?.name;
@@ -1545,6 +1591,7 @@ export class MapPart implements Part {
               ),
             ]),
         ...(job.environment === undefined ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Delivers to '), this.partButton(environmentId(job.environment)))]),
+        ...(job.plans === undefined ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Plans for '), exact(job.plans), h('span', { class: 'muted' }, ': nothing is delivered'))]),
         ...(job.needs.length === 0 ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Waits for '), ...job.needs.flatMap((name, index) => [index > 0 && ', ', works.parts.has(jobId(name)) ? this.partButton(jobId(name)) : exact(name)]))]),
         ...(job.artifacts.length === 0 ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Hands on '), ...job.artifacts.slice(0, 8).flatMap((path, index) => [index > 0 && ', ', h('code', {}, exact(path))]))]),
       ];

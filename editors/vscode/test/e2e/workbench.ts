@@ -171,7 +171,30 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.ok((await count('.works .wk-crate.blocked')) >= 1, 'what cannot be reached stands behind the border');
   assert.equal(await count('.works .wk-border'), 1);
   assert.match(await text('.wb-findings summary'), /1 thing will fail/);
+  // The works are seen at a glance: all of them in their frame, nothing to scroll there, and the
+  // frame ends inside the window. Their words stay readable however small the boxes are shown.
+  const fitted = (): Promise<{ over: number; zoom: number; below: number; words: number }> =>
+    read(
+      `(() => { const scene = doc.querySelector('.scene.fits'); const zoom = Number(win.getComputedStyle(scene).getPropertyValue('--z')); const words = [...scene.querySelectorAll('.wk-name, .wk-sub, .wk-label strong, .wk-label span, .wk-mark, .wk-fold, .wk-tab')].filter((el) => el.getClientRects().length > 0 && el.textContent.trim() !== '').map((el) => parseFloat(win.getComputedStyle(el).fontSize) * zoom); return { over: Math.max(scene.scrollWidth - scene.clientWidth, scene.scrollHeight - scene.clientHeight), zoom, below: scene.getBoundingClientRect().bottom - doc.querySelector('.wb-panel').getBoundingClientRect().bottom, words: Math.min(...words) }; })()`,
+    );
+  const atFirst = await until('the works fitted into their room', async () => {
+    const now = await fitted();
+    return now.over <= 1 && now.below <= 0 ? now : undefined;
+  });
+  assert.ok(atFirst !== undefined && atFirst.zoom >= 0.75, `the works are shown at ${atFirst?.zoom ?? 0}`);
+  assert.ok(atFirst.words >= 10.99, `the smallest words are ${atFirst.words} pixels`);
+  // At rest only the main way is strong: what the image is built on, the build, and the two deliveries.
+  assert.equal(await count('.works .wk-wires:not(.over) .wk-wire.main'), 4);
+  assert.ok((await count('.works .wk-wires:not(.over) .wk-wire:not(.main)')) >= 8, 'every other way is there, stepped back');
+  // The mark of what is blocked shows its sign, and no way leads from a plan to where it runs.
+  assert.ok((await count('.works .wk-crate.blocked .wk-mark svg')) >= 1);
+  assert.equal(await text('.works [data-id="job:plan:test"] .wk-sub'), 'plans for test');
   await shot('workbench-works-dark', SIZE);
+  // Larger by the button below the picture, and fitted again.
+  await click('.scene-zoom button[aria-label="Zoom in"]');
+  await until('the works shown larger', async () => (await fitted()).zoom > atFirst.zoom + 0.05);
+  await click('.scene-zoom button[aria-label="Show everything"]');
+  await until('the works fitted again', async () => Math.abs((await fitted()).zoom - atFirst.zoom) < 0.01);
   // By keyboard: the picture takes the focus, an arrow picks a part, and only its way stays.
   await read(`doc.querySelector('.scene').focus()`);
   await tools.key('ArrowRight');
@@ -187,6 +210,12 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await shot('workbench-works-picked-dark', SIZE);
   await press('Show Everything', '.map-story');
   await until('everything again', async () => (await count('.works.has-focus')) === 0);
+  // A plan is no delivery: picked, it says so, and its stack is lit with it.
+  await read(`(doc.querySelector('.works [data-id="job:plan:test"]').click(), true)`);
+  await until('the plan picked', async () => /delivers nothing/.test(await text('.map-story .story-said')));
+  assert.ok((await count('.works .kind-stack.on')) >= 1, 'the stack it plans for is lit with it');
+  await press('Show Everything', '.map-story');
+  await until('everything once more', async () => (await count('.works.has-focus')) === 0);
   // A whole folder is drawn as lines: one for every shared part, through the repositories that use it.
   await press('Whole folder', '.map-tools');
   await until('the lines of the folder', async () => (await count('.lines .ln-row')) >= 5 && (await count('.lines .ln-stop')) >= 10);

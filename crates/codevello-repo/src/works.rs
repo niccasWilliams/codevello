@@ -4,11 +4,11 @@
 //! Read from the pipeline as it is put together, so a job that a component brings counts like
 //! one written here. What no file says in so many words is `Guessed`.
 
-use crate::built::{fetched, made, script};
+use crate::built::{fetched, made, only_plans, script};
 use crate::environment::Environment;
 use crate::facts::{component_name, image_use, project_id, Facts};
 use crate::index::Index;
-use crate::jobs::purposes;
+use crate::jobs::{purposes, Purpose};
 use crate::map::{Builder, EdgeKind};
 use crate::model::{tidy, Certainty, Place};
 use crate::pipeline::{artifacts, inherited, needs, place, Replacements};
@@ -59,6 +59,9 @@ pub struct WorksJob {
     /// Where it delivers to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// The environment it only plans for: it names it, and what it runs changes nothing there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plans: Option<String>,
     pub links: Vec<Link>,
 }
 
@@ -80,6 +83,8 @@ pub enum How {
     Installs,
     /// It delivers to what the stack looks after.
     Deploys,
+    /// It shows what would change in what the stack looks after, and changes nothing.
+    Plans,
     /// It starts a pipeline in the repository.
     Starts,
 }
@@ -196,8 +201,23 @@ impl Builder<'_> {
         let run = script(before, node);
         links.extend(self.makes(reading, &run));
         links.extend(self.fetches(reading.own, &run));
+        // A plan names the environment it is for and brings nothing there.
+        let is_plan = environment.is_some() && only_plans(&run);
         if let Some(name) = &environment {
-            links.extend(delivers(reading.own, name));
+            let how = if is_plan { How::Plans } else { How::Deploys };
+            links.extend(stacks_for(reading.own, name, how));
+        }
+        let (environment, plans) = if is_plan {
+            (None, environment)
+        } else {
+            (environment, None)
+        };
+        let mut does: Vec<String> = (found.iter())
+            .filter(|(purpose, _)| !(is_plan && *purpose == Purpose::Deploy))
+            .map(|(purpose, _)| purpose.about().does.to_owned())
+            .collect();
+        if is_plan {
+            does.push("plans what would change".to_owned());
         }
         links.extend(self.starts(reading, node));
         let mut seen = HashSet::new();
@@ -206,9 +226,7 @@ impl Builder<'_> {
         WorksJob {
             name: name.to_owned(),
             place: key.and_then(|key| place(reading.workspace, key.key_span)),
-            does: (found.iter())
-                .map(|(purpose, _)| purpose.about().does.to_owned())
-                .collect(),
+            does,
             certainty: if is_seen {
                 Certainty::Read
             } else {
@@ -218,6 +236,7 @@ impl Builder<'_> {
             needs: needs(node),
             artifacts: artifacts(node),
             environment,
+            plans,
             links,
         }
     }
@@ -426,16 +445,16 @@ impl Builder<'_> {
     }
 }
 
-/// The stacks of the repository that are for the environment a job delivers to. Only the name
-/// joins them, so it is a guess.
-fn delivers(own: &Facts, environment: &str) -> Vec<Link> {
+/// The stacks of the repository that are for the environment a job delivers to or plans for.
+/// Only the name joins them, so it is a guess.
+fn stacks_for(own: &Facts, environment: &str, how: How) -> Vec<Link> {
     let fits = stacks(own).filter(|unit| {
         let mut names = unit.environments.iter();
         names.any(|one| one.name.eq_ignore_ascii_case(environment))
     });
     fits.map(|unit| Link {
         to: unit_id(own, unit),
-        how: How::Deploys,
+        how,
         label: None,
         blocked: None,
         place: None,

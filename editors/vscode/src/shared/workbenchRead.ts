@@ -186,7 +186,7 @@ export function overview(value: unknown): Overview {
 
 const NODE_KINDS = ['repository', 'component', 'package', 'image', 'registry', 'internet', 'stack', 'module'] as const;
 const EDGE_STATES = ['current', 'outdated', 'moving', 'missing'] as const;
-const LINKS = ['from', 'image', 'service', 'base', 'builds', 'pushes', 'installs', 'deploys', 'starts'] as const;
+const LINKS = ['from', 'image', 'service', 'base', 'builds', 'pushes', 'installs', 'deploys', 'plans', 'starts'] as const;
 /** More jobs than this are not drawn. */
 const MAX_JOBS = 400;
 const EDGE_KINDS = ['includes', 'component', 'package', 'image', 'triggers', 'publishes', 'reaches', 'stack', 'module', 'state'] as const;
@@ -262,6 +262,7 @@ function worksJob(value: unknown, known: ReadonlySet<string>): WorksJob | undefi
     needs: texts(entry['needs']).slice(0, 50),
     artifacts: texts(entry['artifacts']).slice(0, 50),
     ...optional('environment', text(entry['environment'])),
+    ...optional('plans', text(entry['plans'])),
     links,
   };
 }
