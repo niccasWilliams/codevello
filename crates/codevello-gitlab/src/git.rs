@@ -11,11 +11,13 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+/// Configuration files of the user, with those they include.
+const MAX_CONFIG_FILES: usize = 20;
 const MAX_PACKED_REFS_BYTES: u64 = 32 * 1024 * 1024;
 /// Local work on one object; a repository on a sleeping network drive must not block typing.
 const GIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -106,10 +108,22 @@ impl Git {
         paths
     }
 
-    /// The remotes of the repository, `origin` first.
+    /// The remotes of the repository, `origin` first, with the addresses Git makes of them.
     pub fn remotes(&self) -> Vec<Remote> {
+        static OF_USER: LazyLock<Vec<Shorthand>> = LazyLock::new(shorthands_of_user);
         let config = read_text(&self.common.join("config"), MAX_CONFIG_BYTES).unwrap_or_default();
-        let mut remotes = remotes_in(&config);
+        let mut known = shorthands_in(&config);
+        known.extend(OF_USER.iter().cloned());
+        let mut remotes: Vec<_> = (remotes_in(&config).into_iter())
+            .flat_map(|remote| {
+                let Remote { name, url } = remote;
+                let urls = written_out(url, &known).into_iter();
+                urls.map(move |url| Remote {
+                    name: name.clone(),
+                    url,
+                })
+            })
+            .collect();
         remotes.sort_by_key(|remote| remote.name != "origin");
         remotes
     }
@@ -404,6 +418,96 @@ fn loose_refs(dir: &Path, prefix: &str, names: &mut BTreeSet<String>) {
 }
 
 /// The `[remote "name"]` sections of a Git configuration.
+/// `url.<base>.insteadOf`: addresses that begin with `written` begin with `meant` for Git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shorthand {
+    written: String,
+    meant: String,
+}
+
+fn shorthands_in(config: &str) -> Vec<Shorthand> {
+    let mut found = Vec::new();
+    let mut base: Option<&str> = None;
+    for line in config.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[') {
+            let (section, rest) = header.split_once('"').unwrap_or((header, ""));
+            let is_url = section.trim().eq_ignore_ascii_case("url");
+            base = rest.split_once('"').map(|(name, _)| name);
+            base = base.filter(|_| is_url);
+        } else if let (Some(base), Some((key, value))) = (base, line.split_once('=')) {
+            let written = value.trim().trim_matches('"');
+            if key.trim().eq_ignore_ascii_case("insteadof") && !written.is_empty() {
+                found.push(Shorthand {
+                    written: written.to_owned(),
+                    meant: base.to_owned(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The files Git reads for every repository of the user, and those they include. Files included
+/// only under a condition are left out.
+fn shorthands_of_user() -> Vec<Shorthand> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let named = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let mut waiting = vec![PathBuf::from("/etc/gitconfig")];
+    if let Some(global) = named("GIT_CONFIG_GLOBAL") {
+        waiting.push(global.into());
+    } else {
+        let config = named("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+        waiting.extend([config.join("git/config"), home.join(".gitconfig")]);
+    }
+    let mut found = Vec::new();
+    let mut looked_at = 0;
+    while let Some(path) = waiting.pop() {
+        looked_at += 1;
+        if looked_at > MAX_CONFIG_FILES {
+            break;
+        }
+        let Some(config) = read_text(&path, MAX_CONFIG_BYTES) else {
+            continue;
+        };
+        found.extend(shorthands_in(&config));
+        let folder = path.parent().unwrap_or(&path);
+        waiting.extend(included_in(&config).map(|path| {
+            path.strip_prefix("~/")
+                .map_or_else(|| folder.join(path), |path| home.join(path))
+        }));
+    }
+    found
+}
+
+fn included_in(config: &str) -> impl Iterator<Item = &str> {
+    let mut is_include = false;
+    config.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with('[') {
+            is_include = line.to_ascii_lowercase().starts_with("[include]");
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        let is_path = is_include && key.trim().eq_ignore_ascii_case("path");
+        is_path.then(|| value.trim().trim_matches('"'))
+    })
+}
+
+/// The address Git uses for `url`: the longest shorthand that fits counts. An address of the web
+/// is kept beside the one for SSH, because it names the server the way GitLab does.
+fn written_out(url: String, known: &[Shorthand]) -> Vec<String> {
+    let fits = known.iter().filter(|one| url.starts_with(&one.written));
+    let Some(best) = fits.max_by_key(|one| one.written.len()) else {
+        return vec![url];
+    };
+    let meant = format!("{}{}", best.meant, &url[best.written.len()..]);
+    let is_web = |url: &str| url.to_ascii_lowercase().starts_with("http");
+    if is_web(&url) && !is_web(&meant) {
+        vec![url, meant]
+    } else {
+        vec![meant]
+    }
+}
+
 fn remotes_in(config: &str) -> Vec<Remote> {
     let mut remotes: Vec<Remote> = Vec::new();
     let mut section: Option<String> = None;
@@ -443,6 +547,27 @@ mod tests {
                 ("fork", "https://git.example.com/c/b")
             ]
         );
+    }
+
+    #[test]
+    fn a_shorthand_is_written_out_as_git_does() {
+        let config = "[url \"https://git.example.com/\"]\n\tinsteadOf = gl:\n\tinsteadOf = \"work:\"\n\
+                      [url \"git@ssh.example.com:deep/\"]\n  insteadof = https://git.example.com/deep/\n\
+                      [url \"https://wrong.example.com/\"]\n  pushInsteadOf = gl:\n\
+                      [include]\n path = ~/more\n[includeIf \"gitdir:x\"]\n path = never\n";
+        let known = shorthands_in(config);
+        let written = |url: &str| written_out(url.to_owned(), &known);
+        assert_eq!(written("gl:a/b"), ["https://git.example.com/a/b"]);
+        assert_eq!(written("work:a/b"), ["https://git.example.com/a/b"]);
+        assert_eq!(
+            written("https://git.example.com/deep/b"),
+            [
+                "https://git.example.com/deep/b",
+                "git@ssh.example.com:deep/b"
+            ]
+        );
+        assert_eq!(written("git@else:a/b"), ["git@else:a/b"]);
+        assert_eq!(included_in(config).collect::<Vec<_>>(), ["~/more"]);
     }
 
     #[test]

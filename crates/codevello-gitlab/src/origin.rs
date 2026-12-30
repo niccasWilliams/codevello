@@ -5,6 +5,7 @@
 //! [`Origin`] look it up, and the answer is kept here. Until then the best guess of this
 //! machine counts, so that nothing waits for a network.
 
+use crate::repos::ServerBelow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -96,6 +97,11 @@ pub struct Refusal {
 pub trait Origin: Send + Sync {
     /// May take as long as a network takes: it is called on a thread of its own.
     fn look_up(&self, question: &Question) -> Result<Answer, Refusal>;
+
+    /// The servers the user is signed in to that are below a path. Asks nobody.
+    fn below_a_path(&self) -> Vec<ServerBelow> {
+        Vec::new()
+    }
 }
 
 /// What is known about a question right now.

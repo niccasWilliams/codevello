@@ -9,6 +9,10 @@ export class Lists {
   private lined: string | undefined;
   /** The last place a list was opened at, in the text as it was then. */
   private last: string | undefined;
+  /** The place a list is being opened at without the user asking for it. */
+  private unasked: string | undefined;
+  /** Where the list last shown was opened that way. */
+  private shown: string | undefined;
 
   /** Notes a change of a file. Texts that came back with undo are left out. */
   changed(file: string, texts: readonly string[]): void {
@@ -28,5 +32,26 @@ export class Lists {
     }
     this.last = key;
     return true;
+  }
+
+  /** Notes that the list about to open at `place` was not asked for. */
+  opens(file: string, place: string): void {
+    this.unasked = `${file}:${place}`;
+  }
+
+  /** The same for a list that is made anew, if the one before was not asked for either. */
+  opensAgain(file: string, place: string): void {
+    this.unasked = this.shown === `${file}:${place}` ? this.shown : undefined;
+  }
+
+  /**
+   * Whether nobody asked for the list being made at `place`. True once: whoever then asks for
+   * one gets it as always.
+   */
+  isUnasked(file: string, place: string): boolean {
+    const is = this.unasked === `${file}:${place}`;
+    this.shown = is ? this.unasked : undefined;
+    this.unasked = undefined;
+    return is;
   }
 }

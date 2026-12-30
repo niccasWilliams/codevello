@@ -36,8 +36,9 @@ language server over standard input and output.
 In VS Code the list opens by itself where nothing is written yet and it is known what belongs there:
 on a new line in a job, under `rules:`, `needs:` or `inputs:`, and with a click behind a key without
 a value. It stays closed in scripts and comments, between jobs, while you move with the arrow keys,
-and where you closed it. While it is open, Enter takes what is selected; Escape closes it.
-`codevello.gitlab.openLists` turns this off. An item of a list gets its dash.
+and where you closed it. Its first entry is a new line, so that Enter goes on as if there were no
+list; an arrow key, a letter or a click chooses. A list you ask for with Ctrl+Space has no such
+entry. `codevello.gitlab.openLists` turns this off. An item of a list gets its dash.
 
 A component that needs inputs brings them along as fields: Tab goes to the next one, and where only
 some values are allowed they are a list. If inputs are missing in an include that is there already,
@@ -113,7 +114,12 @@ workspace: a repository must not decide which folders are read.
 each is read from the addresses in `.git/config`, over https or ssh, with any number of groups;
 worktrees count as their repository. Where two servers have a project of the same path, the server
 of the including repository decides. A name from your SSH configuration counts as the host it stands
-for, and a port matters only if both addresses have one.
+for, and a port matters only if both addresses have one. `url.<base>.insteadOf` in the configuration
+of the repository or your own counts as it does for Git, except in files included on a condition.
+
+A GitLab below a path, `https://example.com/gitlab`, is known as such once you are signed in to it.
+Before that a project whose address has one more folder in front, the same as your repository, is
+used with a note: it could be a group.
 
 A project that is not found this way is looked for beside the repository, in folders called like it
 or its groups. If the only copy is a folder of its name without an address, that one is used, and a

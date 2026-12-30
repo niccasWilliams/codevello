@@ -87,6 +87,20 @@ test('a list opens after a new line or a click, once at a place, and not while m
   assert.equal(lists.comes('b', '1:1:1', false), false, 'another file');
 });
 
+test('a list nobody asked for is known as one, and the next at the place is not', () => {
+  const lists = new Lists();
+  assert.equal(lists.isUnasked('a', '1:2:3'), false);
+  lists.opens('a', '1:2:3');
+  assert.equal(lists.isUnasked('a', '1:2:3'), true);
+  lists.opensAgain('a', '1:2:3');
+  assert.equal(lists.isUnasked('a', '1:2:3'), true, 'the server had more to say');
+  assert.equal(lists.isUnasked('a', '1:2:3'), false, 'asked for by the user');
+  lists.opensAgain('a', '1:2:3');
+  assert.equal(lists.isUnasked('a', '1:2:3'), false, 'and made anew after that');
+  lists.opens('a', '1:2:3');
+  assert.equal(lists.isUnasked('a', '2:2:4'), false, 'the text went on');
+});
+
 const manifest = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {
   contributes: { configuration: { properties: Record<string, { scope?: string; items?: { enum?: string[] } }> }; grammars: { path: string }[] };
 };

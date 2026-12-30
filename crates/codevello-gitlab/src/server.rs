@@ -72,8 +72,9 @@ pub fn serve(
         // The server is gone already if this fails.
         let _ = reader.send(Event::End);
     });
-    let questions = origin.map(|origin| ask_with(&origin, &events));
+    let questions = origin.as_ref().map(|origin| ask_with(origin, &events));
     let mut server = Server::new(output, events, questions);
+    server.origin = origin;
     loop {
         let event = match server.due {
             Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
@@ -166,6 +167,7 @@ struct Server<W> {
     events: Sender<Event>,
     /// Where questions to the GitLab server go. `None` if there is nobody to ask.
     questions: Option<Sender<Question>>,
+    origin: Option<Arc<dyn Origin>>,
     offered: Option<Offered>,
     workspace: Workspace,
     settings: Settings,
@@ -194,6 +196,7 @@ impl<W: Write> Server<W> {
             output,
             events,
             questions,
+            origin: None,
             offered: None,
             workspace: Workspace::default(),
             settings: Settings::default(),
@@ -395,8 +398,10 @@ impl<W: Write> Server<W> {
             .collect();
         let named = self.settings.projects.clone();
         let events = self.events.clone();
+        let origin = self.origin.clone();
         thread::spawn(move || {
-            let repos = Repos::discover(&roots, &named);
+            let servers = origin.map_or_else(Vec::new, |origin| origin.below_a_path());
+            let repos = Repos::discover_on(&roots, &named, servers);
             let images = images::collect(&repos);
             // The server is gone if nobody takes the result.
             let _ = events.send(Event::Found(repos, images, search));

@@ -4,7 +4,7 @@ use crate::complete::version_key;
 use crate::git::{Git, RefKind};
 use crate::images::Images;
 use crate::origin::{Answer, Answers, Known, Question, ServerVariable, Target, What};
-use crate::repos::{Repo, Repos};
+use crate::repos::{after, Repo, Repos};
 use crate::settings::Settings;
 use crate::source::{FileStore, Place};
 use crate::text::code;
@@ -276,10 +276,7 @@ impl Workspace {
         let repo = if let Some(repo) = self.around.get(folder) {
             repo.clone()
         } else {
-            let found = Repo::around(path).map(|repo| {
-                // The one from the search knows the name given to it in the settings.
-                self.repos.at(&repo.root).cloned().unwrap_or(Arc::new(repo))
-            });
+            let found = self.repos.around(path);
             self.around.insert(folder.to_owned(), found.clone());
             found
         };
@@ -386,7 +383,15 @@ impl Workspace {
                 let (_, rest) = path.split_once('/').ok_or(Gap::Unclear)?;
                 Ok((format!("own/{}", self.expand(rest, root)?), false))
             }
-            path => Ok((path?, true)),
+            path => {
+                let path = path?;
+                // A server below a path has it in the address of a component.
+                let below = root.repo.as_ref().and_then(|repo| repo.below.as_deref());
+                let plain = path.split_once('/').and_then(|(host, project)| {
+                    Some(format!("{host}/{}", after(below?, project)?))
+                });
+                Ok((plain.unwrap_or(path), true))
+            }
         }
     }
 
@@ -631,6 +636,10 @@ impl Workspace {
             .as_deref()
             .map(|name| name.trim_start_matches("refs/heads/"));
         let found = (self.repos.find(project, host.as_deref(), branch))
+            .or_else(|| {
+                let own = root.repo.as_ref()?;
+                self.repos.find_behind(project, own, branch)
+            })
             .or_else(|| self.repos.by_folder(project));
         let Some(found) = found else {
             return self.elsewhere(from, project, reference);
@@ -641,6 +650,7 @@ impl Workspace {
             found.repo
         };
         let (at, standing) = self.state(&repo, reference.clone());
+        let is_behind = found.behind.is_some();
         let standing = match standing {
             Standing::Other { .. } => standing,
             _ if found.by_folder => Standing::Other {
@@ -648,6 +658,14 @@ impl Workspace {
                 why: format!(
                     "the checkout in {} has no remote, so only the name of the folder speaks for it",
                     code(&repo.root.display().to_string())
+                ),
+            },
+            _ if found.behind.is_some() => Standing::Other {
+                wanted: project.to_owned(),
+                why: format!(
+                    "the address of the checkout has {} in front of the project. If that is where \
+                     your GitLab is and not a group, sign in to it, and it is known",
+                    code(&found.behind.unwrap_or_default())
                 ),
             },
             _ if found.other_host => Standing::Other {
@@ -659,7 +677,7 @@ impl Workspace {
             },
             standing => standing,
         };
-        let may_differ = found.other_host || found.by_folder;
+        let may_differ = found.other_host || found.by_folder || is_behind;
         // The newest release this machine knows may not be the newest there is.
         let is_partial = matches!(&standing, Standing::Fetched { name, .. }
             if reference.as_ref().is_some_and(|wanted| !names(wanted, name)));
@@ -812,7 +830,7 @@ impl Workspace {
         let repo = root.repo.as_ref()?;
         let path = repo.project();
         match name {
-            "CI_SERVER_FQDN" => repo.host().map(str::to_owned),
+            "CI_SERVER_FQDN" => repo.server(),
             "CI_SERVER_HOST" => repo
                 .host()
                 .map(|host| host.split(':').next().unwrap_or(host).to_owned()),

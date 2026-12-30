@@ -13,7 +13,7 @@ use codevello_auth::SecretStore;
 use codevello_core::SecretRedactor;
 use codevello_gitlab::include::newest;
 use codevello_gitlab::origin::{Answer, Origin, Question, Refusal, ServerVariable, Target, What};
-use codevello_gitlab::repos::{behind_ssh_name, Project, Repo};
+use codevello_gitlab::repos::{behind_ssh_name, Project, Repo, ServerBelow};
 use codevello_gitlab::source::MAX_FILE_BYTES;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -97,6 +97,20 @@ impl Origin for Lookup {
         let (client, project) = self.client(&question.from)?;
         let answer = client.look_up(&project, &question.what);
         self.runtime.block_on(answer)
+    }
+
+    fn below_a_path(&self) -> Vec<ServerBelow> {
+        let servers = Servers::read(&self.dir).servers;
+        let addresses = servers
+            .iter()
+            .filter_map(|one| Address::parse(&one.url).ok());
+        addresses
+            .filter(|address| !address.path().is_empty())
+            .map(|address| ServerBelow {
+                host: address.host(),
+                path: address.path().to_owned(),
+            })
+            .collect()
     }
 }
 

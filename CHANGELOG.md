@@ -16,7 +16,8 @@ Notable changes are listed here. The format follows
   [docs/gitlab.md](docs/gitlab.md#what-is-read-from-the-gitlab-server).
 - VS Code: in pipeline files the list of suggestions opens by itself where nothing is written yet, on
   a new line in a job, under `rules` or `inputs`, and with a click behind an empty key. It stays
-  closed in scripts and comments. `codevello.gitlab.openLists` turns it off.
+  closed in scripts and comments, and Enter writes a new line unless something in it was chosen.
+  `codevello.gitlab.openLists` turns it off.
 - A chosen component brings its required inputs along as fields to fill in. Where some are missing, a
   line above the include names them and a click adds them.
 - Variables behind `$` and `${` are sorted by what fits the place, with their meaning, an example, when
@@ -41,8 +42,9 @@ Notable changes are listed here. The format follows
 
 - "No local copy of … was found" for a component that exists: a checkout beside the repository is
   found without `codevello.gitlab.roots`, one without a remote by its folder, addresses with a name
-  from the SSH configuration are understood, and a project that is only on the server is read from
-  there. What remains says what `$CI_SERVER_FQDN` stands for and what helps.
+  from the SSH configuration, of `url.<base>.insteadOf` or of a GitLab below a path are understood,
+  and a project that is only on the server is read from there. What remains says what
+  `$CI_SERVER_FQDN` stands for and what helps.
 - VS Code: with the YAML extension of Red Hat installed, nobody explained or suggested keywords in
   `.gitlab-ci.yml` if that extension had no schema for it, for example without access to the internet.
   Keywords are now left to it only once it has explained one.

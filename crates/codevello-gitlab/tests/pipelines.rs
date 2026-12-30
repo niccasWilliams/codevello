@@ -5,7 +5,8 @@ mod support;
 use codevello_gitlab::check::{check, Severity};
 use codevello_gitlab::complete::opens_by_itself;
 use codevello_gitlab::offer::{self, Act};
-use codevello_gitlab::repos::Repos;
+use codevello_gitlab::repos::{Repos, ServerBelow};
+use std::collections::BTreeMap;
 use support::{commit, git, repo, write, World, STOREFRONT};
 
 const ENTRY: &str = "shop/storefront/.gitlab-ci.yml";
@@ -767,6 +768,78 @@ fn beside(world: &mut World, remote: &str, text: &str) -> Vec<(String, String)> 
     found
         .map(|one| (one.code.to_owned(), one.message))
         .collect()
+}
+
+#[test]
+fn a_server_below_a_path_is_left_out_of_its_projects() {
+    let signed_in = || {
+        vec![ServerBelow {
+            host: "git.example.com".to_owned(),
+            path: "gitlab".to_owned(),
+        }]
+    };
+    let mut world = World::new();
+    let tools = world.path("platform/tools/components");
+    let below = |project: &str| format!("https://git.example.com/gitlab/{project}.git");
+    git(
+        &tools,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &below("platform/tools/components"),
+        ],
+    );
+    // Nobody is signed in: it is found, and said not to be certain.
+    let notes = beside(&mut world, &below("shop/storefront"), OWN_SERVER);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "include-not-read");
+    assert!(
+        notes[0].1.contains("`gitlab` in front of the project"),
+        "{notes:?}"
+    );
+    // The server is known. An address for SSH does not name the path.
+    for own in [
+        below("shop/storefront"),
+        "git@git.example.com:shop/storefront.git".to_owned(),
+    ] {
+        git(
+            &world.path("shop/storefront"),
+            &["remote", "set-url", "origin", &own],
+        );
+        let repos = Repos::discover_on(&[world.path("")], &BTreeMap::new(), signed_in());
+        world.workspace.set_repos(repos);
+        let literal = OWN_SERVER.replace("$CI_SERVER_FQDN", "git.example.com/gitlab");
+        for text in [OWN_SERVER, &literal] {
+            assert_eq!(world.findings(ENTRY, text), [] as [String; 0], "{own}");
+        }
+        let (view, _) = world.open(ENTRY, OWN_SERVER);
+        let value = |name| world.workspace.value_of(name, &view.site);
+        assert_eq!(value("CI_SERVER_FQDN").unwrap(), "git.example.com/gitlab");
+        assert_eq!(value("CI_SERVER_HOST").unwrap(), "git.example.com");
+        assert_eq!(value("CI_PROJECT_PATH").unwrap(), "shop/storefront");
+    }
+}
+
+#[test]
+fn a_remote_in_shorthand_is_read_as_git_reads_it() {
+    let mut world = World::new();
+    let tools = world.path("platform/tools/components");
+    git(
+        &tools,
+        &["config", "url.https://git.example.com/.insteadOf", "work:"],
+    );
+    git(
+        &tools,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "work:platform/tools/components",
+        ],
+    );
+    let own = "https://git.example.com/shop/storefront.git";
+    assert_eq!(beside(&mut world, own, OWN_SERVER), []);
 }
 
 #[test]

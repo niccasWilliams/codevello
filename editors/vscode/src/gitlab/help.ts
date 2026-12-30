@@ -22,6 +22,8 @@ const SIGN_IN = 'codevello.gitlabSignIn';
 const FILL = 'codevello.gitlab.fill';
 const CHOOSE = 'codevello.gitlab.choose';
 const REPLACE = 'codevello.gitlab.replace';
+const NEXT = 'codevello.gitlab.openNext';
+const NEW_LINE = 'codevello.gitlab.newLine';
 const YAML = 'redhat.vscode-yaml';
 /** The files the YAML extension has a schema for. */
 const KNOWN_NAME = /\.gitlab-ci\.ya?ml$/;
@@ -97,8 +99,29 @@ function item(from: Record<string, unknown>): vscode.CompletionItem {
     made.documentation = markdown(from['documentation']);
   }
   if (isRecord(from['command'])) {
-    made.command = { title: 'Suggest', command: 'editor.action.triggerSuggest' };
+    made.command = { title: 'Suggest', command: NEXT };
   }
+  return made;
+}
+
+function placeOf(document: vscode.TextDocument, at: vscode.Position): string {
+  return `${document.version}:${at.line}:${at.character}`;
+}
+
+/**
+ * The first entry of a list nobody asked for: Enter goes on writing, as it does without a list,
+ * and only the arrow keys or a letter lead to a value. VS Code can open a list with nothing
+ * selected only by a setting that also holds for every list that opens while typing.
+ */
+function newLine(at: vscode.Position): vscode.CompletionItem {
+  const made = new vscode.CompletionItem({ label: 'New line', description: 'or choose below with \u2193' }, vscode.CompletionItemKind.Text);
+  made.insertText = '';
+  made.range = new vscode.Range(at, at);
+  made.preselect = true;
+  // Before everything else, and gone with the first letter.
+  made.sortText = ' ';
+  made.filterText = '\u0001';
+  made.command = { title: 'New line', command: NEW_LINE };
   return made;
 }
 
@@ -199,6 +222,8 @@ export class GitlabHelp implements vscode.Disposable {
       vscode.commands.registerCommand(FILL, (uri?: unknown, at?: unknown, snippet?: unknown) => this.write(text(uri), new vscode.Range(position(at), position(at)), new vscode.SnippetString(text(snippet)))),
       vscode.commands.registerCommand(REPLACE, (uri?: unknown, at?: unknown, what?: unknown) => this.write(text(uri), range(at), new vscode.SnippetString().appendText(text(what)))),
       vscode.commands.registerCommand(CHOOSE, (uri?: unknown, at?: unknown) => this.choose(text(uri), position(at))),
+      vscode.commands.registerCommand(NEXT, () => this.openNext()),
+      vscode.commands.registerCommand(NEW_LINE, () => vscode.commands.executeCommand('type', { text: '\n' })),
       vscode.commands.registerCommand(DISABLE_CHECK, (code?: unknown) => this.disable(code)),
     ];
     this.lookAtAll();
@@ -320,7 +345,17 @@ export class GitlabHelp implements vscode.Disposable {
   private suggestAgain(uri: string, place: vscode.Position): void {
     const editor = vscode.window.activeTextEditor;
     if (editor?.document.uri.toString() === uri && editor.selection.isEmpty && editor.selection.active.isEqual(place)) {
+      this.lists.opensAgain(uri, placeOf(editor.document, place));
       void vscode.commands.executeCommand('editor.action.triggerSuggest');
+    }
+  }
+
+  /** Opens the list for what comes next after something was chosen. */
+  private async openNext(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    if (editor !== undefined) {
+      this.lists.opens(editor.document.uri.toString(), placeOf(editor.document, editor.selection.active));
+      await vscode.commands.executeCommand('editor.action.triggerSuggest');
     }
   }
 
@@ -334,13 +369,14 @@ export class GitlabHelp implements vscode.Disposable {
     }
     const place = selection.active;
     const isClick = kind === vscode.TextEditorSelectionChangeKind.Mouse;
-    if (!this.lists.comes(uri, `${document.version}:${place.line}:${place.character}`, isClick) || !settings().get<boolean>('openLists', true)) {
+    if (!this.lists.comes(uri, placeOf(document, place), isClick) || !settings().get<boolean>('openLists', true)) {
       return;
     }
     const { version } = document;
     const opens = await this.server?.ask('codevello/opens', { textDocument: { uri }, position: { line: place.line, character: place.character } });
     const isStill = vscode.window.activeTextEditor === textEditor && document.version === version && textEditor.selection.isEmpty && textEditor.selection.active.isEqual(place);
     if (opens === true && isStill) {
+      this.lists.opens(uri, placeOf(document, place));
       await vscode.commands.executeCommand('editor.action.triggerSuggest');
     }
   }
@@ -410,9 +446,18 @@ export class GitlabHelp implements vscode.Disposable {
 
   private async complete(document: vscode.TextDocument, place: vscode.Position, context: vscode.CompletionContext): Promise<vscode.CompletionList> {
     this.lookElsewhere(document);
+    const uri = document.uri.toString();
+    // A blank typed behind a key opens a list as well, and Enter often follows it.
+    const isBlank = context.triggerKind === vscode.CompletionTriggerKind.TriggerCharacter && [' ', ':'].includes(context.triggerCharacter ?? '');
+    const isUnasked = this.lists.isUnasked(uri, placeOf(document, place)) || (isBlank && (await this.at('opens', document, place, {}, 'codevello')) === true);
     const answer = await this.at('completion', document, place, { context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter } });
     const { items, isIncomplete } = isRecord(answer) ? answer : {};
-    return new vscode.CompletionList(entries(items).map(item), isIncomplete === true);
+    const made = entries(items).map(item);
+    // Where the keywords come from another extension, there is a list even if this one is empty.
+    if (isUnasked && (made.length > 0 || this.elsewhere.explained)) {
+      made.unshift(newLine(place));
+    }
+    return new vscode.CompletionList(made, isIncomplete === true);
   }
 
   private async hover(document: vscode.TextDocument, place: vscode.Position): Promise<vscode.Hover | undefined> {

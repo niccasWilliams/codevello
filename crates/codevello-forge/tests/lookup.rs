@@ -245,3 +245,12 @@ fn names_are_listed_and_the_value_of_a_variable_is_never_asked_for() {
         ]
     );
 }
+
+#[test]
+fn a_server_below_a_path_is_named_from_the_list_of_servers() {
+    let below = "https://git.example.com/gitlab".to_owned();
+    let world = World::new("x", &["https://git.example.org".to_owned(), below]);
+    let found = world.lookup.below_a_path();
+    let found: Vec<_> = found.iter().map(|one| (&*one.host, &*one.path)).collect();
+    assert_eq!(found, [("git.example.com", "gitlab")]);
+}
