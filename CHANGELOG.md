@@ -42,6 +42,31 @@ Notable changes are listed here. The format follows
   above its answers, with the lines that changed wrapped so that nothing of them has to be moved
   into sight; of a very long line the part with the change is shown. Of a large change the first
   lines are shown and the rest is counted; **Open diff** still opens the whole of it in the editor.
+- `repo/map` says what the jobs of a repository have to do with it, in `works`: the component or
+  repository a job comes from, the image it runs in, the images it builds and pushes and what those
+  start from, the packages it fetches, the stack it delivers to and the repository it starts a
+  pipeline in. What no file says in so many words is `guessed`. The model reads the same under
+  `repository` with the view `map`.
+- A job that names an environment and only shows what would change there, as `terraform plan` or
+  `helm diff`, is no delivery: it has `plans` in place of `environment`, and its link to the stack
+  is `plans`.
+- A connection of the map has a `state` and the `newest` version where the version it names can be
+  compared with the tags on this machine.
+- VS Code: the map of a repository opens as **Works**. At the top stand the parts other
+  repositories make, a component with a peg into exactly the jobs it brings; below them the
+  pipeline, and right of it where it runs; at the bottom one warehouse for every registry, with the
+  images taken on the left, the ones built here on the right, and behind a red line what jobs
+  cannot reach. Picking a part leaves only its way and says in a sentence what it is.
+- VS Code: the works are seen at a glance. They are fitted into the window when the map opens:
+  laid out denser first, then shown smaller, down to three quarters and never with words below 11
+  pixels. What does not fit then scrolls inside its own frame. At rest only the main way is strong:
+  what the image is built on, the build, the push and the delivery, and in red what is blocked.
+  Buttons in the corner, `+`, `-`, `0` and the wheel with Ctrl make the picture larger and smaller.
+- VS Code: the map of a whole folder opens as **Lines**: one line for every component, package,
+  image, pipeline file and module that is shared, through every repository that uses it, with the
+  version at every stop.
+- VS Code: questions above the map, such as **How is our image made?** and **What is blocked?**,
+  where the map can answer them.
 
 ### Changed
 
@@ -57,6 +82,12 @@ Notable changes are listed here. The format follows
 - The variables GitLab sets are suggested beside the GitLab extension too, which knows them without
   regard to the place. `codevello.gitlab.predefinedVariables` turns them off.
 - A note about a version that is not on this machine says why the server did not help and what to do.
+- An image a pipeline builds is an image on the map, in the registry it is put into. The map has no
+  entries of the kind `artifact` any more: the files a job hands on are said with the job.
+- VS Code: the graph of every connection and the list are still there, under **Graph** and **List**.
+  Many jobs, images or repositories fold and unfold.
+- VS Code: the map has no heading above its tools any more, and the tools are one line: the
+  environments are a list to open, so that the picture has the height.
 
 ### Fixed
 

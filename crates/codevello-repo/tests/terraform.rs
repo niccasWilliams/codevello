@@ -123,7 +123,7 @@ impl World {
         );
         let http = "terraform {\n  backend \"http\" {}\n}\n";
         world.repo("platform/dns", &[("main.tf", http)], &[]);
-        let pipeline = "plan:\n  script:\n    - cd envs/prod\n    - terraform plan\n";
+        let pipeline = "plan:\n  script:\n    - cd envs/prod\n    - terraform plan\n  environment: prod\napply:\n  script:\n    - cd envs/prod\n    - terraform apply -auto-approve\n  environment: prod\n  when: manual\n";
         world.repo(
             "shop/infra",
             &[
@@ -171,7 +171,7 @@ impl World {
 
     fn map(&self, project: &str, scope: Scope) -> Value {
         let private = private_rules(self.dir.path());
-        json!(map(&self.look(project), &private, scope, None))
+        json!(map(&self.index, &self.look(project), &private, scope, None))
     }
 }
 
@@ -232,6 +232,32 @@ fn the_terraform_of_a_repository_is_answered_without_a_secret() {
     for secret in ["hidden-token", "hidden-default"] {
         assert!(!everything.contains(secret), "{secret}");
     }
+}
+
+#[test]
+fn a_plan_is_for_a_stack_and_delivers_nothing_to_it() {
+    let world = World::new();
+    let map = world.map("shop/infra", Scope::Repository);
+    let jobs = map["works"]["stages"][0]["jobs"].as_array().unwrap();
+    let job = |name: &str| find(&json!(jobs), |one| one["name"] == name).clone();
+    let stack = "stack:git.example.com/shop/infra//envs/prod";
+    let to_stack = |job: &Value| {
+        let link = find(&job["links"], |one| one["to"] == stack).clone();
+        (link["how"].clone(), link["certainty"].clone())
+    };
+    let plan = job("plan");
+    assert_eq!(to_stack(&plan), (json!("plans"), json!("guessed")));
+    assert_eq!(
+        (plan.get("environment"), &plan["plans"]),
+        (None, &json!("prod"))
+    );
+    assert_eq!(plan["does"], json!(["plans what would change"]));
+    let apply = job("apply");
+    assert_eq!(to_stack(&apply), (json!("deploys"), json!("guessed")));
+    assert_eq!(
+        (&apply["environment"], apply.get("plans")),
+        (&json!("prod"), None)
+    );
 }
 
 #[test]

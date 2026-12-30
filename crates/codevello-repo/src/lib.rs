@@ -4,6 +4,7 @@
 //! [`Index`] keeps what was read of every repository and reads again only what changed.
 //! Everything else here is an answer made from one [`Snapshot`] of it.
 
+mod built;
 mod change;
 mod distance;
 mod environment;
@@ -28,6 +29,7 @@ mod tools;
 mod uses;
 mod version;
 mod when;
+mod works;
 
 pub use change::{change_version, NewVersion, To};
 pub use distance::{distance, Alike, Difference, Distance, Evidence, Kept, Standing, Use, Ways};
@@ -58,6 +60,7 @@ pub use terraform::{terraform, Terraform, TerraformUnit};
 pub use uses::{
     consumers, versions, Consumer, Pin, State, Takes, UseKind, User, VersionUse, Versions,
 };
+pub use works::{How, Link, Works, WorksJob, WorksStage};
 
 use std::path::PathBuf;
 

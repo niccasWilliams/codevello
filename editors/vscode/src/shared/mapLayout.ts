@@ -104,7 +104,6 @@ export function groupOf(node: MapNode): { key: string; label: string } {
     image: 'Images',
     registry: 'Registries',
     internet: 'Internet',
-    artifact: 'Artifacts',
     stack: 'Terraform stacks',
     module: 'Terraform modules',
   };

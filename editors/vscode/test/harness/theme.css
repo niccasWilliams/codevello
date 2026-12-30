@@ -50,6 +50,11 @@ html {
   --vscode-symbolIcon-classForeground: #ee9d28;
   --vscode-symbolIcon-functionForeground: #b180d7;
   --vscode-symbolIcon-variableForeground: #75beff;
+  --vscode-charts-purple: #b180d7;
+  --vscode-charts-orange: #d18616;
+  --vscode-charts-blue: #3794ff;
+  --vscode-charts-green: #89d185;
+  --vscode-terminal-ansiCyan: #11a8cd;
   background: #1f1f1f;
 }
 
@@ -95,6 +100,11 @@ html.light {
   --vscode-symbolIcon-classForeground: #d67e00;
   --vscode-symbolIcon-functionForeground: #652d90;
   --vscode-symbolIcon-variableForeground: #007acc;
+  --vscode-charts-purple: #652d90;
+  --vscode-charts-orange: #d18616;
+  --vscode-charts-blue: #1a85ff;
+  --vscode-charts-green: #388a34;
+  --vscode-terminal-ansiCyan: #0598bc;
   background: #ffffff;
 }
 
@@ -131,6 +141,11 @@ html.hc {
   --vscode-editorError-foreground: #f48771;
   --vscode-textPreformat-foreground: #ffffff;
   --vscode-textPreformat-background: #000000;
+  --vscode-charts-purple: #d0a8ff;
+  --vscode-charts-orange: #ffb454;
+  --vscode-charts-blue: #6fc3df;
+  --vscode-charts-green: #89d185;
+  --vscode-terminal-ansiCyan: #29b8db;
   --vscode-gitDecoration-addedResourceForeground: #a1e3ad;
   --vscode-gitDecoration-modifiedResourceForeground: #e2c08d;
   --vscode-gitDecoration-deletedResourceForeground: #c74e39;

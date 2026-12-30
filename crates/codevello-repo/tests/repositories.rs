@@ -159,7 +159,7 @@ impl World {
         let private = private_rules(&self.config());
         let work = self.work();
         let snapshot = self.index.look_below(&self.at("shop/storefront"), &work);
-        map(&snapshot, &private, Scope::Folder, Some(&work))
+        map(&self.index, &snapshot, &private, Scope::Folder, Some(&work))
     }
 }
 
@@ -722,6 +722,7 @@ fn the_map_shows_who_hangs_on_whom() {
 
     let private = private_rules(&world.config());
     let sdk = json!(map(
+        &world.index,
         &world.look("sdk/python-sdk"),
         &private,
         Scope::Repository,
@@ -730,6 +731,161 @@ fn the_map_shows_who_hangs_on_whom() {
     let users = sdk["edges"].as_array().unwrap().iter();
     let users = users.filter(|edge| edge["kind"] == "package").count();
     assert_eq!(users, 1);
+}
+
+const BUILD: &str = "spec:\n  inputs:\n    stage:\n      default: build\n---\nbuild-image:\n  stage: $[[ inputs.stage ]]\n  image: registry.example.com/docker/docker:27\n  script:\n    - docker build -t $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG .\n    - docker push $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG\n";
+const CHECKOUT: &str = r"include:
+  - component: $CI_SERVER_FQDN/platform/blocks/build@1.4.0
+
+stages: [test, build, deploy]
+
+default:
+  image: registry.example.com/docker/node:22
+
+unit:
+  stage: test
+  script:
+    - pip install -r requirements.txt
+    - pytest
+  artifacts:
+    paths: [report/]
+
+contract:
+  stage: test
+  image: python:3.12
+  script: [./contract.sh]
+
+roll-out:
+  stage: deploy
+  script: [./deploy.sh]
+  environment: production
+  when: manual
+";
+
+/// The links of one job of the map of `shop/checkout`, as `how to`.
+fn links(shown: &Value, job: &str) -> Vec<String> {
+    let stages = shown["works"]["stages"].as_array().unwrap();
+    let jobs = stages
+        .iter()
+        .flat_map(|stage| stage["jobs"].as_array().unwrap());
+    let job = jobs.clone().find(|one| one["name"] == job).unwrap();
+    let links = job["links"].as_array().unwrap().iter();
+    links
+        .map(|link| {
+            let how = link["how"].as_str().unwrap();
+            let to = link["to"].as_str().unwrap();
+            let sure = link["certainty"].as_str().unwrap();
+            format!("{how} {to} {sure}")
+        })
+        .collect()
+}
+
+#[test]
+fn a_job_says_what_it_has_to_do_with_the_map() {
+    let world = World::new();
+    let work = world.work();
+    repo(
+        &work,
+        "platform/blocks",
+        &[("templates/build.yml", BUILD)],
+        &["1.4.0", "1.6.0"],
+    );
+    repo(
+        &work,
+        "shop/checkout",
+        &[
+            (".gitlab-ci.yml", CHECKOUT),
+            ("requirements.txt", "acme_sdk==1.2.0\n"),
+            ("Dockerfile", "FROM registry.example.com/docker/node:22\n"),
+        ],
+        &["2.8.0"],
+    );
+    let user = "smoke:\n  image: registry.example.com/shop/checkout:2.8.0\n  script: [./smoke]\n";
+    repo(&work, "shop/smoke", &[(".gitlab-ci.yml", user)], &[]);
+    world.close();
+    let private = private_rules(&world.config());
+    let snapshot = world.look("shop/checkout");
+    let shown = json!(map(
+        &world.index,
+        &snapshot,
+        &private,
+        Scope::Repository,
+        None
+    ));
+    let works = &shown["works"];
+    let stages: Vec<_> = works["stages"].as_array().unwrap().iter().collect();
+    let names: Vec<_> = stages.iter().map(|stage| &stage["name"]).collect();
+    assert_eq!(names, ["test", "build", "deploy"]);
+    assert_eq!(works["incomplete"], false);
+
+    let node = "image:registry.example.com/docker/node";
+    let own = "image:registry.example.com/shop/checkout";
+    assert_eq!(
+        links(&shown, "unit"),
+        [
+            format!("image {node} read"),
+            "installs package:python:acme-sdk guessed".to_owned()
+        ]
+    );
+    // What a component brings counts like a job written here; whose registry the variable
+    // means is concluded from the one who uses the image.
+    assert_eq!(
+        links(&shown, "build-image"),
+        [
+            "from component:git.example.com/platform/blocks/build read".to_owned(),
+            "image image:registry.example.com/docker/docker read".to_owned(),
+            format!("builds {own} guessed"),
+            format!("pushes {own} guessed"),
+            format!("base {node} guessed"),
+        ]
+    );
+    assert_eq!(
+        links(&shown, "contract"),
+        ["image image:docker.io/python read"]
+    );
+    let jobs = stages
+        .iter()
+        .flat_map(|stage| stage["jobs"].as_array().unwrap());
+    let job = |name: &str| jobs.clone().find(|one| one["name"] == name).unwrap();
+    assert_eq!(job("contract")["links"][0]["blocked"], true);
+    assert_eq!(job("unit")["does"], json!(["runs tests"]));
+    assert_eq!(job("unit")["artifacts"], json!(["report/"]));
+    let deploy = job("roll-out");
+    assert_eq!(deploy["manual"], true);
+    assert_eq!(deploy["environment"], "production");
+
+    let nodes = shown["nodes"].as_array().unwrap();
+    assert!(nodes.iter().all(|node| node["kind"] != "artifact"));
+    let python = nodes
+        .iter()
+        .find(|node| node["id"] == "image:docker.io/python");
+    let finding = &python.unwrap()["findings"][0];
+    assert_eq!(finding["id"], "image-not-reachable");
+    let edges = shown["edges"].as_array().unwrap();
+    let edge = |to: &str, kind: &str| {
+        let fits = |edge: &&Value| edge["to"] == to && edge["kind"] == kind;
+        edges.iter().find(fits).unwrap().clone()
+    };
+    assert_eq!(edge(own, "publishes")["certainty"], "guessed");
+    let component = edge(
+        "component:git.example.com/platform/blocks/build",
+        "component",
+    );
+    assert_eq!(component["state"], "outdated");
+    assert_eq!(component["newest"], "1.6.0");
+
+    // Seen from the whole folder, the one who builds an image is where its line starts.
+    let folder = json!(world.folder_map());
+    assert_eq!(folder.get("works"), None);
+    let built = folder["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "publishes" && edge["to"] == own);
+    assert_eq!(
+        built.unwrap()["from"],
+        "repository:git.example.com/shop/checkout"
+    );
 }
 
 #[test]

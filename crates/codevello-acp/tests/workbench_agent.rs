@@ -333,6 +333,15 @@ async fn the_model_reads_what_the_repository_is() {
         let text = chat.call("repository", json!({ "view": view })).await;
         assert!(!text.contains("view") && text.len() > 20, "{view}: {text}");
     }
+    // The map says which job has to do with what, and what it cannot reach.
+    let text = chat.call("repository", json!({ "view": "map" })).await;
+    let job = text.lines().find(|line| line.starts_with("- job unit "));
+    let job = job.unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        job.contains("runs in image") && job.contains("node"),
+        "{job}"
+    );
+    assert!(job.contains("OUT OF REACH for jobs"), "{job}");
     let text = chat
         .call("repository", json!({ "view": "everything" }))
         .await;

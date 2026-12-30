@@ -13,6 +13,7 @@ import type {
   Finding,
   GitStatus,
   GitlabStatus,
+  JobLink,
   JobLog,
   JobRun,
   MapEdge,
@@ -35,6 +36,8 @@ import type {
   StrategyPlan,
   Versions,
   VersionUse,
+  Works,
+  WorksJob,
   WrittenPipeline,
 } from '../../src/shared/workbench';
 import { branchName } from '../../src/shared/workbenchWords';
@@ -55,6 +58,10 @@ export interface StandInOptions {
   readonly empty?: boolean;
   /** This many repositories in the folder, for a map that has to stay quick. */
   readonly huge?: number;
+  /** This many jobs in the pipeline of the map, with images and registries to match: a large repository. */
+  readonly jobs?: number;
+  /** A small repository: four jobs in four stages, one image that is built, no Terraform. */
+  readonly small?: boolean;
   /** Areas the program does not have, as an older one: `repo`, `git`, `gitlab`, `actions`. */
   readonly missing?: readonly string[];
   /** The next change is refused once because something moved since it was shown. */
@@ -178,6 +185,9 @@ interface Job {
   /** It is there only if the repository has Terraform. */
   readonly terraform?: true;
 }
+
+/** The newest version of the build component there is. */
+const NEWEST_BUILD = '1.6.0';
 
 const JOBS: readonly Job[] = [
   { id: 9101, name: 'compile', stage: 'build', states: ['success'] },
@@ -393,7 +403,7 @@ export class StandIn {
   }
 
   private hasTerraform(): boolean {
-    return this.options.noTerraform !== true && this.options.empty !== true;
+    return this.options.noTerraform !== true && this.options.empty !== true && this.options.small !== true;
   }
 
   private terraformState(): TerraformState {
@@ -468,29 +478,34 @@ export class StandIn {
       { id: 'component:deploy', kind: 'component', label: 'platform/ci-modules/deploy', detail: 'Deploys an image to a stage.', version: '~latest', certainty: 'read', findings: [] },
       { id: 'repo:templates', kind: 'repository', label: 'platform/ci-templates', detail: 'Jobs for Node.js projects.', repositoryKind: 'library', certainty: 'read', findings: [] },
       { id: 'package:orders', kind: 'package', label: '@shop/orders-sdk', version: '2.3.1', certainty: 'read', findings: [] },
-      { id: 'image:node', kind: 'image', label: 'docker/node', version: '22', certainty: 'read', findings: [] },
-      { id: 'image:python', kind: 'image', label: 'python', version: '3.12', certainty: 'read', findings: [{ id: 'image-not-reachable', severity: 'error', text: 'Comes from docker.io, which jobs here do not reach.', place: this.place(cwd, 33) }] },
+      { id: 'image:node', kind: 'image', label: 'registry.example.com/docker/node', detail: 'registry.example.com', certainty: 'read', findings: [] },
+      { id: 'image:docker', kind: 'image', label: 'registry.example.com/docker/docker', detail: 'registry.example.com', certainty: 'read', findings: [] },
+      { id: 'image:python', kind: 'image', label: 'python', detail: 'docker.io', certainty: 'read', findings: [{ id: 'image-not-reachable', severity: 'error', text: 'Comes from docker.io, which jobs here do not reach.', place: this.place(cwd, 33) }] },
+      { id: 'image:checkout', kind: 'image', label: 'registry.example.com/shop/checkout-service', detail: 'registry.example.com', certainty: 'read', findings: [] },
       { id: 'registry:internal', kind: 'registry', label: 'registry.example.com', detail: 'Images and packages inside the company network.', certainty: 'stated', findings: [] },
-      { id: 'artifact:image', kind: 'artifact', label: 'checkout-service image', detail: 'Published by the job build-image.', certainty: 'read', findings: [] },
+      { id: 'registry:docker', kind: 'registry', label: 'docker.io', certainty: 'read', findings: [] },
+      { id: 'registry:npm', kind: 'registry', label: 'npm.example.com', certainty: 'read', findings: [] },
       { id: 'repo:deploy-config', kind: 'repository', label: 'shop/deploy-config', detail: 'Its pipeline is started when an image is published.', repositoryKind: 'infrastructure', certainty: 'guessed', findings: [] },
-      { id: 'internet:docker', kind: 'internet', label: 'docker.io', certainty: 'read', findings: [] },
       { id: 'internet:pypi', kind: 'internet', label: 'pypi.org', certainty: 'guessed', findings: [] },
     ];
+    const behind = this.buildVersion !== NEWEST_BUILD;
     const edges: MapEdge[] = [
-      { from: 'repo:checkout', to: 'component:build', kind: 'component', label: `@${this.buildVersion}`, pin: 'pinned', places: at(4), certainty: 'read' },
-      { from: 'repo:checkout', to: 'component:deploy', kind: 'component', label: '@~latest', pin: 'moving', places: at(5), certainty: 'read' },
-      { from: 'repo:checkout', to: 'repo:templates', kind: 'includes', label: 'default branch', pin: 'moving', places: at(6), certainty: 'read' },
-      { from: 'repo:checkout', to: 'package:orders', kind: 'package', label: '^2.3.0', pin: 'moving', places: [{ path: this.place(cwd).path.replace(PIPELINE_FILE, 'package.json'), line: 14 }], certainty: 'read' },
-      { from: 'repo:checkout', to: 'image:node', kind: 'image', label: ':22', pin: 'pinned', places: at(10), certainty: 'read' },
-      { from: 'repo:checkout', to: 'image:python', kind: 'image', label: ':3.12', pin: 'pinned', places: at(33), certainty: 'read' },
-      { from: 'image:node', to: 'registry:internal', kind: 'reaches', places: at(10), certainty: 'read' },
-      { from: 'package:orders', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'guessed' },
-      { from: 'image:python', to: 'internet:docker', kind: 'reaches', blocked: true, places: at(33), certainty: 'read' },
+      { from: 'repo:checkout', to: 'component:build', kind: 'component', label: `@${this.buildVersion}`, pin: 'pinned', state: behind ? 'outdated' : 'current', newest: NEWEST_BUILD, places: at(4), certainty: 'read' },
+      { from: 'repo:checkout', to: 'component:deploy', kind: 'component', label: '@~latest', pin: 'moving', state: 'moving', newest: '1.2.0', places: at(5), certainty: 'read' },
+      { from: 'repo:checkout', to: 'repo:templates', kind: 'includes', label: 'default branch', pin: 'moving', state: 'moving', places: at(6), certainty: 'read' },
+      { from: 'repo:checkout', to: 'package:orders', kind: 'package', label: '^2.3.0', pin: 'moving', state: 'current', newest: '2.4.0', places: [{ path: this.place(cwd).path.replace(PIPELINE_FILE, 'package.json'), line: 14 }], certainty: 'read' },
+      { from: 'repo:checkout', to: 'image:node', kind: 'image', label: '22', pin: 'pinned', places: at(10), certainty: 'read' },
+      { from: 'repo:checkout', to: 'image:docker', kind: 'image', label: '27', pin: 'pinned', places: at(40), certainty: 'read' },
+      { from: 'repo:checkout', to: 'image:python', kind: 'image', label: '3.12', pin: 'pinned', blocked: true, places: at(33), certainty: 'read' },
+      { from: 'image:node', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
+      { from: 'image:docker', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
+      { from: 'image:python', to: 'registry:docker', kind: 'reaches', places: [], certainty: 'read' },
       { from: 'image:python', to: 'internet:pypi', kind: 'reaches', blocked: true, label: 'pip install', places: at(35), certainty: 'guessed' },
-      { from: 'repo:checkout', to: 'artifact:image', kind: 'publishes', places: at(4), certainty: 'read' },
-      { from: 'artifact:image', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
-      { from: 'artifact:image', to: 'repo:deploy-config', kind: 'triggers', places: [], certainty: 'guessed' },
-      { from: 'component:build', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
+      { from: 'repo:checkout', to: 'registry:npm', kind: 'reaches', places: [], certainty: 'read' },
+      // Which registry `$CI_REGISTRY_IMAGE` means is concluded from the one who uses the image.
+      { from: 'repo:checkout', to: 'image:checkout', kind: 'publishes', label: '$CI_COMMIT_TAG', places: at(41), certainty: 'guessed' },
+      { from: 'image:checkout', to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' },
+      { from: 'repo:checkout', to: 'repo:deploy-config', kind: 'triggers', places: at(52), certainty: 'guessed' },
     ];
     if (folder) {
       const extra: [string, string, MapNode['repositoryKind'], string[]][] = [
@@ -506,9 +521,13 @@ export class StandIn {
         const id = `repo:${label.split('/')[1] ?? label}`;
         nodes.push({ id, kind: 'repository', label, detail, folder: `${cwd.replace(/[\\/][^\\/]+$/, '')}/${label.split('/')[1] ?? ''}`, ...(repositoryKind === undefined ? {} : { repositoryKind }), certainty: 'read', findings: [] });
         for (const to of uses) {
-          edges.push({ from: id, to, kind: to.startsWith('component') ? 'component' : to.startsWith('package') ? 'package' : to.startsWith('image') ? 'image' : 'includes', pin: to === 'component:deploy' ? 'moving' : 'pinned', places: [], certainty: 'read' });
+          const old = (label === 'shop/payments' && to === 'component:build') || (label === 'shop/storefront' && to === 'package:orders');
+          const version = to === 'component:build' ? (old ? '1.3.2' : NEWEST_BUILD) : to === 'component:deploy' ? (label === 'shop/payments' ? '~latest' : '1.2.0') : to === 'package:orders' ? (old ? '2.1.0' : '2.4.0') : to === 'image:node' ? (label === 'shop/orders-sdk' ? '20' : '22') : to === 'image:python' ? '3.12' : undefined;
+          const moving = version === '~latest' || version === undefined;
+          edges.push({ from: id, to, kind: to.startsWith('component') ? 'component' : to.startsWith('package') ? 'package' : to.startsWith('image') ? 'image' : 'includes', ...(version === undefined ? {} : { label: version }), pin: moving ? 'moving' : 'pinned', ...(to.startsWith('image') ? {} : { state: old ? ('outdated' as const) : moving ? ('moving' as const) : ('current' as const) }), ...(to === 'component:build' ? { newest: NEWEST_BUILD } : to === 'package:orders' ? { newest: '2.4.0' } : {}), places: [], certainty: 'read' });
         }
       }
+      edges.push({ from: 'repo:storefront', to: 'image:checkout', kind: 'image', label: '2.8.0', pin: 'pinned', places: [], certainty: 'read' }, { from: 'repo:search', to: 'image:checkout', kind: 'image', label: 'latest', pin: 'moving', state: 'moving', places: [], certainty: 'read' });
       edges.push({ from: 'repo:orders-sdk', to: 'package:orders', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: 'component:build', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: 'component:deploy', kind: 'publishes', places: [], certainty: 'read' });
       const many = this.options.huge ?? 0;
       const spaces = ['shop', 'platform', 'billing', 'logistics', 'data', 'identity', 'mobile', 'internal-tools'];
@@ -517,12 +536,12 @@ export class StandIn {
         const space = spaces[index % spaces.length] ?? 'shop';
         const id = `repo:generated-${index}`;
         nodes.push({ id, kind: 'repository', label: `${space}/${words[index % words.length] ?? 'service'}-${Math.floor(index / words.length) + 1}`, repositoryKind: index % 7 === 0 ? 'library' : 'application', certainty: 'read', findings: index % 23 === 0 ? [{ id: 'component-outdated', severity: 'warning', text: 'Uses an outdated component.' }] : [] });
-        edges.push({ from: id, to: index % 3 === 0 ? 'component:deploy' : 'component:build', kind: 'component', pin: index % 3 === 0 ? 'moving' : 'pinned', places: [], certainty: 'read' });
+        edges.push(index % 3 === 0 ? { from: id, to: 'component:deploy', kind: 'component', label: '~latest', pin: 'moving', state: 'moving', places: [], certainty: 'read' } : { from: id, to: 'component:build', kind: 'component', label: index % 4 === 1 ? '1.4.0' : NEWEST_BUILD, pin: 'pinned', state: index % 4 === 1 ? 'outdated' : 'current', newest: NEWEST_BUILD, places: [], certainty: 'read' });
         if (index % 2 === 0) {
-          edges.push({ from: id, to: 'image:node', kind: 'image', pin: 'pinned', places: [], certainty: 'read' });
+          edges.push({ from: id, to: 'image:node', kind: 'image', label: index % 6 === 0 ? '20' : '22', pin: 'pinned', places: [], certainty: 'read' });
         }
         if (index % 5 === 0) {
-          edges.push({ from: id, to: 'package:orders', kind: 'package', pin: 'moving', places: [], certainty: index % 10 === 0 ? 'guessed' : 'read' });
+          edges.push({ from: id, to: 'package:orders', kind: 'package', label: '^2.3.0', pin: 'moving', state: 'current', newest: '2.4.0', places: [], certainty: index % 10 === 0 ? 'guessed' : 'read' });
         }
         if (index % 11 === 0 && index > 0) {
           edges.push({ from: id, to: `repo:generated-${index - 1}`, kind: 'triggers', places: [], certainty: 'guessed' });
@@ -539,7 +558,125 @@ export class StandIn {
       nodes.push(...terraform.nodes);
       edges.push(...terraform.edges);
     }
-    return { scope: folder ? 'folder' : 'repository', nodes, edges, findings: this.findings(cwd), truncated: false };
+    if (folder) {
+      return { scope: 'folder', nodes, edges, findings: this.findings(cwd), truncated: false };
+    }
+    // Who makes what this repository takes is on its map too, as far as it is known.
+    nodes.push({ id: 'repo:ci-modules', kind: 'repository', label: 'platform/ci-modules', detail: 'Components every pipeline uses.', repositoryKind: 'component', certainty: 'read', findings: [] }, { id: 'repo:orders-sdk', kind: 'repository', label: 'shop/orders-sdk', detail: 'Client for the orders service.', repositoryKind: 'library', certainty: 'read', findings: [] });
+    edges.push({ from: 'repo:ci-modules', to: 'component:build', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: 'component:deploy', kind: 'publishes', places: [], certainty: 'read' }, { from: 'repo:orders-sdk', to: 'package:orders', kind: 'publishes', places: [], certainty: 'guessed' });
+    if (this.options.small === true) {
+      // Nothing that is out of reach, and no other repository that is started.
+      const gone = new Set(['image:python', 'registry:docker', 'internet:pypi', 'repo:deploy-config']);
+      const works = this.works(cwd, nodes, edges);
+      const link = (job: WorksJob): WorksJob => ({ ...job, links: job.links.filter((one) => !gone.has(one.to)) });
+      return { scope: 'repository', nodes: nodes.filter((node) => !gone.has(node.id)), edges: edges.filter((edge) => !gone.has(edge.from) && !gone.has(edge.to)), findings: [], truncated: false, works: { ...works, stages: works.stages.map((stage) => ({ ...stage, jobs: stage.jobs.map(link) })) } };
+    }
+    return { scope: 'repository', nodes, edges, findings: this.findings(cwd), truncated: false, works: this.works(cwd, nodes, edges) };
+  }
+
+  /** The jobs of the map, each with what it has to do with it. With `jobs`, a pipeline of that size. */
+  private works(cwd: string, nodes: MapNode[], edges: MapEdge[]): Works {
+    const at = (line: number): { path: string; line?: number } => this.place(cwd, line);
+    const node: JobLink = { to: 'image:node', how: 'image', label: '22', certainty: 'read' };
+    const terraform = this.hasTerraform();
+    const stack = nodes.find((one) => one.kind === 'stack' && one.detail === PROJECT)?.id;
+    const delivers = (name: string): JobLink[] => (stack === undefined ? [] : [{ to: stack, how: 'deploys', label: name, certainty: 'guessed' }]);
+    const stages: { name: string; jobs: WorksJob[] }[] = [
+      {
+        name: 'build',
+        jobs: [
+          { name: 'compile', place: at(12), does: ['builds'], certainty: 'read', manual: false, needs: [], artifacts: ['dist/'], links: [{ to: 'repo:templates', how: 'from', certainty: 'read' }, node, { to: 'package:orders', how: 'installs', certainty: 'guessed' }] },
+          { name: 'lint', place: at(20), does: ['checks the code'], certainty: 'guessed', manual: false, needs: [], artifacts: [], links: [node] },
+        ],
+      },
+      ...(terraform ? [{ name: 'plan', jobs: ['dev', 'test', 'prod'].map((name): WorksJob => ({ name: `plan:${name}`, does: ['plans what would change'], certainty: 'read', manual: false, needs: [], artifacts: ['infra/plan.json'], plans: name, links: [{ to: 'component:deploy', how: 'from', certainty: 'read' }, ...(stack === undefined ? [] : [{ to: stack, how: 'plans' as const, certainty: 'guessed' as const }])] })) }] : []),
+      {
+        name: 'test',
+        jobs: [
+          { name: 'unit', place: at(25), does: ['runs tests'], certainty: 'read', manual: false, needs: ['compile'], artifacts: ['report.xml'], links: [node] },
+          { name: 'contract', place: at(31), does: ['runs tests'], certainty: 'guessed', manual: false, needs: [], artifacts: [], links: [{ to: 'image:python', how: 'image', label: '3.12', blocked: true, place: at(33), certainty: 'read' }] },
+          { name: 'browser', place: at(36), does: ['runs tests'], certainty: 'guessed', manual: true, needs: [], artifacts: [], links: [node] },
+        ],
+      },
+      {
+        name: 'package',
+        jobs: [
+          {
+            name: 'build-image',
+            does: ['builds an image'],
+            certainty: 'read',
+            manual: false,
+            needs: ['unit'],
+            artifacts: [],
+            links: [
+              { to: 'component:build', how: 'from', certainty: 'read' },
+              { to: 'image:docker', how: 'image', label: '27', certainty: 'read' },
+              { to: 'image:checkout', how: 'builds', label: '$CI_COMMIT_TAG', certainty: 'guessed' },
+              { to: 'image:checkout', how: 'pushes', label: '$CI_COMMIT_TAG', certainty: 'guessed' },
+              { to: 'image:node', how: 'base', label: '22', place: { path: this.place(cwd).path.replace(PIPELINE_FILE, 'Dockerfile'), line: 1 }, certainty: 'guessed' },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'deploy',
+        jobs: [
+          { name: 'deploy-dev', does: ['deploys'], certainty: 'read', manual: false, needs: ['build-image'], artifacts: [], environment: 'dev', links: [{ to: 'component:deploy', how: 'from', certainty: 'read' }, ...delivers('dev'), { to: 'repo:deploy-config', how: 'starts', place: at(52), certainty: 'read' }] },
+          ...(terraform ? [{ name: 'apply:prod', does: ['applies with Terraform'], certainty: 'read' as const, manual: true, needs: ['plan:prod'], artifacts: [], environment: 'prod', links: [{ to: 'component:deploy', how: 'from' as const, certainty: 'read' as const }, ...delivers('prod')] }] : []),
+        ],
+      },
+    ];
+    // A large repository: many jobs in many stages, images from several registries, some built here.
+    const many = this.options.jobs ?? 0;
+    if (many > 0) {
+      const hosts = ['registry.example.com', 'ghcr.example.org', 'harbor.example.net'];
+      const tools = ['golang', 'rust', 'maven', 'gradle', 'node', 'python', 'ruby', 'php', 'dotnet', 'alpine', 'debian', 'playwright', 'cypress', 'terraform', 'helm', 'kubectl'];
+      hosts.slice(1).forEach((host, index) => nodes.push({ id: `registry:extra-${index}`, kind: 'registry', label: host, certainty: 'read', findings: [] }));
+      tools.forEach((tool, index) => {
+        const host = hosts[index % hosts.length] ?? 'registry.example.com';
+        nodes.push({ id: `image:tool-${index}`, kind: 'image', label: `${host}/tools/${tool}`, detail: host, certainty: 'read', findings: [] });
+        edges.push({ from: 'repo:checkout', to: `image:tool-${index}`, kind: 'image', label: `${index + 1}.0`, pin: 'pinned', places: [], certainty: 'read' }, { from: `image:tool-${index}`, to: index % hosts.length === 0 ? 'registry:internal' : `registry:extra-${(index % hosts.length) - 1}`, kind: 'reaches', places: [], certainty: 'read' });
+      });
+      for (let index = 0; index < 5; index += 1) {
+        nodes.push({ id: `image:own-${index}`, kind: 'image', label: `registry.example.com/shop/checkout-${['api', 'worker', 'migrations', 'docs', 'e2e'][index] ?? index}`, detail: 'registry.example.com', certainty: 'read', findings: [] });
+        edges.push({ from: 'repo:checkout', to: `image:own-${index}`, kind: 'publishes', places: [], certainty: 'read' }, { from: `image:own-${index}`, to: 'registry:internal', kind: 'reaches', places: [], certainty: 'read' });
+      }
+      for (let index = 0; index < 9; index += 1) {
+        nodes.push({ id: `package:npm:lib-${index}`, kind: 'package', label: `@shop/lib-${['auth', 'cart', 'mail', 'tax', 'i18n', 'log', 'http', 'cache', 'flags'][index] ?? index}`, certainty: 'read', findings: [] });
+        edges.push({ from: 'repo:checkout', to: `package:npm:lib-${index}`, kind: 'package', label: `^${index + 1}.2.0`, pin: 'moving', state: index % 4 === 0 ? 'outdated' : 'current', places: [], certainty: 'read' });
+      }
+      for (let index = 0; index < 4; index += 1) {
+        nodes.push({ id: `component:extra-${index}`, kind: 'component', label: `platform/ci-modules/${['scan', 'sign', 'notify', 'release'][index] ?? index}`, certainty: 'read', findings: [] });
+        edges.push({ from: 'repo:checkout', to: `component:extra-${index}`, kind: 'component', label: `@2.${index}.0`, pin: 'pinned', state: index === 1 ? 'outdated' : 'current', newest: '2.4.0', places: [], certainty: 'read' }, { from: 'repo:ci-modules', to: `component:extra-${index}`, kind: 'publishes', places: [], certainty: 'read' });
+      }
+      const names = ['prepare', 'build', 'test', 'scan', 'package', 'release', 'deploy', 'verify'];
+      const have = stages.reduce((sum, stage) => sum + stage.jobs.length, 0);
+      for (let index = 0; index < many - have; index += 1) {
+        const name = names[index % names.length] ?? 'test';
+        const stage = stages.find((one) => one.name === name) ?? (() => {
+          const fresh = { name, jobs: [] as WorksJob[] };
+          stages.splice(Math.min(stages.length, names.indexOf(name)), 0, fresh);
+          return fresh;
+        })();
+        const tool = index % tools.length;
+        const links: JobLink[] = [{ to: `image:tool-${tool}`, how: 'image', label: `${tool + 1}.0`, certainty: 'read' }];
+        if (index % 9 === 0) {
+          links.unshift({ to: `component:extra-${index % 4}`, how: 'from', certainty: 'read' });
+        }
+        if (index % 13 === 0) {
+          links.push({ to: `image:own-${index % 5}`, how: 'builds', certainty: 'read' }, { to: `image:own-${index % 5}`, how: 'pushes', certainty: 'read' });
+        }
+        if (index % 7 === 0) {
+          links.push(...[0, 1, 2, 3, 4, 5, 6, 7, 8].map((lib): JobLink => ({ to: `package:npm:lib-${lib}`, how: 'installs', certainty: 'guessed' })));
+        }
+        stage.jobs.push({ name: `${name}:${tools[tool] ?? 'job'}-${Math.floor(index / tools.length) + 1}`, does: index % 3 === 0 ? ['runs tests'] : [], certainty: 'guessed', manual: index % 17 === 0, needs: [], artifacts: index % 5 === 0 ? ['out/report.xml', 'out/coverage/'] : [], ...(name === 'deploy' ? { environment: ['dev', 'test', 'prod', 'preview'][index % 4] ?? 'dev' } : {}), links });
+      }
+    }
+    if (this.options.small === true) {
+      const kept = new Set(['compile', 'unit', 'build-image', 'deploy-dev']);
+      return { entry: at(1), stages: stages.map((stage) => ({ ...stage, jobs: stage.jobs.filter((job) => kept.has(job.name)) })).filter((stage) => stage.jobs.length > 0), incomplete: false, cut: false };
+    }
+    return { entry: at(1), stages, incomplete: false, cut: false };
   }
 
   private written(cwd: string): WrittenPipeline {

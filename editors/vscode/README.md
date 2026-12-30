@@ -231,9 +231,15 @@ the same.
 
 ![The map of a repository: what its pipelines take from where, and what the build network cannot reach](https://raw.githubusercontent.com/niccasWilliams/codevello/main/editors/vscode/art/workbench.png)
 
-- **Map**: what the repository takes from where: the components, included files, images and
-  packages its pipelines take, and the repositories on your machine that use it. Pick one to see
-  its versions, who depends on it, and whether your build network can reach it. **Use It in a
+- **Map**: what the repository takes from where, drawn as works: the components and packages of
+  other repositories at the top, the pipeline with its jobs below them and where it all runs
+  beside it, and at the bottom a warehouse for every registry with its images. A component goes
+  into exactly the jobs it brings, and an image that is built here stands in its registry. The
+  picture is fitted into the window, and at rest only one way is strong: what the image is built
+  on, the build, the push and the delivery. For a whole folder
+  every shared part is a line through the repositories that use it, with the version at every stop.
+  Pick one to see only its way, its versions, who depends on it, and whether your build network can
+  reach it. **Use It in a
   Repository** shows what a component, a package or a Terraform module needs and who uses it, and
   leads to a preview for one repository or for several.
 - **Terraform on the map**: every stack with its environments and the number of its resources,

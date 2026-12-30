@@ -7,6 +7,7 @@ use crate::environment::PrivateRules;
 use crate::facts::Facts;
 use crate::packages::{self, Ecosystem};
 use crate::uses::{Raw, Target};
+use codevello_gitlab::images::{registry, DOCKER_HUB};
 use codevello_gitlab::include::Workspace;
 use codevello_gitlab::repos::Repos;
 use codevello_terraform::source::PUBLIC_REGISTRY;
@@ -432,6 +433,18 @@ impl Snapshot {
     /// The tags local pipelines and Dockerfiles use of an image.
     pub(crate) fn image_tags(&self, address: &str) -> &[String] {
         self.image_tags.get(address).map_or(&[], Vec::as_slice)
+    }
+
+    /// The address somebody on this machine names for the image at `path` of a registry of
+    /// one's own: the first by name, so that it is the same every time.
+    pub(crate) fn image_at(&self, path: &str) -> Option<&str> {
+        let addresses = self.image_tags.keys().map(String::as_str);
+        let fits = |address: &&str| {
+            let (host, rest) = address.split_once('/').unwrap_or(("", address));
+            let is_own = registry(address) == Some(host) && host != DOCKER_HUB;
+            is_own && rest.eq_ignore_ascii_case(path)
+        };
+        addresses.filter(fits).min()
     }
 
     /// The repositories for putting a pipeline together.

@@ -9,13 +9,14 @@ use crate::version::Version;
 use codevello_gitlab::check;
 use codevello_gitlab::images::{of, registry, DOCKER_HUB};
 use codevello_gitlab::include::Workspace;
+use codevello_gitlab::pipeline::Pipeline;
 use codevello_gitlab::source;
 use codevello_gitlab::view::{View, ENTRY};
 use codevello_gitlab::yaml::{Node, Span};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 const MAX_JOBS: usize = 1_000;
 const MAX_FINDINGS: usize = 200;
@@ -139,7 +140,7 @@ pub(crate) fn place(workspace: &Workspace, span: Span) -> Option<Place> {
     Some(Place::new(path, Some(source.position(span.start).line + 1)))
 }
 
-fn texts(node: Option<&std::sync::Arc<Node>>) -> Vec<String> {
+fn texts(node: Option<&Arc<Node>>) -> Vec<String> {
     let items = node.map(Node::items).unwrap_or_default();
     let texts = items.iter().filter_map(|item| item.text());
     texts.take(MAX_ITEMS).map(|text| tidy(text, 200)).collect()
@@ -163,23 +164,7 @@ fn job_of(
         .filter(|(site, ..)| site.root != view.site.root)
         .and_then(|(site, path, _)| Some(format!("{} {path}", site.repo.as_ref()?.label())));
     let place = key.and_then(|key| place(workspace, key));
-    let defaults = view.pipeline.get("default");
-    // `inherit: default: false` and lists of keywords cut a job off from these.
-    let inherits = |keyword: &str| {
-        let inherit = node.get("inherit").and_then(|node| node.get("default"));
-        inherit.is_none_or(|node| match node.seq() {
-            Some(items) => items.iter().any(|item| item.text() == Some(keyword)),
-            None => node.text() != Some("false"),
-        })
-    };
-    let or_default = |keyword: &str| {
-        node.get(keyword).or_else(|| {
-            let default = defaults.and_then(|node| node.get(keyword));
-            default
-                .or_else(|| view.pipeline.get(keyword).filter(|_| keyword == "image"))
-                .filter(|_| inherits(keyword))
-        })
-    };
+    let or_default = |keyword: &str| inherited(&view.pipeline, node, keyword);
     let is_trigger = node.get("trigger").is_some();
     let image = or_default("image").filter(|_| !is_trigger);
     let image = image.map(|node| node.get("name").unwrap_or(node));
@@ -210,7 +195,33 @@ fn job_of(
     }
 }
 
-fn needs(node: &Node) -> Vec<String> {
+/// What holds for a job under `keyword`: its own word, or the one for all jobs unless it cuts
+/// itself off from that with `inherit`.
+pub(crate) fn inherited<'a>(
+    pipeline: &'a Pipeline,
+    node: &'a Node,
+    keyword: &str,
+) -> Option<&'a Arc<Node>> {
+    // `inherit: default: false` and lists of keywords cut a job off from these.
+    let inherits = || {
+        let inherit = node.get("inherit").and_then(|node| node.get("default"));
+        inherit.is_none_or(|node| match node.seq() {
+            Some(items) => items.iter().any(|item| item.text() == Some(keyword)),
+            None => node.text() != Some("false"),
+        })
+    };
+    // Written at the top of a file, these three hold for all jobs as well.
+    let is_global = ["image", "services", "before_script"].contains(&keyword);
+    node.get(keyword).or_else(|| {
+        let defaults = pipeline.get("default");
+        let default = defaults.and_then(|node| node.get(keyword));
+        default
+            .or_else(|| pipeline.get(keyword).filter(|_| is_global))
+            .filter(|_| inherits())
+    })
+}
+
+pub(crate) fn needs(node: &Node) -> Vec<String> {
     let items = node.get("needs").map(Node::items).unwrap_or_default();
     let needs = items.iter().take(MAX_ITEMS).filter_map(|item| {
         if let Some(text) = item.text() {
@@ -226,7 +237,7 @@ fn needs(node: &Node) -> Vec<String> {
     needs.collect()
 }
 
-fn artifacts(node: &Node) -> Vec<String> {
+pub(crate) fn artifacts(node: &Node) -> Vec<String> {
     let mut handed_on = Vec::new();
     if let Some(artifacts) = node.get("artifacts") {
         handed_on.extend(texts(artifacts.get("paths")));

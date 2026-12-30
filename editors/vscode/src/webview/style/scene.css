@@ -1,0 +1,1111 @@
+/* The two pictures of the map that tell it: one repository as works with a warehouse, a whole
+   folder as a network of lines. They have their natural size and are scrolled.
+
+   What kind a thing is has one colour everywhere, taken from the colours the theme gives its
+   charts. Colour is never the only sign: a building block has a peg, a container has ribs, a
+   package a band on top, and what is outdated, moving or blocked says so in a word. */
+
+.map-part {
+  --k-component: var(--vscode-charts-purple, #b180d7);
+  --k-package: var(--vscode-charts-orange, #d18616);
+  --k-image: var(--vscode-charts-blue, #3794ff);
+  --k-run: var(--vscode-charts-green, #89d185);
+  --k-module: var(--vscode-terminal-ansiCyan, #11a8cd);
+  --k-blocked: var(--err);
+  --paper: var(--vscode-editor-background);
+}
+
+/* ----- the line above the picture: what is picked, or what can be asked ----- */
+
+.map-picture.told {
+  gap: var(--s4);
+}
+
+.map-story {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  /* Two lines of words: the picture below does not move when something is picked. */
+  min-height: 34px;
+  font-size: var(--small);
+}
+
+.story-asks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.story-said {
+  flex: 1 1 420px;
+  min-width: 0;
+  padding-left: var(--s4);
+  border-left: 3px solid var(--accent);
+  line-height: 1.45;
+}
+
+.story-said strong {
+  margin-right: var(--s4);
+}
+
+.story-ways {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+}
+
+/* The frame of the works is as large as what is shown in it, and no larger than the window lets it be. */
+.map-frame.scene-frame {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.map-frame.scene-frame {
+  position: relative;
+}
+
+/* Below the picture: larger, smaller and all of it, and then the key to what is drawn. */
+.map-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s5);
+  min-width: 0;
+}
+
+.map-foot .map-legend {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-top: 5px;
+}
+
+.scene-zoom {
+  flex: none;
+  margin: 0;
+}
+
+@media (min-width: 1440px) {
+  /* The works need the width of the window: what is told about a part stands below them. */
+  .map-body[data-wide='yes'] {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .map-body[data-wide='yes'] .map-readout {
+    columns: 340px;
+    max-height: none;
+    overflow: visible;
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+/* ----- the tools above: one line, so that the picture has the height ----- */
+
+.map-tools {
+  gap: var(--s3) var(--s4);
+}
+
+.map-tools .map-find {
+  flex: 1 1 130px;
+  max-width: 300px;
+}
+
+.map-tools .map-found {
+  min-width: 0;
+}
+
+.map-tools .map-found:empty {
+  display: none;
+}
+
+.map-env .icon:last-child {
+  width: 11px;
+  height: 11px;
+  color: var(--muted);
+}
+
+.map-env.set {
+  border-color: var(--accent);
+}
+
+.map-picture.told .map-legend {
+  gap: var(--s1) var(--s5);
+}
+
+.legend-line.main {
+  border-top: 2.5px solid var(--k-image);
+}
+
+/* ----- the sheet ----- */
+
+.scene {
+  --t: 12px;
+  --t-small: 11px;
+  position: relative;
+  overflow: auto;
+  max-height: clamp(340px, 72vh, 880px);
+  background: var(--paper);
+}
+
+.scene:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.scene-sheet {
+  position: relative;
+  margin: 0 auto;
+}
+
+/* The works are fitted into their room: the sheet is shown at the size `--z` and the page
+   sets how high the frame may be. Words keep a size that can be read: they are never drawn
+   below eleven pixels, however small the boxes around them are shown. */
+.scene.fits {
+  --z: 1;
+  --t: max(12px, calc(11px / var(--z)));
+  --t-small: max(11px, calc(11px / var(--z)));
+  max-height: none;
+}
+
+.scene-sizer {
+  position: relative;
+  margin: 0 auto;
+}
+
+.fits .scene-sheet {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+  transform-origin: 0 0;
+}
+
+.wk-wires,
+.ln-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.wk-wires.over {
+  z-index: 2;
+}
+
+/* ----- what kind a thing is ----- */
+
+.kind-component,
+.kind-files,
+.kind-product,
+.tone-component {
+  --k: var(--k-component);
+}
+
+.kind-package,
+.tone-package {
+  --k: var(--k-package);
+}
+
+.kind-image,
+.kind-registry,
+.tone-image {
+  --k: var(--k-image);
+}
+
+.kind-environment,
+.kind-stack,
+.kind-started,
+.tone-run {
+  --k: var(--k-run);
+}
+
+.kind-module,
+.tone-module {
+  --k: var(--k-module);
+}
+
+.kind-web {
+  --k: var(--muted);
+}
+
+.kind-job {
+  --k: var(--line-strong);
+}
+
+.wk-box.blocked,
+.tone-blocked {
+  --k: var(--k-blocked);
+}
+
+/* ----- boxes ----- */
+
+.wk-box,
+.ln-box {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  padding: 6px 8px 0 9px;
+  border: 1.5px solid var(--k, var(--line-strong));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--k, var(--fg)) 9%, var(--paper));
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+
+/* In the works, the two lines stand in the middle of their box, whatever its height. */
+.wk-box {
+  align-items: center;
+  padding: 0 7px 0 8px;
+  font-size: var(--t);
+  line-height: 1.16;
+}
+
+.wk-box.tabbed {
+  padding-bottom: 18px;
+}
+
+.wk-box:hover,
+.ln-box:hover {
+  box-shadow: 0 0 0 1px var(--k, var(--line-strong));
+}
+
+.wk-face {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.wk-box .icon,
+.ln-box .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--k, var(--muted));
+}
+
+/* Shown smaller, a name needs the room more than the sign of its kind, which its colour says too. */
+.tight .wk-face > .icon {
+  display: none;
+}
+
+.wk-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wk-name,
+.wk-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wk-name {
+  font-weight: 600;
+}
+
+.wk-sub {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.wk-second .wk-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* The second line: what it is, and behind that what is to be noticed about it. */
+.wk-second {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.far .wk-second,
+.far .wk-tab {
+  display: none;
+}
+
+.far .wk-box.tabbed {
+  padding-bottom: 0;
+}
+
+.wk-job {
+  background: color-mix(in srgb, var(--fg) 5%, var(--paper));
+}
+
+/* A building block that others made: a strong lower edge, and its peg below. */
+.wk-block {
+  border-bottom-width: 2.5px;
+}
+
+.wk-chip {
+  padding: 0 6px;
+  border-width: 1px;
+  border-top-width: 3px;
+  border-radius: 3px;
+}
+
+.wk-chip .wk-sub {
+  font-family: var(--mono);
+}
+
+/* A container: ribs on its side. */
+.wk-crate {
+  padding-left: 18px;
+}
+
+.wk-crate::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 5px;
+  bottom: 5px;
+  width: 9px;
+  background: repeating-linear-gradient(90deg, var(--k) 0 1.5px, transparent 1.5px 4px);
+}
+
+/* The ribs say that it is a container: the sign of its kind is left out, a mark is not. */
+.wk-crate .wk-face > .icon {
+  display: none;
+}
+
+.wk-crate.built {
+  border-width: 2px;
+  background: color-mix(in srgb, var(--k) 16%, var(--paper));
+}
+
+/* A station of the main way: the job that builds, what it builds on, what comes out, where it goes. */
+.wk-box.lead {
+  border-width: 2px;
+}
+
+.wk-job.lead {
+  --k: color-mix(in srgb, var(--fg) 62%, var(--paper));
+  background: color-mix(in srgb, var(--fg) 9%, var(--paper));
+}
+
+.wk-box.guessed {
+  border-style: dashed;
+}
+
+.wk-box.blocked {
+  border-style: dashed;
+}
+
+.wk-box.deep .wk-name::after {
+  content: ' \203a';
+  color: var(--muted);
+}
+
+.wk-mark,
+.wk-plan {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5em;
+  height: 1.3em;
+  padding: 0 0.45em;
+  border: 1px solid var(--warn);
+  border-radius: 0.7em;
+  background: color-mix(in srgb, var(--warn) 16%, var(--paper));
+  font-size: var(--t-small);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.wk-mark.err {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 14%, var(--paper));
+  color: var(--err);
+}
+
+.wk-box .wk-mark .icon {
+  width: 0.95em;
+  height: 0.95em;
+  margin: 0;
+  color: currentColor;
+}
+
+.wk-plan {
+  border-color: var(--line-strong);
+  background: var(--paper);
+  font-family: var(--mono);
+}
+
+.wk-plan.warn {
+  border-color: var(--warn);
+}
+
+.wk-plan.err {
+  border-color: var(--err);
+}
+
+.wk-plan.ok {
+  border-color: var(--ok);
+}
+
+.wk-tab {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 8px;
+  border-top: 1px dashed var(--line-strong);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: var(--t-small);
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.wk-tab span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wk-box .wk-tab .icon {
+  width: 10px;
+  height: 10px;
+  margin: 0;
+  color: var(--muted);
+}
+
+.tight .wk-tab .icon {
+  display: none;
+}
+
+.wk-fold {
+  position: absolute;
+  z-index: 1;
+  padding: 0 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--t-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.works .wk-fold {
+  padding: 0 5px;
+  line-height: 1;
+}
+
+.wk-fold:hover {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+/* ----- frames and words ----- */
+
+.wk-frame {
+  position: absolute;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* The pipeline is a belt: jobs stand on it in the order of its stages. */
+.wk-band {
+  background: var(--tint);
+}
+
+.wk-band::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 4px;
+  border-bottom: 2px dashed var(--line-strong);
+}
+
+.wk-store {
+  border-color: color-mix(in srgb, var(--k-image) 50%, var(--line));
+  background: color-mix(in srgb, var(--k-image) 5%, transparent);
+}
+
+/* What the rules keep jobs from: a lot of its own, hatched, with a line no way gets over. */
+.wk-frame.wk-outside {
+  border: 1px dashed color-mix(in srgb, var(--err) 70%, var(--line));
+  border-top-color: transparent;
+  border-radius: 0 0 8px 8px;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--err) 9%, transparent) 0 2px, transparent 2px 9px);
+}
+
+.wk-tray {
+  border-color: color-mix(in srgb, var(--k-package) 55%, var(--line));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--k-package) 5%, var(--paper));
+}
+
+.wk-divider {
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--k-image) 40%, var(--line));
+  border-radius: 0;
+}
+
+.wk-border {
+  position: absolute;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--err);
+}
+
+/* Words outside a box are one line each, with what explains them behind in the same line. */
+.wk-label {
+  position: absolute;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-small);
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.wk-label strong,
+.wk-label span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wk-label strong {
+  flex: 0 1 auto;
+}
+
+.wk-label span {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.wk-l-zone strong {
+  flex: none;
+  font-size: var(--t);
+  letter-spacing: 0.02em;
+}
+
+.wk-l-stage strong {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.wk-l-section strong {
+  flex: none;
+  font-size: var(--t);
+  letter-spacing: 0.02em;
+}
+
+.wk-l-stage span {
+  flex: none;
+}
+
+.wk-l-aside strong,
+.wk-l-owner strong,
+.wk-l-bay strong,
+.wk-l-tray strong {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.wk-l-tray strong {
+  font-weight: 600;
+}
+
+.wk-l-store {
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 5px;
+}
+
+.wk-l-store strong {
+  max-width: calc(100% - 20px);
+}
+
+.wk-l-store .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--k-image);
+}
+
+.tight .wk-l-store .icon {
+  display: none;
+}
+
+.tight .wk-l-store strong {
+  max-width: 100%;
+}
+
+/* What jobs do not reach says so below its name, in a line of its own. So does a place that holds no image. */
+.wk-l-lot,
+.wk-l-index {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.wk-l-lot .icon,
+.wk-l-index .icon {
+  display: none;
+}
+
+.wk-l-lot span,
+.wk-l-index span {
+  flex: none;
+  max-width: 100%;
+}
+
+.wk-l-lot span {
+  color: var(--err);
+}
+
+/* A note stands where there is nothing: two lines where it has two things to say. */
+.wk-l-note {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  white-space: normal;
+}
+
+.wk-l-note strong {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.wk-label.pickable {
+  z-index: 1;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.wk-label.pickable:hover strong {
+  text-decoration: underline;
+}
+
+/* ----- the ways ----- */
+
+/* At rest only the main way is strong: what the image is built on, the build, the push, the
+   delivery. And what is blocked, in red. Every other way steps back until its end is pointed
+   at or picked, so the picture says one thing before it says everything. A way that stepped
+   back is paler and not more transparent: several of one net lie on one another for a stretch,
+   and together they must not look like a strong one. */
+.wk-wire {
+  --ink: color-mix(in srgb, var(--k) 30%, var(--paper));
+}
+
+.wk-wire.main,
+.wk-wire.tone-blocked,
+.wk-wire.near,
+.wk-wire.on {
+  --ink: var(--k);
+}
+
+.w-line,
+.w-ghost {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+  transition: stroke var(--fast) var(--ease);
+}
+
+.wk-wire.main .w-line,
+.wk-wire.near .w-line {
+  stroke-width: 2.2;
+}
+
+.wk-wire.guessed .w-line {
+  stroke-dasharray: 6 4;
+}
+
+/* What was meant and never happens: the job does not get what is behind the border. */
+.w-ghost {
+  stroke-dasharray: 1.5 5;
+  stroke-linecap: round;
+  opacity: 0.75;
+}
+
+.w-head,
+.w-peg,
+.w-plug {
+  fill: var(--ink);
+}
+
+.w-dot {
+  fill: var(--k);
+}
+
+.w-head.ghost {
+  opacity: 0.5;
+}
+
+.w-stop {
+  stroke: var(--err);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.w-dot {
+  display: none;
+}
+
+.wk-wire.on .w-dot {
+  display: block;
+  animation: wk-run 2.4s linear infinite;
+}
+
+@keyframes wk-run {
+  from {
+    offset-distance: 0%;
+  }
+
+  to {
+    offset-distance: 100%;
+  }
+}
+
+/* ----- one thing is picked: only its way stays ----- */
+
+.has-focus .wk-box:not(.on, .sel),
+.has-focus .wk-label.pickable:not(.on, .sel),
+.has-focus .wk-fold,
+.has-focus .wk-l-owner,
+.has-focus .wk-l-bay,
+.lines.has-focus .ln-box:not(.on, .sel),
+.lines.has-focus .ln-repo:not(.on, .sel),
+.lines.has-focus .ln-words:not(.on) {
+  opacity: 0.26;
+}
+
+.has-focus .wk-wire:not(.on) {
+  --ink: color-mix(in srgb, var(--k) 10%, var(--paper));
+}
+
+.wk-wire.on .w-line {
+  stroke-width: 2.4;
+}
+
+.wk-box.sel,
+.ln-box.sel {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.wk-label.pickable.sel strong,
+.ln-repo.sel {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.has-query .wk-box:not(.hit),
+.has-query .ln-box:not(.hit) {
+  opacity: 0.3;
+}
+
+.wk-box.hit,
+.ln-box.hit,
+.ln-repo.hit {
+  outline: 2px solid var(--vscode-editor-findMatchHighlightBorder, var(--warn));
+  outline-offset: 1px;
+}
+
+.wk-box.off-env {
+  opacity: 0.3;
+}
+
+/* ----- the network of lines ----- */
+
+.ln-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.ln-corner {
+  position: absolute;
+  left: 16px;
+  bottom: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ln-space {
+  position: absolute;
+  top: 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-bottom: 2px solid var(--line-strong);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ln-space strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ln-space.folds {
+  cursor: pointer;
+  align-items: center;
+}
+
+.ln-space.folds:hover {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+
+.ln-space .icon {
+  flex: none;
+  width: 10px;
+  height: 10px;
+}
+
+.ln-repo {
+  position: absolute;
+  bottom: 6px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 34px;
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  cursor: pointer;
+  transition: opacity var(--fast) var(--ease);
+}
+
+/* A long name takes a second line before it is cut. */
+.ln-repo span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.ln-repo.home span {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.ln-repo.folded {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.ln-repo:hover {
+  text-decoration: underline;
+}
+
+.ln-band {
+  position: absolute;
+  background: var(--tint);
+}
+
+.ln-track {
+  fill: none;
+  stroke: var(--k);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.ln-stop {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.ln-stop circle {
+  fill: var(--paper);
+  stroke: var(--k);
+  stroke-width: 3.5;
+}
+
+.ln-stop.state-old circle,
+.ln-stop.state-missing circle,
+.ln-stop.state-moves circle {
+  stroke: var(--warn);
+}
+
+/* A stop that moves by itself is drawn open, one that is behind closed: told apart without the colour. */
+.ln-stop.state-moves circle {
+  stroke-dasharray: 3.5 2.5;
+}
+
+.ln-stop.state-missing circle {
+  stroke: var(--err);
+}
+
+.ln-stop text {
+  fill: var(--fg);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ln-row {
+  transition: opacity var(--fast) var(--ease);
+}
+
+.lines.has-focus .ln-row:not(.on) {
+  opacity: 0.12;
+}
+
+.lines.has-focus .ln-row.on .ln-stop:not(.on) {
+  opacity: 0.35;
+}
+
+.ln-words {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.ln-words span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ln-words b {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--warn);
+  border-radius: 7px;
+  color: var(--fg);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.ln-words.state-missing b {
+  border-color: var(--err);
+}
+
+.ln-words.state-old span,
+.ln-words.state-missing span {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.ln-box {
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  border-left-width: 5px;
+}
+
+.ln-box .icon {
+  margin-top: 0;
+}
+
+.ln-none {
+  position: absolute;
+}
+
+/* ----- how to read it ----- */
+
+.map-legend .sq.tone-component,
+.map-legend .sq.tone-package,
+.map-legend .sq.tone-image,
+.map-legend .sq.tone-run {
+  background: var(--k);
+  border-color: var(--k);
+}
+
+.legend-word {
+  padding: 0 5px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  color: var(--fg);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* High contrast: no tints, every edge at full strength. */
+.vscode-high-contrast .wk-box,
+.vscode-high-contrast .ln-box,
+.vscode-high-contrast .wk-tray,
+.vscode-high-contrast .wk-store,
+.vscode-high-contrast .wk-band {
+  background: var(--paper);
+}
+
+.vscode-high-contrast .wk-box,
+.vscode-high-contrast .ln-box {
+  border-width: 2px;
+}
+
+.vscode-high-contrast .wk-wire {
+  --ink: var(--k);
+}
+
+.vscode-high-contrast .wk-frame.wk-outside {
+  background: none;
+}
+
+/* Without tints to step back with, the main way is told by its width alone. */
+.vscode-high-contrast .wk-wire:not(.main, .near, .on, .tone-blocked) .w-line {
+  stroke-width: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wk-wire.on .w-dot {
+    display: none;
+  }
+
+  .wk-box,
+  .ln-box,
+  .wk-wire,
+  .ln-row,
+  .ln-words,
+  .ln-repo {
+    transition: none;
+  }
+}

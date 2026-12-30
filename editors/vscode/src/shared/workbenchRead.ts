@@ -18,6 +18,7 @@ import type {
   GitStatus,
   GitlabStatus,
   GroupKind,
+  JobLink,
   JobLog,
   JobRun,
   MapEdge,
@@ -59,6 +60,8 @@ import type {
   TerraformType,
   VersionUse,
   Versions,
+  Works,
+  WorksJob,
   WrittenJob,
   WrittenPipeline,
 } from './workbench';
@@ -181,7 +184,11 @@ export function overview(value: unknown): Overview {
   };
 }
 
-const NODE_KINDS = ['repository', 'component', 'package', 'image', 'registry', 'internet', 'artifact', 'stack', 'module'] as const;
+const NODE_KINDS = ['repository', 'component', 'package', 'image', 'registry', 'internet', 'stack', 'module'] as const;
+const EDGE_STATES = ['current', 'outdated', 'moving', 'missing'] as const;
+const LINKS = ['from', 'image', 'service', 'base', 'builds', 'pushes', 'installs', 'deploys', 'plans', 'starts'] as const;
+/** More jobs than this are not drawn. */
+const MAX_JOBS = 400;
 const EDGE_KINDS = ['includes', 'component', 'package', 'image', 'triggers', 'publishes', 'reaches', 'stack', 'module', 'state'] as const;
 
 function mapNode(value: unknown): MapNode | undefined {
@@ -223,9 +230,66 @@ function mapEdge(value: unknown): MapEdge | undefined {
     ...optional('label', text(entry['label'])),
     ...optional('pin', pin),
     ...(entry['blocked'] === true ? { blocked: true } : {}),
+    ...optional('state', EDGE_STATES.find((known) => known === entry['state'])),
+    ...optional('newest', text(entry['newest'])),
     places: many(entry['places'], place, 50),
     certainty: certainty(entry['certainty']),
   };
+}
+
+function worksJob(value: unknown, known: ReadonlySet<string>): WorksJob | undefined {
+  const entry = record(value);
+  const name = text(entry['name']);
+  if (name === undefined || name === '') {
+    return undefined;
+  }
+  const links = many(
+    entry['links'],
+    (raw): JobLink | undefined => {
+      const link = record(raw);
+      const [to, how] = [text(link['to']), LINKS.find((one) => one === link['how'])];
+      // A link to something the map does not have could not be drawn.
+      return to === undefined || how === undefined || !known.has(to) ? undefined : { to, how, ...optional('label', text(link['label'])), ...(link['blocked'] === true ? { blocked: true } : {}), ...optional('place', place(link['place'])), certainty: certainty(link['certainty']) };
+    },
+    100,
+  );
+  return {
+    name,
+    ...optional('place', place(entry['place'])),
+    does: texts(entry['does']).slice(0, 10),
+    certainty: certainty(entry['certainty']),
+    manual: entry['manual'] === true,
+    needs: texts(entry['needs']).slice(0, 50),
+    artifacts: texts(entry['artifacts']).slice(0, 50),
+    ...optional('environment', text(entry['environment'])),
+    ...optional('plans', text(entry['plans'])),
+    links,
+  };
+}
+
+/** The jobs of the map. Two of one name would be one to everything that draws them: the first counts. */
+function works(value: unknown, known: ReadonlySet<string>): Works | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const names = new Set<string>();
+  let left = MAX_JOBS;
+  const stages = many(
+    value['stages'],
+    (raw) => {
+      const stage = record(raw);
+      const name = text(stage['name']);
+      const jobs = many(stage['jobs'], (job) => worksJob(job, known), Math.max(0, left)).filter((job) => {
+        const isNew = !names.has(job.name);
+        names.add(job.name);
+        return isNew;
+      });
+      left -= jobs.length;
+      return name === undefined || jobs.length === 0 ? undefined : { name, jobs };
+    },
+    200,
+  );
+  return { ...optional('entry', place(value['entry'])), stages, incomplete: value['incomplete'] === true, cut: value['cut'] === true || left <= 0 };
 }
 
 /** The map. An edge that names a node the answer does not have is left out. */
@@ -240,6 +304,7 @@ export function repoMap(value: unknown): RepoMap {
     edges,
     findings: many(entry['findings'], finding),
     truncated: entry['truncated'] === true || list(entry['nodes']).length > MAX_ENTRIES,
+    ...optional('works', works(entry['works'], known)),
   };
 }
 

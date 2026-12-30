@@ -310,6 +310,91 @@ A repository can publish several things with versions of their own. Tags such as
 compared with that part, and so are packages and components of that name; the others with the plain
 versions of the repository.
 
+## The map
+
+`repo/map` says what a repository takes from where, with `scope` `repository` or `folder`. An entry
+(`nodes`) is a repository, a component, a pipeline file, a package, an image, a registry, a Terraform
+stack or module, or something on the internet. A connection (`edges`) says who takes what, with the
+version as written, the `places` it is written at, and how sure that is. Where the version can be
+compared with the tags on this machine, the connection has a `state` (`current`, `outdated`,
+`moving`, `missing`) and the `newest` version.
+
+There is no entry for an artifact. An image a pipeline builds is an entry like every other image,
+connected to the registry it is put into, and to its repository by `publishes`. What a job hands on
+that is no image is said with the job.
+
+**What the jobs have to do with it** is in `works`, for one repository only. The pipeline is put
+together as GitLab would, so a job a component brings counts like one written in the repository.
+Every job has what it is for (`does`), whether somebody has to start it, the jobs it needs, the
+files it hands on, the `environment` it delivers to or the one it only `plans` for, and its `links`
+to entries of the map:
+
+| `how` | The job | Read from | How sure |
+| --- | --- | --- | --- |
+| `from` | is written, or extends a job written, in a component or another repository | the include that brought it | `read` |
+| `image`, `service` | runs in the image, or beside it | `image` and `services`, also inherited | `read` |
+| `builds`, `pushes` | builds the image and puts it into a registry | the commands of its script: `docker`, `podman`, `nerdctl` and `buildah` with `build` and `push`, and kaniko | `read` where the address is written out, `guessed` where it stands for the registry of the repository |
+| `base` | builds an image that starts from this one | `FROM` in the Dockerfile the build names, or in the only one there is | `guessed` |
+| `installs` | fetches the packages of that kind the repository names | a command of its script that installs: `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `poetry`, `pdm`, `pipenv` | `guessed` |
+| `deploys` | delivers to what the stack looks after | its environment and the environments of the stack | `guessed` |
+| `plans` | shows what would change in what the stack looks after, and changes nothing | the same, for a job that only plans | `guessed` |
+| `starts` | starts a pipeline in the repository | `trigger` | `read` |
+
+A job that names an environment delivers to it, with one exception: a job whose commands only show
+what would change has `plans` in place of `environment`, and is no delivery. That is so when at
+least one command is `terraform`, `tofu` or `terragrunt` with `plan`, `helm` with `diff` or
+`template`, `kubectl` with `diff`, `pulumi` with `preview`, or one of the commands below with
+`--dry-run` (`ansible-playbook` with `--check`, `--syntax-check` or an option that begins with
+`--list-`), and none of them changes something: `apply`,
+`destroy` or `import` of Terraform, `helm upgrade`, `install`, `uninstall` or `rollback`, `kubectl
+apply`, `create`, `delete`, `replace`, `patch`, `set`, `rollout` or `scale`, `pulumi up`, `destroy`,
+`refresh` or `import`, `ansible-playbook`. A script that names none of these, as one that calls a
+script of its own, counts as a delivery: nothing is concluded from the name of a job.
+
+A script is only read, never run, and a variable in it is filled in only where a file says its
+value. A link is `blocked` where the rules of the environment say that jobs cannot reach what it
+points to. `incomplete` says that an include could not be read, `cut` that there are more jobs than
+are told.
+
+### In the editor
+
+The map can be looked at in three ways, and what is picked stays picked across them:
+
+- **Works**, for one repository, and what the map opens with. At the top: what other repositories
+  make and this one takes, a component with a peg that goes into exactly the jobs it brings. Below
+  that: the pipeline, stage by stage, and right of it the environments and stacks it runs in and
+  what it makes for others. At the bottom: one warehouse for every registry, with the images taken
+  from it on the left and the ones built here on the right, and in a lot of its own, behind a red
+  line, what jobs cannot reach. Every zone carries its name itself, so the picture has the whole
+  width.
+- **Lines**, for a whole folder: one line for every component, package, image, pipeline file and
+  module that repositories of the folder take, from where it is made through every repository
+  that uses it, with the version at every stop. A stop is marked where the version is outdated or
+  moves. What only one repository uses is folded at first.
+- **Graph** and **List**: every entry and every connection, as before.
+
+Picking a part leaves only its way lit and says in one sentence what it is. The questions above the
+picture, such as **How is our image made?**, are offered only when the answer has something to
+show. Nothing is drawn that `repo/map` did not say, and what is `guessed` there is dashed and called
+a guess.
+
+At rest only the main way of the works is strong: the image a build starts from, the build, the
+push into the registry and the delivery to an environment, and in red what is blocked. Every other
+way is pale until its end is pointed at or picked. A job that only plans has no way to where it
+runs: picked, it and the stack it plans for are lit together, and the sentence says that it
+delivers nothing.
+
+The works are fitted into the room they have when the map opens, in this order. First the picture
+is laid out denser: stages with many jobs, warehouses with many images and long rows of building
+blocks fold, and what a job hands on is left out of its box. A fold opens on a click. Then it is
+shown smaller, down to three quarters, and its words are never drawn below 11 pixels. If it still
+does not fit, it is scrolled inside its own frame, which ends where the window does, so the page
+around it does not scroll as well. In a window wide enough to show what is told about a part beside
+the picture, the picture gets that width where it needs it, and what is told stands below. The
+buttons in the corner of the picture, the keys `+`, `-` and `0`, and the wheel with Ctrl make it
+larger and smaller and fit it again. A size chosen by hand stays when the window changes. The lines
+of a folder are not fitted: they have their size and are scrolled.
+
 ## Terraform
 
 Codevello reads the Terraform of a repository, and what a pipeline planned with it. It never runs
@@ -401,7 +486,7 @@ secrets in clear text, so it is read in memory and not kept.
 ### In the editor
 
 The map has a box for every stack, with the environments it is for and how many resources its files
-name. One step further in, a stack shows its groups with a square for every resource, and a group
+name: under **Where it runs** in the works, and in the graph. One step further in, a stack shows its groups with a square for every resource, and a group
 shows every resource by name, with what it hangs on. Nothing is drawn that `repo/terraform` did not
 say, and what is `guessed` there is dashed and called a guess here.
 

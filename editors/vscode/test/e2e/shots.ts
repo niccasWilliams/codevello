@@ -87,6 +87,11 @@ interface Size {
   readonly withoutTitle?: boolean;
   /** How wide the side bar is to be. */
   readonly sideBar?: number;
+  /**
+   * Something to read in the page of the workbench while the window has this size, kept as
+   * text beside the picture: a measure of what the picture shows.
+   */
+  readonly say?: string;
 }
 
 /**
@@ -112,7 +117,7 @@ async function sideBarTo(window: Session, width: number): Promise<void> {
   await pause(900);
 }
 
-async function picture(port: number, size: Size | undefined): Promise<Buffer> {
+async function picture(port: number, size: Size | undefined): Promise<{ png: Buffer; said?: unknown }> {
   const window = await theWindow(port);
   try {
     if (size !== undefined) {
@@ -124,10 +129,11 @@ async function picture(port: number, size: Size | undefined): Promise<Buffer> {
       }
     }
     const taken = await window.send('Page.captureScreenshot', { format: 'png', ...(size?.withoutTitle === true ? { clip: await belowTheTitle(window, size) } : {}) });
+    const said = size?.say === undefined ? undefined : await read(port, size.say, 'workbench').catch((error: unknown) => String(error));
     if (size !== undefined) {
       await window.send('Emulation.clearDeviceMetricsOverride');
     }
-    return Buffer.from(typeof taken['data'] === 'string' ? taken['data'] : '', 'base64');
+    return { png: Buffer.from(typeof taken['data'] === 'string' ? taken['data'] : '', 'base64'), ...(said === undefined ? {} : { said }) };
   } finally {
     window.close();
   }
@@ -356,7 +362,11 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
     switch (kind) {
       case 'picture':
         if (pictures !== undefined) {
-          writeFileSync(join(pictures, `${name}.png`), await picture(port, asked === '' ? undefined : (JSON.parse(asked) as Size)));
+          const taken = await picture(port, asked === '' ? undefined : (JSON.parse(asked) as Size));
+          writeFileSync(join(pictures, `${name}.png`), taken.png);
+          if (taken.said !== undefined) {
+            writeFileSync(join(pictures, `${name}.txt`), `${typeof taken.said === 'string' ? taken.said : JSON.stringify(taken.said)}\n`);
+          }
         }
         return null;
       case 'click':

@@ -12,8 +12,8 @@ use codevello_git::{
 };
 use codevello_gitlab::text::is_hidden;
 use codevello_repo::{
-    Certainty, Distance, Environment, Evidence, Finding, Internet, Origin, Overview, Pin, Place,
-    RepoMap, RepositoryKind, Severity, State, VersionUse, Versions, WrittenPipeline,
+    Certainty, Distance, Environment, Evidence, Finding, How, Internet, Origin, Overview, Pin,
+    Place, RepoMap, RepositoryKind, Severity, State, VersionUse, Versions, Works, WrittenPipeline,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -346,7 +346,60 @@ pub(super) fn map(map: &RepoMap, root: &Path, name: Option<&str>) -> String {
     if map.truncated {
         page.line("The map has reached its limit, so something is missing.");
     }
+    if let Some(works) = &map.works {
+        jobs(&mut page, works, &label, name);
+    }
     page.end("Narrow it with `name`.")
+}
+
+/// Which job has to do with what on the map: the image it runs in, what it builds, where it
+/// delivers. A conclusion nobody wrote down is said to be one.
+fn jobs(page: &mut Page, works: &Works, label: &dyn Fn(&str) -> String, name: Option<&str>) {
+    let mut lines = Vec::new();
+    for job in works.stages.iter().flat_map(|stage| &stage.jobs) {
+        for link in &job.links {
+            let to = label(&link.to);
+            if !fits(name, &[&job.name, &to]) {
+                continue;
+            }
+            let how = match link.how {
+                How::From => "comes from",
+                How::Image => "runs in",
+                How::Service => "runs beside",
+                How::Base => "builds on",
+                How::Builds => "builds",
+                How::Pushes => "puts into its registry",
+                How::Installs => "fetches",
+                How::Deploys => "delivers to",
+                How::Plans => "only plans for",
+                How::Starts => "starts a pipeline in",
+            };
+            let mut text = format!("- job {} {how} {to}", job.name);
+            if let Some(version) = &link.label {
+                let _ = write!(text, " ({version})");
+            }
+            if link.certainty == Certainty::Guessed {
+                text.push_str(", a guess");
+            }
+            if link.blocked == Some(true) {
+                text.push_str(", OUT OF REACH for jobs");
+            }
+            lines.push(text);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    page.line("What the jobs have to do with it:");
+    for line in lines {
+        page.line(line);
+    }
+    if works.incomplete {
+        page.line("An include could not be read, so jobs may be missing.");
+    }
+    if works.cut {
+        page.line("There are more jobs than are told here.");
+    }
 }
 
 /// One version somebody takes, as a phrase.
