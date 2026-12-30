@@ -6,7 +6,7 @@
 // draws what was laid out, and says what was pressed.
 
 import { type LinesLayout, type LinesModel, type Placed } from '../../shared/mapLines';
-import type { Part as WorksPart } from '../../shared/mapWorks';
+import { partSaid, type Part as WorksPart } from '../../shared/mapWorks';
 import { type Box, DENSEST, type Point, type Wire, type WorksLayout } from '../../shared/mapWorksLayout';
 import { exact, h, icon, type IconName } from '../../webview/dom';
 
@@ -507,7 +507,7 @@ export class WorksView extends Scene {
   private box(box: Box, extra: Extra): HTMLElement {
     const part = box.part;
     const note = part.missing === true ? 'missing' : part.outdated === true ? 'old' : part.moving === true ? 'moves' : '';
-    const said = [part.title, part.sub, part.foot ?? '', part.blocked === true ? 'blocked' : '', note === 'old' ? `outdated${part.newest === undefined ? '' : `, the newest is ${part.newest}`}` : note === 'moves' ? 'its version moves by itself' : note === 'missing' ? 'this version does not exist' : '', part.guessed === true ? 'a guess' : '', part.problems > 0 ? `${part.problems} findings` : '', extra.badge?.title ?? '', extra.deep === true ? 'press Enter to look inside' : ''].filter((word) => word !== '').join(', ');
+    const said = partSaid(part, { ...(extra.badge === undefined ? {} : { badge: extra.badge.title }), ...(extra.deep === true ? { deep: true } : {}) });
     const classes = ['wk-box', `wk-${box.shape}`, `kind-${part.kind}`, part.blocked === true ? 'blocked' : '', part.guessed === true ? 'guessed' : '', part.built === true ? 'built' : '', part.job?.manual === true ? 'manual' : '', extra.deep === true ? 'deep' : '', box.tab === undefined ? '' : 'tabbed'].filter((name) => name !== '').join(' ');
     // While a plan lies over the map, what it would change stands where the kind of the part stood.
     const sub = extra.badge !== undefined ? h('span', { class: `wk-plan ${extra.badge.tone}` }, extra.badge.text) : h('span', { class: 'wk-sub' }, exact(box.shape === 'chip' ? part.sub.replace(/^package,?\s*/, '') || 'no version named' : box.shape === 'block' && part.version !== undefined ? `${part.version} \u00b7 ${part.sub.split(', ')[0] ?? ''}` : part.sub));

@@ -48,6 +48,12 @@ reload does to the extension is tested by having it start over in the same windo
 VS Code would put in front of everything are answered by a stand-in for the same reason.
 `npm run test:e2e -- older` is for a program from before chats were kept, named in
 `CODEVELLO_E2E_PROGRAM`: it has to work as it did, with nothing leading to chats.
+The editor of the run is started without a graphics card. Two scenarios are about the world view
+of the map, which is drawn in three dimensions: `world` starts an editor that draws it with a
+software renderer, `worldFlat` one that cannot draw it at all and has to show the words that
+stand in its place. `CODEVELLO_E2E_SHOTS=<folder> npm run test:e2e -- world worldFlat` writes
+pictures of both; the large ones want a screen of 1920 by 1080 pixels or more, such as
+`xvfb-run -a -s "-screen 0 2560x1440x24"`.
 
 The extension draws and asks; it runs nothing, and writes a project file only by having the
 editor save it when the user asks for that. What may happen is
@@ -80,7 +86,8 @@ passed CI, macOS included, runs the
 tests, builds all platforms, creates the GitHub release and publishes the npm packages. A tag
 with a suffix, such as `v1.2.0-rc.1`, becomes a pre-release on GitHub and the `next` tag on npm.
 Every archive and platform package carries the licences of all dependencies, collected by
-`scripts/third-party-licenses.sh`. The Linux binaries are built in a container with glibc 2.28
+`scripts/third-party-licenses.sh`. The extension packages add the licence of every library that
+is bundled into the extension itself (`BUNDLED` in `scripts/build-vscode-packages.mjs`). The Linux binaries are built in a container with glibc 2.28
 (`scripts/build-linux.sh <target>` does the same locally).
 
 Started by hand on `main` (Actions, Publish, "Run workflow"), the same workflow is a rehearsal: it

@@ -7,6 +7,9 @@
 !dist/settings.css
 !dist/workbench.js
 !dist/workbench.css
+!dist/pyproject.js
+!dist/pyproject.css
+!dist/world.js
 !media/icon.png
 !media/sidebar.svg
 !media/mark-light.svg

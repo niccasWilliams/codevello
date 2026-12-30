@@ -11,6 +11,7 @@ import { layout as layOut, type Layout, NODE_HEIGHT, NODE_WIDTH, type Placed, re
 import { type LinesLayout, linesAsks, linesLayout, type LinesModel, linesModel, linesPath, linesWords } from '../../shared/mapLines';
 import { environmentId, jobId, type Part as WorksPart, worksAsks, type WorksModel, worksModel, worksPath, worksWords } from '../../shared/mapWorks';
 import { worksLayout, type WorksLayout } from '../../shared/mapWorksLayout';
+import { worldDense } from '../../shared/mapWorld';
 import { changed, commitWords, countsShort, lay, type Laid, laidWords, planSentence, planTone, tallyWords } from '../../shared/planWords';
 import type { JobLink, MapEdge, MapNode, PipelinePlan, PlanAnswer, RepoMap, WorksJob } from '../../shared/workbench';
 import type { Failure, Intent, PlanOf } from '../../shared/workbenchMessages';
@@ -22,7 +23,8 @@ import { fold, segmented, status, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { Inside } from './inside';
 import { Install, installable } from './install';
-import { LinesView, type SceneHost, WorksView } from './scene';
+import { type Extra, LinesView, type SceneHost, WorksView } from './scene';
+import { WorldFrame } from './world';
 import { certaintyMark, Drawn, findingRow, KIND_SIGN, KIND_WORD, nothing, type Part, partHead, placeLink, reading, type Shell, soundsLikeProduction, unread } from './shell';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -130,8 +132,11 @@ interface Overlay {
 export class MapPart implements Part {
   readonly element = h('div', { class: 'part map-part' });
   private scope: 'repository' | 'folder' = kept()['mapScope'] === 'folder' ? 'folder' : 'repository';
-  /** `picture` tells it: the works of a repository, the lines of a folder. `graph` shows every connection. */
-  private mode: 'picture' | 'graph' | 'list' = kept()['mapMode'] === 'list' ? 'list' : kept()['mapMode'] === 'graph' ? 'graph' : 'picture';
+  /**
+   * `picture` tells it: the works of a repository, the lines of a folder. `world` is the works
+   * of a repository once more, as a harbour in three dimensions. `graph` shows every connection.
+   */
+  private mode: 'picture' | 'world' | 'graph' | 'list' = kept()['mapMode'] === 'list' ? 'list' : kept()['mapMode'] === 'graph' ? 'graph' : 'picture';
   private works: WorksModel | undefined;
   private worksLaid: WorksLayout | undefined;
   private lines: LinesModel | undefined;
@@ -140,6 +145,7 @@ export class MapPart implements Part {
   private readonly opened = new Set<string>();
   private readonly worksView: WorksView;
   private readonly linesView: LinesView;
+  private readonly world: WorldFrame;
   private readonly story = h('div', { class: 'map-story', 'aria-live': 'polite' });
   private readonly storyDrawn = new Drawn();
   private data: RepoMap | undefined;
@@ -233,6 +239,13 @@ export class MapPart implements Part {
     };
     this.worksView = new WorksView(scene);
     this.linesView = new LinesView(scene);
+    this.world = new WorldFrame({
+      ...scene,
+      works: () => {
+        this.showAs('picture');
+        this.focusPicture();
+      },
+    });
     this.canvas.append(
       svg(
         'defs',
@@ -328,12 +341,36 @@ export class MapPart implements Part {
     } else {
       this.resized();
     }
+    // The world was given back when the map was left: it is built again for who comes back.
+    if (this.loaded && this.mode === 'world' && this.world.element.isConnected && !this.world.isShown) {
+      this.drawScene();
+    }
   }
 
   hide(): void {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.world.release();
     this.leave();
+  }
+
+  /** Whether the map is shown as a picture that tells it: works, lines, or the world. */
+  private get told(): boolean {
+    return this.mode === 'picture' || this.mode === 'world';
+  }
+
+  /** Shows the map another way. What is picked, searched for and narrowed to stays as it is. */
+  private showAs(value: string): void {
+    this.mode = value === 'list' ? 'list' : value === 'graph' ? 'graph' : value === 'world' && this.scope === 'repository' ? 'world' : 'picture';
+    // The world is chosen each time: a page that is opened anew shows the works.
+    keep({ mapMode: this.mode === 'world' ? 'picture' : this.mode });
+    this.inside.show(this.mode === 'list' ? 'list' : 'picture');
+    this.fittedOnce = false;
+    this.frameIn();
+    this.resized();
+    if (this.mode !== 'world') {
+      this.drawScene();
+    }
   }
 
   /** Nobody looks any more: what is still asked is called off, and asked again when shown. */
@@ -696,8 +733,9 @@ export class MapPart implements Part {
       );
       return;
     }
-    if (this.mode === 'picture') {
+    if (this.told) {
       const lines = this.scope === 'folder';
+      const world = this.mode === 'world';
       set(
         this.legend,
         h('li', {}, h('i', { class: 'sq tone-component' }), 'component'),
@@ -710,6 +748,7 @@ export class MapPart implements Part {
         h('li', { title: 'A newer version is there' }, h('b', { class: 'legend-word' }, 'old'), lines ? 'a newer version is there' : 'newer exists'),
         h('li', { title: 'The version follows a branch or the newest release: it changes without a change here' }, h('b', { class: 'legend-word' }, 'moves'), lines ? 'changes without a change here' : 'changes by itself'),
         !lines && planned && h('li', {}, h('span', { class: 'legend-plan' }, '+2 ~1'), 'what the plan would do'),
+        world && h('li', { class: 'legend-keys', title: 'Drag turns and tilts the world, with Shift it moves. The wheel comes nearer and goes farther. Arrow keys go from thing to thing, N goes through all of them, Shift with an arrow turns and tilts.' }, 'drag to turn, wheel to zoom'),
       );
       return;
     }
@@ -775,21 +814,20 @@ export class MapPart implements Part {
           this.scope === 'repository' ? { value: 'picture', name: 'Works', description: 'The repository as works with a warehouse: what comes in, what the pipeline does with it, where images stand' } : { value: 'picture', name: 'Lines', description: 'Everything that is shared as a line through the repositories that use it' },
           { value: 'graph', name: 'Graph', description: 'Every connection, to move around in' },
           { value: 'list', name: 'List', description: 'The same as words' },
+          // The works once more, for who likes to look around in them. It is last, and never what the map opens with by itself.
+          ...(this.scope === 'repository' ? [{ value: 'world', name: 'World', description: 'The works as a harbour in three dimensions, to turn and look around in' }] : []),
         ],
         this.mode,
-        (value) => {
-          this.mode = value === 'list' ? 'list' : value === 'graph' ? 'graph' : 'picture';
-          keep({ mapMode: this.mode });
-          this.inside.show(this.mode === 'list' ? 'list' : 'picture');
-          this.fittedOnce = false;
-          this.frameIn();
-          this.resized();
-          this.drawScene();
-        },
+        (value) => this.showAs(value),
       ),
       segmented('How much', [{ value: 'repository', name: 'This repository' }, { value: 'folder', name: 'Whole folder' }], this.scope, (value) => {
         this.scope = value === 'folder' ? 'folder' : 'repository';
         keep({ mapScope: this.scope });
+        if (this.mode === 'world' && this.scope === 'folder') {
+          // A folder has no world: it is shown as its lines.
+          this.mode = 'picture';
+          keep({ mapMode: this.mode });
+        }
         this.fittedOnce = false;
         this.selected = undefined;
         this.opened.clear();
@@ -815,10 +853,16 @@ export class MapPart implements Part {
     this.drawLegend();
     this.drawBanner();
     if (this.install.isOpen) {
+      this.world.release();
       set(this.element, this.head(), this.install.element);
       return;
     }
-    const told = this.mode === 'picture' && !deep;
+    const told = this.told && !deep;
+    const world = told && this.mode === 'world' && this.scope === 'repository';
+    if (!world) {
+      // Nobody looks at the world: what it holds is given back.
+      this.world.release();
+    }
     if (!told || this.scope !== 'repository') {
       delete this.body.dataset['wide'];
     }
@@ -831,10 +875,22 @@ export class MapPart implements Part {
       iconButton('Zoom in', 'plus', () => this.worksView.zoomBy(1.2)),
       iconButton('Show everything', 'fit', () => this.worksView.fit()),
     );
+    // The world is turned, brought nearer and shown whole from the same place below the picture.
+    const around = h(
+      'div',
+      { class: 'map-zoom scene-zoom world-tools', role: 'group', 'aria-label': 'Turn and zoom' },
+      iconButton('Turn left', 'turnLeft', () => this.world.turnBy(-0.35)),
+      iconButton('Turn right', 'turnRight', () => this.world.turnBy(0.35)),
+      iconButton('Zoom out', 'minus', () => this.world.zoomBy(1.25)),
+      iconButton('Zoom in', 'plus', () => this.world.zoomBy(1 / 1.25)),
+      iconButton('Show everything', 'fit', () => this.world.fit()),
+    );
     const view = this.scope === 'repository' ? this.worksView : this.linesView;
     const picture = deep
       ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame deep' }, this.inside.element, this.mode !== 'list' && this.caption), this.mode !== 'list' && this.legend)
-      : told
+      : world
+        ? h('div', { class: 'map-picture told' }, this.story, h('div', { class: 'map-frame world-box' }, this.world.element), h('div', { class: 'map-foot' }, around, this.legend))
+        : told
         ? h('div', { class: 'map-picture told' }, this.story, h('div', { class: 'map-frame scene-frame' }, view.element), h('div', { class: 'map-foot' }, this.scope === 'repository' && zoom, this.legend))
         : this.mode === 'graph'
           ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame' }, this.stage, this.caption), this.legend)
@@ -1388,7 +1444,7 @@ export class MapPart implements Part {
     if (id !== undefined && this.byId.has(id) && this.laid?.nodes.some((node) => node.id === id) !== true) {
       // It is inside a folded group, and is taken out of it so that it can be seen.
       this.relay();
-    } else if (id !== undefined && this.mode === 'picture' && !this.inSight(id)) {
+    } else if (id !== undefined && this.told && !this.inSight(id)) {
       this.drawScene();
     }
     this.mark();
@@ -1396,7 +1452,9 @@ export class MapPart implements Part {
     this.drawCaption();
     this.drawStory();
     this.drawList();
-    if (id !== undefined && centre && this.mode === 'picture') {
+    if (id !== undefined && centre && this.mode === 'world') {
+      this.world.reveal(id);
+    } else if (id !== undefined && centre && this.mode === 'picture') {
       (this.scope === 'repository' ? this.worksView : this.linesView).reveal(id);
     } else if (id !== undefined && centre) {
       this.centreOn(id);
@@ -1427,6 +1485,9 @@ export class MapPart implements Part {
   }
 
   private focusPicture(): void {
+    if (this.mode === 'world') {
+      return this.world.focus();
+    }
     (this.mode === 'graph' ? this.stage : this.scope === 'repository' ? this.worksView.element : this.linesView.element).focus({ preventScroll: true });
   }
 
@@ -1449,18 +1510,31 @@ export class MapPart implements Part {
     if (this.works !== undefined) {
       const works = this.works;
       const jobs = works.stages.reduce((sum, stage) => sum + stage.jobs.length, 0);
+      const extra = (part: WorksPart): Extra => {
+        const planned = part.node === undefined ? undefined : this.over?.byStack.get(part.node.id);
+        const short = planned === undefined ? '' : changed(planned.plan) === 0 ? (planned.plan.complete && planned.plan.source !== 'counts' ? '=' : '?') : countsShort(planned.plan.counts);
+        return {
+          ...(planned === undefined ? {} : { badge: { text: short, tone: planTone(planned.plan), title: changed(planned.plan) === 0 ? 'the plan changes nothing here' : `the plan: ${tallyWords(planned.plan.counts)}${planned.plan.dangers > 0 ? ', data would be lost' : ''}` } }),
+          ...(part.node !== undefined && this.hasInside(part.node.id) ? { deep: true } : {}),
+        };
+      };
+      const holds = `${plural(jobs, 'job')}, ${plural(works.blocks.length, 'building block')}, ${plural(works.stores.reduce((sum, store) => sum + store.used.length + store.built.length, 0), 'image')}`;
+      if (this.mode === 'world') {
+        // The same works, with as much folded away as so many things need, on water.
+        delete this.body.dataset['wide'];
+        const laid = worksLayout(works, { open: this.opened, keep, dense: worldDense(works) });
+        this.worksLaid = laid;
+        if (this.world.element.isConnected) {
+          this.world.draw(works, laid, extra, `The world of this repository: ${holds}. Arrow keys move between them, N goes through all of them one after the other, Enter goes inside, Escape lets go, Tab leads to what is folded away. Shift with an arrow key turns and tilts the world, plus and minus come nearer and go farther, 0 shows everything. The works and the list show the same.`);
+        }
+        this.markScene();
+        return;
+      }
       const draw = (fitting: boolean): void =>
         this.worksView.draw(
           (dense) => worksLayout(works, { open: this.opened, keep, dense }),
-          (part) => {
-            const planned = part.node === undefined ? undefined : this.over?.byStack.get(part.node.id);
-            const short = planned === undefined ? '' : changed(planned.plan) === 0 ? (planned.plan.complete && planned.plan.source !== 'counts' ? '=' : '?') : countsShort(planned.plan.counts);
-            return {
-              ...(planned === undefined ? {} : { badge: { text: short, tone: planTone(planned.plan), title: changed(planned.plan) === 0 ? 'the plan changes nothing here' : `the plan: ${tallyWords(planned.plan.counts)}${planned.plan.dangers > 0 ? ', data would be lost' : ''}` } }),
-              ...(part.node !== undefined && this.hasInside(part.node.id) ? { deep: true } : {}),
-            };
-          },
-          `The works of this repository: ${plural(jobs, 'job')}, ${plural(works.blocks.length, 'building block')}, ${plural(works.stores.reduce((sum, store) => sum + store.used.length + store.built.length, 0), 'image')}. Arrow keys move between them, Enter opens or goes inside, Escape lets go, plus and minus make it larger and smaller, 0 shows everything. The list shows the same.`,
+          extra,
+          `The works of this repository: ${holds}. Arrow keys move between them, Enter opens or goes inside, Escape lets go, plus and minus make it larger and smaller, 0 shows everything. The list shows the same.`,
           fitting,
         );
       // In a wide window, what is told about a part stands beside the picture. Where the works
@@ -1489,7 +1563,9 @@ export class MapPart implements Part {
 
   private markScene(): void {
     const marked = { selected: this.selected, path: this.scenePath(), hits: new Set(this.hits()), searching: this.query !== '', env: this.env };
-    if (this.works !== undefined) {
+    if (this.works !== undefined && this.mode === 'world') {
+      this.world.mark(marked);
+    } else if (this.works !== undefined) {
       this.worksView.mark(marked);
     } else if (this.lines !== undefined) {
       this.linesView.mark(marked);
@@ -1513,7 +1589,7 @@ export class MapPart implements Part {
    * With nothing picked, the questions the picture can answer.
    */
   private drawStory(): void {
-    if (this.mode !== 'picture' || this.inside.isOpen) {
+    if (!this.told || this.inside.isOpen) {
       return;
     }
     const id = this.selected;

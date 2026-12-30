@@ -6,7 +6,7 @@
 // archive, and `npm ci` done in editors/vscode. Without platforms, all are packed.
 // Run it on Linux or macOS: a package made on Windows loses the executable bit of the program.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TARGETS, executableName } from './release-targets.mjs';
@@ -31,6 +31,30 @@ const LICENCES = [
   'THIRD-PARTY-LICENSES.txt',
   'RUST-STANDARD-LIBRARY-LICENSES.html',
 ];
+// What the extension itself contains beside the program: libraries bundled into its pages.
+// Their licences join the list of the program's in every package.
+const BUNDLED = [{ name: 'three', licence: 'MIT License', used: 'dist/world.js, the world view of the map' }];
+
+/** The licence texts of the bundled libraries, in the form of the list they are added to. */
+function bundledLicences() {
+  const rule = '-'.repeat(80);
+  const entries = BUNDLED.map(({ name, licence, used }) => {
+    const from = join(extensionDir, 'node_modules', name);
+    const { version } = JSON.parse(readFileSync(join(from, 'package.json'), 'utf8'));
+    const text = readFileSync(join(from, 'LICENSE'), 'utf8').trim();
+    return `\n${rule}\n${licence}\n\n  ${name} ${version} (${used})\n${rule}\n\n${text}\n`;
+  });
+  return [
+    '',
+    '',
+    'Third-party software in the Codevello extension',
+    '===============================================',
+    '',
+    'The extension contains the libraries below, each under the licence that follows it. The',
+    'source of every library is at https://www.npmjs.com/package/<name>/v/<version>.',
+    ...entries,
+  ].join('\n');
+}
 
 // VS Code names its platforms like Node does. A system that runs another processor's build
 // through emulation gets a package of its own with that build, since the editor offers a
@@ -78,10 +102,12 @@ function packed(file) {
 function verify(file, executable) {
   const expected = new Set([
     'extension/dist/extension.js',
-    ...['webview', 'settings', 'workbench'].flatMap((page) => [
+    ...['webview', 'settings', 'workbench', 'pyproject'].flatMap((page) => [
       `extension/dist/${page}.js`,
       `extension/dist/${page}.css`,
     ]),
+    // The world of the map: a script the workbench page fetches when it is first chosen.
+    'extension/dist/world.js',
     ...['icon.png', 'sidebar.svg', 'mark-dark.svg', 'mark-light.svg', 'gitlab-shell.tmLanguage.json'].map(
       (name) => `extension/media/${name}`,
     ),
@@ -127,6 +153,7 @@ for (const { platform, target } of platforms) {
   for (const licence of LICENCES) {
     copyFileSync(join(from, licence), join(extensionDir, licence));
   }
+  appendFileSync(join(extensionDir, 'THIRD-PARTY-LICENSES.txt'), bundledLicences());
 
   const out = join(outputDir, `${manifest.name}-${platform}-${manifest.version}.vsix`);
   run([

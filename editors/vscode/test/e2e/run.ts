@@ -16,7 +16,7 @@ import { serve } from './shots';
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
 /** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
-const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'elsewhere', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'pyproject', 'reload'] as const;
+const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'elsewhere', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'world', 'worldFlat', 'pyproject', 'reload'] as const;
 /** How many editors one scenario may start, one after the other, on the same folder. */
 const MAX_STARTS = 2;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */
@@ -201,7 +201,10 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
           // The untrusted scenario needs a window that really is restricted.
           ...(name === 'untrusted' ? [] : ['--disable-workspace-trust']),
           '--no-sandbox',
-          '--disable-gpu',
+          // The world of the map is the one thing drawn in three dimensions. One editor draws it
+          // with a graphics system made of software, as every machine has one, and one is
+          // started without any, to see the words that stand in its place.
+          ...(name === 'world' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] : name === 'worldFlat' ? ['--disable-gpu', '--disable-3d-apis'] : ['--disable-gpu']),
           '--disable-gpu-sandbox',
           '--disable-updates',
           '--skip-welcome',

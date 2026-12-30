@@ -560,7 +560,7 @@ are told.
 
 ### In the editor
 
-The map can be looked at in three ways, and what is picked stays picked across them:
+The map can be looked at in several ways, and what is picked stays picked across them:
 
 - **Works**, for one repository, and what the map opens with. At the top: what other repositories
   make and this one takes, a component with a peg that goes into exactly the jobs it brings. Below
@@ -574,6 +574,9 @@ The map can be looked at in three ways, and what is picked stays picked across t
   that uses it, with the version at every stop. A stop is marked where the version is outdated or
   moves. What only one repository uses is folded at first.
 - **Graph** and **List**: every entry and every connection, as before.
+- **World**, for one repository: the works once more, as a harbour in three dimensions. It is the
+  last of the ways, chosen each time and never what the map opens with; see
+  [The world](#the-world).
 
 Picking a part leaves only its way lit and says in one sentence what it is. The questions above the
 picture, such as **How is our image made?**, are offered only when the answer has something to
@@ -596,6 +599,50 @@ the picture, the picture gets that width where it needs it, and what is told sta
 buttons in the corner of the picture, the keys `+`, `-` and `0`, and the wheel with Ctrl make it
 larger and smaller and fit it again. A size chosen by hand stays when the window changes. The lines
 of a folder are not fitted: they have their size and are scrolled.
+
+### The world
+
+**World** shows the works of a repository as a harbour: the pipeline is a row of halls on a quay,
+one for every job, stage by stage. Behind it lie the islands of the repositories whose building
+blocks it takes, in front of it one yard for every registry with a container for every image, and
+right of it an island for every environment and stack. What jobs cannot reach lies behind a line
+of buoys. A delivery to an environment is sailed by a ship when it is picked.
+
+It is the same data and the same rules as the works, and nothing else: every box of the works is
+one thing of the world, every way of the works is one way, and what is folded in the works is
+folded here. A job that only plans delivers nothing, so no ship sails for it. Picking, the
+questions, the search, the choice of an environment and the sentence above the picture work as in
+the works, and stay as they are when the view is changed.
+
+Every thing carries a sign with its name. Signs are part of the page, in the colours of the theme:
+they can be read, pointed at and pressed, and a screen reader hears of each thing what it hears in
+the works. No sign covers another. Where a sign has no room above its thing, it stands higher with
+a line down to it; where there is no room at all, a small pin marks the thing until the camera is
+nearer. Nothing that is pressed lies over the picture: the buttons to turn, to zoom and to show
+everything stand below it.
+
+- Dragging turns and tilts the world, dragging with Shift moves it, the wheel comes nearer to
+  where the pointer is and goes back out to the whole. The arrow keys go from thing to thing, `N`
+  and `Shift+N` go through all of them, `Enter` goes inside, `Escape` lets go. `Shift` with an
+  arrow key turns and tilts, `+`, `-` and `0` zoom and show everything. What is folded away is a
+  button of its own, which `Tab` leads to from the picture.
+- The camera has limits: it turns a little more than a quarter either way, never looks along the
+  water, comes no nearer than a few halls and goes no farther than the whole. Past a limit the
+  picture follows the hand a little and comes back.
+- It is day in a light theme and night in a dark one, with lit windows and lamps.
+- With `prefers-reduced-motion` nothing travels: the camera is where it is going at once, and a
+  ship lies at its island.
+- A picture is drawn when something moved or changed, and at no other time. In a tab that is not
+  looked at nothing is drawn, and when the view or the part is left, the canvas, its memory and
+  the graphics context are given back. If the graphics system takes the picture away, the world
+  says so and draws again when it may.
+- In a theme of high contrast, and in a window that cannot draw in three dimensions, a few words
+  stand in place of the world, with a button to the works.
+
+The world is drawn with [three.js](https://threejs.org) (MIT). The library travels with the
+extension as a script of its own, `dist/world.js`, which the page fetches from the extension's
+folder the first time the world is chosen. Nothing is loaded from the network, and the content
+security policy of the page is the one it has without the world.
 
 ## Terraform
 
