@@ -4,14 +4,18 @@
 //! something that is not there runs only when everything that could contain it was read, in the
 //! state GitLab would take.
 
+use crate::complete::phase_at;
 use crate::images::{registry, written};
-use crate::include::{Gap, Include, Standing, Workspace};
+use crate::include::{variables_in, Gap, Include, Standing, Workspace};
 use crate::keywords::KEYWORDS;
 use crate::merge::is_open;
+use crate::offer::{nearest, version_of};
 use crate::pipeline::{ExtendsProblem, Input, Inputs};
+use crate::predefined::{predefined, Phase};
 use crate::text::gap;
 use crate::view::View;
 use crate::yaml::{IssueKind, Node, Span};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +33,12 @@ pub struct Finding {
     /// Names the check, so that a user can switch it off.
     pub code: &'static str,
     pub message: String,
+    /// What to write instead, and where.
+    pub fix: Option<(Span, String)>,
 }
 
 /// The codes findings can carry.
-pub const CODES: [&str; 15] = [
+pub const CODES: [&str; 16] = [
     "duplicate-key",
     "extends-circle",
     "image-not-reachable",
@@ -48,6 +54,7 @@ pub const CODES: [&str; 15] = [
     "unknown-needs",
     "unknown-reference",
     "unknown-stage",
+    "variable-not-yet",
 ];
 
 pub fn check(workspace: &mut Workspace, view: &View) -> Vec<Finding> {
@@ -65,6 +72,7 @@ pub fn check(workspace: &mut Workspace, view: &View) -> Vec<Finding> {
     check.includes(workspace);
     check.jobs(workspace);
     check.images(workspace);
+    check.early_variables(workspace);
     let mut findings = check.findings;
     findings.retain(|finding| !workspace.settings.disabled_checks.contains(finding.code));
     findings.sort_by_key(|finding| finding.span.start);
@@ -87,7 +95,16 @@ impl Check<'_> {
                 severity,
                 code,
                 message,
+                fix: None,
             });
+        }
+    }
+
+    /// Adds to the finding that was just made what was probably meant.
+    fn fix(&mut self, span: Span, meant: Option<&str>) {
+        let last = self.findings.last_mut();
+        if let (Some(last), Some(meant)) = (last.filter(|last| last.span == span), meant) {
+            last.fix = Some((span, meant.to_owned()));
         }
     }
 
@@ -136,6 +153,7 @@ impl Check<'_> {
                         if let Standing::Other { wanted, why } = &located.standing {
                             let message = format!("`{wanted}` was asked for, but {why}. What is suggested here may differ from what GitLab uses.");
                             self.add(include.span, Severity::Note, "include-not-read", message);
+                            self.other_version(workspace, &include);
                             continue;
                         }
                         if matches!(located.standing, Standing::Loading { .. }) {
@@ -187,6 +205,12 @@ impl Check<'_> {
                 Some(input) => {
                     if let Some(message) = wrong_value(input, &entry.value) {
                         self.add(entry.value.span, severity, "input-value", message);
+                        let written = entry.value.text().unwrap_or_default();
+                        let choices: Vec<&str> = match input.kind.as_str() {
+                            "boolean" => vec!["true", "false"],
+                            _ => input.options.iter().map(String::as_str).collect(),
+                        };
+                        self.fix(entry.value.span, nearest(written, choices));
                     }
                 }
                 None if inputs.complete => {
@@ -203,6 +227,10 @@ impl Check<'_> {
                     let message =
                         format!("The included file has no input `{}`. {known}", entry.key);
                     self.add(entry.key_span, severity, "input-unknown", message);
+                    let open = inputs.list.iter().map(|input| input.name.as_str());
+                    let open =
+                        open.filter(|name| given.is_none_or(|given| given.get(name).is_none()));
+                    self.fix(entry.key_span, nearest(&entry.key, open));
                 }
                 None => {}
             }
@@ -234,6 +262,7 @@ impl Check<'_> {
                             self.similar(&name, true)
                         );
                         self.add(span, self.severity, "unknown-job", message);
+                        self.fix(span, self.meant(&name, true).as_deref());
                     }
                     ExtendsProblem::Circle { name, span } => {
                         let message = format!(
@@ -289,6 +318,7 @@ impl Check<'_> {
                     "keyword-spelling",
                     message,
                 );
+                self.fix(entry.key_span, Some(name));
             }
         }
     }
@@ -334,6 +364,7 @@ impl Check<'_> {
                 known.join(", ")
             );
             self.add(node.span, self.severity, "unknown-stage", message);
+            self.fix(node.span, nearest(stage, stages.iter().map(String::as_str)));
         }
     }
 
@@ -369,6 +400,7 @@ impl Check<'_> {
                             self.similar(wanted, false)
                         );
                         self.add(target.span, self.severity, "unknown-needs", message);
+                        self.fix(target.span, self.meant(wanted, false).as_deref());
                     }
                     continue;
                 };
@@ -379,6 +411,45 @@ impl Check<'_> {
                     let message = format!("`{wanted}` runs in a later stage than `{name}`, so it cannot be waited for.");
                     self.add(target.span, self.severity, "needs-later-stage", message);
                 }
+            }
+        }
+    }
+
+    /// Variables of GitLab at places that are read before they have a value.
+    fn early_variables(&mut self, workspace: &Workspace) {
+        let Some(config) = self.view.config() else {
+            return;
+        };
+        let known = workspace.variables(self.view, None);
+        let known: HashSet<_> = known.into_iter().map(|variable| variable.name).collect();
+        for entry in config.map().into_iter().flatten() {
+            let mut path = vec![entry.key.clone()];
+            self.early_in(&entry.value, &mut path, &known);
+        }
+    }
+
+    fn early_in(&mut self, node: &Node, path: &mut Vec<String>, known: &HashSet<String>) {
+        // Deeper than any condition is written.
+        if path.len() > 8 {
+            return;
+        }
+        for entry in node.map().into_iter().flatten() {
+            path.push(entry.key.clone());
+            self.early_in(&entry.value, path, known);
+            path.pop();
+        }
+        for item in node.seq().into_iter().flatten() {
+            self.early_in(item, path, known);
+        }
+        let phase = phase_at(path);
+        let Some(text) = node.text().filter(|_| phase < Phase::Job) else {
+            return;
+        };
+        for name in variables_in(text) {
+            let early = predefined(name).filter(|one| one.phase > phase && !known.contains(name));
+            if let Some(one) = early {
+                let message = format!("`${name}` has no value here yet. {}", one.phase.describe());
+                self.add(node.span, Severity::Warning, "variable-not-yet", message);
             }
         }
     }
@@ -408,12 +479,34 @@ impl Check<'_> {
     }
 
     fn similar(&self, name: &str, with_hidden: bool) -> String {
-        let mut jobs = self.view.pipeline.jobs().map(|(job, _)| job);
-        let similar = jobs.find(|job| {
-            let dotted = job.trim_start_matches('.') == name.trim_start_matches('.');
-            (with_hidden || !job.starts_with('.')) && (dotted || is_typo(name, job))
-        });
-        similar.map_or(String::new(), |job| format!(" Did you mean `{job}`?"))
+        let meant = self.meant(name, with_hidden);
+        meant.map_or(String::new(), |job| format!(" Did you mean `{job}`?"))
+    }
+
+    /// The job or template that comes closest to a name.
+    fn meant(&self, name: &str, with_hidden: bool) -> Option<String> {
+        let jobs = self.view.pipeline.jobs().map(|(job, _)| job);
+        let mut jobs = jobs.filter(|job| with_hidden || !job.starts_with('.'));
+        let dotted = jobs.find(|job| job.trim_start_matches('.') == name.trim_start_matches('.'));
+        let jobs = self.view.pipeline.jobs().map(|(job, _)| job);
+        let jobs = jobs.filter(|job| with_hidden || !job.starts_with('.'));
+        dotted.or_else(|| nearest(name, jobs)).map(str::to_owned)
+    }
+
+    /// Offers a version that exists in place of one that nobody knows.
+    fn other_version(&mut self, workspace: &mut Workspace, include: &Include) {
+        let Some((_, version, span)) = version_of(self.view, include) else {
+            return;
+        };
+        let versions = workspace.versions(&include.ask, &self.view.site);
+        if versions.contains(&version) {
+            return;
+        }
+        let known = versions.iter().map(String::as_str);
+        let meant = nearest(&version, known).or(versions.first().map(String::as_str));
+        if let (Some(last), Some(meant)) = (self.findings.last_mut(), meant) {
+            last.fix = Some((span, meant.to_owned()));
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use crate::git::Git;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use url::Url;
 
 /// How deep below a folder repositories are looked for: `root/group/subgroup/…/project`.
@@ -71,13 +71,59 @@ pub struct Repo {
     pub named: Option<String>,
 }
 
+/// The server behind a name that `~/.ssh/config` gives it, if `host` is such a name.
+pub fn behind_ssh_name(host: &str) -> Option<String> {
+    static CONFIG: LazyLock<String> = LazyLock::new(|| {
+        let path = std::env::home_dir().map(|home| home.join(".ssh/config"));
+        path.and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default()
+    });
+    host_name_in(&CONFIG, host)
+}
+
+/// The first `HostName` of a block for exactly this name. Blocks with patterns are about many
+/// servers and say nothing about one.
+fn host_name_in(config: &str, host: &str) -> Option<String> {
+    let mut is_meant = false;
+    for line in config.lines() {
+        let mut words = line.split(|c: char| c.is_whitespace() || c == '=');
+        let mut words = words.by_ref().filter(|word| !word.is_empty());
+        let Some(keyword) = words.next() else {
+            continue;
+        };
+        if keyword.eq_ignore_ascii_case("host") {
+            is_meant = words.any(|name| name.eq_ignore_ascii_case(host));
+        } else if keyword.eq_ignore_ascii_case("match") {
+            is_meant = false;
+        } else if is_meant && keyword.eq_ignore_ascii_case("hostname") {
+            let name = words.next()?.to_ascii_lowercase();
+            // `%h` is the name itself.
+            return (!name.contains('%')).then_some(name);
+        }
+    }
+    None
+}
+
+/// Whether two names stand for one server. An address for SSH does not name the port the
+/// server has in a browser.
+fn is_same_server(one: &str, other: &str) -> bool {
+    let (name, port) = one.split_once(':').unwrap_or((one, ""));
+    let (other_name, other_port) = other.split_once(':').unwrap_or((other, ""));
+    name == other_name && (port == other_port || port.is_empty() || other_port.is_empty())
+}
+
 impl Repo {
     pub fn open(root: &Path) -> Option<Self> {
         let git = Git::open(root)?;
-        let projects = git.remotes();
-        let projects = projects
-            .iter()
-            .filter_map(|remote| Project::from_address(&remote.url));
+        let projects = git.remotes().into_iter().filter_map(|remote| {
+            let mut project = Project::from_address(&remote.url)?;
+            if !remote.url.trim_start().starts_with("http") {
+                if let Some(host) = behind_ssh_name(&project.host) {
+                    project.host = host;
+                }
+            }
+            Some(project)
+        });
         Some(Self {
             root: root.to_owned(),
             projects: projects.collect(),
@@ -118,6 +164,8 @@ pub struct Match {
     /// The address of the checkout names another server than the one that was looked for. It is
     /// often the same GitLab under its name for SSH, but nothing says so for certain.
     pub other_host: bool,
+    /// The checkout has no remote, and only its folder is called like the project.
+    pub by_folder: bool,
 }
 
 #[derive(Debug, Default)]
@@ -187,7 +235,8 @@ impl Repos {
             let here = by_hand
                 || host.is_none()
                 || (repo.projects.iter()).any(|known| {
-                    known.path.eq_ignore_ascii_case(&path) && Some(known.host.as_str()) == host
+                    known.path.eq_ignore_ascii_case(&path)
+                        && host.is_some_and(|host| is_same_server(&known.host, host))
                 });
             let checked_out = branch.is_some() && repo.git.branch().as_deref() == branch;
             let rank = (!here, !checked_out);
@@ -198,7 +247,56 @@ impl Repos {
         best.map(|((other_host, _), repo)| Match {
             repo: Arc::clone(repo),
             other_host,
+            by_folder: false,
         })
+    }
+
+    /// A checkout without a remote whose folder is called like the project.
+    pub fn by_folder(&self, project: &str) -> Option<Match> {
+        let name = project.rsplit('/').next()?;
+        let mut found = self.all.iter().filter(|repo| {
+            let folder = repo.root.file_name().unwrap_or_default();
+            repo.project().is_none() && folder.eq_ignore_ascii_case(name)
+        });
+        // Of two, nobody can say which one is meant.
+        let repo = found.next().filter(|_| found.next().is_none())?;
+        Some(Match {
+            repo: Arc::clone(repo),
+            other_host: false,
+            by_folder: true,
+        })
+    }
+
+    /// Looks for a checkout of `project` where people who keep one beside the other have it:
+    /// next to the repository at `root`, or in the folders of its group. Only names that fit are
+    /// tried, and a checkout counts only if its remote names the project.
+    pub fn look_beside(&mut self, root: &Path, project: &str) -> bool {
+        let project = project.trim_matches('/');
+        let parts: Vec<&str> = project.split('/').collect();
+        if parts
+            .iter()
+            .any(|part| part.is_empty() || part.starts_with('.'))
+        {
+            return false;
+        }
+        for above in root.ancestors().skip(1).take(MAX_DEPTH) {
+            for first in 0..parts.len() {
+                let folder =
+                    (parts[first..].iter()).fold(above.to_owned(), |at, part| at.join(part));
+                if self.at(&folder).is_some() || !folder.join(".git").exists() {
+                    continue;
+                }
+                let repo = Repo::open(&folder).filter(|repo| {
+                    let mut known = repo.projects.iter();
+                    known.any(|known| known.path.eq_ignore_ascii_case(project))
+                });
+                if let Some(repo) = repo {
+                    self.add(Arc::new(repo));
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -261,6 +359,27 @@ fn checkouts(roots: &[PathBuf]) -> (Vec<PathBuf>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_for_ssh_leads_to_the_server() {
+        let config = "Host *\n  User git\nHost work other\n  Port 2222\n  HostName Git.Example.com\n\
+                      Host=git.example.org\n  HostName=ssh.example.org\nHost gl\n  HostName %h.example.net\n";
+        assert_eq!(
+            host_name_in(config, "work").as_deref(),
+            Some("git.example.com")
+        );
+        let other = host_name_in(config, "git.example.org");
+        assert_eq!(other.as_deref(), Some("ssh.example.org"));
+        assert_eq!(host_name_in(config, "gl"), None);
+        assert_eq!(host_name_in(config, "elsewhere"), None);
+    }
+
+    #[test]
+    fn a_port_only_tells_servers_apart_if_both_addresses_have_one() {
+        assert!(is_same_server("git.example.com", "git.example.com:8443"));
+        assert!(!is_same_server("git.example.com:1", "git.example.com:8443"));
+        assert!(!is_same_server("git.example.com", "example.com"));
+    }
 
     #[test]
     fn addresses_name_host_and_project() {

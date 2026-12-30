@@ -26,8 +26,6 @@ pub struct Settings {
     pub keywords_elsewhere: bool,
     /// Whether to suggest the variables GitLab sets itself.
     pub predefined_variables: bool,
-    /// Another extension suggests them in files called `….gitlab-ci.yml`.
-    pub predefined_elsewhere: bool,
     /// Whether to read from the GitLab server what this machine lacks.
     pub ask_server: bool,
 }
@@ -43,7 +41,6 @@ impl Default for Settings {
             keywords: true,
             keywords_elsewhere: false,
             predefined_variables: true,
-            predefined_elsewhere: false,
             ask_server: true,
         }
     }
@@ -63,8 +60,6 @@ impl Settings {
         let is_known = by_name.iter().any(|end| name.ends_with(end));
         Self {
             keywords: self.keywords && !(is_known && self.keywords_elsewhere),
-            predefined_variables: self.predefined_variables
-                && !(is_known && self.predefined_elsewhere),
             ..self.clone()
         }
     }

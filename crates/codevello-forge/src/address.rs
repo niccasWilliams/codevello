@@ -104,6 +104,10 @@ impl Address {
         url
     }
 
+    pub(crate) fn graphql(&self) -> Url {
+        self.below(&["api", "graphql"])
+    }
+
     fn below(&self, parts: &[&str]) -> Url {
         let mut url = self.base.clone();
         if let Ok(mut segments) = url.path_segments_mut() {

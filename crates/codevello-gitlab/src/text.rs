@@ -1,6 +1,8 @@
 //! Writes answers: Markdown for people, and YAML that says where its parts come from.
 
 use crate::include::{Gap, Standing, Workspace};
+use crate::origin::ServerVariable;
+use crate::predefined::{Predefined, DOCS};
 use crate::view::{redacted, shown, View};
 use crate::yaml::{Map, Node, Span, Style, Value};
 
@@ -229,6 +231,42 @@ fn key_text(key: &str) -> String {
     }
 }
 
+/// What a variable of GitLab means, when it is set, and what it is here if that is known.
+pub fn set_by_gitlab(one: &Predefined, value: Option<&str>) -> String {
+    let mut text = one.about.to_owned();
+    if let Some(value) = value {
+        text = format!("{text}\n\nHere: {}", code(value));
+    } else if !one.example.is_empty() {
+        text = format!("{text}\n\nExample: {}", code(one.example));
+    }
+    if let Some(only) = one.only() {
+        text = format!("{text}\n\nOnly set {only}.");
+    }
+    format!(
+        "{text}\n\n{}\n\nSet by GitLab. [GitLab documentation]({DOCS})",
+        one.phase.describe()
+    )
+}
+
+/// What is known of a variable somebody set in GitLab.
+pub fn set_in_gitlab(one: &ServerVariable) -> String {
+    let place = match &one.group {
+        Some(group) => format!("Set in GitLab for the group {}.", plain(group)),
+        None => "Set in GitLab for this project.".to_owned(),
+    };
+    let mut text = format!("{}\n\n{place}", plain(&one.about));
+    if one.protected {
+        text += " Only pipelines for protected branches and tags get it.";
+    }
+    if one.scope != "*" {
+        text = format!(
+            "{text} Only jobs for the environment {} get it.",
+            code(&one.scope)
+        );
+    }
+    (text + " Its value is not read.").trim().to_owned()
+}
+
 /// Where an included file was read, for a person.
 pub fn standing(standing: &Standing) -> String {
     match standing {
@@ -267,16 +305,31 @@ pub fn gap(gap: &Gap) -> String {
         Gap::Template(_) => {
             "This template is part of GitLab. Jobs and variables from it are not known here.".to_owned()
         }
-        Gap::NoProject { project, server } if server.is_empty() => format!(
-            "No local copy of {} was found, so its jobs and variables are not known here. If you have one, add the folder it is in to `codevello.gitlab.roots`.",
-            code(project)
-        ),
-        Gap::NoProject { project, server } => format!(
-            "No local copy of {} was found, so its jobs and variables are not known here. {} Or, if you have a copy, add the folder it is in to `codevello.gitlab.roots`.",
-            code(project),
-            escape_keeping_code(server)
-        ),
-        Gap::Loading => "This is being read from the GitLab server.".to_owned(),
+        Gap::NoProject {
+            project,
+            server,
+            resolved,
+            cut_short,
+        } => {
+            let mut text = String::new();
+            for (name, value) in resolved {
+                text = format!(
+"{text}{} is {} here. ", code(&format!("${name}")), code(value));
+            }
+            text = format!(
+"{text}No local copy of {} was found in the folders of this window, in those of `codevello.gitlab.roots` or next to this repository, so its jobs and variables are not known here.",
+                code(project)
+            );
+            if *cut_short {
+                text += " There were too many folders to look through all of them.";
+            }
+            if !server.is_empty() {
+                text = format!(
+"{text} {}", escape_keeping_code(server));
+            }
+            text + " If you have a copy, add the folder it is in to `codevello.gitlab.roots`; a copy without a remote is assigned in `codevello.gitlab.projects`."
+        }
+        Gap::Loading => "This is being looked up.".to_owned(),
         Gap::NotSent { project, why } => format!(
             "This part of {} is not known here. {}",
             code(project),

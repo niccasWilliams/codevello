@@ -50,6 +50,24 @@ fn gitlab(request: &Request) -> Reply {
         "GET /projects/7/repository/tree" => ok(json!([
             { "path": "templates", "type": "tree" }, { "path": "templates/lint.yml", "type": "blob" }
         ])),
+        "GET /projects/7/environments" => ok(json!([{ "name": "staging" }])),
+        "GET /projects" => ok(json!([{ "path_with_namespace": "platform/components" }])),
+        "POST /api/graphql" => {
+            let query = request.body["query"].as_str().unwrap();
+            assert!(
+                !query.contains("value"),
+                "a value is never asked for: {query}"
+            );
+            // A server from before variables had a description.
+            if query.contains("description") {
+                return ok(json!({ "errors": [{ "message": "no such field" }] }));
+            }
+            let own = json!([{ "key": "HOST", "protected": true, "environmentScope": "prod" }]);
+            let group = json!([{ "key": "TOKEN", "groupName": "shop", "environmentScope": "*" }]);
+            ok(json!({ "data": { "project": {
+                "ciVariables": { "nodes": own }, "inheritedCiVariables": { "nodes": group }
+            } } }))
+        }
         _ => not_found(),
     }
 }
@@ -194,5 +212,36 @@ fn a_token_that_has_expired_stops_all_questions_with_a_way_out() {
     assert!(
         refused.everything && refused.why.contains("sign in"),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn names_are_listed_and_the_value_of_a_variable_is_never_asked_for() {
+    let fake = Fake::start(gitlab);
+    let world = World::new(&format!("{}/shop/app.git", fake.url()), &[fake.url()]);
+    let ask = |what| world.ask(None, "platform/components", what).unwrap();
+    let names = |names: &[&str]| Answer::Names(names.iter().map(|&name| name.into()).collect());
+    assert_eq!(ask(What::Versions), names(&["1.5.0"]));
+    assert_eq!(ask(What::Environments), names(&["staging"]));
+    assert_eq!(ask(What::Projects), names(&["platform/components"]));
+    let Answer::Variables(found) = ask(What::Variables) else {
+        panic!("variables are expected");
+    };
+    let found: Vec<_> = (found.iter())
+        .map(|one| {
+            (
+                one.name.as_str(),
+                one.group.as_deref(),
+                one.protected,
+                one.scope.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("HOST", None, true, "prod"),
+            ("TOKEN", Some("shop"), false, "*")
+        ]
     );
 }

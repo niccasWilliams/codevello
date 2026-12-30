@@ -4,6 +4,8 @@ mod support;
 
 use codevello_gitlab::check::{check, Severity};
 use codevello_gitlab::complete::opens_by_itself;
+use codevello_gitlab::offer::{self, Act};
+use codevello_gitlab::repos::Repos;
 use support::{commit, git, repo, write, World, STOREFRONT};
 
 const ENTRY: &str = "shop/storefront/.gitlab-ci.yml";
@@ -750,6 +752,93 @@ fn another_server_with_the_same_project_is_not_mistaken_for_it() {
     assert_eq!(world.findings(ENTRY, text), ["include-not-read: /x.yml"]);
 }
 
+const OWN_SERVER: &str =
+    "include:\n  - component: $CI_SERVER_FQDN/platform/tools/components/lint@2.3.0\n";
+
+/// The storefront with `remote`, alone in the open folder, and what is said about its include.
+fn beside(world: &mut World, remote: &str, text: &str) -> Vec<(String, String)> {
+    let shop = world.path("shop/storefront");
+    git(&shop, &["remote", "set-url", "origin", remote]);
+    let repos = Repos::discover(&[shop], &world.workspace.settings.projects);
+    world.workspace.set_repos(repos);
+    let (view, _) = world.open(ENTRY, text);
+    let found = check(&mut world.workspace, &view);
+    let found = found.into_iter();
+    found
+        .map(|one| (one.code.to_owned(), one.message))
+        .collect()
+}
+
+#[test]
+fn a_component_of_the_own_server_is_found_however_the_remotes_are_written() {
+    // The components were cloned over SSH from `git.example.com`.
+    for remote in [
+        "https://git.example.com/shop/storefront.git",
+        "https://git.example.com:8443/shop/storefront.git",
+        "https://GIT.Example.com/Shop/Storefront.git",
+        "ssh://git@git.example.com:2222/shop/storefront.git",
+    ] {
+        let mut world = World::new();
+        assert_eq!(beside(&mut world, remote, OWN_SERVER), [], "{remote}");
+        world.discover();
+        let written = OWN_SERVER.replace("platform/tools", "Platform/Tools");
+        assert_eq!(world.findings(ENTRY, &written), [] as [String; 0]);
+    }
+}
+
+#[test]
+fn a_component_is_found_from_a_repository_without_a_remote() {
+    let mut world = World::new();
+    // Nothing says what the server is called, but it is the own one.
+    assert_eq!(beside(&mut world, "/srv/git/shop.git", OWN_SERVER), []);
+}
+
+#[test]
+fn a_name_for_ssh_that_leads_to_no_known_server_is_said_and_not_called_missing() {
+    let mut world = World::new();
+    let found = beside(&mut world, "work:shop/storefront.git", OWN_SERVER);
+    assert_eq!(found[0].0, "include-not-read");
+    assert!(
+        found[0].1.contains("names another server, git.example.com"),
+        "{}",
+        found[0].1
+    );
+}
+
+#[test]
+fn a_copy_without_a_remote_is_taken_by_its_folder_and_never_for_certain() {
+    let mut world = World::new();
+    let components = world.path("platform/tools/components");
+    git(&components, &["remote", "remove", "origin"]);
+    let text = format!("{OWN_SERVER}    inputs:\n      |\n");
+    world.discover();
+    assert_eq!(world.labels(ENTRY, &text), ["stage"]);
+    let (view, _) = world.open(ENTRY, OWN_SERVER);
+    let found = check(&mut world.workspace, &view);
+    assert!(
+        found[0].message.contains("has no remote"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn a_copy_that_is_nowhere_is_missed_with_the_value_of_the_variable_and_a_way_out() {
+    let mut world = World::new();
+    world.move_platform();
+    let remote = "https://git.example.com/shop/storefront.git";
+    let found = beside(&mut world, remote, OWN_SERVER);
+    assert_eq!(found[0].0, "include-not-read");
+    for part in [
+        "`$CI_SERVER_FQDN` is `git.example.com` here",
+        "`platform/tools/components`",
+        "codevello.gitlab.roots",
+        "codevello.gitlab.projects",
+    ] {
+        assert!(found[0].1.contains(part), "{part}: {}", found[0].1);
+    }
+}
+
 const COMPONENT: &str =
     "include:\n  - component: git.example.com/platform/tools/components/lint@2.3.0\n";
 
@@ -787,19 +876,272 @@ fn inputs_are_offered_on_an_empty_line_and_values_right_behind_the_colon() {
 }
 
 #[test]
-fn the_list_opens_by_itself_only_where_inputs_are_missing() {
+fn the_list_opens_by_itself_where_it_is_known_what_belongs_there() {
     let mut world = World::new();
     let cases = [
         (format!("{COMPONENT}    inputs:\n      |\n"), true),
-        (format!("{COMPONENT}    |\n"), false),
+        (format!("{COMPONENT}    |\n"), true),
+        ("x:\n  script: [y]\n  |\n".to_owned(), true),
+        ("x:\n  script: [y]\n  stage: |\n".to_owned(), true),
+        ("x:\n  script: [y]\n  rules:\n    |\n".to_owned(), true),
+        ("x:\n  script: [y]\n  rules:\n    - |\n".to_owned(), true),
+        (
+            "y:\n  script: [y]\nx:\n  needs:\n    - |\n".to_owned(),
+            true,
+        ),
+        // Nobody knows these, or something is there already.
         ("x:\n  script:\n    - a\n    |\n".to_owned(), false),
-        ("x:\n  script: [y]\n  inputs:\n    |\n".to_owned(), false),
-        ("spec:\n  inputs:\n    |\n---\n".to_owned(), false),
+        ("x:\n  script:\n    - |\n".to_owned(), false),
+        ("x:\n  script: >-\n    a\n    |\n".to_owned(), false),
+        ("x:\n  timeout: |\n".to_owned(), false),
+        ("x:\n  stage: |test\n".to_owned(), false),
+        ("x:\n  script: [y]\n  # |\n".to_owned(), false),
+        (
+            "x:\n  script: [y]\n|\ny:\n  script: [z]\n".to_owned(),
+            false,
+        ),
     ];
     for (text, expected) in cases {
-        let (view, at) = world.open(ENTRY, &text);
-        assert_eq!(opens_by_itself(&view, at), expected, "{text}");
+        let (view, place) = world.open(ENTRY, &text);
+        let is_open = opens_by_itself(&mut world.workspace, &view, place);
+        assert_eq!(is_open, expected, "{text}");
     }
+}
+
+#[test]
+fn a_new_item_of_a_list_gets_its_dash() {
+    let mut world = World::new();
+    let rules = "x:\n  script: [y]\n  rules:\n    |\n";
+    let chosen = world.choose(ENTRY, rules, "if");
+    assert!(chosen.contains("  rules:\n    - if: "), "{chosen}");
+    let further = "x:\n  script: [y]\n  rules:\n    - if: $A\n      |\n";
+    let chosen = world.choose(ENTRY, further, "when");
+    assert!(chosen.contains("    - if: $A\n      when: "), "{chosen}");
+}
+
+#[test]
+fn variables_are_sorted_by_what_the_place_is_about() {
+    let mut world = World::new();
+    let rules = with("x:\n  script: [y]\n  rules:\n    - if: $|\n");
+    let items = world.suggestions(ENTRY, &rules);
+    let predefined: Vec<_> = items
+        .iter()
+        .filter(|item| item.label.starts_with("CI_"))
+        .collect();
+    assert_eq!(predefined[0].label, "CI_PIPELINE_SOURCE");
+    assert_eq!(predefined[1].label, "CI_COMMIT_BRANCH");
+    assert!(predefined[1]
+        .about
+        .contains("Only set in pipelines for branches"));
+    let token = items
+        .iter()
+        .find(|item| item.label == "CI_JOB_TOKEN")
+        .unwrap();
+    assert_eq!(token.detail, "no value yet at this place");
+    let last_known = items
+        .iter()
+        .rposition(|item| item.detail.starts_with("GitLab ·"));
+    let first_late = items
+        .iter()
+        .position(|item| item.detail.starts_with("no value"));
+    assert!(last_known < first_late);
+
+    let include = "include:\n  - component: ${|\n";
+    let items = world.suggestions(ENTRY, include);
+    assert_eq!(items[0].label, "CI_SERVER_FQDN");
+    assert!(
+        items[0].about.contains("Here: `git.example.com`"),
+        "{}",
+        items[0].about
+    );
+    let chosen = world.choose(ENTRY, include, "CI_SERVER_FQDN");
+    assert_eq!(chosen, "include:\n  - component: ${CI_SERVER_FQDN}\n");
+    // A variable of this file does not exist yet when GitLab reads its includes.
+    let own = format!("{include}variables:\n  APP: x\n");
+    let items = world.suggestions(ENTRY, &own);
+    let app = items.iter().find(|item| item.label == "APP").unwrap();
+    assert_eq!(app.detail, "not known in include");
+
+    let hover = world.hover(ENTRY, &with("x:\n  script: [echo $CI_SER|VER_FQDN]\n"));
+    assert!(hover.unwrap().contains("Here: `git.example.com`"));
+    let hover = world.hover(ENTRY, &with("x:\n  script: [echo $NOBODY_KN|OWS]\n"));
+    assert!(hover
+        .unwrap()
+        .contains("No file that was read sets this variable"));
+}
+
+#[test]
+fn a_variable_without_a_value_at_its_place_is_found() {
+    let mut world = World::new();
+    let text = with(
+        "x:\n  script: [echo $CI_JOB_ID]\n  rules:\n    - if: $CI_JOB_TOKEN\n    - if: $CI_JOB_NAME == \"x\"\n      variables:\n        ID: $CI_JOB_ID\n",
+    );
+    assert_eq!(
+        world.findings(ENTRY, &text),
+        ["variable-not-yet: $CI_JOB_TOKEN"]
+    );
+    let text = STOREFRONT.replace(
+        "/ci/build.yml",
+        "/ci/build.yml\n    rules:\n      - if: $CI_JOB_NAME",
+    );
+    assert_eq!(
+        world.findings(ENTRY, &text),
+        ["variable-not-yet: $CI_JOB_NAME"]
+    );
+    // Somebody else may set a variable of this name.
+    let text = with("x:\n  script: [y]\n  rules:\n    - if: $OTHER_ID\n");
+    assert_eq!(world.findings(ENTRY, &text), [] as [String; 0]);
+}
+
+/// A component that needs two values and takes a third.
+fn world_with_deploy() -> World {
+    let mut world = World::new();
+    let components = world.path("platform/tools/components");
+    let deploy = "spec:\n  inputs:\n    target:\n      options: [near, 'far, far']\n    host:\n      description: Where it goes\n    level:\n      default: 3\n---\nroll-out:\n  script: [x]\n";
+    write(&components, &[("templates/deploy.yml", deploy)]);
+    commit(&components, "Deploy");
+    git(&components, &["tag", "2.4.0"]);
+    world.discover();
+    world
+}
+
+#[test]
+fn a_component_comes_with_fields_for_what_it_needs() {
+    let mut world = world_with_deploy();
+    let text = "include:\n  - component: |\n";
+    let items = world.suggestions(ENTRY, text);
+    let of = |name: &str| {
+        let label = format!("platform/tools/components/{name}");
+        items.iter().find(|item| item.label == label).unwrap()
+    };
+    assert_eq!(
+        of("deploy").snippet.as_deref(),
+        Some("\\$CI_SERVER_FQDN/platform/tools/components/deploy@2.4.0\n  inputs:\n    target: ${1|near,far\\, far|}\n    host: $2")
+    );
+    assert_eq!(of("lint").snippet, None, "it needs nothing");
+    let taken = "include:\n  - component: |\n    inputs:\n      host: x\n";
+    let items = world.suggestions(ENTRY, taken);
+    assert!(items.iter().all(|item| item.snippet.is_none()));
+}
+
+#[test]
+fn versions_are_offered_behind_the_at_sign() {
+    let mut world = world_with_deploy();
+    let text = "include:\n  - component: $CI_SERVER_FQDN/platform/tools/components/deploy@|\n";
+    assert_eq!(world.labels(ENTRY, text), ["2.4.0", "2.3.0", "~latest"]);
+    let chosen = world.choose(ENTRY, &text.replace("@|", "@2.|"), "2.3.0");
+    assert!(chosen.ends_with("/deploy@2.3.0\n"), "{chosen}");
+}
+
+/// The titles above the includes, and the text after clicking those that fill something in.
+fn lines_above(world: &mut World, text: &str) -> (Vec<String>, String) {
+    let (view, _) = world.open(ENTRY, text);
+    let lenses = offer::lenses(&mut world.workspace, &view);
+    let mut filled = text.to_owned();
+    for lens in &lenses {
+        if let Act::Fill { at, snippet } = &lens.act {
+            let line = text[..*at].rsplit('\n').next().unwrap_or_default();
+            let base = &line[..line.len() - line.trim_start().len()];
+            filled.insert_str(*at, &snippet.replace('\n', &format!("\n{base}")));
+        }
+    }
+    (lenses.into_iter().map(|lens| lens.title).collect(), filled)
+}
+
+#[test]
+fn missing_inputs_are_said_above_the_include_and_filled_in_with_a_click() {
+    let mut world = world_with_deploy();
+    let head = "include:\n  - component: $CI_SERVER_FQDN/platform/tools/components/deploy@2.4.0\n";
+    let both = "      target: ${1|near,far\\, far|}\n      host: $2\n";
+    for (given, expected) in [
+        ("", format!("    inputs:\n{both}")),
+        ("    inputs:\n", format!("    inputs:\n{both}")),
+        (
+            "    inputs:\n      level: 4\n",
+            format!("    inputs:\n      level: 4\n{both}"),
+        ),
+    ] {
+        let rest = "\nx:\n  script: [y]\n";
+        let (titles, filled) = lines_above(&mut world, &format!("{head}{given}{rest}"));
+        assert_eq!(titles, ["2 required inputs missing: target, host"]);
+        assert_eq!(filled, format!("{head}{expected}{rest}"));
+    }
+    let whole = format!("{head}    inputs:\n      host: a\n      target: near\n");
+    let (titles, _) = lines_above(&mut world, &whole);
+    assert_eq!(titles, [] as [String; 0]);
+    let (titles, _) = lines_above(&mut world, "include: /ci/build.yml\n");
+    assert_eq!(titles, [] as [String; 0]);
+}
+
+#[test]
+fn what_is_written_can_be_changed_for_another_value() {
+    let mut world = world_with_deploy();
+    let head = "include:\n  - component: $CI_SERVER_FQDN/platform/tools/components/deploy@2.4|.0\n    inputs:\n      host: a\n      target: near\n";
+    let mut at = |text: &str| {
+        let (view, at) = world.open(ENTRY, text);
+        let choices = offer::choices(&mut world.workspace, &view, at)?;
+        let labels: Vec<_> = choices.items.into_iter().map(|item| item.label).collect();
+        Some((view.source.slice(choices.span).to_owned(), labels.join(" ")))
+    };
+    let is = |now: &str, others: &str| Some((now.to_owned(), others.to_owned()));
+    assert_eq!(at(head), is("2.4.0", "2.3.0 ~latest"));
+    let input = head.replace("2.4|.0", "2.4.0").replace("near", "ne|ar");
+    assert_eq!(at(&input), is("near", "far, far"));
+    let stage = "stages: [one, two]\nx:\n  script: [y]\n  stage: \"o|ne\"\n";
+    assert_eq!(at(stage), is("one", "two .pre .post"));
+    assert_eq!(at("x:\n  script: [y]\n  timeout: 1|0m\n"), None);
+    assert_eq!(at("x:\n  script: [mak|e]\n"), None);
+}
+
+#[test]
+fn a_wrong_value_comes_with_the_one_that_was_probably_meant() {
+    let mut world = world_with_deploy();
+    let head = "include:\n  - component: $CI_SERVER_FQDN/platform/tools/components/deploy@2.4.0\n    inputs:\n      host: a\n";
+    for (text, code, meant) in [
+        (
+            format!("{head}      target: naer\n"),
+            "input-value",
+            Some("near"),
+        ),
+        (
+            format!("{head}      target: near\n      levle: 4\n"),
+            "input-unknown",
+            Some("level"),
+        ),
+        (
+            head.replace("2.4.0", "2.4.1"),
+            "include-not-read",
+            Some("2.4.0"),
+        ),
+        (
+            "stages: [build, checks]\nx:\n  script: [y]\n  stage: check\n".to_owned(),
+            "unknown-stage",
+            Some("checks"),
+        ),
+        (
+            "x:\n  script: [y]\n  needs: [completely-different]\n".to_owned(),
+            "unknown-needs",
+            None,
+        ),
+    ] {
+        let (view, _) = world.open(ENTRY, &text);
+        let found = check(&mut world.workspace, &view);
+        let finding = found.iter().find(|finding| finding.code == code);
+        let finding = finding.unwrap_or_else(|| panic!("{code} in {found:?}"));
+        let fix = finding.fix.as_ref().map(|(_, text)| text.as_str());
+        assert_eq!(fix, meant, "{text}");
+        if code == "include-not-read" {
+            let (span, _) = finding.fix.as_ref().unwrap();
+            assert_eq!(view.source.slice(*span), "2.4.1");
+        }
+    }
+}
+
+#[test]
+fn environments_of_other_jobs_are_offered() {
+    let mut world = World::new();
+    let text = "a:\n  environment: staging\nb:\n  environment:\n    name: production\nc:\n  environment:\n    name: |\n";
+    assert_eq!(world.labels(ENTRY, text), ["production", "staging"]);
 }
 
 #[test]

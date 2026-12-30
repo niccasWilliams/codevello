@@ -7,7 +7,7 @@
 
 mod support;
 
-use codevello_gitlab::origin::{Answer, Origin, Question, Refusal, What};
+use codevello_gitlab::origin::{Answer, Origin, Question, Refusal, ServerVariable, What};
 use codevello_gitlab::server::serve;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
@@ -234,7 +234,8 @@ fn a_broken_message_and_the_end_of_input_are_no_problem() {
 
 #[test]
 fn settings_and_folders_can_change_while_it_runs() {
-    let world = World::new();
+    let mut world = World::new();
+    let platform = world.move_platform();
     let shop = world.path("shop/storefront");
     let uri = address(&shop.join(".gitlab-ci.yml"));
     let mut editor = Editor::start(&shop, json!({}));
@@ -245,7 +246,7 @@ fn settings_and_folders_can_change_while_it_runs() {
         .as_str()
         .unwrap()
         .contains("codevello.gitlab.roots"));
-    let settings = json!({ "codevello": { "gitlab": { "roots": [world.path("platform")] } } });
+    let settings = json!({ "codevello": { "gitlab": { "roots": [platform] } } });
     editor.tell(
         "workspace/didChangeConfiguration",
         json!({ "settings": settings }),
@@ -320,6 +321,15 @@ impl Origin for Far {
             What::File { path, .. } if path == "shared/base.yml" => {
                 Answer::File(".far-base:\n  script: [x]\n".into())
             }
+            What::Versions => Answer::Names(vec!["0.2.0".to_owned(), "0.3.0".to_owned()]),
+            What::Projects => Answer::Names(vec!["platform/tools/components".to_owned()]),
+            What::Environments => Answer::Names(vec!["canary".to_owned()]),
+            What::Variables => Answer::Variables(vec![ServerVariable {
+                name: "DEPLOY_KEY".to_owned(),
+                group: Some("shop".to_owned()),
+                scope: "*".to_owned(),
+                ..ServerVariable::default()
+            }]),
             _ => Answer::Nothing,
         })
     }
@@ -403,7 +413,8 @@ fn a_version_that_is_not_here_is_read_from_the_server_without_making_anybody_wai
 
 #[test]
 fn a_project_that_is_not_here_at_all_is_read_from_the_server() {
-    let world = World::new();
+    let mut world = World::new();
+    world.move_platform();
     let shop = world.path("shop/storefront");
     let uri = address(&shop.join(".gitlab-ci.yml"));
     let far = Arc::new(Far::default());
@@ -531,7 +542,7 @@ fn without_a_sign_in_it_is_said_what_to_do_and_a_sign_in_helps_at_once() {
 }
 
 #[test]
-fn a_new_line_opens_a_list_under_inputs_and_nowhere_else() {
+fn a_new_line_opens_a_list_in_a_job_and_not_between_jobs() {
     let world = World::new();
     let shop = world.path("shop/storefront");
     let uri = address(&shop.join(".gitlab-ci.yml"));
@@ -540,7 +551,7 @@ fn a_new_line_opens_a_list_under_inputs_and_nowhere_else() {
     // Once this is found, the repositories are known.
     editor.open(&uri, "x:\n  stage: nope\n");
     editor.findings(&uri);
-    let text = format!("{}build:\n  \n", far_pipeline("2.3.0"));
+    let text = format!("{}build:\n  \n\n", far_pipeline("2.3.0"));
     editor.change(&uri, 2, &text);
     let mut count = |line: usize, character: usize, trigger: &str| {
         let params = json!({
@@ -552,8 +563,102 @@ fn a_new_line_opens_a_list_under_inputs_and_nowhere_else() {
         answer["items"].as_array().unwrap().len()
     };
     assert_eq!(count(3, 6, "\n"), 1);
-    assert_eq!(count(5, 2, "\n"), 0);
-    assert!(count(5, 2, " ") > 10);
+    assert!(count(5, 2, "\n") > 10);
+    assert_eq!(count(6, 0, "\n"), 0);
+    assert!(count(6, 0, " ") > 3);
+    editor.stop();
+}
+
+#[test]
+fn an_editor_with_commands_gets_lines_to_click_and_choices() {
+    let mut world = World::new();
+    world.move_platform();
+    let shop = world.path("shop/storefront");
+    let uri = address(&shop.join(".gitlab-ci.yml"));
+    let far = Arc::new(Far::default());
+    far.set(true, true);
+    let options = json!({ "commands": true });
+    let mut editor = Editor::with_origin(&shop, options, Some(far.clone()));
+    let text = far_pipeline("0.2.0");
+    editor.open(&uri, &text);
+    let document = json!({ "uri": uri });
+    let lenses = loop {
+        editor.told("codevello/lensesChanged");
+        let lenses = editor.ask("textDocument/codeLens", json!({ "textDocument": document }));
+        if lenses.as_array().is_some_and(|lenses| lenses.len() == 1) {
+            break lenses;
+        }
+    };
+    assert_eq!(
+        lenses[0]["command"]["title"],
+        "1 required input missing: target"
+    );
+    let fill = &lenses[0]["command"]["arguments"];
+    assert_eq!(fill[1], json!({ "line": 2, "character": 11 }));
+    assert_eq!(fill[2], "\n  target: ${1|near,far|}");
+    let character = text.lines().nth(1).unwrap().find("0.2.0").unwrap();
+    let place = json!({ "line": 1, "character": character });
+    let params = json!({ "textDocument": document, "position": place });
+    // The versions were asked for with the lines above the includes, and may take a moment longer.
+    let choices = loop {
+        let choices = editor.ask("codevello/choices", params.clone());
+        if choices["items"][0]["newText"] == "0.3.0" {
+            break choices;
+        }
+        editor.told("codevello/lensesChanged");
+    };
+    assert_eq!(choices["items"][0]["newText"], "0.3.0");
+    assert_eq!(choices["current"], "0.2.0");
+    let range = json!({ "start": place, "end": place });
+    let params = json!({ "textDocument": document, "range": range });
+    let actions = editor.ask("textDocument/codeAction", params);
+    assert_eq!(actions[0]["title"], "Add the required input");
+    assert_eq!(actions[1]["command"]["command"], "codevello.gitlab.choose");
+    let opens = |line: usize, character: usize| json!({ "textDocument": document, "position": { "line": line, "character": character } });
+    assert_eq!(editor.ask("codevello/opens", opens(3, 6)), true);
+    assert_eq!(editor.ask("codevello/opens", opens(4, 0)), false);
+    editor.stop();
+}
+
+#[test]
+fn names_of_variables_projects_and_environments_come_from_the_server() {
+    let mut world = World::new();
+    world.move_platform();
+    let shop = world.path("shop/storefront");
+    let uri = address(&shop.join(".gitlab-ci.yml"));
+    let far = Arc::new(Far::default());
+    far.set(true, true);
+    let mut editor = Editor::with_origin(&shop, json!({}), Some(far));
+    let text = "x:\n  script: [echo $]\n  environment: \n  image: $DEPLOY_KEY\ninclude:\n  - component: \n";
+    editor.open(&uri, text);
+    let mut listed = |line: usize, character: usize, wanted: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let answer = editor.at("completion", &uri, line, character);
+            let items = answer["items"].as_array().unwrap();
+            if let Some(item) = items.iter().find(|item| item["label"] == wanted) {
+                break item.clone();
+            }
+            assert!(Instant::now() < deadline, "{wanted} in {items:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let key = listed(1, 17, "DEPLOY_KEY");
+    assert_eq!(key["detail"], "set for the group shop");
+    assert_eq!(key["textEdit"]["newText"], "$DEPLOY_KEY");
+    assert_eq!(listed(2, 15, "canary")["detail"], "exists in GitLab");
+    let project = listed(5, 15, "platform/tools/components");
+    assert_eq!(
+        project["textEdit"]["newText"],
+        "$CI_SERVER_FQDN/platform/tools/components/"
+    );
+    let shown = editor.at("hover", &uri, 3, 14);
+    let shown = shown["contents"]["value"].as_str().unwrap();
+    assert!(
+        shown.contains("Set in GitLab for the group shop"),
+        "{shown}"
+    );
+    assert!(shown.contains("Its value is not read"), "{shown}");
     editor.stop();
 }
 

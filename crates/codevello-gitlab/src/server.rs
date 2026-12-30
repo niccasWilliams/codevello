@@ -9,6 +9,7 @@ use crate::complete::{complete, opens_by_itself, Item, Kind};
 use crate::images::{self, Images};
 use crate::include::Workspace;
 use crate::look::{definition, hover};
+use crate::offer::{self, Act};
 use crate::origin::{Answer, Origin, Question, Refusal};
 use crate::repos::Repos;
 use crate::settings::Settings;
@@ -90,6 +91,7 @@ pub fn serve(
                 server.publish()?;
                 server.ask_origin();
                 server.offer_again()?;
+                server.renew_lenses()?;
             }
             Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -182,6 +184,8 @@ struct Server<W> {
     shows_sources: bool,
     /// The editor's command that opens the list of suggestions again.
     again: Option<String>,
+    /// The editor has the commands that fill in inputs and show what to choose from.
+    has_commands: bool,
 }
 
 impl<W: Write> Server<W> {
@@ -202,6 +206,7 @@ impl<W: Write> Server<W> {
             is_found: false,
             shows_sources: false,
             again: None,
+            has_commands: false,
         }
     }
 
@@ -282,6 +287,10 @@ impl<W: Write> Server<W> {
             "textDocument/completion" => Some(self.completion(params).unwrap_or(Value::Null)),
             "textDocument/hover" => Some(self.hover(params).unwrap_or(Value::Null)),
             "textDocument/definition" => Some(self.definition(params).unwrap_or(Value::Null)),
+            "textDocument/codeLens" => Some(self.lenses(params).unwrap_or(Value::Null)),
+            "textDocument/codeAction" => Some(self.actions(params).unwrap_or(Value::Null)),
+            "codevello/opens" => Some(self.opens(params).into()),
+            "codevello/choices" => Some(self.choices(params).unwrap_or(Value::Null)),
             "codevello/source" => Some(self.source(params).unwrap_or(Value::Null)),
             _ => None,
         }
@@ -338,9 +347,10 @@ impl<W: Write> Server<W> {
         let options = &params["initializationOptions"];
         self.shows_sources = options["sources"].as_bool() == Some(true);
         self.again = options["suggestAgain"].as_str().map(str::to_owned);
+        self.has_commands = options["commands"].as_bool() == Some(true);
         self.settings(&options["settings"]);
         self.look_for_repos();
-        json!({
+        let mut answer = json!({
             "capabilities": {
                 // Whole texts: a pipeline file is small, and nothing can get out of step.
                 "textDocumentSync": { "openClose": true, "change": 1, "save": true },
@@ -350,7 +360,12 @@ impl<W: Write> Server<W> {
                 "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } }
             },
             "serverInfo": { "name": "codevello-gitlab", "version": env!("CARGO_PKG_VERSION") }
-        })
+        });
+        if self.has_commands {
+            answer["capabilities"]["codeLensProvider"] = json!({});
+            answer["capabilities"]["codeActionProvider"] = true.into();
+        }
+        answer
     }
 
     /// Takes settings as they are, or as the part `codevello.gitlab` of all settings of an editor.
@@ -482,6 +497,9 @@ impl<W: Write> Server<W> {
                 "source": "Codevello",
                 // Editors show a finding as it is, without Markdown.
                 "message": finding.message.replace('`', "'"),
+                "data": finding.fix.map(|(span, text)| {
+                    json!({ "range": self.range(span), "newText": text })
+                }),
             })
         });
         findings.collect()
@@ -489,6 +507,7 @@ impl<W: Write> Server<W> {
 
     fn view(&mut self, path: &Path) -> Option<View> {
         self.workspace.settings = self.settings.for_file(path);
+        self.workspace.is_looking = !self.is_found;
         self.workspace.answers.on = self.questions.is_some() && self.settings.ask_server;
         self.workspace.view(path)
     }
@@ -523,7 +542,7 @@ impl<W: Write> Server<W> {
         let (view, offset) = self.place(params)?;
         // A list that opens with every new line would be in the way of the next line break.
         let is_new_line = params["context"]["triggerCharacter"] == "\n";
-        let items = if is_new_line && !opens_by_itself(&view, offset) {
+        let items = if is_new_line && !opens_by_itself(&mut self.workspace, &view, offset) {
             Vec::new()
         } else {
             complete(&mut self.workspace, &view, offset)
@@ -558,11 +577,20 @@ impl<W: Write> Server<W> {
             "textEdit": { "range": self.range(span), "newText": item.insert },
         });
         // What is typed is compared with what is inserted; a component is known by both names.
-        if item.kind == Kind::Component {
+        let is_inserted = item.kind == Kind::Variable && item.insert.starts_with('$');
+        if item.kind == Kind::Component || is_inserted {
             value["filterText"] = item.insert.trim_matches([' ', '"']).into();
+        }
+        if is_inserted {
+            // In front of the names other extensions sort by their dollar sign.
+            value["sortText"] = format!("!{:05}", item.rank).into();
         }
         if !item.about.is_empty() {
             value["documentation"] = json!({ "kind": "markdown", "value": item.about });
+        }
+        if let Some(snippet) = item.snippet.as_ref().filter(|_| self.has_commands) {
+            value["textEdit"]["newText"] = snippet.clone().into();
+            value["insertTextFormat"] = 2.into();
         }
         if let Some(command) = self.again.as_ref().filter(|_| item.again) {
             value["command"] = json!({ "title": "Suggest", "command": command });
@@ -576,6 +604,93 @@ impl<W: Write> Server<W> {
         Some(json!({
             "contents": { "kind": "markdown", "value": text },
             "range": self.range(span),
+        }))
+    }
+
+    /// Whether the editor should open the list at a place somebody just came to.
+    fn opens(&mut self, params: &Value) -> bool {
+        let place = self.place(params);
+        place.is_some_and(|(view, offset)| opens_by_itself(&mut self.workspace, &view, offset))
+    }
+
+    /// The lines above includes may say something else by now.
+    fn renew_lenses(&mut self) -> io::Result<()> {
+        if !self.has_commands {
+            return Ok(());
+        }
+        self.send(json!({ "method": "codevello/lensesChanged", "params": {} }))
+    }
+
+    fn lenses(&mut self, params: &Value) -> Option<Value> {
+        if !self.is_found {
+            return None;
+        }
+        let uri = params["textDocument"]["uri"].as_str()?;
+        let path = self.documents.get(uri)?.path.clone();
+        let view = self.view(&path)?;
+        let lenses = offer::lenses(&mut self.workspace, &view);
+        let lenses = lenses.into_iter().map(|lens| {
+            let command = Self::command(uri, &view, &lens.title, &lens.act);
+            json!({ "range": self.range(lens.span), "command": command })
+        });
+        Some(lenses.collect())
+    }
+
+    fn command(uri: &str, view: &View, title: &str, act: &Act) -> Value {
+        let position = |offset| {
+            let Position { line, character } = view.source.position(offset);
+            json!({ "line": line, "character": character })
+        };
+        match act {
+            Act::Fill { at, snippet } => json!({
+                "title": title,
+                "command": "codevello.gitlab.fill",
+                "arguments": [uri, position(*at), snippet],
+            }),
+            Act::Choose { at } => json!({
+                "title": title,
+                "command": "codevello.gitlab.choose",
+                "arguments": [uri, position(*at)],
+            }),
+        }
+    }
+
+    /// What can be done with a click at the place of the cursor.
+    fn actions(&mut self, params: &Value) -> Option<Value> {
+        let mut at = params.clone();
+        at["position"] = params["range"]["start"].clone();
+        let (view, offset) = self.place(&at)?;
+        let uri = params["textDocument"]["uri"].as_str()?;
+        let mut actions = Vec::new();
+        if let Some((count, act)) = offer::fill_at(&mut self.workspace, &view, offset) {
+            let title = match count {
+                1 => "Add the required input".to_owned(),
+                count => format!("Add {count} required inputs"),
+            };
+            let command = Self::command(uri, &view, &title, &act);
+            actions.push(json!({ "title": title, "kind": "quickfix", "command": command }));
+        }
+        if let Some(choices) = offer::choices(&mut self.workspace, &view, offset) {
+            let title = format!("Choose another value for {}…", choices.name);
+            let act = Act::Choose { at: offset };
+            let command = Self::command(uri, &view, &title, &act);
+            actions.push(json!({ "title": title, "kind": "refactor", "command": command }));
+        }
+        Some(actions.into())
+    }
+
+    fn choices(&mut self, params: &Value) -> Option<Value> {
+        let (view, offset) = self.place(params)?;
+        let choices = offer::choices(&mut self.workspace, &view, offset)?;
+        let items = choices.items.iter().map(
+            |item| json!({ "label": item.label, "detail": item.detail, "newText": item.insert }),
+        );
+        let items: Vec<_> = items.collect();
+        Some(json!({
+            "name": choices.name,
+            "range": self.range(choices.span),
+            "current": view.source.slice(choices.span),
+            "items": items,
         }))
     }
 

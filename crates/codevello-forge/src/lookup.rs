@@ -12,17 +12,29 @@ use crate::known::{Remote, Servers};
 use codevello_auth::SecretStore;
 use codevello_core::SecretRedactor;
 use codevello_gitlab::include::newest;
-use codevello_gitlab::origin::{Answer, Origin, Question, Refusal, Target, What};
-use codevello_gitlab::repos::{Project, Repo};
+use codevello_gitlab::origin::{Answer, Origin, Question, Refusal, ServerVariable, Target, What};
+use codevello_gitlab::repos::{behind_ssh_name, Project, Repo};
 use codevello_gitlab::source::MAX_FILE_BYTES;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
+use url::Url;
 
 /// Releases, or tags, looked through for the newest one.
 const MAX_VERSIONS: usize = 500;
 const MAX_FILES: usize = 5_000;
+const MAX_NAMES: usize = 500;
+
+/// GitLab leaves out what the user may not see. `value` is a field too, and is not in here.
+const VARIABLES: &str = "query($project: ID!) { project(fullPath: $project) { \
+    ciVariables(first: 100) { nodes { key description protected environmentScope } } \
+    inheritedCiVariables(first: 100) { nodes { key description protected environmentScope groupName } } } }";
+/// For servers from before variables had one.
+const VARIABLES_WITHOUT_DESCRIPTION: &str = "query($project: ID!) { project(fullPath: $project) { \
+    ciVariables(first: 100) { nodes { key protected environmentScope } } \
+    inheritedCiVariables(first: 100) { nodes { key protected environmentScope groupName } } } }";
 
 pub struct Lookup {
     /// The user's configuration directory, with the list of servers.
@@ -37,12 +49,30 @@ pub struct Lookup {
 pub fn remotes_of(root: &Path) -> Vec<Remote> {
     let repo = Repo::open(root).or_else(|| Repo::around(root));
     let remotes = repo.map(|repo| repo.git.remotes()).unwrap_or_default();
-    let remote = |url: &str| {
-        let Project { host, path } = Project::from_address(url)?;
-        let is_ssh = !url.trim_start().to_ascii_lowercase().starts_with("http");
-        Some(Remote { host, path, is_ssh })
-    };
-    remotes.iter().filter_map(|one| remote(&one.url)).collect()
+    let mut found = Vec::new();
+    for remote in &remotes {
+        let Some(Project { host, path }) = Project::from_address(&remote.url) else {
+            continue;
+        };
+        let is_ssh = !remote
+            .url
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("http");
+        // The name may be one only this machine knows. It can also be the one of a server.
+        let behind = is_ssh.then(|| behind_ssh_name(&host)).flatten();
+        found.extend(
+            [Some(host), behind]
+                .into_iter()
+                .flatten()
+                .map(|host| Remote {
+                    host,
+                    path: path.clone(),
+                    is_ssh,
+                }),
+        );
+    }
+    found
 }
 
 fn refusal(why: String) -> Refusal {
@@ -64,8 +94,9 @@ impl From<ForgeError> for Refusal {
 
 impl Origin for Lookup {
     fn look_up(&self, question: &Question) -> Result<Answer, Refusal> {
-        let client = self.client(&question.from)?;
-        self.runtime.block_on(client.look_up(question))
+        let (client, project) = self.client(&question.from)?;
+        let answer = client.look_up(&project, &question.what);
+        self.runtime.block_on(answer)
     }
 }
 
@@ -86,10 +117,11 @@ impl Lookup {
         }
     }
 
-    /// The server the asking repository lies on, with the token the user signed in with.
-    fn client(&self, from: &Target) -> Result<Arc<Client>, Refusal> {
+    /// The server the asking repository lies on, with the token the user signed in with, and the
+    /// path of the project there.
+    fn client(&self, from: &Target) -> Result<(Arc<Client>, String), Refusal> {
         let remotes = remotes_of(&from.root);
-        for (address, _) in Servers::read(&self.dir).meant_by(&remotes) {
+        for (address, own) in Servers::read(&self.dir).meant_by(&remotes) {
             let token = self.secrets.get_secret(&address.account());
             let token = token.map_err(|error| Refusal {
                 why: format!("The credential store of the system failed: {error}"),
@@ -104,7 +136,12 @@ impl Lookup {
                     address.name()
                 )));
             }
-            return self.client_at(address, &token);
+            // A remote names its project below the path a server may have, the API does not.
+            let is_own = remotes
+                .iter()
+                .any(|remote| remote.path == from.project && remote.path.ends_with(&own));
+            let project = if is_own { own } else { from.project.clone() };
+            return Ok((self.client_at(address, &token)?, project));
         }
         let place = remotes.first().map_or("GitLab", |remote| &remote.host);
         Err(Refusal {
@@ -142,10 +179,15 @@ fn is_full_id(name: &str) -> bool {
 }
 
 impl Client {
-    async fn look_up(&self, question: &Question) -> Result<Answer, Refusal> {
+    async fn look_up(&self, project: &str, what: &What) -> Result<Answer, Refusal> {
+        match what {
+            What::Projects => return Ok(Answer::Names(self.projects().await?)),
+            What::Variables => return Ok(Answer::Variables(self.variables(project).await?)),
+            _ => {}
+        }
         // A project one may not see is a refusal, not a version that is missing.
-        let project = self.project(&question.from.project).await?;
-        Ok(match &question.what {
+        let project = self.project(project).await?;
+        Ok(match what {
             What::Version(reference) => {
                 let reference = reference.as_deref().or(project.default_branch.as_deref());
                 let found = match reference {
@@ -162,7 +204,63 @@ impl Client {
                 text.map_or(Answer::Nothing, Answer::File)
             }
             What::Files { commit } => Answer::Files(self.files(project.id, commit).await?),
+            What::Versions => {
+                let url = self.at(project.id, &["repository", "tags"], &[]);
+                Answer::Names(self.names(url, "/name").await?)
+            }
+            What::Environments => {
+                let query = [("states", "available")];
+                let url = self.at(project.id, &["environments"], &query);
+                Answer::Names(self.names(url, "/name").await?)
+            }
+            // Answered above.
+            What::Variables | What::Projects => Answer::Nothing,
         })
+    }
+
+    async fn names(&self, url: Url, field: &str) -> Result<Vec<String>, ForgeError> {
+        let (entries, _) = self.pages(url, MAX_NAMES, STEADY).await?;
+        Ok(entries.iter().filter_map(|one| text(one, field)).collect())
+    }
+
+    /// The projects the user is a member of, the one that changed last first.
+    async fn projects(&self) -> Result<Vec<String>, ForgeError> {
+        let query = [
+            ("membership", "true"),
+            ("simple", "true"),
+            ("archived", "false"),
+            ("order_by", "last_activity_at"),
+        ];
+        let url = self.address().api(&["projects"], &query);
+        self.names(url, "/path_with_namespace").await
+    }
+
+    /// The names of the variables set for a project and its groups. The other API sends every
+    /// value along; here only what is asked for comes, and a value is never asked for.
+    async fn variables(&self, project: &str) -> Result<Vec<ServerVariable>, ForgeError> {
+        let mut answer = Value::Null;
+        for query in [VARIABLES, VARIABLES_WITHOUT_DESCRIPTION] {
+            answer = self.query(query, json!({ "project": project })).await?;
+            if answer["errors"].is_null() {
+                break;
+            }
+        }
+        let nodes = |of: &str| {
+            let nodes = answer["data"]["project"][of]["nodes"].as_array();
+            nodes.cloned().unwrap_or_default()
+        };
+        let own = nodes("ciVariables").into_iter();
+        let all = own.chain(nodes("inheritedCiVariables"));
+        let read = |node: Value| {
+            Some(ServerVariable {
+                name: text(&node, "/key")?,
+                about: text(&node, "/description").unwrap_or_default(),
+                group: text(&node, "/groupName"),
+                protected: flag(&node, "/protected"),
+                scope: text(&node, "/environmentScope").unwrap_or_else(|| "*".to_owned()),
+            })
+        };
+        Ok(all.filter_map(read).collect())
     }
 
     /// The commit a version stands for and the name it was found by, in the order GitLab looks:

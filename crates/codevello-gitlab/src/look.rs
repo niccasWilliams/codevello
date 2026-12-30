@@ -5,7 +5,9 @@ use crate::include::{Ask, Component, Gap, Include, Located, Site, Workspace};
 use crate::keywords::{keyword, scope, values};
 use crate::pipeline::{parts, Input, GLOBAL_KEYS};
 use crate::predefined;
-use crate::text::{as_yaml, block, code, gap, plain, short, standing, with_origins};
+use crate::text::{
+    as_yaml, block, code, gap, plain, set_by_gitlab, set_in_gitlab, short, standing, with_origins,
+};
 use crate::view::{redacted, Variable, View};
 use crate::yaml::{Node, Span, Value};
 use std::sync::Arc;
@@ -94,6 +96,13 @@ fn find(node: &Arc<Node>, offset: usize, path: &mut Vec<String>) -> Option<Hit> 
             span: node.span,
         }),
     }
+}
+
+/// The keys above the value at a place, and the value itself. The key counts as well.
+pub fn value_at(view: &View, offset: usize) -> Option<(Vec<String>, Arc<Node>)> {
+    let mut documents = view.source.parsed.documents.iter().rev();
+    let hit = documents.find_map(|document| find(document, offset, &mut Vec::new()))?;
+    Some((hit.path, hit.node))
 }
 
 /// The `$NAME`, `${NAME}` or `$[[ inputs.name ]]` at a place.
@@ -253,7 +262,7 @@ pub fn hover(workspace: &mut Workspace, view: &View, offset: usize) -> Option<(S
         }
         Target::Job(name) => job(workspace, view, &name)?,
         Target::Stage(name) => stage(view, &name)?,
-        Target::Variable { name, job } => variable(workspace, view, &name, job.as_deref())?,
+        Target::Variable { name, job } => variable(workspace, view, &name, job.as_deref()),
         Target::OwnInput(name) => {
             let inputs = workspace.inputs(view.file, &view.site);
             input(inputs.get(&name)?)
@@ -425,22 +434,25 @@ fn stage(view: &View, name: &str) -> Option<String> {
     Some(format!("{when}\n\n{jobs}"))
 }
 
-fn variable(workspace: &Workspace, view: &View, name: &str, job: Option<&str>) -> Option<String> {
+fn variable(workspace: &mut Workspace, view: &View, name: &str, job: Option<&str>) -> String {
     let found: Vec<Variable> = workspace.variables(view, job);
     let found: Vec<_> = found
         .iter()
         .filter(|variable| variable.name == name)
         .collect();
     let about = predefined::predefined(name);
-    if found.is_empty() && about.is_none() {
-        return None;
-    }
+    let in_gitlab = workspace.variables_of_server(&view.site);
+    let in_gitlab: Vec<_> = in_gitlab.iter().filter(|one| one.name == name).collect();
     let mut text = format!("**{}**", plain(name));
     if let Some(about) = about {
-        text = format!(
-            "{text}\n\n{about} Set by GitLab.\n\n[GitLab documentation]({})",
-            predefined::DOCS
-        );
+        let value = workspace.value_of(name, &view.site);
+        text = format!("{text}\n\n{}", set_by_gitlab(&about, value.as_deref()));
+    }
+    for one in &in_gitlab {
+        text = format!("{text}\n\n{}", set_in_gitlab(one));
+    }
+    if found.is_empty() && about.is_none() && in_gitlab.is_empty() {
+        text += "\n\nNo file that was read sets this variable, and GitLab does not set it itself. It may be set for the project or group in GitLab, by whoever starts the pipeline, or in the script.";
     }
     for (nth, variable) in found.iter().enumerate() {
         let value = variable.value.as_deref().filter(|value| !value.is_empty());
@@ -456,7 +468,7 @@ fn variable(workspace: &Workspace, view: &View, name: &str, job: Option<&str>) -
     if !found.is_empty() {
         text += "\n\nThe first one counts. A variable set in GitLab for the project or group wins over all that are written in files.";
     }
-    Some(text)
+    text
 }
 
 fn input(input: &Input) -> String {

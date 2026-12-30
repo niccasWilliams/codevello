@@ -13,6 +13,7 @@ pub mod include;
 pub mod keywords;
 pub mod look;
 pub mod merge;
+pub mod offer;
 pub mod origin;
 pub mod pipeline;
 pub mod predefined;

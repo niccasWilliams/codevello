@@ -263,6 +263,14 @@ impl World {
         self.workspace.set_repos(repos);
     }
 
+    /// Puts the checkouts of the platform where no one would look for them.
+    pub fn move_platform(&mut self) -> PathBuf {
+        let away = self.dir.path().join("mine/checkouts");
+        fs::create_dir_all(away.parent().expect("a folder")).expect("a folder to write to");
+        fs::rename(self.dir.path().join("platform"), &away).expect("a folder to move");
+        self.path("mine/checkouts")
+    }
+
     pub fn settings(&mut self, settings: &str) {
         let root = serde_json::to_string(&self.path("")).expect("a path");
         let settings = settings.replace("ROOT", root.trim_matches('"'));

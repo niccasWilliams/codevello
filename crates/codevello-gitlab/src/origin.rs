@@ -45,6 +45,27 @@ pub enum What {
     Files {
         commit: String,
     },
+    /// The names of all tags.
+    Versions,
+    /// The variables set for the project and its groups: their names, never a value.
+    Variables,
+    /// The names of the environments.
+    Environments,
+    /// The projects the user works in; the project asked with does not matter.
+    Projects,
+}
+
+/// A variable somebody set in GitLab. There is no field for its value, so that none can get here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerVariable {
+    pub name: String,
+    pub about: String,
+    /// The group it is set for; `None` for the project itself.
+    pub group: Option<String>,
+    /// Only pipelines for protected branches and tags get it.
+    pub protected: bool,
+    /// The environments whose jobs get it, `*` for all.
+    pub scope: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +77,9 @@ pub enum Answer {
     },
     File(String),
     Files(Vec<String>),
+    /// Of versions, environments or projects.
+    Names(Vec<String>),
+    Variables(Vec<ServerVariable>),
     /// The server was asked and has no such thing.
     Nothing,
 }
@@ -115,9 +139,9 @@ impl Answers {
         let kept = self.kept.get(&question).map(|(since, answer)| {
             let limit = match (answer, &question.what) {
                 (Err(_), _) | (Ok(Answer::Nothing), What::Version(_)) => Some(REFUSAL_KEPT),
-                (Ok(_), What::Version(_)) => Some(VERSION_KEPT),
                 // A commit never changes.
-                _ => None,
+                (Ok(_), What::File { .. } | What::Files { .. }) => None,
+                (Ok(_), _) => Some(VERSION_KEPT),
             };
             let is_old = limit.is_some_and(|limit| since.elapsed() >= limit);
             let known = match answer {
