@@ -77,11 +77,54 @@ export interface RepoMap {
   readonly findings: readonly Finding[];
   /** Something was left out because a limit was reached. */
   readonly truncated: boolean;
+  /** How the jobs of the repository take part in it. Of one repository only. */
+  readonly works?: Works;
+}
+/** The jobs of a pipeline as it is put together, each with what it has to do with the map. */
+export interface Works {
+  /** The file the pipeline starts with. Without one there are no jobs. */
+  readonly entry?: Place;
+  readonly stages: readonly { readonly name: string; readonly jobs: readonly WorksJob[] }[];
+  /** An include could not be read, so there may be more jobs, and more that they use. */
+  readonly incomplete: boolean;
+  /** There are more jobs than are told. */
+  readonly cut: boolean;
+}
+export interface WorksJob {
+  readonly name: string;
+  readonly place?: Place;
+  /** What it is for, as `runs tests`. */
+  readonly does: readonly string[];
+  /** `guessed` if only its name says what it is for. */
+  readonly certainty: Certainty;
+  /** Somebody has to start it. */
+  readonly manual: boolean;
+  readonly needs: readonly string[];
+  /** What it hands on that is no image. */
+  readonly artifacts: readonly string[];
+  readonly environment?: string;
+  readonly links: readonly JobLink[];
+}
+/**
+ * What a job has to do with a node of the map. `from`: it, or a job it extends, is written in
+ * the files of that component or repository. `image`: it runs in it. `service`: the image runs
+ * beside it. `base`: the image it builds starts from this one. `installs`: it fetches the
+ * package. `deploys`: it delivers to what the stack looks after. `starts`: it starts a pipeline
+ * in the repository.
+ */
+export interface JobLink {
+  readonly to: string;
+  readonly how: 'from' | 'image' | 'service' | 'base' | 'builds' | 'pushes' | 'installs' | 'deploys' | 'starts';
+  /** The version or tag, as written. */
+  readonly label?: string;
+  readonly blocked?: boolean;
+  readonly place?: Place;
+  readonly certainty: Certainty;
 }
 export interface MapNode {
   readonly id: string;
   /** A `stack` is a folder Terraform is run in, a `module` one that others call. */
-  readonly kind: 'repository' | 'component' | 'package' | 'image' | 'registry' | 'internet' | 'artifact' | 'stack' | 'module';
+  readonly kind: 'repository' | 'component' | 'package' | 'image' | 'registry' | 'internet' | 'stack' | 'module';
   readonly label: string;
   readonly detail?: string;
   /** Repositories only: on this machine, so it can be opened. */
@@ -108,6 +151,9 @@ export interface MapEdge {
   /** `pinned` stays as it is, `moving` follows a branch or the latest version. */
   readonly pin?: 'pinned' | 'moving';
   readonly blocked?: boolean;
+  /** Whether the version that is named is the newest one, where that can be told. */
+  readonly state?: 'current' | 'outdated' | 'moving' | 'missing';
+  readonly newest?: string;
   readonly places: readonly Place[];
   readonly certainty: Certainty;
 }

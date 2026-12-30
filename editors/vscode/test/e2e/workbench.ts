@@ -54,6 +54,11 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   const press = async (words: string, within = ''): Promise<void> => {
     await click(await button(words, within));
   };
+  /**
+   * Shows the map as the graph of every connection, which most steps below move around in.
+   * The picture that tells it, works or lines, is what the map opens with.
+   */
+  const graph = (): Promise<boolean> => read<boolean>(`(() => { const hit = [...doc.querySelectorAll('.map-tools [role="radio"]')].find((el) => el.textContent.trim() === 'Graph'); if (hit && hit.getAttribute('aria-checked') !== 'true') { hit.click(); } return hit != null; })()`);
   const tab = async (name: string): Promise<void> => {
     // A tab may carry a count behind its name.
     await click(`#wb-tab-${name.toLowerCase()}`);
@@ -92,7 +97,8 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
 
   await vscode.commands.executeCommand('codevello.openWorkbench');
   await until('the workbench page', () => api.workbench.isLoaded);
-  await until('the map of the real program', async () => (await count('.map-svg .node')) >= 4, 60_000);
+  // The real program says which job has to do with what: the works are drawn from that.
+  await until('the works of the real program', async () => (await count('.works .wk-job')) >= 4, 60_000);
   await until('the hints of the program that runs now', async () => (await hints()) > 0, 15_000);
   assert.equal(await count('.wb-tab'), 6);
   assert.match(await text('.wb-tab[aria-selected="true"]'), /^Map/);
@@ -159,9 +165,38 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   api.workbench.useProgram(standin);
   await until('the invented project', async () => (await text('.wb-title h1')) === 'shop/checkout-service');
   await tab('Map');
-  await until('the invented map', async () => (await count('.map-svg .node')) >= 10);
-  assert.ok((await count('.edge.blocked')) >= 1, 'what cannot be reached is drawn as blocked');
+  // The map opens as works with a warehouse: jobs on the belt, images in the registry they stand in.
+  await until('the invented works', async () => (await count('.works .wk-job')) >= 8);
+  assert.equal(await count('.works .wk-crate.built'), 1, 'the image that is built here stands in its warehouse');
+  assert.ok((await count('.works .wk-crate.blocked')) >= 1, 'what cannot be reached stands behind the border');
+  assert.equal(await count('.works .wk-border'), 1);
   assert.match(await text('.wb-findings summary'), /1 thing will fail/);
+  await shot('workbench-works-dark', SIZE);
+  // By keyboard: the picture takes the focus, an arrow picks a part, and only its way stays.
+  await read(`doc.querySelector('.scene').focus()`);
+  await tools.key('ArrowRight');
+  await until('something picked in the works', async () => (await count('.wk-box.sel')) === 1);
+  assert.notEqual(await text('.map-readout h3'), 'This repository');
+  assert.equal(await count('.map-story .story-said'), 1, 'what is picked is explained in a sentence above the picture');
+  await tools.key('Escape');
+  await until('nothing picked in the works', async () => (await count('.wk-box.sel')) === 0);
+  // A question the data can answer picks the part that answers it.
+  await press('How is our image made?', '.map-story');
+  await until('the way of the image', async () => (await count('.wk-box.on')) >= 3 && (await count('.wk-wire.on')) >= 2);
+  assert.match(await text('.map-story .story-said'), /The job build-image builds this image/);
+  await shot('workbench-works-picked-dark', SIZE);
+  await press('Show Everything', '.map-story');
+  await until('everything again', async () => (await count('.works.has-focus')) === 0);
+  // A whole folder is drawn as lines: one for every shared part, through the repositories that use it.
+  await press('Whole folder', '.map-tools');
+  await until('the lines of the folder', async () => (await count('.lines .ln-row')) >= 5 && (await count('.lines .ln-stop')) >= 10);
+  await shot('workbench-lines-dark', SIZE);
+  await press('This repository', '.map-tools');
+  await until('the works again', async () => (await count('.works .wk-job')) >= 8);
+
+  // The graph of every connection is one of the ways to look at the same map.
+  await until('the invented map', async () => (await graph()) && (await count('.map-svg .node')) >= 10);
+  assert.ok((await count('.edge.blocked')) >= 1, 'what cannot be reached is drawn as blocked');
   await shot('workbench-map-dark', SIZE);
   // The map by keyboard: the picture takes the focus, and an arrow picks what it reaches.
   await read(`doc.querySelector('.map-stage').focus()`);
@@ -219,7 +254,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   standin.set({ delay: 0 });
   // Soon, and not when the window happens to come to the front again half a minute later.
   await until('the head as the new program says it', async () => (await text('.wb-gitlab')) === 'Sign in to GitLab', 10_000);
-  await until('the map of the new program', async () => (await count('.map-svg .node')) >= 10 && (await count('.wb-panel .state.busy')) === 0);
+  await until('the map of the new program', async () => (await graph()) && (await count('.map-svg .node')) >= 10 && (await count('.wb-panel .state.busy')) === 0);
 
   // The program ends in the middle of its answers and is started again, as after a crash, an
   // update or a changed setting. The page hears of it as it does then: the state says that the
@@ -263,7 +298,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(await count('.wb-panel .state.busy'), 0, 'nothing is left waiting for a program that is back');
   await read(`doc.querySelector('.district button').focus()`);
   await tools.key('Escape');
-  await until('the map once the program is back', async () => (await count('.inside-crumbs')) === 0 && (await count('.map-svg .node')) >= 10);
+  await until('the map once the program is back', async () => (await count('.inside-crumbs')) === 0 && (await graph()) && (await count('.map-svg .node')) >= 10);
   await read(`doc.querySelector('.map-stage').focus()`);
   await tools.key('Escape');
   await until('nothing picked after the program came back', async () => (await count('.node.sel')) === 0);
@@ -335,7 +370,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await heldAcross('an answer about the environment', () => mark('Through a proxy'), 'repo/overview');
   await until('the answer to be taken', () => read<boolean>(`[...doc.querySelectorAll('.env-form [role="radio"]')].some((el) => el.textContent.trim() === 'Through a proxy' && el.getAttribute('aria-checked') === 'true')`));
   await tab('Map');
-  await until('the invented map after the presses', async () => (await count('.map-svg .node')) >= 10);
+  await until('the invented map after the presses', async () => (await graph()) && (await count('.map-svg .node')) >= 10);
   await heldAcross('a button of the map', () => mark('Zoom in'), 'repo/map');
 
   // ----- Terraform: on the map, one step further in, and with a plan laid over it -----
@@ -364,6 +399,9 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
 
   // Into the same stack again, and a file is saved while it is being read: the answer to the
   // second question says what was drawn the last time, and is drawn all the same.
+  // The line below the picture names what the pointer rests on before what is picked, and the
+  // pointer is still where the button into the stack was: it is put where nothing answers to it.
+  await click('.wb-title h1');
   await until('the stack to be picked still', async () => (await text('.map-caption .caption-name')) === 'infra');
   // The page forgets the Terraform it knew, and has drawn whatever comes of that.
   api.workbench.stale();
@@ -521,7 +559,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
     await tab('Branches');
     await shot(`workbench-branches-${name}`, SIZE);
     await tab('Map');
-    await until('the map again', async () => (await count('.map-svg .node')) >= 10);
+    await until('the map again', async () => (await graph()) && (await count('.map-svg .node')) >= 10);
     await shot(`workbench-map-${name}`, SIZE);
   }
   await theme('Default Dark Modern');
@@ -624,7 +662,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
 
   await tab('Map');
   await click(await mark('Whole folder'));
-  await until('the map of the folder', async () => (await count('.map-svg .node')) >= 30);
+  await until('the map of the folder', async () => (await graph()) && (await count('.map-svg .node')) >= 30);
   await read(`doc.querySelector('.map-search').focus()`);
   await typeInto('.map-search', 'ci-modules/lint');
   await tools.key('Enter');
@@ -698,7 +736,7 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the map of the other repository', async () => (await count('.map-search')) === 1);
   assert.equal(await read<string>("doc.querySelector('.map-search').value"), '', 'the map is another one, not the one that was searched');
   await goTo(tools.project);
-  await until('the map again', async () => (await count('.map-svg .node')) >= 1);
+  await until('the map again', async () => (await graph()) && (await count('.map-svg .node')) >= 1);
 
   // An older program: every part says so calmly, and nothing breaks.
   api.workbench.useProgram(new StandIn({ missing: ['repo', 'git', 'gitlab', 'actions'] }));

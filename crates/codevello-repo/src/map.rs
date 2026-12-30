@@ -1,13 +1,15 @@
 //! Which repositories, components, packages, images and registries hang on each other.
 
+use crate::built::own_suffix;
 use crate::environment::{effective, Environment, PrivateRules};
-use crate::facts::{project_id, Facts};
-use crate::index::Snapshot;
+use crate::facts::{component_name, project_id, Facts};
+use crate::index::{Index, Snapshot};
 use crate::model::{sort_findings, tidy, Certainty, Finding, Place, RepositoryKind, Severity};
 use crate::packages::key;
 use crate::pipeline::{blocked_images, whole_name};
 use crate::terraform::{outside, stacks, unit_id, unit_name, writers};
 use crate::uses::{judge, listed, Judged, Raw, State, Target, UseKind};
+use crate::works::Works;
 use codevello_gitlab::images::registry;
 use codevello_terraform::state::Match;
 use codevello_terraform::tree::{Role, Unit};
@@ -19,7 +21,6 @@ const MAX_NODES: usize = 1_500;
 const MAX_EDGES: usize = 6_000;
 const MAX_PLACES: usize = 20;
 const MAX_FINDINGS: usize = 100;
-const MAX_ARTIFACTS: usize = 12;
 /// Stacks of one repository on the map of many.
 const MAX_STACKS: usize = 40;
 
@@ -37,6 +38,9 @@ pub struct RepoMap {
     pub edges: Vec<MapEdge>,
     pub findings: Vec<Finding>,
     pub truncated: bool,
+    /// How the jobs of the repository take part in it. Of one repository only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub works: Option<Works>,
 }
 
 /// In the order that counts when there are too many.
@@ -51,7 +55,6 @@ pub enum NodeKind {
     Internet,
     Registry,
     Image,
-    Artifact,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,23 +108,28 @@ pub struct MapEdge {
     pub pin: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<bool>,
+    /// Whether the version that is named is the newest one, where that can be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newest: Option<String>,
     pub places: Vec<Place>,
     pub certainty: Certainty,
 }
 
-type EdgeKey = (String, String, EdgeKind, Option<String>);
+pub(crate) type EdgeKey = (String, String, EdgeKind, Option<String>);
 
-struct Builder<'a> {
-    snapshot: &'a Snapshot,
-    nodes: BTreeMap<String, MapNode>,
-    edges: BTreeMap<EdgeKey, MapEdge>,
+pub(crate) struct Builder<'a> {
+    pub(crate) snapshot: &'a Snapshot,
+    pub(crate) nodes: BTreeMap<String, MapNode>,
+    pub(crate) edges: BTreeMap<EdgeKey, MapEdge>,
     findings: Vec<Finding>,
     cut_short: bool,
     /// By repository: folders with modules that others in it call.
     inner: HashMap<String, HashSet<String>>,
 }
 
-fn node(id: String, kind: NodeKind, label: String, certainty: Certainty) -> MapNode {
+pub(crate) fn node(id: String, kind: NodeKind, label: String, certainty: Certainty) -> MapNode {
     MapNode {
         id,
         kind,
@@ -141,6 +149,7 @@ fn node(id: String, kind: NodeKind, label: String, certainty: Certainty) -> MapN
 /// The map of the repository of `snapshot` and what touches it, or of all repositories, with
 /// `below` only of those in that folder.
 pub fn map(
+    index: &Index,
     snapshot: &Snapshot,
     private: &PrivateRules,
     scope: Scope,
@@ -162,20 +171,24 @@ pub fn map(
             builder.uses(facts, &rules(facts), None);
             builder.stacks(facts);
         }
-        builder.mixed_versions();
-    } else {
-        let own = &snapshot.own;
-        builder.repository(own);
-        builder.uses(own, &rules(own), None);
-        builder.artifacts(own);
-        builder.whole_terraform(own);
-        let id = own.id();
-        for facts in snapshot.all.iter().filter(|facts| facts.id() != id) {
-            builder.uses(facts, &rules(facts), Some(&id));
-            builder.stacks_around(facts, &id);
+        for facts in snapshot.all.iter().filter(|facts| is_shown(facts)) {
+            builder.built(facts, false);
         }
+        builder.mixed_versions();
+        return builder.finish(scope, None);
     }
-    builder.finish(scope)
+    let own = &snapshot.own;
+    builder.repository(own);
+    builder.uses(own, &rules(own), None);
+    builder.whole_terraform(own);
+    let works = builder.works(index, &rules(own));
+    let id = own.id();
+    for facts in snapshot.all.iter().filter(|facts| facts.id() != id) {
+        builder.uses(facts, &rules(facts), Some(&id));
+        builder.stacks_around(facts, &id);
+        builder.built(facts, true);
+    }
+    builder.finish(scope, Some(works))
 }
 
 impl Builder<'_> {
@@ -223,7 +236,7 @@ impl Builder<'_> {
         id
     }
 
-    fn add(&mut self, new: MapNode) -> String {
+    pub(crate) fn add(&mut self, new: MapNode) -> String {
         let id = new.id.clone();
         self.nodes.entry(id.clone()).or_insert(new);
         id
@@ -244,7 +257,7 @@ impl Builder<'_> {
         self.add(new)
     }
 
-    fn edge(
+    pub(crate) fn edge(
         &mut self,
         from: &str,
         to: &str,
@@ -261,6 +274,8 @@ impl Builder<'_> {
             label,
             pin: None,
             blocked: None,
+            state: None,
+            newest: None,
             places: Vec::new(),
             certainty,
         });
@@ -407,26 +422,7 @@ impl Builder<'_> {
             // Drawn with the stacks.
             Target::Module { .. } | Target::Provider { .. } => return,
             Target::Image { address } => {
-                let mut new = node(
-                    format!("image:{address}"),
-                    NodeKind::Image,
-                    raw.name.clone(),
-                    Certainty::Read,
-                );
-                let host = registry(&raw.name);
-                new.detail = host.map(str::to_owned);
-                let to = self.add(new);
-                if let Some(host) = host {
-                    let registry = self.registry(host);
-                    self.edge(
-                        &to,
-                        &registry,
-                        EdgeKind::Reaches,
-                        None,
-                        None,
-                        Certainty::Read,
-                    );
-                }
+                let (to, _) = self.image(facts, &raw.name, address);
                 (to, EdgeKind::Image)
             }
         };
@@ -445,8 +441,104 @@ impl Builder<'_> {
         }
         let edge = self.edge(from, &to, kind, label, Some(place), Certainty::Read);
         edge.pin = pin.map(|pinned| if pinned { "pinned" } else { "moving" });
+        edge.judged(judged);
         if is_blocked {
             edge.blocked = Some(true);
+        }
+    }
+
+    /// Where an image named `name` is on the map: its id, what to call it, its registry by id
+    /// and name, and whether that is known and not concluded. One named by the variables for the
+    /// registry of the project itself is that of `facts`; its address is the one somebody else
+    /// names for the same path, if anybody does.
+    fn image_place(&self, facts: &Facts, name: &str, address: &str) -> ImagePlace {
+        let host = registry(name);
+        let at_host = |host: &str| (format!("registry:{host}"), host.to_owned());
+        let Some((suffix, project)) = own_suffix(name).zip(facts.project()) else {
+            return ImagePlace {
+                id: format!("image:{address}"),
+                label: name.to_owned(),
+                registry: host.map(at_host),
+                is_sure: true,
+            };
+        };
+        let path = format!("{project}{suffix}");
+        match self.snapshot.image_at(&path) {
+            Some(address) => ImagePlace {
+                id: format!("image:{address}"),
+                label: address.to_owned(),
+                registry: registry(address).map(at_host),
+                is_sure: false,
+            },
+            None => ImagePlace {
+                id: format!("image:{}{suffix}", facts.id()),
+                label: path,
+                registry: Some((
+                    format!("registry:{}", facts.id()),
+                    format!("Registry of {}", facts.label()),
+                )),
+                is_sure: true,
+            },
+        }
+    }
+
+    /// The node of an image and of the registry it lies in. The second answer is whether its
+    /// address is known and not concluded.
+    pub(crate) fn image(&mut self, facts: &Facts, name: &str, address: &str) -> (String, bool) {
+        let place = self.image_place(facts, name, address);
+        let mut new = node(place.id, NodeKind::Image, place.label, Certainty::Read);
+        new.detail = place.registry.as_ref().map(|(_, name)| name.clone());
+        let to = self.add(new);
+        if let Some((id, name)) = place.registry {
+            let registry = self.add(node(id, NodeKind::Registry, name, Certainty::Read));
+            self.edge(
+                &to,
+                &registry,
+                EdgeKind::Reaches,
+                None,
+                None,
+                Certainty::Read,
+            );
+        }
+        (to, place.is_sure)
+    }
+
+    /// The images the jobs of `facts` build, as its own files say and those of the components
+    /// it includes: with `known` only those that are on the map already. What a component
+    /// brings is read from the copy on this machine, whatever version is named, so it is a guess.
+    fn built(&mut self, facts: &Facts, known: bool) {
+        let snapshot = self.snapshot;
+        let own = facts.built.iter().filter(|built| !built.for_others);
+        let mut all: Vec<(&Raw, bool)> = own.map(|built| (&built.image, true)).collect();
+        for raw in &facts.uses {
+            let Target::Component { name, .. } = &raw.target else {
+                continue;
+            };
+            let Some(from) = snapshot.target(facts, raw) else {
+                continue;
+            };
+            let brought = (from.built.iter())
+                .filter(|built| component_name(&built.image.path) == Some(name.as_str()));
+            all.extend(brought.map(|built| (&built.image, false)));
+        }
+        for (raw, is_own) in all {
+            let Target::Image { address } = &raw.target else {
+                continue;
+            };
+            let place = self.image_place(facts, &raw.name, address);
+            if known && !self.nodes.contains_key(&place.id) {
+                continue;
+            }
+            let from = self.repository(facts);
+            let (to, is_sure) = self.image(facts, &raw.name, address);
+            let certainty = if is_sure && is_own {
+                Certainty::Read
+            } else {
+                Certainty::Guessed
+            };
+            let label = raw.written.as_deref().map(|tag| tidy(tag, 80));
+            let at = is_own.then(|| Place::inside(&facts.root, &raw.path, raw.line));
+            self.edge(&from, &to, EdgeKind::Publishes, label, at, certainty);
         }
     }
 
@@ -612,6 +704,7 @@ impl Builder<'_> {
             let kind = EdgeKind::Module;
             let edge = self.edge(from, &to, kind, label, Some(place), Certainty::Read);
             edge.pin = pinned.map(|pinned| if pinned { "pinned" } else { "moving" });
+            edge.judged(&judged);
         }
     }
 
@@ -651,6 +744,15 @@ impl Builder<'_> {
         ))
     }
 
+    /// A finding about `id`, once.
+    pub(crate) fn remark(&mut self, id: &str, finding: Finding) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            if !node.findings.contains(&finding) {
+                node.findings.push(finding);
+            }
+        }
+    }
+
     fn internet(&mut self) -> String {
         let label = "Internet".to_owned();
         self.add(node(
@@ -659,24 +761,6 @@ impl Builder<'_> {
             label,
             Certainty::Read,
         ))
-    }
-
-    fn artifacts(&mut self, facts: &Facts) {
-        let from = facts.id();
-        for (artifact, path, line) in facts.artifacts.iter().take(MAX_ARTIFACTS) {
-            let label = tidy(artifact, 100);
-            let id = format!("artifact:{label}");
-            let to = self.add(node(id, NodeKind::Artifact, label, Certainty::Read));
-            let place = Place::inside(&facts.root, path, *line);
-            self.edge(
-                &from,
-                &to,
-                EdgeKind::Publishes,
-                None,
-                Some(place),
-                Certainty::Read,
-            );
-        }
     }
 
     /// The same component or package in several versions: what an update has to go after.
@@ -721,7 +805,7 @@ impl Builder<'_> {
         }
     }
 
-    fn finish(self, scope: Scope) -> RepoMap {
+    fn finish(self, scope: Scope, works: Option<Works>) -> RepoMap {
         let mut truncated = self.snapshot.cut_short || self.cut_short;
         let mut nodes: Vec<_> = self.nodes.into_values().collect();
         // Not by name: what others hang on most would be as likely to go as anything.
@@ -757,6 +841,23 @@ impl Builder<'_> {
             edges,
             findings,
             truncated,
+            works,
         }
+    }
+}
+
+struct ImagePlace {
+    id: String,
+    label: String,
+    /// Its id and its name.
+    registry: Option<(String, String)>,
+    is_sure: bool,
+}
+
+impl MapEdge {
+    /// Takes over what is known about the version it names.
+    fn judged(&mut self, judged: &Judged) {
+        self.state = Some(judged.state).filter(|state| *state != State::Unknown);
+        self.newest.clone_from(&judged.newest);
     }
 }

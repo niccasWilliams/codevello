@@ -1,5 +1,6 @@
 //! What the files of one repository say, without looking at any other.
 
+use crate::built::{made, script};
 use crate::environment::{is_public_index, read_shared, Shared, Traces};
 use crate::files::{find, Kind, Stamps};
 use crate::model::{join, tidy, Certainty, RepositoryKind};
@@ -22,7 +23,7 @@ use std::sync::{Arc, LazyLock};
 use url::Url;
 
 const MAX_USES: usize = 2_000;
-const MAX_ARTIFACTS: usize = 30;
+const MAX_BUILT: usize = 60;
 
 /// Everything read of one repository.
 #[derive(Debug)]
@@ -44,13 +45,23 @@ pub struct Facts {
     pub(crate) uses: Vec<Raw>,
     pub(crate) shared: Shared,
     pub(crate) traces: Traces,
-    /// What jobs hand on, as written.
-    pub(crate) artifacts: Vec<(String, String, usize)>,
+    /// The images jobs in its files build or push.
+    pub(crate) built: Vec<Built>,
     /// Addresses files are included from that are on the web.
     pub(crate) remote: Vec<(String, String, usize)>,
     /// A file that fixes the versions of packages, and has to follow when one is changed.
     pub(crate) lock_files: Vec<String>,
     pub(crate) terraform: Terraform,
+}
+
+/// An image a job in the files of a repository builds or pushes.
+#[derive(Debug, Clone)]
+pub(crate) struct Built {
+    /// Named like an image a job runs in; the line is that of the job.
+    pub image: Raw,
+    /// The job is written for whoever includes the file: the registry of "the project" is
+    /// theirs then.
+    pub for_others: bool,
 }
 
 /// What is collected on the way through the files.
@@ -60,7 +71,7 @@ struct Scan {
     seen: Evidence,
     manifests: Vec<Manifest>,
     uses: Vec<Raw>,
-    artifacts: Vec<(String, String, usize)>,
+    built: Vec<Built>,
     remote: Vec<(String, String, usize)>,
     indexes: Vec<String>,
     scopes: HashMap<String, String>,
@@ -118,7 +129,7 @@ impl Facts {
         let traces = traces(&uses, &scan.indexes, scan.has_proxy);
         let description = description.or(scan.readme);
         let description = description.map(|text| tidy(&text, 200));
-        scan.artifacts.truncate(MAX_ARTIFACTS);
+        scan.built.truncate(MAX_BUILT);
         Self {
             root: root.to_owned(),
             repo,
@@ -134,7 +145,7 @@ impl Facts {
             uses,
             shared: read_shared(root),
             traces,
-            artifacts: scan.artifacts,
+            built: scan.built,
             remote: scan.remote,
             lock_files: scan.lock_files,
             terraform,
@@ -387,11 +398,13 @@ impl Scan {
             self.has_proxy |= PROXY.is_match(line);
         }
         self.terraform.named(path, &source.text);
+        let for_others = component_name(path).is_some() || parsed.spec.is_some();
         let mut reader = Reader {
             workspace,
             site,
             path,
             source,
+            for_others,
             scan: self,
         };
         let header = parsed.spec.as_ref().and_then(|spec| spec.get("include"));
@@ -414,7 +427,7 @@ impl Scan {
 }
 
 /// The name of the component a file defines.
-fn component_name(path: &str) -> Option<&str> {
+pub(crate) fn component_name(path: &str) -> Option<&str> {
     let inside = path.strip_prefix("templates/")?;
     match inside.split_once('/') {
         Some((name, "template.yml")) => Some(name),
@@ -443,6 +456,8 @@ struct Reader<'a> {
     site: &'a Site,
     path: &'a str,
     source: &'a Source,
+    /// The file is made to be included elsewhere.
+    for_others: bool,
     scan: &'a mut Scan,
 }
 
@@ -628,13 +643,18 @@ impl Reader<'_> {
             self.variables(variables);
         }
         self.scan.seen.deploys |= job.get("environment").is_some_and(|node| !node.is_null());
-        let paths = job.get("artifacts").and_then(|node| node.get("paths"));
-        for path in paths.map(Node::items).unwrap_or_default() {
-            if let Some(text) = path.text() {
-                let line = self.line(path.span.start);
-                let artifact = (text.to_owned(), self.path.to_owned(), line);
-                self.scan.artifacts.push(artifact);
+        let line = self.line(entry.key_span.start);
+        for one in made(&script(job.get("before_script"), job)) {
+            // Somebody may have put a password into an address.
+            if redacted(&one.image) != one.image {
+                continue;
             }
+            let mut image = image_use(&one.image, None, self.path);
+            image.line = line;
+            self.scan.built.push(Built {
+                image,
+                for_others: self.for_others,
+            });
         }
         let Some(trigger) = job.get("trigger") else {
             return;
@@ -662,7 +682,7 @@ impl Reader<'_> {
 }
 
 /// An image in its parts. `whole` is where all of it is written.
-fn image_use(image: &str, whole: Option<std::ops::Range<usize>>, path: &str) -> Raw {
+pub(crate) fn image_use(image: &str, whole: Option<std::ops::Range<usize>>, path: &str) -> Raw {
     let name_from = image.rfind('/').map_or(0, |at| at + 1);
     let end = image[name_from..]
         .find([':', '@'])

@@ -6,6 +6,33 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `repo/map` says what the jobs of a repository have to do with it, in `works`: the component or
+  repository a job comes from, the image it runs in, the images it builds and pushes and what those
+  start from, the packages it fetches, the stack it delivers to and the repository it starts a
+  pipeline in. What no file says in so many words is `guessed`. The model reads the same under
+  `repository` with the view `map`.
+- A connection of the map has a `state` and the `newest` version where the version it names can be
+  compared with the tags on this machine.
+- VS Code: the map of a repository opens as **Works**. Above stand the parts other repositories
+  make, a component with a peg into exactly the jobs it brings; in the middle the pipeline; below
+  one warehouse for every registry, with the images taken on the left, the ones built here on the
+  right, and behind a border what jobs cannot reach; on the right where it runs. Picking a part
+  leaves only its way and says in a sentence what it is.
+- VS Code: the map of a whole folder opens as **Lines**: one line for every component, package,
+  image, pipeline file and module that is shared, through every repository that uses it, with the
+  version at every stop.
+- VS Code: questions above the map, such as **How is our image made?** and **What is blocked?**,
+  where the map can answer them.
+
+### Changed
+
+- An image a pipeline builds is an image on the map, in the registry it is put into. The map has no
+  entries of the kind `artifact` any more: the files a job hands on are said with the job.
+- VS Code: the graph of every connection and the list are still there, under **Graph** and **List**.
+  Many jobs, images or repositories fold and unfold; no picture is shrunk to fit.
+
 ## [0.4.1] - 2026-12-29
 
 There is no version 0.4.0: it was tagged, and held back before anything was published.

@@ -202,8 +202,11 @@ test('the map is laid out the same way every time, with the internet beyond the 
   }
   const blocked = one.edges.filter((edge) => edge.blocked);
   assert.ok(blocked.length > 0);
+  assert.ok(blocked.some((edge) => outside.some((node) => node.id === edge.to)), 'something blocked lies beyond the border');
   for (const edge of blocked) {
-    assert.ok(edge.stop !== undefined && Math.abs(edge.stop.x - one.borderX) < 1, 'what is blocked ends at the border');
+    // What is blocked stops: at the border if it would cross it, and before what it wants otherwise.
+    const crosses = outside.some((node) => node.id === edge.to);
+    assert.ok(edge.stop !== undefined && (!crosses || Math.abs(edge.stop.x - one.borderX) < 1), 'what is blocked ends at the border');
   }
   // No two boxes on top of each other.
   const seen = new Set<string>();
@@ -289,7 +292,7 @@ test('the layers of a map suit the window it is looked at through', async () => 
   assert.ok(suited.width < flat.width && suited.height > flat.height, 'it stands narrower and taller');
   assert.equal(suited.nodes.length, flat.nodes.length);
   // A small map that fits as it is keeps its layers, whatever the window.
-  const small = repoMap(await new StandIn().call('repo/map', { cwd: CWD, scope: 'repository' }));
+  const small = repoMap(await new StandIn({ noTerraform: true }).call('repo/map', { cwd: CWD, scope: 'repository' }));
   assert.deepEqual(layout(small, { window: { width: 940, height: 410 } }).nodes.map((node) => node.layer), layout(small).nodes.map((node) => node.layer));
   // The same window gives the same picture.
   assert.deepEqual(layout(huge, { window: { width: 940, height: 410 } }), suited);

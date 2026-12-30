@@ -196,7 +196,13 @@ pub(super) async fn handle(
                 Some(folder) => INDEX.look_below(&cwd, folder),
                 None => look(&cwd, asked.roots, &private),
             };
-            return answer(map(&snapshot, &private, Scope::Folder, folder.as_deref()));
+            return answer(map(
+                &INDEX,
+                &snapshot,
+                &private,
+                Scope::Folder,
+                folder.as_deref(),
+            ));
         }
         if action == "environment" {
             return answer(environment(&private, &INDEX.own(&cwd)));
@@ -206,7 +212,7 @@ pub(super) async fn handle(
         match action.as_str() {
             "overview" => answer(overview(&INDEX, &snapshot, here)),
             "pipeline" => answer(pipeline(&INDEX, &snapshot, &here)),
-            "map" => answer(map(&snapshot, &private, Scope::Repository, None)),
+            "map" => answer(map(&INDEX, &snapshot, &private, Scope::Repository, None)),
             "terraform" => answer(terraform(&snapshot)),
             _ => answer(versions(&snapshot)),
         }
@@ -325,7 +331,7 @@ pub(super) async fn tell(
             "overview" => say::overview(&overview(&INDEX, &snapshot, here), root),
             "pipeline" => say::pipeline(&pipeline(&INDEX, &snapshot, &here), root, name),
             "map" => say::map(
-                &map(&snapshot, &private, Scope::Repository, None),
+                &map(&INDEX, &snapshot, &private, Scope::Repository, None),
                 root,
                 name,
             ),

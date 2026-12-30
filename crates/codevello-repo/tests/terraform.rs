@@ -171,7 +171,7 @@ impl World {
 
     fn map(&self, project: &str, scope: Scope) -> Value {
         let private = private_rules(self.dir.path());
-        json!(map(&self.look(project), &private, scope, None))
+        json!(map(&self.index, &self.look(project), &private, scope, None))
     }
 }
 

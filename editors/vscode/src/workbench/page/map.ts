@@ -1,13 +1,18 @@
-// The map: what a repository, or a whole folder of them, takes from where. A picture drawn
-// here in SVG and a list that says the same, to choose between; both are searched by the same
-// field and explain the same thing beside them when something is picked.
+// The map: what a repository, or a whole folder of them, takes from where. Three ways to look
+// at the same answer, to choose between: a picture that tells it (one repository as works with
+// a warehouse, a whole folder as a network of lines), the graph of everything that hangs on
+// everything, and a list. All are searched by the same field and explain the same thing
+// beside them when something is picked.
 //
-// The picture draws only what is in its window, moves on a spring, and sleeps when nothing
+// The graph draws only what is in its window, moves on a spring, and sleeps when nothing
 // moves. The border to the internet is part of it: what the environment blocks ends there.
 
 import { layout as layOut, type Layout, NODE_HEIGHT, NODE_WIDTH, type Placed, reach, type Reach, type Routed, groupOf, touching } from '../../shared/mapLayout';
+import { type LinesLayout, linesAsks, linesLayout, type LinesModel, linesModel, linesPath, linesWords } from '../../shared/mapLines';
+import { environmentId, jobId, type Part as WorksPart, worksAsks, type WorksModel, worksModel, worksPath, worksWords } from '../../shared/mapWorks';
+import { worksLayout, type WorksLayout } from '../../shared/mapWorksLayout';
 import { changed, commitWords, countsShort, lay, type Laid, laidWords, planSentence, planTone, tallyWords } from '../../shared/planWords';
-import type { MapEdge, MapNode, PipelinePlan, PlanAnswer, RepoMap } from '../../shared/workbench';
+import type { JobLink, MapEdge, MapNode, PipelinePlan, PlanAnswer, RepoMap, WorksJob } from '../../shared/workbench';
 import type { Failure, Intent, PlanOf } from '../../shared/workbenchMessages';
 import { gitStatus, mergeRequests, pipelineRuns, planAnswer, repoMap } from '../../shared/workbenchRead';
 import { CERTAINTY_WORDS, plural, RUN_WORDS, since } from '../../shared/workbenchWords';
@@ -17,6 +22,7 @@ import { fold, segmented, status, toggle } from '../../webview/parts';
 import { Asks, calledOff, failureOf, keep, kept } from './host';
 import { Inside } from './inside';
 import { Install, installable } from './install';
+import { LinesView, type SceneHost, WorksView } from './scene';
 import { certaintyMark, Drawn, findingRow, KIND_SIGN, KIND_WORD, nothing, type Part, partHead, placeLink, reading, type Shell, soundsLikeProduction, unread } from './shell';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -124,7 +130,18 @@ interface Overlay {
 export class MapPart implements Part {
   readonly element = h('div', { class: 'part map-part' });
   private scope: 'repository' | 'folder' = kept()['mapScope'] === 'folder' ? 'folder' : 'repository';
-  private mode: 'picture' | 'list' = kept()['mapMode'] === 'list' ? 'list' : 'picture';
+  /** `picture` tells it: the works of a repository, the lines of a folder. `graph` shows every connection. */
+  private mode: 'picture' | 'graph' | 'list' = kept()['mapMode'] === 'list' ? 'list' : kept()['mapMode'] === 'graph' ? 'graph' : 'picture';
+  private works: WorksModel | undefined;
+  private worksLaid: WorksLayout | undefined;
+  private lines: LinesModel | undefined;
+  private linesLaid: LinesLayout | undefined;
+  /** What was unfolded in the picture, by the key of the fold. */
+  private readonly opened = new Set<string>();
+  private readonly worksView: WorksView;
+  private readonly linesView: LinesView;
+  private readonly story = h('div', { class: 'map-story', 'aria-live': 'polite' });
+  private readonly storyDrawn = new Drawn();
   private data: RepoMap | undefined;
   private laid: Layout | undefined;
   private web: Reach = reach([]);
@@ -202,11 +219,19 @@ export class MapPart implements Part {
       closed: () => {
         this.frameIn();
         this.resized();
-        this.stage.focus({ preventScroll: true });
+        this.focusPicture();
       },
       repositories: () => (this.data?.nodes ?? []).filter((node) => node.kind === 'repository' && node.folder !== undefined),
       home: () => this.home(),
     });
+    const scene: SceneHost = {
+      pick: (id) => this.select(id, true),
+      fold: (key) => this.foldScene(key),
+      enter: (id) => this.open(id),
+      search: () => this.search.focus(),
+    };
+    this.worksView = new WorksView(scene);
+    this.linesView = new LinesView(scene);
     this.canvas.append(
       svg(
         'defs',
@@ -284,7 +309,7 @@ export class MapPart implements Part {
 
   private settle(): void {
     const id = this.wanted;
-    if (id === undefined || !this.loaded || !this.byId.has(id)) {
+    if (id === undefined || !this.loaded || !this.knows(id)) {
       return;
     }
     this.wanted = undefined;
@@ -382,7 +407,9 @@ export class MapPart implements Part {
     for (const node of map.nodes) {
       this.byId.set(node.id, node);
     }
-    if (this.selected !== undefined && !this.byId.has(this.selected)) {
+    this.works = map.scope === 'repository' ? worksModel(map, this.home()?.id) : undefined;
+    this.lines = map.scope === 'folder' ? linesModel(map) : undefined;
+    if (this.selected !== undefined && !this.knows(this.selected)) {
       this.selected = undefined;
     }
     if (!this.loaded) {
@@ -453,8 +480,8 @@ export class MapPart implements Part {
     this.search.value = '';
     this.query = '';
     this.found.textContent = '';
-    void this.inside.open(id, { label: owner?.label ?? '', ...(owner === undefined ? {} : { node: owner.id }), ...(folder === undefined ? {} : { folder }) }, this.mode === 'picture' ? from : undefined);
-    this.inside.show(this.mode);
+    void this.inside.open(id, { label: owner?.label ?? '', ...(owner === undefined ? {} : { node: owner.id }), ...(folder === undefined ? {} : { folder }) }, this.mode === 'graph' ? from : this.mode === 'picture' ? this.worksView.rectOf(id) : undefined);
+    this.inside.show(this.mode === 'list' ? 'list' : 'picture');
     this.frameIn();
   }
 
@@ -468,7 +495,7 @@ export class MapPart implements Part {
     if (pick !== undefined && this.byId.has(pick)) {
       this.select(pick, true);
     }
-    this.stage.focus({ preventScroll: true });
+    this.focusPicture();
   }
 
   // ----- what a pipeline planned, over the stacks -----
@@ -556,6 +583,7 @@ export class MapPart implements Part {
     this.relay();
     this.drawBanner();
     this.drawVisible();
+    this.drawScene();
     this.inside.overlaid();
     this.selected = selected;
     this.mark();
@@ -653,6 +681,22 @@ export class MapPart implements Part {
       );
       return;
     }
+    if (this.mode === 'picture') {
+      const lines = this.scope === 'folder';
+      set(
+        this.legend,
+        h('li', {}, h('i', { class: 'sq tone-component' }), 'component'),
+        h('li', {}, h('i', { class: 'sq tone-package' }), 'package'),
+        h('li', {}, h('i', { class: 'sq tone-image' }), 'image'),
+        !lines && h('li', {}, h('i', { class: 'sq tone-run' }), 'where it runs'),
+        !lines && h('li', {}, h('span', { class: 'legend-line guessed' }), 'a guess'),
+        !lines && this.worksLaid?.border !== undefined && h('li', {}, h('span', { class: 'legend-line blocked' }), 'blocked: stops at the border'),
+        h('li', {}, h('b', { class: 'legend-word' }, 'old'), 'a newer version is there'),
+        h('li', {}, h('b', { class: 'legend-word' }, 'moves'), 'changes without a change here'),
+        !lines && planned && h('li', {}, h('span', { class: 'legend-plan' }, '+2 ~1'), 'what the plan would do'),
+      );
+      return;
+    }
     const kinds = new Set((this.data?.edges ?? []).map((edge) => edge.kind));
     set(
       this.legend,
@@ -691,6 +735,7 @@ export class MapPart implements Part {
     this.edgeLayer.replaceChildren();
     this.blockedLayer.replaceChildren();
     this.drawBack();
+    this.drawScene();
   }
 
   /** Puts the parts of the page in place around the picture or the list. */
@@ -706,18 +751,30 @@ export class MapPart implements Part {
     const tools = h(
       'div',
       { class: 'map-tools' },
-      segmented('Show as', [{ value: 'picture', name: 'Picture' }, { value: 'list', name: 'List' }], this.mode, (value) => {
-        this.mode = value === 'list' ? 'list' : 'picture';
-        keep({ mapMode: this.mode });
-        this.inside.show(this.mode);
-        this.frameIn();
-        this.resized();
-      }),
+      segmented(
+        'Show as',
+        [
+          this.scope === 'repository' ? { value: 'picture', name: 'Works', description: 'The repository as works with a warehouse: what comes in, what the pipeline does with it, where images stand' } : { value: 'picture', name: 'Lines', description: 'Everything that is shared as a line through the repositories that use it' },
+          { value: 'graph', name: 'Graph', description: 'Every connection, to move around in' },
+          { value: 'list', name: 'List', description: 'The same as words' },
+        ],
+        this.mode,
+        (value) => {
+          this.mode = value === 'list' ? 'list' : value === 'graph' ? 'graph' : 'picture';
+          keep({ mapMode: this.mode });
+          this.inside.show(this.mode === 'list' ? 'list' : 'picture');
+          this.fittedOnce = false;
+          this.frameIn();
+          this.resized();
+          this.drawScene();
+        },
+      ),
       segmented('How much', [{ value: 'repository', name: 'This repository' }, { value: 'folder', name: 'Whole folder' }], this.scope, (value) => {
         this.scope = value === 'folder' ? 'folder' : 'repository';
         keep({ mapScope: this.scope });
         this.fittedOnce = false;
         this.selected = undefined;
+        this.opened.clear();
         this.inside.close();
         void this.load();
       }),
@@ -732,7 +789,7 @@ export class MapPart implements Part {
       h('label', { class: 'map-find' }, icon('search'), this.search),
       this.found,
       hasStacks && plan,
-      this.mode === 'picture' &&
+      this.mode === 'graph' &&
         !deep &&
         h(
           'div',
@@ -750,7 +807,15 @@ export class MapPart implements Part {
       set(this.element, this.head(), this.install.element);
       return;
     }
-    const picture = deep ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame deep' }, this.inside.element, this.mode === 'picture' && this.caption), this.mode === 'picture' && this.legend) : this.mode === 'picture' ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame' }, this.stage, this.caption), this.legend) : this.listing;
+    const told = this.mode === 'picture' && !deep;
+    const view = this.scope === 'repository' ? this.worksView : this.linesView;
+    const picture = deep
+      ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame deep' }, this.inside.element, this.mode !== 'list' && this.caption), this.mode !== 'list' && this.legend)
+      : told
+        ? h('div', { class: 'map-picture told' }, this.story, h('div', { class: 'map-frame scene-frame' }, view.element), this.legend)
+        : this.mode === 'graph'
+          ? h('div', { class: 'map-picture' }, h('div', { class: 'map-frame' }, this.stage, this.caption), this.legend)
+          : this.listing;
     set(this.body, picture, this.readout);
     this.body.dataset['mode'] = this.mode;
     set(this.element, 
@@ -765,6 +830,8 @@ export class MapPart implements Part {
     this.drawReadout();
     this.drawCaption();
     this.mark();
+    this.storyDrawn.forget();
+    this.drawStory();
   }
 
   /**
@@ -934,7 +1001,7 @@ export class MapPart implements Part {
   /** Draws what the window touches, and takes away what it no longer does. */
   private drawVisible(): void {
     const laid = this.laid;
-    if (laid === undefined || this.mode !== 'picture' || this.size.width === 0) {
+    if (laid === undefined || this.mode !== 'graph' || this.size.width === 0) {
       return;
     }
     const { x, y, k } = this.view;
@@ -970,7 +1037,7 @@ export class MapPart implements Part {
   }
 
   private resized(): void {
-    if (this.mode !== 'picture' || !this.stage.isConnected) {
+    if (this.mode !== 'graph' || !this.stage.isConnected) {
       return;
     }
     const box = this.stage.getBoundingClientRect();
@@ -1130,7 +1197,7 @@ export class MapPart implements Part {
 
   private centreOn(id: string): void {
     const placed = this.laid?.nodes.find((node) => node.id === id);
-    if (placed === undefined || this.mode !== 'picture') {
+    if (placed === undefined || this.mode !== 'graph') {
       return;
     }
     const k = Math.max(this.view.k, 0.7);
@@ -1289,15 +1356,20 @@ export class MapPart implements Part {
   /** Picks an entry: it and what depends on it light up, and the words beside it follow. */
   private select(id: string | undefined, centre = false): void {
     this.selected = id;
-    if (id !== undefined && this.laid?.nodes.some((node) => node.id === id) !== true) {
+    if (id !== undefined && this.byId.has(id) && this.laid?.nodes.some((node) => node.id === id) !== true) {
       // It is inside a folded group, and is taken out of it so that it can be seen.
       this.relay();
+    } else if (id !== undefined && this.mode === 'picture' && !this.inSight(id)) {
+      this.drawScene();
     }
     this.mark();
     this.drawReadout();
     this.drawCaption();
+    this.drawStory();
     this.drawList();
-    if (id !== undefined && centre) {
+    if (id !== undefined && centre && this.mode === 'picture') {
+      (this.scope === 'repository' ? this.worksView : this.linesView).reveal(id);
+    } else if (id !== undefined && centre) {
       this.centreOn(id);
     } else {
       this.drawVisible();
@@ -1308,7 +1380,182 @@ export class MapPart implements Part {
     if (this.query === '') {
       return [];
     }
-    return (this.data?.nodes ?? []).filter((node) => `${node.label} ${node.detail ?? ''} ${node.version ?? ''}`.toLowerCase().includes(this.query)).map((node) => node.id);
+    const nodes = (this.data?.nodes ?? []).filter((node) => `${node.label} ${node.detail ?? ''} ${node.version ?? ''}`.toLowerCase().includes(this.query)).map((node) => node.id);
+    // Jobs and environments are no entries of the map, and are found all the same.
+    const parts = [...(this.works?.parts.values() ?? [])].filter((part) => (part.kind === 'job' || part.kind === 'environment') && `${part.title} ${part.sub} ${part.job?.does.join(' ') ?? ''}`.toLowerCase().includes(this.query)).map((part) => part.id);
+    return [...nodes, ...parts];
+  }
+
+  // ----- the picture that tells it: works, or lines -----
+
+  /** Whether the id names something that can be picked: an entry of the map, a job, an environment. */
+  private knows(id: string): boolean {
+    return this.byId.has(id) || this.works?.parts.has(id) === true;
+  }
+
+  private inSight(id: string): boolean {
+    return this.scope === 'repository' ? this.worksLaid?.boxes.some((box) => box.id === id) === true || this.worksLaid?.labels.some((label) => label.id === id) === true : this.linesLaid?.rows.some((row) => row.line.id === id) === true || this.linesLaid?.columns.some((column) => column.id === id) === true;
+  }
+
+  private focusPicture(): void {
+    (this.mode === 'graph' ? this.stage : this.scope === 'repository' ? this.worksView.element : this.linesView.element).focus({ preventScroll: true });
+  }
+
+  private foldScene(key: string): void {
+    if (this.opened.has(key)) {
+      this.opened.delete(key);
+    } else {
+      this.opened.add(key);
+    }
+    this.drawScene();
+  }
+
+  /** Lays the picture out and draws it: after an answer, a fold, or when something out of sight is picked. */
+  private drawScene(): void {
+    const keep = new Set<string>(this.selected === undefined ? [] : [this.selected]);
+    if (this.works !== undefined) {
+      this.worksLaid = worksLayout(this.works, { open: this.opened, keep });
+      const jobs = this.works.stages.reduce((sum, stage) => sum + stage.jobs.length, 0);
+      this.worksView.draw(
+        this.worksLaid,
+        (part) => {
+          const planned = part.node === undefined ? undefined : this.over?.byStack.get(part.node.id);
+          const short = planned === undefined ? '' : changed(planned.plan) === 0 ? (planned.plan.complete && planned.plan.source !== 'counts' ? '=' : '?') : countsShort(planned.plan.counts);
+          return {
+            ...(planned === undefined ? {} : { badge: { text: short, tone: planTone(planned.plan), title: changed(planned.plan) === 0 ? 'the plan changes nothing here' : `the plan: ${tallyWords(planned.plan.counts)}${planned.plan.dangers > 0 ? ', data would be lost' : ''}` } }),
+            ...(part.node !== undefined && this.hasInside(part.node.id) ? { deep: true } : {}),
+          };
+        },
+        `The works of this repository: ${plural(jobs, 'job')}, ${plural(this.works.blocks.length, 'building block')}, ${plural(this.works.stores.reduce((sum, store) => sum + store.used.length + store.built.length, 0), 'image')}. Arrow keys move between them, Enter opens or goes inside, Escape lets go. The list shows the same.`,
+      );
+    } else if (this.lines !== undefined) {
+      const home = this.home()?.id;
+      this.linesLaid = linesLayout(this.lines, { open: this.opened, keep, ...(home === undefined ? {} : { home }) });
+      this.linesView.draw(this.linesLaid, this.lines, `${plural(this.lines.lines.length, 'line')} through ${plural(this.lines.repos.length, 'repository', 'repositories')}. Up and down move between the lines, left and right between the repositories. The list shows the same.`, home);
+    }
+    this.markScene();
+  }
+
+  private scenePath(): Set<string> {
+    const id = this.selected;
+    return id === undefined ? new Set() : this.works !== undefined ? worksPath(this.works, id) : this.lines !== undefined ? linesPath(this.lines, id) : new Set();
+  }
+
+  private markScene(): void {
+    const marked = { selected: this.selected, path: this.scenePath(), hits: new Set(this.hits()), searching: this.query !== '', env: this.env };
+    if (this.works !== undefined) {
+      this.worksView.mark(marked);
+    } else if (this.lines !== undefined) {
+      this.linesView.mark(marked);
+    }
+  }
+
+  /** Enter or a double click: into a stack, or to the file that says it. */
+  private open(id: string): void {
+    if (this.hasInside(id)) {
+      return this.enter(id);
+    }
+    const part = this.works?.parts.get(id);
+    const place = part?.job?.place ?? this.data?.edges.find((edge) => (edge.from === id || edge.to === id) && edge.places.length > 0)?.places[0] ?? this.byId.get(id)?.place;
+    if (place !== undefined) {
+      this.shell.open(place);
+    }
+  }
+
+  /**
+   * The line above the picture: what is picked, in a sentence, and what can be done with it.
+   * With nothing picked, the questions the picture can answer.
+   */
+  private drawStory(): void {
+    if (this.mode !== 'picture' || this.inside.isOpen) {
+      return;
+    }
+    const id = this.selected;
+    const words = id === undefined ? undefined : this.works !== undefined ? worksWords(this.works, id) : this.lines !== undefined ? linesWords(this.lines, id) : undefined;
+    const asks = this.works !== undefined ? worksAsks(this.works) : this.lines !== undefined ? linesAsks(this.lines) : [];
+    if (!this.storyDrawn.changed(id, words, asks, this.scope)) {
+      return;
+    }
+    if (id === undefined || words === undefined) {
+      set(
+        this.story,
+        h('span', { class: 'muted story-rest' }, this.scope === 'repository' ? 'Pick a part, and only its way stays.' : 'Pick a line or a repository, and only what belongs to it stays.'),
+        asks.length > 0 && h('span', { class: 'story-asks' }, ...asks.map((ask) => button(ask.text, { class: 'secondary small story-ask' }, () => this.select(ask.id, true)))),
+      );
+      return;
+    }
+    const part = this.works?.parts.get(id);
+    const place = part?.job?.place ?? part?.node?.place;
+    set(
+      this.story,
+      h('div', { class: 'story-said' }, h('strong', {}, exact(words.title)), h('span', {}, exact(words.text))),
+      h(
+        'span',
+        { class: 'story-ways' },
+        this.hasInside(id) && button('Look Inside', { class: 'link', title: 'Its groups and resources. Enter or a double click does the same.' }, () => this.enter(id)),
+        place !== undefined && button('Open the File', { class: 'link' }, () => this.shell.open(place)),
+        button('Details', { class: 'link', title: 'Show what is told about it' }, () => this.readout.scrollIntoView({ behavior: still() ? 'auto' : 'smooth', block: 'nearest' })),
+        button('Show Everything', { class: 'quiet small', title: 'Let go of what is picked. Escape does the same.' }, () => this.select(undefined)),
+      ),
+    );
+  }
+
+  private partButton(id: string): HTMLElement {
+    if (this.byId.has(id)) {
+      return this.nodeButton(id);
+    }
+    const part = this.works?.parts.get(id);
+    return button(part?.title ?? id, { class: 'link map-jump' }, () => this.select(id, true), icon(part?.kind === 'job' ? 'play' : 'server'), h('span', {}, exact(part?.title ?? id)));
+  }
+
+  /** What is said about a job or an environment, which are no entries of the map. */
+  private describePart(part: WorksPart): HTMLElement[] {
+    const works = this.works;
+    if (works === undefined) {
+      return [];
+    }
+    const words = worksWords(works, part.id);
+    const verbs: Readonly<Record<JobLink['how'], string>> = { from: 'written in', image: 'runs in', service: 'runs beside', base: 'builds on', builds: 'builds', pushes: 'pushes', installs: 'installs', deploys: 'delivers to', starts: 'starts a pipeline in' };
+    const job: WorksJob | undefined = part.job;
+    if (job !== undefined) {
+      const stage = works.stages.find((one) => one.jobs.some((other) => other.id === part.id))?.name;
+      return [
+        h('header', { class: 'readout-head' }, icon('play'), h('h3', {}, exact(job.name))),
+        h('p', { class: 'readout-facts' }, h('span', {}, stage === undefined ? 'Job' : `Job in the stage ${stage}`), job.manual && h('span', {}, 'started by a click'), job.place !== undefined && placeLink(this.shell, job.place)),
+        h('p', {}, exact(words?.text ?? '')),
+        ...(job.links.length === 0
+          ? []
+          : [
+              h('h4', {}, `Has to do with ${job.links.length}`),
+              h(
+                'ul',
+                { class: 'readout-edges' },
+                ...job.links.map((link) =>
+                  h(
+                    'li',
+                    { class: link.blocked === true ? 'blocked' : '' },
+                    h('span', { class: 'muted' }, verbs[link.how]),
+                    this.partButton(link.to),
+                    link.label !== undefined && h('code', {}, exact(link.label)),
+                    link.certainty === 'guessed' && h('span', { class: 'certainty guessed' }, icon('question'), h('span', {}, 'A guess')),
+                    link.blocked === true && h('span', { class: 'state err' }, icon('noEntry'), h('span', {}, 'Blocked: jobs here do not reach it')),
+                    link.place !== undefined && placeLink(this.shell, link.place),
+                  ),
+                ),
+              ),
+            ]),
+        ...(job.environment === undefined ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Delivers to '), this.partButton(environmentId(job.environment)))]),
+        ...(job.needs.length === 0 ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Waits for '), ...job.needs.flatMap((name, index) => [index > 0 && ', ', works.parts.has(jobId(name)) ? this.partButton(jobId(name)) : exact(name)]))]),
+        ...(job.artifacts.length === 0 ? [] : [h('p', {}, h('span', { class: 'muted' }, 'Hands on '), ...job.artifacts.slice(0, 8).flatMap((path, index) => [index > 0 && ', ', h('code', {}, exact(path))]))]),
+      ];
+    }
+    const near = works.ways.filter((way) => way.to === part.id || way.from === part.id).map((way) => (way.to === part.id ? way.from : way.to));
+    return [
+      h('header', { class: 'readout-head' }, icon('server'), h('h3', {}, exact(part.title))),
+      h('p', { class: 'readout-facts' }, h('span', {}, part.kind === 'environment' ? 'Environment' : part.sub)),
+      h('p', {}, exact(words?.text ?? '')),
+      ...(near.length === 0 ? [] : [h('ul', { class: 'readout-edges' }, ...[...new Set(near)].map((id) => h('li', {}, this.partButton(id))))]),
+    ];
   }
 
   /** Sets what is lit, dimmed and found on everything that is drawn. */
@@ -1317,6 +1564,7 @@ export class MapPart implements Part {
     if (laid === undefined) {
       return;
     }
+    this.markScene();
     const selected = this.selected;
     const all = selected === undefined ? new Set<string>() : this.web.dependents(selected);
     // On a map of some size, everything that depends on a thing through others is most of
@@ -1410,7 +1658,7 @@ export class MapPart implements Part {
       );
     const rest = all.size - Math.min(direct.length, 40);
     // In the picture, what depends on it through others is only hinted at where that is much.
-    const drawn = this.selected === node.id && this.mode === 'picture' && (this.laid?.nodes.length ?? 0) > SMALL_MAP ? this.web.dependents(node.id).size - this.web.users(node.id).size : 0;
+    const drawn = this.selected === node.id && this.mode === 'graph' && (this.laid?.nodes.length ?? 0) > SMALL_MAP ? this.web.dependents(node.id).size - this.web.users(node.id).size : 0;
     const everything = toggle(this.everything, 'Show everything that depends on it', (on) => {
       this.everything = on;
       this.mark();
@@ -1489,8 +1737,14 @@ export class MapPart implements Part {
       return;
     }
     const selected = this.selected === undefined ? undefined : this.byId.get(this.selected);
-    if (selected !== undefined && this.mode === 'picture') {
-      set(this.readout, ...this.describe(selected), h('p', { class: 'readout-foot' }, button('Back to the overview', { class: 'link' }, () => this.select(undefined))));
+    const foot = h('p', { class: 'readout-foot' }, button('Back to the overview', { class: 'link' }, () => this.select(undefined)));
+    if (selected !== undefined && this.mode !== 'list') {
+      set(this.readout, ...this.describe(selected), foot);
+      return;
+    }
+    const part = this.selected === undefined ? undefined : this.works?.parts.get(this.selected);
+    if (part !== undefined && selected === undefined && this.mode !== 'list') {
+      set(this.readout, ...this.describePart(part), foot);
       return;
     }
     const slot = h('div', { class: 'change-slot' });
@@ -1509,7 +1763,7 @@ export class MapPart implements Part {
       map.nodes.length <= 1 && nothing('graph', 'Nothing is connected yet.', h('p', { class: 'muted' }, 'Once a pipeline file names a component, an image or another repository, it appears here.')),
       map.findings.length > 0 && h('ul', { class: 'findings-list' }, ...map.findings.map((finding) => findingRow(this.shell, finding, () => slot))),
       slot,
-      this.mode === 'picture' &&
+      this.mode === 'graph' &&
         laid.groups.length > 0 &&
         h(
           'div',
@@ -1571,12 +1825,30 @@ export class MapPart implements Part {
       group.nodes.push(node);
       groups.set(key, group);
     }
-    if (wanted.length === 0) {
+    // The jobs of the pipeline are no entries of the map: they have a group of their own.
+    const jobs = [...(this.works?.parts.values() ?? [])].filter((part) => part.kind === 'job' && (this.query === '' || hits.has(part.id)));
+    if (wanted.length + jobs.length === 0) {
       set(this.listing, nothing('search', 'Nothing on the map matches this.'));
       return;
     }
+    const jobRow = (part: WorksPart): HTMLElement => {
+      const open = part.id === this.selected;
+      const row = button(
+        part.title,
+        { class: 'list-row', 'aria-expanded': String(open) },
+        () => this.select(open ? undefined : part.id),
+        icon('play'),
+        h('span', { class: 'list-name' }, exact(part.title)),
+        h('span', { class: 'muted' }, exact(part.sub)),
+        part.blocked === true && h('span', { class: 'state err' }, icon('noEntry'), h('span', {}, 'Blocked')),
+        h('span', { class: 'muted list-counts' }, `has to do with ${part.job?.links.length ?? 0}`),
+      );
+      return h('li', { class: open ? 'open' : '' }, row, open && h('div', { class: 'list-detail' }, ...this.describePart(part).slice(1)));
+    };
     const blockedFrom = new Set(map.edges.filter((edge) => edge.blocked === true).map((edge) => edge.from));
-    set(this.listing, 
+    set(
+      this.listing,
+      jobs.length > 0 && h('section', { class: 'list-group' }, h('h3', {}, 'Jobs', h('span', { class: 'muted' }, String(jobs.length))), h('ul', {}, ...jobs.map(jobRow))),
       ...[...groups.values()].map((group) =>
         h(
           'section',
