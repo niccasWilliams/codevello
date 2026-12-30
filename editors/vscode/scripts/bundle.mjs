@@ -43,8 +43,15 @@ await build({
   entryPoints: [at('src/workbench/page/main.ts')],
   outfile: at('dist/workbench.js'),
 });
+await build({
+  ...shared,
+  platform: 'browser',
+  format: 'iife',
+  entryPoints: [at('src/pyproject/page/main.ts')],
+  outfile: at('dist/pyproject.js'),
+});
 // The sheets are put together from their parts; nothing in them refers to a file.
-for (const page of ['webview', 'settings', 'workbench']) {
+for (const page of ['webview', 'settings', 'workbench', 'pyproject']) {
   await build({ ...shared, entryPoints: [at(`src/webview/style/${page}.css`)], outfile: at(`dist/${page}.css`) });
 }
 
@@ -67,10 +74,10 @@ if (tests) {
     ...shared,
     platform: 'browser',
     format: 'iife',
-    entryPoints: [at('test/harness/host.ts'), at('test/harness/strip.ts'), at('test/harness/chat.ts')],
+    entryPoints: [at('test/harness/host.ts'), at('test/harness/strip.ts'), at('test/harness/chat.ts'), at('test/harness/pyproject.ts')],
     outdir: at('out/harness'),
   });
-  for (const file of ['workbench.html', 'strip.html', 'chat.html', 'theme.css']) {
+  for (const file of ['workbench.html', 'strip.html', 'chat.html', 'pyproject.html', 'theme.css']) {
     copyFileSync(at('test/harness', file), at('out/harness', file));
   }
 }

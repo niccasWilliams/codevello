@@ -1,0 +1,871 @@
+/* The page beside a pyproject.toml: one column that reads from top to bottom, every entry a
+   line that leads to its place in the text. Lists on the page itself, no boxes. The accent
+   marks the entry the cursor of the editor is in, and nothing else. */
+
+@import './base.css';
+
+body.pyproject-page {
+  overflow: auto;
+  background: var(--vscode-editor-background);
+}
+
+.pyproject {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: var(--s5) var(--s7) 72px;
+}
+
+.pyproject .mono {
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  overflow-wrap: anywhere;
+}
+
+.pyproject .count {
+  color: var(--muted);
+  font-size: var(--small);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.pyproject .file {
+  margin-bottom: var(--s4);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0;
+  font-family: var(--mono);
+  font-weight: 400;
+}
+
+.pyproject .empty {
+  padding: var(--s3) var(--s4);
+}
+
+.pyproject .lead {
+  padding: 0 var(--s4);
+  margin-bottom: var(--s3);
+  max-width: 72ch;
+}
+
+/* ----- a line that says how things stand ----- */
+
+.pyproject .status-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.pyproject .status-line > .icon,
+.pyproject .status-line > .spin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+}
+
+.pyproject .status-line.info > .icon,
+.pyproject .status-line.busy > .spin {
+  color: var(--muted);
+}
+
+.notices {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  gap: var(--s3);
+  background: var(--vscode-editor-background);
+}
+
+.notices:not(:empty) {
+  padding: var(--s2) 0 var(--s4);
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s5);
+  padding: var(--s4) var(--s5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+}
+
+.notice > button {
+  flex: none;
+}
+
+/* Said by the line and its sign, not by a filled block: it comes and goes while one types. */
+.notice.broken {
+  border-color: var(--vscode-inputValidation-errorBorder, var(--err));
+}
+
+/* What needs a look, at the top: a rule in the colour of its sign, and the sign itself. */
+.pyproject .findings-line {
+  margin: var(--s3) 0 var(--s2);
+  padding: var(--s3) var(--s4);
+  border-left: 2px solid var(--warn);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--tint);
+}
+
+.pyproject .findings-line.err {
+  border-left-color: var(--err);
+}
+
+/* ----- an entry that leads to its line ----- */
+
+.pyproject .jump {
+  display: flex;
+  align-items: baseline;
+  gap: 0 var(--s5);
+  width: 100%;
+  min-height: var(--row);
+  padding: 3px var(--s4);
+  text-align: left;
+  border-radius: var(--radius);
+  border: 0;
+  scroll-margin: 56px 0 24px;
+}
+
+.pyproject .jump:hover {
+  background: var(--vscode-list-hoverBackground, var(--tint));
+}
+
+.pyproject .jump:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Where the cursor of the editor is. Said to a screen reader by aria-current. */
+.pyproject .jump.at-cursor {
+  background: var(--tint);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.vscode-high-contrast .pyproject .jump.at-cursor,
+.vscode-high-contrast-light .pyproject .jump.at-cursor {
+  outline: 1px dashed var(--vscode-contrastActiveBorder, var(--accent));
+  outline-offset: -1px;
+}
+
+.line-no {
+  flex: none;
+  margin-left: auto;
+  min-width: 3ch;
+  text-align: right;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--micro);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.jump:hover .line-no,
+.jump:focus-visible .line-no,
+.jump.at-cursor .line-no {
+  opacity: 1;
+  color: var(--fg);
+}
+
+/* ----- the project ----- */
+
+.head {
+  display: grid;
+  gap: var(--s2);
+}
+
+.head .title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s3);
+  min-width: 0;
+}
+
+.head h1 {
+  min-width: 0;
+  font-size: 1.7em;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.head .jump.name,
+.head .jump.version {
+  width: auto;
+}
+
+/* The name and the version stand as a title: their lines are said to whoever rests on them. */
+.head .name .line-no,
+.head .version .line-no {
+  display: none;
+}
+
+.head .name.unnamed {
+  display: block;
+  padding: 3px var(--s4);
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.head .version .mono {
+  font-size: 1.1em;
+  color: var(--muted);
+}
+
+.head .description {
+  font-size: 1.06em;
+  line-height: 1.45;
+}
+
+.head .description > span:first-child {
+  max-width: 68ch;
+}
+
+.facts {
+  display: grid;
+  margin-top: var(--s3);
+}
+
+.jump.fact {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  column-gap: var(--s5);
+}
+
+.fact-label {
+  color: var(--muted);
+}
+
+.head .meta {
+  padding: var(--s3) var(--s4) 0;
+  font-size: var(--small);
+}
+
+/* ----- the parts ----- */
+
+.parts-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: var(--s1);
+  margin-top: var(--s6);
+  padding: var(--s3) 0;
+  overflow-x: auto;
+  background: var(--vscode-editor-background);
+  border-bottom: 1px solid var(--line);
+}
+
+.parts-bar button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s3);
+  flex: none;
+  white-space: nowrap;
+}
+
+.part {
+  margin-top: var(--s7);
+  scroll-margin-top: 44px;
+}
+
+.part-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: 0 var(--s4) var(--s3);
+  margin-bottom: var(--s3);
+  font-size: 1.08em;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+
+.part-title .icon {
+  color: var(--muted);
+}
+
+.rows {
+  display: grid;
+}
+
+/* ----- dependencies ----- */
+
+.group {
+  padding: var(--s3) 0 var(--s5);
+  border-radius: var(--radius);
+}
+
+.group + .group,
+.tool + .tool {
+  border-top: 1px solid var(--line);
+}
+
+.group h3,
+.tool h3 {
+  font-size: 1em;
+  font-weight: 400;
+}
+
+.group-word,
+.tool-name {
+  font-weight: 600;
+}
+
+.group-name {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--code);
+}
+
+.group-sub,
+.used-by {
+  padding: 0 var(--s4);
+  font-size: var(--small);
+  max-width: 78ch;
+}
+
+.used-by {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+}
+
+.used-by .icon {
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+}
+
+.used-by .guess {
+  font-style: italic;
+}
+
+.group .rows {
+  margin-top: var(--s3);
+}
+
+.typed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  max-width: 100%;
+  padding-left: 5px;
+  border-radius: 3px;
+  color: var(--fg);
+  background: var(--code);
+  vertical-align: middle;
+}
+
+.typed .copy {
+  width: 20px;
+  height: 20px;
+}
+
+.typed .copy .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.typed .copy.done {
+  color: var(--ok);
+}
+
+/* A dependency is two lines: its sign, name and what is installed, then what the line means.
+   What is written stands in the text beside the page, and is said to whoever rests here. */
+.jump.dep-main {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  column-gap: var(--s4);
+  align-items: baseline;
+}
+
+.held {
+  grid-area: 1 / 1;
+  align-self: center;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.held.fixed {
+  color: var(--fg);
+}
+
+.pyproject .held-sign {
+  width: 14px;
+  height: 14px;
+}
+
+.dep-name {
+  grid-area: 1 / 2;
+  min-width: 0;
+}
+
+.dep-name .extras {
+  color: var(--muted);
+}
+
+.dep-installed {
+  grid-area: 1 / 3;
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.dep-installed-word {
+  color: var(--muted);
+}
+
+.dep-main .line-no {
+  grid-area: 1 / 4;
+}
+
+.dep-means {
+  grid-area: 2 / 2 / 3 / 4;
+  min-width: 0;
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.dep-note {
+  color: var(--muted);
+}
+
+/* The signs of the part, said once. */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  padding: 0 var(--s4) var(--s2);
+  font-size: var(--small);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  white-space: nowrap;
+}
+
+/* An entry that needs a look: a rule in the colour of its sign runs down both of its lines. */
+.dep.has-finding {
+  position: relative;
+}
+
+.dep.has-finding::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--warn);
+}
+
+.dep.has-finding.err::before {
+  background: var(--err);
+}
+
+.dep.has-finding .dep-name {
+  font-weight: 600;
+}
+
+/* The sign stays beside its words, which break in their own room if the page is narrow. */
+.finding {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: 0 var(--s4) var(--s3) calc(var(--s4) + 16px + var(--s4));
+}
+
+.finding > .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.finding > span {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.finding > button {
+  flex: none;
+}
+
+/* ----- sources, commands, settings ----- */
+
+.jump.src {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) auto;
+  column-gap: var(--s5);
+}
+
+.src-kind {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  color: var(--muted);
+  align-self: start;
+  min-height: 20px;
+}
+
+.src-kind .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.src > .src-name,
+.src > .src-address,
+.src > .src-hidden,
+.src > .src-says {
+  grid-column: 2;
+}
+
+.src > .line-no {
+  grid-area: 1 / 3;
+}
+
+.src-name {
+  font-weight: 600;
+}
+
+.src-address {
+  color: var(--muted);
+}
+
+.src-hidden {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-size: var(--small);
+}
+
+.src-hidden .icon {
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+}
+
+.src-says {
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.jump.cmd-main {
+  display: grid;
+  grid-template-columns: minmax(0, 10fr) 104px minmax(0, 20fr) auto;
+  column-gap: var(--s5);
+}
+
+.cmd-name {
+  grid-area: 1 / 1;
+  font-weight: 600;
+}
+
+.cmd-kind {
+  grid-area: 1 / 2;
+  font-size: var(--small);
+}
+
+.cmd-runs {
+  grid-area: 1 / 3;
+}
+
+.cmd-main .line-no {
+  grid-area: 1 / 4;
+}
+
+.cmd-says {
+  grid-area: 2 / 3;
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.cmd-how {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s5);
+  padding: 0 var(--s4) var(--s3);
+  font-size: var(--small);
+}
+
+.cmd-how .used-by {
+  padding: 0;
+}
+
+.jump.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  column-gap: var(--s5);
+}
+
+.setting-value {
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* ----- tools ----- */
+
+.tool {
+  padding: var(--s3) 0 var(--s4);
+  border-radius: var(--radius);
+}
+
+/* What a tool does breaks in its own room, so the line number keeps its place. */
+.tool-head > .tool-name {
+  flex: none;
+}
+
+.tool-head > .tool-does {
+  min-width: 0;
+}
+
+.tool-says {
+  padding: 0 var(--s4) var(--s2);
+  max-width: 76ch;
+}
+
+.settings-list {
+  margin-top: var(--s2);
+}
+
+.settings-list > summary {
+  width: fit-content;
+  padding: 2px var(--s4);
+  color: var(--muted);
+  font-size: var(--small);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.settings-list > summary:hover {
+  color: var(--fg);
+}
+
+.settings-list > .rows {
+  margin: var(--s2) 0 0 var(--s5);
+  border-left: 1px solid var(--line);
+}
+
+.settings-list > p {
+  padding: 0 var(--s4) 0 var(--s6);
+  font-size: var(--small);
+}
+
+/* ----- build ----- */
+
+.build-head {
+  flex-wrap: wrap;
+}
+
+.build-backend {
+  color: var(--muted);
+}
+
+/* ----- the pipeline: a solid rule was read, a dashed one is a guess ----- */
+
+.use {
+  margin-left: var(--s4);
+  border-left: 2px solid var(--line-strong);
+}
+
+.use + .use {
+  margin-top: var(--s3);
+}
+
+/* A further use of the job above: its name is said once to the eye, and every time to a reader. */
+.use + .use.again {
+  margin-top: 0;
+}
+
+.use.again .use-job {
+  opacity: 0;
+}
+
+.use.guessed {
+  border-left-style: dashed;
+}
+
+.use-main {
+  display: grid;
+  grid-template-columns: minmax(0, 9fr) 96px minmax(0, 22fr) auto;
+  column-gap: var(--s5);
+  padding: 3px var(--s4);
+}
+
+.jump.use-main {
+  display: grid;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.use-job {
+  grid-area: 1 / 1;
+  font-weight: 600;
+}
+
+.use-does {
+  grid-area: 1 / 2;
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.use-says {
+  grid-area: 1 / 3;
+}
+
+.use-main .line-no {
+  grid-area: 1 / 4;
+}
+
+.use-main > .use-runs,
+.use-main > .certainty,
+.use-main > .use-from {
+  grid-column: 3;
+  font-size: var(--small);
+}
+
+.use-runs {
+  color: var(--muted);
+}
+
+.pyproject .certainty {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  color: var(--muted);
+}
+
+.pyproject .certainty.guessed {
+  font-style: italic;
+}
+
+.pyproject .certainty .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+}
+
+.use-about {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  padding: 0 var(--s2) var(--s2);
+}
+
+.use-about .about {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.use-about .about .icon {
+  width: 11px;
+  height: 11px;
+}
+
+@keyframes pyproject-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+
+  to {
+    background: transparent;
+  }
+}
+
+.flash {
+  animation: pyproject-flash 1100ms var(--ease);
+}
+
+/* ----- a narrow tab: every entry under its name ----- */
+
+/* Beside the text the page has about half the window. An entry then says in its first line
+   what it is, and below it the rest: never a column for every word. */
+@media (max-width: 620px) {
+  .pyproject {
+    padding: var(--s4) var(--s4) 56px;
+  }
+
+  .jump.cmd-main,
+  .use-main,
+  .jump.src {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--s4);
+  }
+
+  .cmd-main > .cmd-name,
+  .use-main > .use-job,
+  .src > .src-kind {
+    grid-area: 1 / 1;
+  }
+
+  .cmd-main > .cmd-kind,
+  .use-main > .use-does,
+  .src > .src-name {
+    grid-area: 1 / 2;
+  }
+
+  .cmd-main > .line-no,
+  .use-main > .line-no,
+  .src > .line-no {
+    grid-area: 1 / 3;
+  }
+
+  .cmd-main > .cmd-runs,
+  .cmd-main > .cmd-says,
+  .use-main > .use-says,
+  .use-main > .use-runs,
+  .use-main > .certainty,
+  .use-main > .use-from,
+  .src > .src-address,
+  .src > .src-hidden,
+  .src > .src-says {
+    grid-area: auto / 1 / auto / 3;
+  }
+
+  .cmd-main > .cmd-runs {
+    color: var(--muted);
+  }
+
+  .src > .src-kind {
+    align-self: baseline;
+    min-height: 0;
+  }
+
+  /* A further use of the job above has no name to keep a place for. */
+  .use.again .use-job {
+    display: none;
+  }
+
+  .use.again .use-does {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .notice {
+    flex-direction: column;
+  }
+
+  /* Every part stays in sight: a row that scrolls sideways would hide the last ones. */
+  .parts-bar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash {
+    animation: none;
+  }
+}

@@ -20,6 +20,7 @@ mod packages;
 mod parts;
 mod pipeline;
 mod plan;
+mod pyproject;
 mod quote;
 mod store;
 mod task;
@@ -49,6 +50,7 @@ pub use overview::{overview, Overview};
 pub use parts::{Aspect, Way};
 pub use pipeline::{pipeline, WrittenPipeline};
 pub use plan::{Plan, Step};
+pub use pyproject::{pyproject, Pyproject};
 pub use store::{Private, Trouble, PRIVATE_FILE};
 pub use task::{align, install, make_folder, new_folder, start, Task};
 pub use template::{

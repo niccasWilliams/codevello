@@ -10,6 +10,16 @@ version. What changed in the program is in the
   asks once for each, with its name and place: once, for this chat or always. The folders open
   in the window need no question. It never changes anything there, in no mode. **Behavior** in
   the settings lists what may always be read, takes it back and turns all of it off.
+- **`pyproject.toml` beside its text.** A button in the title bar of the file (`Ctrl+K V`) opens a
+  page that says what the file means, most important first: the project, the dependencies by group
+  with each constraint in words, the sources, the commands, every tool with what is set in one
+  sentence, the build system, and what the jobs of the GitLab pipeline use of it.
+- Beside the text the page has half the window, so a dependency is two lines: its name with the
+  version that is installed, and what its constraint means. A small sign says how firmly the
+  version is held, and a version that is behind or does not exist stands out, at the top too.
+- Every entry leads to its line, the entry the cursor is in is marked, and the page follows the
+  text while you type. If the text cannot be read, it says at which line and keeps what it showed.
+- A user, a password or a token in the address of a source is never shown.
 
 ## 0.4.1
 

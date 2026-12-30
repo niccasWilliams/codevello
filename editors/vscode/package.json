@@ -250,6 +250,12 @@
         "enablement": "codevello.canDecide"
       },
       {
+        "command": "codevello.showPyproject",
+        "title": "Open Preview to the Side",
+        "category": "Codevello",
+        "icon": "$(open-preview)"
+      },
+      {
         "command": "codevello.gitlab.addRoot",
         "title": "Add Folder with GitLab Repositories…",
         "category": "Codevello"
@@ -350,6 +356,10 @@
       ],
       "commandPalette": [
         {
+          "command": "codevello.showPyproject",
+          "when": "resourceFilename == pyproject.toml && resourceScheme == file"
+        },
+        {
           "command": "codevello.previousChats",
           "when": "codevello.canOpenChats"
         },
@@ -410,6 +420,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "codevello.showPyproject",
+          "when": "resourceFilename == pyproject.toml && resourceScheme == file && !isInDiffEditor",
+          "group": "navigation@1"
+        },
         {
           "command": "codevello.allowChange",
           "when": "resourceScheme == codevello-review",
@@ -494,6 +509,12 @@
         "command": "codevello.openChats",
         "key": "ctrl+alt+j",
         "mac": "cmd+alt+j"
+      },
+      {
+        "command": "codevello.showPyproject",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorTextFocus && resourceFilename == pyproject.toml && resourceScheme == file"
       }
     ],
     "configuration": {

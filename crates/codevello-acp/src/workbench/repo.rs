@@ -172,6 +172,9 @@ pub(super) async fn handle(
     if ["template", "distance", "module"].contains(&action) {
         return template::handle(server, root, action, request).await;
     }
+    if action == "pyproject" {
+        return super::pyproject::handle(server, root, request).await;
+    }
     if ![
         "environment",
         "overview",

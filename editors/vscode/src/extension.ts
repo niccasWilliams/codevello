@@ -18,6 +18,7 @@ import { unlinked } from './shared/untrusted';
 import { isPart } from './shared/workbenchMessages';
 import { type Problem, type Request, request } from './shared/problems';
 import { GitlabHelp } from './gitlab/help';
+import { PyprojectView } from './pyproject/view';
 import { offerInTerminals, openInTerminal } from './terminal';
 import { VersionLenses } from './workbench/lenses';
 import { OverviewStrip } from './workbench/overview';
@@ -35,6 +36,7 @@ export interface TestApi {
   readonly workbench: WorkbenchPanel;
   readonly overview: OverviewStrip;
   readonly lenses: VersionLenses;
+  readonly pyproject: PyprojectView;
 }
 
 /** How long the editor may move the cursor before the context shown follows. */
@@ -147,6 +149,11 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   const gitlabHelp = new GitlabHelp(context.extensionPath, (line) => log.info(line));
   const overview: OverviewStrip = new OverviewStrip(context.workspaceState, controller, view, () => workbench.source, (line) => log.warn(line));
   const lenses: VersionLenses = new VersionLenses(controller, () => workbench.source);
+  const pyproject = new PyprojectView(context.extensionUri, controller, {
+    command: (name) => void vscode.commands.executeCommand({ showLog: 'codevello.showLog', restart: 'codevello.restart', manageTrust: 'workbench.trust.manage' }[name]),
+    changeVersion: (use) => workbench.show('versions', { kind: 'changeVersion', use }),
+    log: (line) => log.warn(line),
+  });
   const review = new Review(controller, diffs);
   let waited = 0;
   let keepsChats: boolean | undefined;
@@ -196,6 +203,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     workbench,
     overview,
     lenses,
+    pyproject,
     review,
     gitlabHelp,
     controller.onDidChange(() => {
@@ -287,13 +295,14 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     vscode.commands.registerCommand('codevello.previewAction', (action?: unknown) => workbench.propose(action)),
     vscode.commands.registerCommand('codevello.gitlabSignIn', () => workbench.show(undefined, { kind: 'signIn' })),
     vscode.commands.registerCommand('codevello.changeVersion', (use?: unknown) => workbench.show('versions', typeof use === 'string' && use !== '' ? { kind: 'changeVersion', use } : undefined)),
+    vscode.commands.registerCommand('codevello.showPyproject', (file?: unknown) => pyproject.show(file instanceof vscode.Uri ? file : undefined)),
     vscode.commands.registerCommand('codevello.showOverview', () => overview.set(true)),
     vscode.commands.registerCommand('codevello.hideOverview', () => overview.set(false)),
     // The way to a first connection that the walkthroughs and older habits know.
     vscode.commands.registerCommand('codevello.setupConnection', () => settings.show('connections')),
   );
   offerInTerminals(context.environmentVariableCollection, program(context.extensionPath));
-  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, tabs, settings, workbench, overview, lenses } : undefined;
+  return context.extensionMode === vscode.ExtensionMode.Test ? { controller, view, tabs, settings, workbench, overview, lenses, pyproject } : undefined;
 }
 
 export function deactivate(): void {

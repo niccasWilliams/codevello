@@ -14,6 +14,7 @@ import { cursorInPrompt, inView, page, pause, type, until } from './asking';
 import { elsewhere, type Tools as ElsewhereTools } from './elsewhere';
 import { gitlab } from './gitlab';
 import { workbench } from './workbench';
+import { pyproject } from './pyproject';
 import { StandIn, type StandInOptions } from '../standin/workbench';
 import { handOver } from './handOver';
 import { AFTER, ANSWERS, BEFORE, COMMAND, FOLDER, GUIDE, MODEL, MODELS, NOTES, PROMPTS, QUESTION, ROUTES, SAMPLE, STATUS, STREAM_OPENING, WATCH } from './model';
@@ -3102,7 +3103,7 @@ async function inOtherRepositories(api: TestApi): Promise<void> {
 }
 
 export async function run(): Promise<void> {
-  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, elsewhere: inOtherRepositories, untrusted, noFolder, readme, works, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name), click: (selector) => page('clickWindow', selector) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }) };
+  const scenarios: Record<string, (api: TestApi) => Promise<void>> = { turn, changes, settings, chats, several, elsewhere: inOtherRepositories, untrusted, noFolder, readme, works, older, gitlab: () => gitlab({ until, shot, theme, key: (name) => page('press', name), click: (selector) => page('clickWindow', selector) }), workbench: (api) => workbench(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickWorkbench', selector), hold: (selector) => page('holdWorkbench', selector), release: () => page('release', ''), read: (expression) => page('readWorkbench', expression), readChat: (expression) => page('read', expression) }), pyproject: (api) => pyproject(api, { until, shot, theme, key: (name) => page('press', name), project: PROJECT, click: (selector) => page('clickPyproject', selector), read: (expression) => page('readPyproject', expression), readWorkbench: (expression) => page('readWorkbench', expression) }) };
   const name = process.env['CODEVELLO_E2E_SCENARIO'] ?? 'turn';
   const scenario = scenarios[name];
   assert.ok(scenario, `unknown scenario ${name}`);

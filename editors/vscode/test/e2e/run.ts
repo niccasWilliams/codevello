@@ -16,7 +16,7 @@ import { serve } from './shots';
 /** The extension to run: this checkout, or a folder an editor installed a package into. */
 const EXTENSION = resolve(process.env['CODEVELLO_E2E_EXTENSION'] ?? join(__dirname, '../..'));
 /** What `npm run test:e2e` runs. `readme` only takes the picture for the README, when named. */
-const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'elsewhere', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'reload'] as const;
+const SCENARIOS = ['turn', 'changes', 'settings', 'chats', 'several', 'elsewhere', 'untrusted', 'noFolder', 'gitlab', 'workbench', 'pyproject', 'reload'] as const;
 /** How many editors one scenario may start, one after the other, on the same folder. */
 const MAX_STARTS = 2;
 /** Which editor to download: `stable`, or a version such as the oldest the manifest allows. */

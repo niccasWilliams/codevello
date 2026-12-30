@@ -60,7 +60,7 @@ pub(crate) struct Manifest {
     pub indexes: Vec<String>,
 }
 
-fn line_of(text: &str, at: usize) -> usize {
+pub(crate) fn line_of(text: &str, at: usize) -> usize {
     text[..at.min(text.len())].matches('\n').count() + 1
 }
 
@@ -81,7 +81,7 @@ fn version_in(spec: &str) -> Option<Range<usize>> {
 }
 
 /// A package that is taken from Git: `git+https://git.example.com/a/b.git@v1`.
-fn from_git(address: &str, sign: char) -> Option<(Project, Option<&str>)> {
+pub(crate) fn from_git(address: &str, sign: char) -> Option<(Project, Option<&str>)> {
     let bare = address.strip_prefix("git+").unwrap_or(address);
     let (bare, reference) = if sign == '#' {
         let (bare, reference) = bare
@@ -103,10 +103,10 @@ fn from_git(address: &str, sign: char) -> Option<(Project, Option<&str>)> {
     Some((Project::from_address(bare)?, reference))
 }
 
-struct Taken<'a> {
-    text: &'a str,
-    path: &'a str,
-    ecosystem: Ecosystem,
+pub(crate) struct Taken<'a> {
+    pub text: &'a str,
+    pub path: &'a str,
+    pub ecosystem: Ecosystem,
 }
 
 impl Taken<'_> {
@@ -162,44 +162,85 @@ impl Taken<'_> {
     }
 
     /// `sdk[http]>=1.2 ; python_version > "3.9"`, as Python writes a dependency.
-    fn requirement(&self, line: &str, within: &Range<usize>) -> Option<Raw> {
-        static NAME: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^\s*([A-Za-z0-9][\w.\-]*)\s*(?:\[[^\]]*\])?\s*")
-                .expect("the pattern is valid")
-        });
-        let name = NAME.captures(line)?;
-        let (whole, name) = (name.get(0)?, name.get(1)?);
-        let rest = &line[whole.end()..];
-        if let Some(address) = rest.strip_prefix('@') {
-            let address = address.split_whitespace().next()?;
+    pub(crate) fn requirement(&self, line: &str, within: &Range<usize>) -> Option<Raw> {
+        let parts = Requirement::of(line)?;
+        if let Some(address) = parts.address {
             let git = from_git(address, '@').filter(|_| address.starts_with("git+"))?;
-            return Some(self.with_git(name.as_str(), git, within));
+            return Some(self.with_git(parts.name, git, within));
         }
-        let has_hash = rest.contains("--hash") || rest.trim_end().ends_with('\\');
-        let spec = rest.split(';').next()?.split(" --").next()?;
-        if !spec.is_empty()
-            && !spec
-                .trim_start()
-                .starts_with(['=', '<', '>', '~', '!', '('])
-        {
-            return None;
-        }
-        let mut raw = self.with_spec(name.as_str(), spec, within);
+        let mut raw = self.with_spec(parts.name, parts.spec, within);
         if raw.written.is_none() {
             // Behind the name and its extras is the place for a version that is not there.
-            let named = line[..whole.end()].trim();
-            raw.edit = find(self.text, within, named).map(|place| Edit {
+            raw.edit = find(self.text, within, parts.named).map(|place| Edit {
                 range: place.end..place.end,
                 before: "==".to_owned(),
                 after: String::new(),
                 quote: false,
             });
         }
-        if has_hash {
+        if parts.has_hash {
             // The hash belongs to the version and would have to change with it.
             raw.edit = None;
         }
         Some(raw)
+    }
+}
+
+/// A dependency as Python writes it, taken apart.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Requirement<'a> {
+    pub name: &'a str,
+    pub extras: Vec<&'a str>,
+    /// What stands behind `@`: where it comes from in place of an index.
+    pub address: Option<&'a str>,
+    /// The versions that are allowed. Empty where none is named.
+    pub spec: &'a str,
+    /// The condition behind `;`.
+    pub marker: Option<&'a str>,
+    /// The name with its extras, as written.
+    named: &'a str,
+    has_hash: bool,
+}
+
+impl<'a> Requirement<'a> {
+    /// `None` for what is no dependency by name: a path, a link, an option.
+    pub fn of(line: &'a str) -> Option<Self> {
+        static NAME: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^\s*([A-Za-z0-9][\w.\-]*)\s*(?:\[([^\]]*)\])?\s*")
+                .expect("the pattern is valid")
+        });
+        let found = NAME.captures(line)?;
+        let (whole, name) = (found.get(0)?, found.get(1)?);
+        let extras = found.get(2).map_or("", |extras| extras.as_str());
+        let extras = extras.split(',').map(str::trim);
+        let rest = &line[whole.end()..];
+        let mut parts = Self {
+            name: name.as_str(),
+            extras: extras.filter(|extra| !extra.is_empty()).collect(),
+            address: None,
+            spec: "",
+            marker: None,
+            named: line[..whole.end()].trim(),
+            has_hash: rest.contains("--hash") || rest.trim_end().ends_with('\\'),
+        };
+        let condition = |marker: &'a str| Some(marker.trim()).filter(|marker| !marker.is_empty());
+        if let Some(address) = rest.strip_prefix('@') {
+            parts.address = Some(address.split_whitespace().next()?);
+            // An address may have a `;` of its own, so the condition stands apart from it.
+            parts.marker = address
+                .split_once(" ;")
+                .and_then(|(_, marker)| condition(marker));
+            return Some(parts);
+        }
+        let mut halves = rest.splitn(2, ';');
+        let spec = halves.next()?.split(" --").next()?;
+        let is_spec = spec.is_empty()
+            || spec
+                .trim_start()
+                .starts_with(['=', '<', '>', '~', '!', '(']);
+        parts.spec = spec;
+        parts.marker = halves.next().and_then(condition);
+        is_spec.then_some(parts)
     }
 }
 
@@ -310,13 +351,13 @@ fn npm_use(taken: &Taken, name: &str, value: &Node) -> Option<Raw> {
     (!spec.contains([':', '/'])).then(|| taken.with_spec(name, spec, &within))
 }
 
-type Value<'a> = Spanned<DeValue<'a>>;
+pub(crate) type Value<'a> = Spanned<DeValue<'a>>;
 
-fn table<'a, 'b>(value: Option<&'b Value<'a>>) -> Option<&'b DeTable<'a>> {
+pub(crate) fn table<'a, 'b>(value: Option<&'b Value<'a>>) -> Option<&'b DeTable<'a>> {
     value?.get_ref().as_table()
 }
 
-fn text_of<'b>(value: Option<&'b Value<'_>>) -> Option<&'b str> {
+pub(crate) fn text_of<'b>(value: Option<&'b Value<'_>>) -> Option<&'b str> {
     value?.get_ref().as_str()
 }
 
@@ -429,7 +470,7 @@ pub(crate) fn pyproject(text: &str, path: &str) -> Manifest {
     manifest
 }
 
-fn git_table(taken: &Taken, name: &str, value: &Value) -> Option<Raw> {
+pub(crate) fn git_table(taken: &Taken, name: &str, value: &Value) -> Option<Raw> {
     let about = value.get_ref().as_table()?;
     let project = Project::from_address(text_of(about.get("git"))?)?;
     let reference = ["tag", "rev", "branch"]
@@ -440,7 +481,7 @@ fn git_table(taken: &Taken, name: &str, value: &Value) -> Option<Raw> {
     Some(taken.with_git(name, git, &within))
 }
 
-fn poetry_use(taken: &Taken, name: &str, value: &Value) -> Option<Raw> {
+pub(crate) fn poetry_use(taken: &Taken, name: &str, value: &Value) -> Option<Raw> {
     if name == "python" {
         return None;
     }

@@ -67,6 +67,17 @@ Notable changes are listed here. The format follows
   version at every stop.
 - VS Code: questions above the map, such as **How is our image made?** and **What is blocked?**,
   where the map can answer them.
+- **A `pyproject.toml` as it reads.** `repo/pyproject` tells what the file says, with the line of
+  every entry: the project and the Python it needs, the dependencies by group and optional part with
+  each constraint in words and whether it is pinned, a range or open, the sources, the commands, every
+  tool with its settings in one sentence, the build system, and what the jobs of the GitLab pipeline
+  use of it. What is concluded from a name alone is marked as a guess. uv and PEP 621, Poetry,
+  dependency groups, Hatch and PDM are read, and a table of a tool the program does not know is listed
+  as written. User, password and tokens in the address of a source never leave the program.
+  [docs/workbench.md](docs/workbench.md#a-pyprojecttoml-as-it-reads) has the details.
+- VS Code: a button in the title bar of a `pyproject.toml` opens that view beside the text. It
+  follows the file while it is typed, leads from every entry to its line, and keeps the last state
+  that could be read while the text is broken.
 
 ### Changed
 
