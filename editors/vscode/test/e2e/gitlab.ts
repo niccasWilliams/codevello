@@ -106,6 +106,10 @@ export async function gitlab({ until, shot, key, theme }: Tools): Promise<void> 
   const beside = join(dirname(project), 'repos');
   repository(join(beside, 'ci-modules'), 'https://git.example.com/platform/ci-modules.git', { 'python.yml': PYTHON, 'deploy.yml': DEPLOY });
   git(join(beside, 'ci-modules'), 'tag', 'v1.0.0');
+  // The next version needs one more input, which must not be offered for the one asked for.
+  writeFileSync(join(beside, 'ci-modules', 'deploy.yml'), DEPLOY.replace('    replicas:', '    region:\n    replicas:'));
+  git(join(beside, 'ci-modules'), 'commit', '--quiet', '--all', '--message', 'Second');
+  git(join(beside, 'ci-modules'), 'tag', 'v1.1.0');
   repository(project, 'git@git.example.com:shop/storefront.git', { '.gitlab-ci.yml': PIPELINE });
   const uri = vscode.Uri.file(join(project, '.gitlab-ci.yml'));
   const hints = (): string[] => vscode.languages.getDiagnostics(uri).map((entry) => JSON.stringify(entry.code).replaceAll('"', ''));
@@ -138,13 +142,40 @@ export async function gitlab({ until, shot, key, theme }: Tools): Promise<void> 
   await pause(1500);
   await key('Enter');
   await until('its value', () => document.getText().includes('environment: staging\n      replicas: 2\n'));
+  // In a job, the list has its keywords, and choosing one goes on with its values.
+  const refill = async (text: string): Promise<void> => {
+    await editor.edit((change) => change.replace(new vscode.Range(new vscode.Position(0, 0), document.positionAt(document.getText().length)), text));
+  };
+  goTo(at('needs: [package]', 'needs: [package]'.length));
+  await key('Enter');
+  await pause(1500);
+  await shot('job-dark', SIZE);
+  await key('Escape');
+  await refill(PIPELINE);
+  // What is missing stands above the include, and a click makes fields of it.
+  await refill(PIPELINE.replace('    inputs:\n      environment: staging\n', ''));
+  const lenses = async (): Promise<vscode.Command[]> => {
+    const found = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri);
+    return found.flatMap((lens) => (lens.command === undefined ? [] : [lens.command]));
+  };
+  const titled = async (title: string): Promise<vscode.Command | undefined> => (await lenses()).find((command) => command.title === title);
+  await until('the missing input', async () => (await titled('1 required input missing: environment')) !== undefined);
+  await pause(1500);
+  goTo(at('/deploy.yml'));
+  await shot('missing-dark', SIZE);
+  const click = await titled('1 required input missing: environment');
+  await vscode.commands.executeCommand(click?.command ?? '', ...((click?.arguments ?? []) as unknown[]));
+  await until('the field with its first value', () => document.getText().includes('file: /deploy.yml\n    inputs:\n      environment: staging\n'));
+  await shot('fields-dark', SIZE);
+  await key('Escape');
+  await refill(PIPELINE);
   // A new line in a script opens nothing, or the next Enter would write what nobody wanted.
   goTo(at('ls -l dist', 'ls -l dist'.length));
   await key('Enter');
   await pause(1000);
   await key('Enter');
   await until('two empty lines', () => /ls -l dist\n[ -]*\n[ -]*\n/.test(document.getText()));
-  await editor.edit((change) => change.replace(new vscode.Range(new vscode.Position(0, 0), document.positionAt(document.getText().length)), PIPELINE));
+  await refill(PIPELINE);
 
   // Typed the way a hand does, so that the list opens by itself and keeps up with the word.
   const end = document.positionAt(document.getText().length);
@@ -207,7 +238,11 @@ export async function gitlab({ until, shot, key, theme }: Tools): Promise<void> 
   await theme('Default Light Modern');
   await shot('hint-light', SIZE);
   await vscode.commands.executeCommand('closeMarkersNavigation');
-  await editor.edit((change) => change.replace(new vscode.Range(at('.python-tets'), at('.python-tets', 12)), '.python-test'));
+  const wrong = new vscode.Range(at('.python-tets'), at('.python-tets', 3));
+  const actions = await vscode.commands.executeCommand<vscode.CodeAction[]>('vscode.executeCodeActionProvider', uri, wrong);
+  const right = actions.find((action) => action.title === 'Change to ".python-test"')?.command;
+  await vscode.commands.executeCommand(right?.command ?? '', ...((right?.arguments ?? []) as unknown[]));
+  await until('the name that was meant', () => !document.getText().includes('.python-tets'));
   // What was typed above is no whole job: the template leaves the script to it, and that is said.
   await until('only the hint about the other job', () => hints().join() === 'job-without-script');
 

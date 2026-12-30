@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { isCandidate } from '../../src/gitlab/candidate';
 import { Elsewhere, keywordPlaces } from '../../src/gitlab/elsewhere';
+import { Lists } from '../../src/gitlab/lists';
 import { Decoder, encode } from '../../src/gitlab/wire';
 
 test('messages arrive whole however the bytes are cut', () => {
@@ -42,7 +43,7 @@ test('the program starts only for files that may be a pipeline', () => {
 test('keywords are left to another extension only once it has explained one', async () => {
   let now = 0;
   const text = 'include:\n  - local: a.yml\nstages: [a]\nbuild:\n  image: x\n';
-  assert.deepEqual(keywordPlaces(text), [1, 28]);
+  assert.deepEqual(keywordPlaces(text), [1, 27]);
   const elsewhere = new Elsewhere(() => now);
   const asked: number[] = [];
   const answers = (known: readonly number[]) => (offset: number): Promise<boolean> => {
@@ -51,16 +52,16 @@ test('keywords are left to another extension only once it has explained one', as
   };
   // Installed, but without its schema: it stays silent, and is not asked with every key.
   assert.equal(await elsewhere.look(text, answers([])), false);
-  assert.equal(await elsewhere.look(text, answers([28])), false);
-  assert.deepEqual([asked, elsewhere.explained], [[1, 28], false]);
+  assert.equal(await elsewhere.look(text, answers([27])), false);
+  assert.deepEqual([asked, elsewhere.explained], [[1, 27], false]);
   now += 10_000;
-  assert.equal(await elsewhere.look(text, answers([28])), true);
+  assert.equal(await elsewhere.look(text, answers([27])), true);
   assert.equal(elsewhere.explained, true);
   now += 10_000;
-  assert.equal(await elsewhere.look(text, answers([28])), false, 'it is said once');
+  assert.equal(await elsewhere.look(text, answers([27])), false, 'it is said once');
   elsewhere.forget();
   assert.equal(elsewhere.explained, false);
-  assert.equal(await elsewhere.look('build:\n  script: x\n', answers([28])), false, 'nothing to ask about');
+  assert.equal(await elsewhere.look('build:\n  script: x\n', answers([27])), false, 'nothing to ask about');
 });
 
 test('the way to sign in is offered where the program names it', () => {
@@ -68,6 +69,22 @@ test('the way to sign in is offered where the program names it', () => {
   const lookup = readFileSync(join(process.cwd(), '../../crates/codevello-forge/src/lookup.rs'), 'utf8');
   const named = /message\.includes\('([^']+)'\)/.exec(help)?.[1] ?? 'nothing';
   assert.ok(lookup.replace(/\\\n\s*/g, '').includes(named), named);
+});
+
+test('a list opens after a new line or a click, once at a place, and not while moving about', () => {
+  const lists = new Lists();
+  lists.changed('a', ['\n    ']);
+  assert.equal(lists.comes('a', '2:5:4', false), true, 'a new line');
+  assert.equal(lists.comes('a', '2:6:4', false), false, 'an arrow key');
+  assert.equal(lists.comes('a', '2:5:4', true), false, 'closed at this place before');
+  assert.equal(lists.comes('a', '2:7:9', true), true, 'a click somewhere else');
+  assert.equal(lists.comes('a', '2:5:4', true), true, 'and back again');
+  for (const texts of [['x'], ['\n  stage: test'], ['\n', '\n'], []]) {
+    lists.changed('a', texts);
+    assert.equal(lists.comes('a', `3:1:${texts.length}`, false), false, JSON.stringify(texts));
+  }
+  lists.changed('a', ['\r\n']);
+  assert.equal(lists.comes('b', '1:1:1', false), false, 'another file');
 });
 
 const manifest = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {

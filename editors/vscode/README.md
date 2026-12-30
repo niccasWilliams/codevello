@@ -280,8 +280,13 @@ GitLab server, a component or file in a version you have not fetched is read fro
 
 - Templates for `extends`, jobs for `needs`, stages, inputs, variables and images are suggested
   with what they do and where they come from, across all repositories you have checked out.
-- Under `inputs:` a new line is enough: the inputs of the component are listed, required ones first,
-  and then their values.
+- The list opens by itself where nothing is written yet: on a new line in a job, under `rules:` or
+  `inputs:`, and with a click behind an empty key. Required inputs come first.
+- A component brings the inputs it needs along as fields. If some are missing, a line above the
+  include says so, and a click adds them.
+- Behind `$` are your variables and all that GitLab sets, sorted by what fits the place, with what
+  they mean, an example, and when they exist.
+- The light bulb offers other versions and values, and for a mistake what was probably meant.
 - Pointing at an include or component says what it is, its version and its inputs.
 - Pointing at a job shows it as GitLab puts it together, and the file and line of every value.
 - **Go to Definition** opens the template in the version your pipeline includes.

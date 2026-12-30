@@ -10,6 +10,7 @@ import { program } from '../agent/program';
 import { isRecord } from '../shared/read';
 import { isCandidate } from './candidate';
 import { Elsewhere } from './elsewhere';
+import { Lists } from './lists';
 import { Server } from './server';
 
 /** The program names a file that is only in Git by this. */
@@ -17,6 +18,10 @@ const SOURCE_SCHEME = 'codevello-gitlab';
 const ADD_ROOT = 'codevello.gitlab.addRoot';
 const DISABLE_CHECK = 'codevello.gitlab.disableCheck';
 const SIGN_IN = 'codevello.gitlabSignIn';
+/** The program names these two in what it offers to click. */
+const FILL = 'codevello.gitlab.fill';
+const CHOOSE = 'codevello.gitlab.choose';
+const REPLACE = 'codevello.gitlab.replace';
 const YAML = 'redhat.vscode-yaml';
 /** The files the YAML extension has a schema for. */
 const KNOWN_NAME = /\.gitlab-ci\.ya?ml$/;
@@ -27,16 +32,10 @@ const MAX_RESTARTS = 3;
 
 const settings = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('codevello.gitlab');
 
-/** `auto` leaves to another extension what it does, in the files it does it in. */
-function shared(name: 'keywords' | 'predefinedVariables', other: string): [on: boolean, elsewhere: boolean] {
-  const chosen = settings().get<string>(name, 'auto');
-  return [chosen !== 'off', chosen === 'auto' && vscode.extensions.getExtension(other) !== undefined];
-}
 
 function settingsForProgram(isExplained: boolean): Record<string, unknown> {
   const own = settings();
-  const [keywords, isInstalled] = shared('keywords', YAML);
-  const [predefinedVariables, predefinedElsewhere] = shared('predefinedVariables', 'gitlab.gitlab-workflow');
+  const keywords = own.get<string>('keywords', 'auto');
   return {
     roots: own.get('roots', []),
     projects: own.get('projects', {}),
@@ -44,10 +43,10 @@ function settingsForProgram(isExplained: boolean): Record<string, unknown> {
     registries: own.get('registries', []),
     disabledChecks: own.get('disabledChecks', []),
     askServer: own.get('askServer', true),
-    keywords,
-    keywordsElsewhere: isInstalled && isExplained,
-    predefinedVariables,
-    predefinedElsewhere,
+    keywords: keywords !== 'off',
+    // `auto` leaves them to another extension that explains them, in the files it does it in.
+    keywordsElsewhere: keywords === 'auto' && isExplained && vscode.extensions.getExtension(YAML) !== undefined,
+    predefinedVariables: own.get<string>('predefinedVariables', 'auto') !== 'off',
   };
 }
 
@@ -88,7 +87,7 @@ const KINDS: Readonly<Record<number, vscode.CompletionItemKind>> = {
 function item(from: Record<string, unknown>): vscode.CompletionItem {
   const made = new vscode.CompletionItem({ label: text(from['label']), description: text(from['detail']) }, KINDS[Number(from['kind'])] ?? vscode.CompletionItemKind.Text);
   const edit = isRecord(from['textEdit']) ? from['textEdit'] : {};
-  made.insertText = text(edit['newText']);
+  made.insertText = from['insertTextFormat'] === 2 ? new vscode.SnippetString(text(edit['newText'])) : text(edit['newText']);
   made.range = range(edit['range']);
   made.sortText = text(from['sortText']);
   if (from['filterText'] !== undefined) {
@@ -116,6 +115,24 @@ function diagnostic(from: Record<string, unknown>): vscode.Diagnostic {
   return made;
 }
 
+function command(value: unknown): vscode.Command {
+  const from = isRecord(value) ? value : {};
+  return { title: text(from['title']), command: text(from['command']), arguments: Array.isArray(from['arguments']) ? from['arguments'] : [] };
+}
+
+/** What was probably meant, for a hint about something that is wrong. */
+interface Fix {
+  readonly at: vscode.Range;
+  readonly message: string;
+  readonly range: vscode.Range;
+  readonly newText: string;
+}
+
+function fix(from: Record<string, unknown>): Fix[] {
+  const data = from['data'];
+  return isRecord(data) ? [{ at: range(from['range']), message: text(from['message']), range: range(data['range']), newText: text(data['newText']) }] : [];
+}
+
 export class GitlabHelp implements vscode.Disposable {
   private server: Server | undefined;
   private restarts = 0;
@@ -124,6 +141,9 @@ export class GitlabHelp implements vscode.Disposable {
   private readonly elsewhere = new Elsewhere();
   /** The place another extension is asked about, where this one has to keep still. */
   private silent: string | undefined;
+  private readonly fixes = new Map<string, Fix[]>();
+  private readonly newLenses = new vscode.EventEmitter<void>();
+  private readonly lists = new Lists();
   private readonly found = vscode.languages.createDiagnosticCollection('codevello-gitlab');
   private readonly parts: { dispose(): unknown }[];
 
@@ -134,12 +154,23 @@ export class GitlabHelp implements vscode.Disposable {
     this.parts = [
       this.found,
       vscode.workspace.onDidOpenTextDocument((document) => this.look(document)),
-      vscode.workspace.onDidChangeTextDocument(({ document }) => this.look(document, true)),
+      this.newLenses,
+      vscode.workspace.onDidChangeTextDocument(({ document, contentChanges, reason }) => {
+        this.look(document, true);
+        // Without changes, it only says that the file is not saved any more.
+        if (contentChanges.length > 0) {
+          this.lists.changed(document.uri.toString(), reason === undefined ? contentChanges.map((change) => change.text) : []);
+        }
+      }),
+      vscode.window.onDidChangeTextEditorSelection((change) => {
+        this.openList(change).catch((error: unknown) => this.log(`GitLab help: ${String(error)}`));
+      }),
       vscode.workspace.onDidSaveTextDocument((document) => this.tell('textDocument/didSave', document)),
       vscode.workspace.onDidCloseTextDocument((document) => {
         this.tell('textDocument/didClose', document);
         this.open.delete(document.uri.toString());
         this.found.delete(document.uri);
+        this.fixes.delete(document.uri.toString());
       }),
       vscode.workspace.onDidGrantWorkspaceTrust(() => this.lookAtAll()),
       vscode.workspace.onDidChangeWorkspaceFolders(({ added, removed }) =>
@@ -158,12 +189,16 @@ export class GitlabHelp implements vscode.Disposable {
           this.sendSettings();
         }
       }),
-      vscode.languages.registerCompletionItemProvider(FILES, { provideCompletionItems: (document, at, _, context) => this.complete(document, at, context) }, '$', '.', ':', ' ', '[', '/', '"', "'", '@', '\n'),
+      vscode.languages.registerCompletionItemProvider(FILES, { provideCompletionItems: (document, at, _, context) => this.complete(document, at, context) }, '$', '.', ':', ' ', '[', '/', '"', "'", '@'),
       vscode.languages.registerHoverProvider(FILES, { provideHover: (document, at) => this.hover(document, at) }),
       vscode.languages.registerDefinitionProvider(FILES, { provideDefinition: (document, at) => this.definition(document, at) }),
-      vscode.languages.registerCodeActionsProvider(FILES, { provideCodeActions: (_, __, { diagnostics }) => this.actions(diagnostics) }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+      vscode.languages.registerCodeActionsProvider(FILES, { provideCodeActions: (document, at, { diagnostics }) => this.actions(document, at, diagnostics) }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.Refactor] }),
+      vscode.languages.registerCodeLensProvider(FILES, { onDidChangeCodeLenses: this.newLenses.event, provideCodeLenses: (document) => this.lenses(document) }),
       vscode.workspace.registerTextDocumentContentProvider(SOURCE_SCHEME, { provideTextDocumentContent: (uri) => this.source(uri) }),
       vscode.commands.registerCommand(ADD_ROOT, () => this.addRoot()),
+      vscode.commands.registerCommand(FILL, (uri?: unknown, at?: unknown, snippet?: unknown) => this.write(text(uri), new vscode.Range(position(at), position(at)), new vscode.SnippetString(text(snippet)))),
+      vscode.commands.registerCommand(REPLACE, (uri?: unknown, at?: unknown, what?: unknown) => this.write(text(uri), range(at), new vscode.SnippetString().appendText(text(what)))),
+      vscode.commands.registerCommand(CHOOSE, (uri?: unknown, at?: unknown) => this.choose(text(uri), position(at))),
       vscode.commands.registerCommand(DISABLE_CHECK, (code?: unknown) => this.disable(code)),
     ];
     this.lookAtAll();
@@ -231,7 +266,7 @@ export class GitlabHelp implements vscode.Disposable {
       processId: process.pid,
       capabilities: {},
       workspaceFolders: folders(vscode.workspace.workspaceFolders ?? []),
-      initializationOptions: { sources: true, suggestAgain: 'editor.action.triggerSuggest', settings: settingsForProgram(this.elsewhere.explained) },
+      initializationOptions: { sources: true, commands: true, suggestAgain: 'editor.action.triggerSuggest', settings: settingsForProgram(this.elsewhere.explained) },
     });
     server.notify('initialized', {});
     return server;
@@ -241,6 +276,7 @@ export class GitlabHelp implements vscode.Disposable {
     this.server = undefined;
     this.open.clear();
     this.found.clear();
+    this.fixes.clear();
   }
 
   private stop(): void {
@@ -265,6 +301,10 @@ export class GitlabHelp implements vscode.Disposable {
       this.suggestAgain(uri, position(params['position']));
       return;
     }
+    if (method === 'codevello/lensesChanged') {
+      this.newLenses.fire();
+      return;
+    }
     if (method !== 'textDocument/publishDiagnostics' || !this.open.has(uri)) {
       return;
     }
@@ -272,6 +312,7 @@ export class GitlabHelp implements vscode.Disposable {
     // Hints about a text that changed since would stand in the wrong lines; new ones follow.
     if (document !== undefined && document.version === params['version']) {
       this.found.set(document.uri, entries(params['diagnostics']).map(diagnostic));
+      this.fixes.set(uri, entries(params['diagnostics']).flatMap(fix));
     }
   }
 
@@ -280,6 +321,61 @@ export class GitlabHelp implements vscode.Disposable {
     const editor = vscode.window.activeTextEditor;
     if (editor?.document.uri.toString() === uri && editor.selection.isEmpty && editor.selection.active.isEqual(place)) {
       void vscode.commands.executeCommand('editor.action.triggerSuggest');
+    }
+  }
+
+  /** Opens the list where somebody just came to a place that is still empty, if it helps there. */
+  private async openList({ textEditor, selections, kind }: vscode.TextEditorSelectionChangeEvent): Promise<void> {
+    const { document } = textEditor;
+    const uri = document.uri.toString();
+    const [selection] = selections;
+    if (selection === undefined || selections.length !== 1 || !selection.isEmpty || !this.open.has(uri)) {
+      return;
+    }
+    const place = selection.active;
+    const isClick = kind === vscode.TextEditorSelectionChangeKind.Mouse;
+    if (!this.lists.comes(uri, `${document.version}:${place.line}:${place.character}`, isClick) || !settings().get<boolean>('openLists', true)) {
+      return;
+    }
+    const { version } = document;
+    const opens = await this.server?.ask('codevello/opens', { textDocument: { uri }, position: { line: place.line, character: place.character } });
+    const isStill = vscode.window.activeTextEditor === textEditor && document.version === version && textEditor.selection.isEmpty && textEditor.selection.active.isEqual(place);
+    if (opens === true && isStill) {
+      await vscode.commands.executeCommand('editor.action.triggerSuggest');
+    }
+  }
+
+  private async lenses(document: vscode.TextDocument): Promise<vscode.CodeLens[]> {
+    const uri = document.uri.toString();
+    const answer = this.open.has(uri) ? await this.server?.ask('textDocument/codeLens', { textDocument: { uri } }) : undefined;
+    return entries(answer).map((from) => new vscode.CodeLens(range(from['range']), command(from['command'])));
+  }
+
+  private editorOf(uri: string): vscode.TextEditor | undefined {
+    return vscode.window.visibleTextEditors.find((editor) => editor.document.uri.toString() === uri);
+  }
+
+  /** Writes into the editor what the user clicked, as typing would. Saving is left to them. */
+  private async write(uri: string, at: vscode.Range, what: vscode.SnippetString): Promise<void> {
+    const editor = this.editorOf(uri);
+    if (editor !== undefined && what.value !== '') {
+      await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+      await editor.insertSnippet(what, at);
+    }
+  }
+
+  /** Shows what else could stand at a place, and writes what is chosen. */
+  private async choose(uri: string, at: vscode.Position): Promise<void> {
+    const editor = this.editorOf(uri);
+    const answer = editor && (await this.at('choices', editor.document, at, {}, 'codevello'));
+    if (editor === undefined || !isRecord(answer)) {
+      return;
+    }
+    const { version } = editor.document;
+    const items = entries(answer['items']).map((from) => ({ label: text(from['label']), description: text(from['detail']), newText: text(from['newText']) }));
+    const chosen = await vscode.window.showQuickPick(items, { title: `Value for ${text(answer['name'])}`, placeHolder: `Now ${text(answer['current'])}`, matchOnDescription: true });
+    if (chosen !== undefined && editor.document.version === version) {
+      await this.write(uri, range(answer['range']), new vscode.SnippetString().appendText(chosen.newText));
     }
   }
 
@@ -304,12 +400,12 @@ export class GitlabHelp implements vscode.Disposable {
     );
   }
 
-  private async at(what: string, document: vscode.TextDocument, place: vscode.Position, more: Record<string, unknown> = {}): Promise<unknown> {
+  private async at(what: string, document: vscode.TextDocument, place: vscode.Position, more: Record<string, unknown> = {}, group = 'textDocument'): Promise<unknown> {
     const uri = document.uri.toString();
     if (!this.open.has(uri)) {
       return undefined;
     }
-    return this.server?.ask(`textDocument/${what}`, { textDocument: { uri }, position: { line: place.line, character: place.character }, ...more });
+    return this.server?.ask(`${group}/${what}`, { textDocument: { uri }, position: { line: place.line, character: place.character }, ...more });
   }
 
   private async complete(document: vscode.TextDocument, place: vscode.Position, context: vscode.CompletionContext): Promise<vscode.CompletionList> {
@@ -338,7 +434,35 @@ export class GitlabHelp implements vscode.Disposable {
     return isRecord(answer) ? text(answer['text']) : '# This version of the file is no longer at hand. Follow the link to it again.\n';
   }
 
-  private actions(diagnostics: readonly vscode.Diagnostic[]): vscode.CodeAction[] {
+  private async actions(document: vscode.TextDocument, at: vscode.Range, diagnostics: readonly vscode.Diagnostic[]): Promise<vscode.CodeAction[]> {
+    const uri = document.uri.toString();
+    const answer = this.open.has(uri) ? await this.server?.ask('textDocument/codeAction', { textDocument: { uri }, range: { start: at.start, end: at.end } }) : undefined;
+    const offered = entries(answer).map((from) => {
+      const action = new vscode.CodeAction(text(from['title']), from['kind'] === 'quickfix' ? vscode.CodeActionKind.QuickFix : vscode.CodeActionKind.Refactor);
+      action.command = command(from['command']);
+      return action;
+    });
+    return [...this.replacements(document, diagnostics), ...offered, ...this.answers(diagnostics)];
+  }
+
+  /** What was probably meant, for each hint that knows it. */
+  private replacements(document: vscode.TextDocument, diagnostics: readonly vscode.Diagnostic[]): vscode.CodeAction[] {
+    const fixes = this.fixes.get(document.uri.toString()) ?? [];
+    return diagnostics.flatMap((entry) =>
+      fixes
+        .filter((one) => one.message === entry.message && one.at.isEqual(entry.range))
+        .map((one) => {
+          const title = `Change to "${one.newText}"`;
+          const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+          action.command = { title, command: REPLACE, arguments: [document.uri.toString(), one.range, one.newText] };
+          action.diagnostics = [entry];
+          action.isPreferred = true;
+          return action;
+        }),
+    );
+  }
+
+  private answers(diagnostics: readonly vscode.Diagnostic[]): vscode.CodeAction[] {
     return diagnostics
       .filter((entry) => entry.source === 'Codevello GitLab')
       .flatMap((entry) => {
