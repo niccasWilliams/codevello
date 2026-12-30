@@ -2,7 +2,7 @@
 // ran side by side as one group, and of many jobs those that need a look first. Nothing here
 // decides anything; it only arranges what the program said.
 
-import type { JobRun, PipelineDetail, RunState, WrittenJob, WrittenPipeline } from './workbench';
+import type { Finding, JobRun, PipelineDetail, RunState, WrittenJob, WrittenPipeline } from './workbench';
 import { plural } from './workbenchWords';
 
 /** One job: what the file says about it, how it went, or both. */
@@ -194,4 +194,43 @@ export function groupWords(jobs: readonly JobRow[]): string {
     return amount === 0 ? [] : [`${amount} ${word}`];
   });
   return said.length === 0 ? plural(jobs.length, 'job') : said.join(', ');
+}
+
+/**
+ * What is said under a job beyond the word for its state. A job that waits for a press or for
+ * a runner says so in that word already, so it is not said a second time.
+ */
+export function whyWords(ran: JobRun | undefined): string | undefined {
+  if (ran === undefined || ran.state === 'manual' || ran.state === 'pending') {
+    return undefined;
+  }
+  return ran.state === 'failed' ? ran.failure : ran.why;
+}
+
+/** An included file that could not be read: said once under the stages, and not above them. */
+const UNREAD = 'include-not-read';
+
+/**
+ * What the file has to say, in the one line that stands under the stages: how many included
+ * files could not be read, or how many things of which weight. `open` says whether it has to
+ * be read at once, which a note does not.
+ */
+export function findingsWords(findings: readonly Finding[]): { readonly words: string; readonly open: boolean; readonly worst: Finding['severity'] } | undefined {
+  // The same words at several places are one thing, as they are one row.
+  const texts = (which: (finding: Finding) => boolean): number => new Set(findings.filter(which).map((finding) => finding.text)).size;
+  const errors = texts((finding) => finding.severity === 'error');
+  const warnings = texts((finding) => finding.severity === 'warning');
+  const unread = texts((finding) => finding.severity === 'note' && finding.id === UNREAD);
+  const notes = texts((finding) => finding.severity === 'note' && finding.id !== UNREAD);
+  if (errors + warnings + unread + notes === 0) {
+    return undefined;
+  }
+  const worst = errors > 0 ? 'error' : warnings > 0 ? 'warning' : 'note';
+  if (errors + warnings + notes === 0) {
+    return { words: `${plural(unread, 'included file')} could not be read`, open: false, worst };
+  }
+  // In the words the workbench has for what weighs how much.
+  const weights: readonly (readonly [number, string])[] = [[errors, 'will fail'], [warnings, 'worth a look'], [notes + unread, 'good to know']];
+  const said = weights.filter(([amount]) => amount > 0).map(([amount, words], index) => `${index === 0 ? plural(amount, 'thing') : amount} ${words}`);
+  return { words: `${said.join(', ')} in the file`, open: errors + warnings > 0, worst };
 }

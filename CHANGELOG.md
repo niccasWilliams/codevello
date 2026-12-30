@@ -58,6 +58,10 @@ Notable changes are listed here. The format follows
   for the state, how long a job took or since when it runs. Jobs that ran side by side with
   `parallel` or a matrix are one group, many jobs in a stage fold, and a press on a job opens it
   beside the stages with its log.
+- VS Code: in the pipeline part the stages come first. The run is two lines above them, and what
+  the file has to say is one line under them that opens. With a job open the run is one line, the
+  jobs a narrow list, and the log has the height that is left; what starting a job would do is in
+  sight at once, with its button.
 
 ## [0.4.1] - 2026-12-29
 

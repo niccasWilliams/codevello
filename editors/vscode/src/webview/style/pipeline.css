@@ -9,44 +9,60 @@
 
 /* ----- the run ----- */
 
+/* Two lines at most: which run and how it stands, then what it is of and what can be done
+   with it. A line cuts what does not fit short and says it whole to a pointer that rests. */
 .pl-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--s4) var(--s7);
-  padding-bottom: var(--s5);
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-
-.pl-head-main {
   display: flex;
   flex-direction: column;
   gap: var(--s2);
-  flex: 1 1 380px;
+  padding-bottom: var(--s4);
+  border-bottom: 1px solid var(--line);
   min-width: 0;
 }
 
 .pl-head-line {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--s2) var(--s5);
   min-width: 0;
+  min-height: 28px;
+}
+
+.pl-head-line.pl-wraps {
+  flex-wrap: wrap;
 }
 
 .pl-run {
+  flex: 0 1 auto;
+  min-width: 12ch;
   margin-left: -6px;
-  font-size: 1.38em;
+  font-size: 1.25em;
   font-weight: 600;
   line-height: 1.3;
   color: var(--fg);
 }
 
+.pl-run .picker-label,
+.pl-doing,
+.pl-commit,
+.pl-facts {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-run .picker-label {
+  min-width: 0;
+}
+
 .pl-run .icon {
+  flex: none;
   width: 14px;
   height: 14px;
+}
+
+.pl-state {
+  flex: none;
 }
 
 .pl-state .run-state {
@@ -61,21 +77,43 @@
 }
 
 .pl-doing {
+  /* What gives way first: the stages below say the same in more detail. */
+  flex: 0 1000 auto;
+  min-width: 0;
   color: var(--muted);
 }
 
+/* The stages say what is at work as well, so here it is said where a line has room for it. */
+.pl-at-work {
+  display: none;
+}
+
+@media (min-width: 1100px) {
+  .pl-at-work {
+    display: inline;
+  }
+}
+
 .pl-sub {
+  gap: var(--s2) var(--s4);
   font-size: var(--small);
   color: var(--muted);
 }
 
 .pl-commit {
+  flex: 0 1 auto;
+  min-width: 6ch;
   color: var(--fg);
-  overflow-wrap: anywhere;
+}
+
+.pl-facts {
+  flex: 0 2 auto;
+  min-width: 0;
 }
 
 .pl-file {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--s2);
 }
@@ -87,17 +125,19 @@
 }
 
 .pl-tools {
-  display: flex;
+  display: inline-flex;
+  flex: none;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--s3) var(--s4);
-  min-height: 30px;
+  margin-left: auto;
 }
 
 .pl-looked {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--s3);
+  margin-left: auto;
   font-size: var(--small);
   white-space: nowrap;
 }
@@ -210,8 +250,11 @@
   align-items: start;
 }
 
-.pl-body:has(> .pl-side:not([hidden])) {
-  grid-template-columns: minmax(230px, 0.62fr) minmax(0, 1.5fr);
+.pl-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  min-width: 0;
 }
 
 .pl-board {
@@ -457,8 +500,43 @@
 }
 
 .pl-incomplete {
-  grid-column: 1 / -1;
+  margin: 0;
   font-size: var(--small);
+}
+
+/* What the file has to say: one line under the stages, which opens. */
+.pl-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+/* A line of the part, not a link to somewhere: in the colour of what is said aside. */
+.pl-more > button.pl-more-fold {
+  margin-top: 0;
+  padding-left: 0;
+  color: var(--muted);
+}
+
+.pl-more > button.pl-more-fold:hover,
+.pl-more > button.pl-more-fold[aria-expanded='true'] {
+  color: var(--fg);
+}
+
+.pl-more-fold.error .icon:nth-child(2) {
+  color: var(--err);
+}
+
+.pl-more-fold.warning .icon:nth-child(2) {
+  color: var(--warn);
+}
+
+.pl-more > .findings {
+  max-width: 100ch;
 }
 
 /* ----- the job that is open ----- */
@@ -501,8 +579,23 @@
   font-size: 1em;
 }
 
-.pl-side-close {
+.pl-side-ways {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.pl-side-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
   margin-left: auto;
+}
+
+.pl-side-tools [aria-expanded='true'] {
+  color: var(--fg);
+  background: var(--tint-strong);
 }
 
 .pl-side-why {
@@ -521,8 +614,20 @@
   color: var(--warn);
 }
 
-.pl-side-ways {
-  margin: 0;
+/* The log has found the cause and says it right below: the sentence every failure gets goes. */
+.pl-side:has(.pl-cause-text) .pl-failure {
+  display: none;
+}
+
+/* While a change is shown, with the button that makes it, nothing else asks to be pressed. */
+.pl-side:has(> .change-slot > .change) .pl-side-ways,
+.pl-side-ways:empty,
+.pl-side-top:empty {
+  display: none;
+}
+
+.pl-side > .change-slot > .change {
+  max-width: none;
 }
 
 .pl-written {
@@ -764,19 +869,28 @@
   border-left: 3px solid transparent;
 }
 
-.pl-line-no {
+/* The number of a line is for finding it again, and stands back behind what the line says. */
+.pl-line-no,
+.pl-line > button.pl-line-no {
   min-height: 0;
   padding: 0;
   font: inherit;
   text-align: right;
+  text-decoration: none;
   color: var(--muted);
-  opacity: 0.75;
+  opacity: 0.6;
   user-select: none;
   font-variant-numeric: tabular-nums;
 }
 
 button.pl-line-no {
   display: block;
+}
+
+.pl-line > button.pl-line-no:hover,
+.pl-line > button.pl-line-no:focus-visible {
+  color: var(--vscode-textLink-foreground, var(--accent));
+  text-decoration: underline;
   opacity: 1;
 }
 
@@ -895,11 +1009,159 @@ mark.log-hit,
 .ansi-bg-bright-cyan { background-color: var(--vscode-terminal-ansiBrightCyan, #29b8db); }
 .ansi-bg-bright-white { background-color: var(--vscode-terminal-ansiBrightWhite, #e5e5e5); }
 
+/* ----- a job is open: the room is its log's ----- */
+
+@media (min-width: 861px) {
+  /* The part is as high as the tab, so that the log has all that is left and is the one
+     thing that scrolls. */
+  .wb-panel:has(> .pipeline-part.job-open) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--s5);
+  }
+
+  .part.pipeline-part.job-open {
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 420px;
+    gap: var(--s5);
+  }
+
+  .job-open > * {
+    flex: none;
+  }
+
+  /* The run in one line. */
+  .job-open > .pl-head {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--s2) var(--s5);
+    padding-bottom: var(--s3);
+  }
+
+  .job-open > .pl-head > .pl-head-line:not(.pl-wraps) {
+    display: contents;
+  }
+
+  .job-open .pl-run {
+    font-size: 1.15em;
+  }
+
+  .job-open .pl-doing,
+  .job-open .pl-commit,
+  .job-open .pl-facts,
+  .job-open .pl-file,
+  .job-open .pl-plan,
+  .job-open .pl-gitlab {
+    display: none;
+  }
+
+  .job-open .pl-tools {
+    margin-left: 0;
+  }
+
+  .job-open > .pl-body {
+    flex: 1 1 0;
+    min-height: 340px;
+    grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--s6);
+    align-items: stretch;
+  }
+
+  /* The jobs beside it stay a narrow list to choose from: a sign, a name, how long. */
+  /* Each column is what its content is placed in, so that nothing in it reaches past the tab. */
+  .job-open .pl-left,
+  .job-open .pl-side {
+    position: relative;
+  }
+
+  .job-open .pl-left {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    gap: var(--s4);
+  }
+
+  .job-open .pl-board {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
+  }
+
+  .job-open .pl-stage > header {
+    padding-bottom: var(--s2);
+  }
+
+  .job-open .pl-stage > header h3 {
+    font-size: 1em;
+  }
+
+  .job-open .pl-stage-state,
+  .job-open .pl-job-word,
+  .job-open .pl-job-why {
+    display: none;
+  }
+
+  /* What can be done with a job stays at its row, as a sign: the words are at the open job. */
+  .job-open .pl-job-act {
+    gap: 0;
+    padding: 0 var(--s3);
+    font-size: 0;
+  }
+
+  .job-open .pl-job-main {
+    min-height: 26px;
+    padding-top: var(--s2);
+    padding-bottom: var(--s2);
+  }
+
+  .job-open .pl-side {
+    min-height: 0;
+    overflow-y: auto;
+    gap: var(--s4);
+    padding-left: var(--s6);
+  }
+
+  .job-open .pl-side > * {
+    flex: none;
+  }
+
+  .job-open .pl-side > .pl-log {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .job-open .pl-log-body {
+    flex: 1 1 0;
+    min-height: 9rem;
+    max-height: none;
+  }
+
+  /* The lines that say the cause are in the log as well: above it they take a few rows. */
+  .job-open .pl-cause-lines {
+    max-height: calc(6em + 2 * var(--s3));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+
 /* ----- narrow tabs: beside another editor, or on a small screen ----- */
 
 @media (max-width: 860px) {
-  .pl-body:has(> .pl-side:not([hidden])) {
-    grid-template-columns: minmax(0, 1fr);
+  .pl-head-line {
+    flex-wrap: wrap;
+  }
+
+  .pl-doing,
+  .pl-commit,
+  .pl-facts {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .pl-looked,
+  .pl-tools {
+    margin-left: 0;
   }
 
   /* The job that was opened comes first: it is what was asked for. */
@@ -956,6 +1218,11 @@ mark.log-hit,
 
 .vscode-high-contrast .pl-step-fold {
   background: none;
+}
+
+.vscode-high-contrast .pl-line-no,
+.vscode-high-contrast .pl-line > button.pl-line-no {
+  opacity: 1;
 }
 
 .vscode-high-contrast mark.log-hit {

@@ -8,7 +8,7 @@
 
 import type { JobRun, PipelineDetail, PipelineRun, WrittenJob, WrittenPipeline } from '../../shared/workbench';
 import type { Failure, Intent } from '../../shared/workbenchMessages';
-import { copyName, type Entry, folded, groupWords, type JobRow, needsLook, progress, stageViews, type StageView, stageWords, together, waitingForClick } from '../../shared/pipelineView';
+import { copyName, type Entry, findingsWords, folded, groupWords, type JobRow, needsLook, progress, stageViews, type StageView, stageWords, together, waitingForClick, whyWords } from '../../shared/pipelineView';
 import { arrived, follows, type Heard, lookedWords, Looker, RUN_PACE, RUNS_PACE, startFacts } from '../../shared/pipelineWatch';
 import { pipelineDetail, pipelineRuns, writtenPipeline } from '../../shared/workbenchRead';
 import { isLive, plural, RUN_WORDS, seconds, since } from '../../shared/workbenchWords';
@@ -18,7 +18,7 @@ import { status } from '../../webview/parts';
 import { Asks, calledOff, failureOf } from './host';
 import { LogPanel } from './jobLog';
 import { PlanPanel } from './planned';
-import { Drawn, findings, nothing, type Part, partHead, placeLink, reading, runSign, runState, type Shell, unread } from './shell';
+import { Drawn, findings, nothing, type Part, placeLink, reading, runSign, runState, type Shell, unread } from './shell';
 
 /** How often what is said in words about time is said anew: "2 min ago", "Looked 20 s ago". */
 const CLOCK_MS = 5_000;
@@ -79,6 +79,7 @@ export class PipelinePart implements Part {
   private readonly notesDrawn = new Drawn();
   private readonly boardDrawn = new Drawn();
   private readonly sideDrawn = new Drawn();
+  private readonly moreDrawn = new Drawn();
   /** Groups and folds the user opened or closed, by stage and name. */
   private readonly folds = new Map<string, boolean>();
   private readonly slot = h('div', { class: 'change-slot' });
@@ -86,8 +87,12 @@ export class PipelinePart implements Part {
   private readonly head = h('div', { class: 'pl-head' });
   private readonly notes = h('div', { class: 'pl-notes' });
   private readonly board = h('div', { class: 'pl-board' });
+  /** What the file has to say, under the stages: they come first. */
+  private readonly more = h('div', { class: 'pl-more' });
   private readonly side = h('aside', { class: 'pl-side', tabindex: '-1' });
-  private readonly sideTop = h('div', { class: 'pl-side-top' });
+  private readonly sideHead = h('div', { class: 'pl-side-top' });
+  /** What can be done with the job and what the file says of it: out of the way while a change is shown. */
+  private readonly sideRest = h('div', { class: 'pl-side-top pl-side-rest' });
 
   private readonly asks = new Asks();
   private readonly log: LogPanel;
@@ -107,7 +112,7 @@ export class PipelinePart implements Part {
       onMap: (plan) => this.shell.go('map', { kind: 'overlay', of: this.plan.of ?? { job: plan.job.id } }),
     });
     this.side.hidden = true;
-    set(this.side, this.sideTop, this.jobSlot, this.log.element);
+    set(this.side, this.sideHead, this.jobSlot, this.sideRest, this.log.element);
     // A window that is covered or minimised shows nothing, so nothing is asked for it.
     document.addEventListener('visibilitychange', () => (this.visible ? this.watch() : undefined));
   }
@@ -186,8 +191,9 @@ export class PipelinePart implements Part {
     this.runLook.again();
   }
 
+  /** The name of the part for a screen reader. The tab says it to the eye, and the room is for the run. */
   private title(): HTMLElement {
-    return partHead('Pipeline', 'The stages and jobs as the file says, and how a run of them goes.');
+    return h('h2', { class: 'visually-hidden' }, 'Pipeline');
   }
 
   private async load(): Promise<void> {
@@ -205,7 +211,7 @@ export class PipelinePart implements Part {
         this.old = true;
       } else if (seq === this.seq) {
         this.shown = undefined;
-        [this.headDrawn, this.notesDrawn, this.boardDrawn, this.sideDrawn].forEach((drawn) => drawn.forget());
+        [this.headDrawn, this.notesDrawn, this.boardDrawn, this.sideDrawn, this.moreDrawn].forEach((drawn) => drawn.forget());
         this.watch();
         set(this.element, this.title(), unread(this.shell, failureOf(error), () => void this.load(), 'pipelines'));
       }
@@ -369,7 +375,7 @@ export class PipelinePart implements Part {
     if (shown === undefined) {
       return;
     }
-    set(this.element, this.title(), this.head, this.notes, findings(this.shell, shown.written.findings), this.slot, this.plan.element, h('div', { class: 'pl-body' }, this.board, this.side));
+    set(this.element, this.title(), this.head, this.notes, this.slot, this.plan.element, h('div', { class: 'pl-body' }, h('div', { class: 'pl-left' }, this.board, this.more), this.side));
     this.draw();
     if (!this.hasTerraform) {
       void this.shell.terraform().then(
@@ -424,7 +430,7 @@ export class PipelinePart implements Part {
 
   private fillHead(shown: Shown, failing: boolean): void {
     const entry = shown.written.entry;
-    const file = entry !== undefined && h('span', { class: 'pl-file' }, icon('file'), placeLink(this.shell, entry, entry.path.split(/[\\/]/).pop() ?? ''));
+    const file = entry !== undefined && h('span', { class: 'pl-file', title: 'The stages and jobs are shown as this file says, and beside them how a run of them goes.' }, icon('file'), placeLink(this.shell, entry, entry.path.split(/[\\/]/).pop() ?? ''));
     const failure = shown.runsFailure;
     if (failure !== undefined && !(passes(failure) && shown.runs !== undefined)) {
       const words: Readonly<Partial<Record<Failure['reason'], string>>> = {
@@ -437,7 +443,7 @@ export class PipelinePart implements Part {
         this.head,
         h(
           'div',
-          { class: 'pl-head-line' },
+          { class: 'pl-head-line pl-wraps' },
           file,
           h('span', { class: 'pl-why' }, status(failure.reason === 'offline' || failure.reason === 'forbidden' ? 'warn' : 'info', words[failure.reason] ?? failure.message)),
           (failure.reason === 'signed_out' || failure.reason === 'forbidden') && button('Sign In', { class: 'secondary small' }, () => this.shell.signIn()),
@@ -448,39 +454,36 @@ export class PipelinePart implements Part {
     }
     const run = this.summary();
     if (run === undefined) {
-      set(this.head, h('div', { class: 'pl-head-line' }, file, h('span', { class: 'muted' }, shown.runs === undefined ? '' : shown.written.stages.length === 0 ? '' : 'No pipeline has run for this project yet.')));
+      set(this.head, h('div', { class: 'pl-head-line pl-wraps' }, file, h('span', { class: 'muted' }, shown.runs === undefined ? '' : shown.written.stages.length === 0 ? '' : 'No pipeline has run for this project yet.')));
       return;
     }
     const live = isLive(run.state);
     const detail = this.run;
     const going = detail === undefined ? undefined : progress(detail);
-    const doing =
-      going === undefined || going.total === 0
-        ? ''
-        : live
-          ? `${going.done} of ${plural(going.total, 'job')} done${going.atWork.length === 0 ? '' : `, at work: ${going.atWork.slice(0, 3).join(', ')}${going.atWork.length > 3 ? ` and ${going.atWork.length - 3} more` : ''}`}`
-          : plural(going.total, 'job');
+    // How far it is, and at what it works: the second is said where there is room for it.
+    const done = going === undefined || going.total === 0 ? '' : live ? `${going.done} of ${going.total} done` : plural(going.total, 'job');
+    const atWork = going === undefined || !live || going.atWork.length === 0 ? '' : `, at work: ${going.atWork.slice(0, 3).join(', ')}${going.atWork.length > 3 ? ` and ${going.atWork.length - 3} more` : ''}`;
     const facts = h('span', { class: 'pl-facts' });
     const sayFacts = (): void => {
       const parts = [...startFacts(run, Date.now()), run.seconds === undefined ? '' : `took ${seconds(run.seconds)}`].filter((part) => part !== '');
       const words = parts.join(' \u00b7 ');
       if (facts.textContent !== words) {
         facts.textContent = words;
+        facts.title = words;
       }
     };
     this.tick('head', sayFacts);
     const chooser = button(`Run #${run.id}, choose another`, { class: 'picker pl-run', 'aria-haspopup': 'listbox', 'data-key': 'run' }, (event) => this.pick(event.currentTarget as HTMLElement), h('span', { class: 'picker-label' }, `#${run.id} \u00b7 ${run.ref}`), icon('down'));
+    // Two lines: which run and how it stands, then what it is of and what can be done with it.
+    // With a job open they become one, and the room below is the log's.
     set(
       this.head,
       h(
         'div',
-        { class: 'pl-head-main' },
-        h('div', { class: 'pl-head-line' }, chooser, h('span', { class: 'pl-state' }, runState(run.state)), doing !== '' && h('span', { class: 'pl-doing' }, doing)),
-        h('div', { class: 'pl-head-line pl-sub' }, run.title !== undefined && h('span', { class: 'pl-commit' }, exact(run.title)), facts, file),
-      ),
-      h(
-        'div',
-        { class: 'pl-tools' },
+        { class: 'pl-head-line' },
+        chooser,
+        h('span', { class: 'pl-state' }, runState(run.state)),
+        done !== '' && h('span', { class: 'pl-doing', title: `${done}${atWork}` }, done, atWork !== '' && h('span', { class: 'pl-at-work' }, atWork)),
         h(
           'span',
           { class: 'pl-looked' },
@@ -488,9 +491,20 @@ export class PipelinePart implements Part {
           h('span', { class: 'pl-looked-words muted' }),
           button('Look again now', { class: 'icon-btn', 'data-key': 'look' }, () => this.changed(), icon('refresh')),
         ),
-        this.plans() && button('What Terraform would change, as this run planned it', { class: 'secondary small with-icon pl-plan', 'aria-expanded': String(this.plan.of !== undefined), 'data-key': 'plan' }, () => this.togglePlan(run.id), icon('layers'), 'What Would Change?'),
-        live && detail?.cannotRun === undefined && button('Cancel Pipeline\u2026', { class: 'quiet small', 'data-key': 'cancel' }, () => this.shell.change({ kind: 'gitlab.cancelPipeline', pipeline: run.id }, this.slot, () => this.changed())),
-        run.url !== '' && button('Open in GitLab', { class: 'link with-icon', 'data-key': 'gitlab' }, () => this.shell.openUrl(run.url), 'Open in GitLab', icon('external')),
+      ),
+      h(
+        'div',
+        { class: 'pl-head-line pl-sub' },
+        run.title !== undefined && h('span', { class: 'pl-commit', title: run.title }, exact(run.title)),
+        facts,
+        file,
+        h(
+          'span',
+          { class: 'pl-tools' },
+          this.plans() && button('What Terraform would change, as this run planned it', { class: 'secondary small with-icon pl-plan', 'aria-expanded': String(this.plan.of !== undefined), 'data-key': 'plan' }, () => this.togglePlan(run.id), icon('layers'), 'What Would Change?'),
+          live && detail?.cannotRun === undefined && button('Cancel Pipeline\u2026', { class: 'quiet small pl-cancel', 'data-key': 'cancel' }, () => this.shell.change({ kind: 'gitlab.cancelPipeline', pipeline: run.id }, this.slot, () => this.changed())),
+          run.url !== '' && button('Open this pipeline in GitLab', { class: 'icon-btn pl-gitlab', 'data-key': 'gitlab' }, () => this.shell.openUrl(run.url), icon('external')),
+        ),
       ),
     );
     this.tick('head', () => this.drawLooked());
@@ -521,7 +535,7 @@ export class PipelinePart implements Part {
     const failure = shown.runsFailure !== undefined && passes(shown.runsFailure) && shown.runs !== undefined ? shown.runsFailure : this.runFailure;
     const waiting = waitingForClick(this.run);
     const tokenLacks = this.shell.gitlab()?.features.some((feature) => feature.id === 'runJobs' && !feature.available) === true;
-    if (this.notesDrawn.changed(this.news, failure, waiting, this.run?.cannotRun, this.run?.state, tokenLacks)) {
+    if (this.notesDrawn.changed(this.news, failure, waiting, this.run?.cannotRun, this.run?.state, tokenLacks, this.open !== undefined)) {
       this.anew('notes', this.notes, () => this.fillNotes(failure, waiting, tokenLacks));
     }
   }
@@ -573,7 +587,10 @@ export class PipelinePart implements Part {
       notes.push(h('div', { class: 'pl-note pl-stale', role: 'status' }, icon('problem'), h('span', { class: 'pl-note-text' }, ...worded(failure.message), ' What is shown may be old. '), wait, h('span', { class: 'pl-note-ways' }, button('Try Now', { class: 'secondary small', 'data-key': 'try' }, () => this.changed()))));
     }
     const cannot = this.run?.cannotRun;
-    if (waiting.length > 0) {
+    // With a job open the room is the log's: every job that waits says so in its row, and the
+    // open one says why it cannot be started.
+    const reading = this.open !== undefined;
+    if (waiting.length > 0 && !reading) {
       const stageOf = (job: JobRun): string => this.run?.stages.find((stage) => stage.jobs.includes(job))?.name ?? '';
       notes.push(
         h(
@@ -592,7 +609,7 @@ export class PipelinePart implements Part {
         ),
       );
     }
-    if (waiting.length === 0 && cannot !== undefined && this.run !== undefined && isLive(this.run.state)) {
+    if (waiting.length === 0 && !reading && cannot !== undefined && this.run !== undefined && isLive(this.run.state)) {
       // Where the button to cancel would be, the reason it is not there.
       notes.push(
         h(
@@ -628,7 +645,10 @@ export class PipelinePart implements Part {
       return;
     }
     if (change !== undefined) {
+      // What it would do stands right under the name of the job, with the button that does it.
+      this.side.scrollTop = 0;
       this.shell.change(change, this.jobSlot, () => this.changed());
+      this.sideHead.scrollIntoView({ block: 'nearest' });
     } else {
       // The job stands after every stage in the page: the focus goes there, so that the
       // keyboard and a screen reader are where the pointer is.
@@ -667,7 +687,6 @@ export class PipelinePart implements Part {
     const open = this.isOpen(stage, row.name);
     const cannot = this.run?.cannotRun;
     const words = ran === undefined ? (hasRun ? 'Not in this run' : '') : ran.state === 'failed' && ran.allowFailure ? 'Failed, allowed' : RUN_WORDS[ran.state];
-    const why = ran?.state === 'failed' ? ran.failure : ran?.why;
     const key = `job:${stage}/${row.name}`;
     const main = button(
       `${row.name}${words === '' ? '' : `, ${words}`}`,
@@ -685,13 +704,13 @@ export class PipelinePart implements Part {
             ? button(`Run ${row.name} again\u2026`, { class: 'secondary small with-icon pl-job-act', 'data-key': `${key}:retry` }, () => this.act({ stage, name: row.name }, { kind: 'gitlab.retryJob', job: ran.id }), icon('cycle'), 'Run Again\u2026')
             : false;
     // What the word beside the name says already is not said twice.
-    const said = ran?.state === 'manual' ? (cannot === undefined ? undefined : 'Not for you to start: the reason is above.') : ran?.state === 'pending' ? undefined : why;
+    const said = ran?.state === 'manual' && cannot !== undefined ? (this.open === undefined ? 'Not for you to start: the reason is above.' : 'Not for you to start.') : whyWords(ran);
     return h(
       'li',
       { class: `pl-job${ran === undefined ? ' unrun' : ` ${ran.state}`}${ran?.state === 'failed' && ran.allowFailure ? ' allowed' : ''}${open ? ' open' : ''}${written === undefined ? ' unwritten' : ''}` },
       main,
       way,
-      said !== undefined && h('span', { class: 'pl-job-why' }, ...worded(said)),
+      said !== undefined && h('span', { class: 'pl-job-why', ...(ran?.state === 'manual' && cannot !== undefined ? { title: cannot } : {}) }, ...worded(said)),
     );
   }
 
@@ -748,6 +767,7 @@ export class PipelinePart implements Part {
     this.drawHead();
     this.drawNotes();
     this.drawBoard();
+    this.drawMore();
     this.drawSide();
   }
 
@@ -770,9 +790,46 @@ export class PipelinePart implements Part {
       return;
     }
     set(this.board, ...stages.map((stage, index) => this.stage(stage, index, run !== undefined, shown.written.incomplete)));
-    if (shown.written.incomplete) {
-      this.board.append(h('p', { class: 'muted pl-incomplete' }, 'An included file could not be read, so there may be more jobs than these.'));
+  }
+
+  /** What the file has to say, as one line under the stages that opens. */
+  private drawMore(): void {
+    const written = this.shown?.written;
+    if (written === undefined) {
+      return;
     }
+    const said = findingsWords(written.findings);
+    // Folded away while it was good to know, it opens again once something will fail.
+    const fold = `findings:${said?.worst ?? ''}`;
+    const open = this.folds.get(fold) ?? said?.open ?? false;
+    if (!this.moreDrawn.changed(written.findings, written.incomplete, open)) {
+      return;
+    }
+    const gap = written.incomplete && h('p', { class: 'muted pl-incomplete' }, 'An included file could not be read, so there may be more jobs than these.');
+    if (said === undefined) {
+      set(this.more, gap);
+      this.more.hidden = !written.incomplete;
+      return;
+    }
+    this.more.hidden = false;
+    const sign = said.worst === 'error' ? 'cross' : said.worst === 'warning' ? 'problem' : 'info';
+    set(
+      this.more,
+      button(
+        said.words,
+        { class: `link pl-fold pl-more-fold ${said.worst}`, 'aria-expanded': String(open), 'data-key': 'findings' },
+        () => {
+          this.folds.set(fold, !open);
+          this.drawMore();
+          this.more.querySelector<HTMLElement>('[data-key="findings"]')?.focus();
+        },
+        icon(open ? 'down' : 'chevron'),
+        icon(sign),
+        said.words,
+      ),
+      open && gap,
+      open && findings(this.shell, written.findings),
+    );
   }
 
   /** The job that is open, as the file and the run in sight know it. */
@@ -809,8 +866,10 @@ export class PipelinePart implements Part {
       // A job that is gone, as in another run, leaves nothing open.
       this.open = undefined;
       this.side.hidden = true;
+      this.element.classList.remove('job-open');
       this.sideDrawn.forget();
-      this.sideTop.replaceChildren();
+      this.sideHead.replaceChildren();
+      this.sideRest.replaceChildren();
       this.jobSlot.replaceChildren();
       this.log.close();
       this.logOf = undefined;
@@ -819,46 +878,59 @@ export class PipelinePart implements Part {
     const { row, stage } = found;
     const { ran, written } = row;
     this.side.hidden = false;
+    this.element.classList.add('job-open');
     this.side.setAttribute('aria-label', `Job ${row.name}`);
     const cannot = this.run?.cannotRun;
-    if (this.sideDrawn.changed(stage, row, cannot, this.run?.id, this.run?.ref)) {
+    // A job that never began has written nothing, and the server would only say so.
+    const hasLog = ran !== undefined && ran.state !== 'manual' && ran.state !== 'created' && ran.state !== 'skipped' && ran.state !== 'waiting';
+    // Beside a log, what the file says of the job is a press away: the room is the log's.
+    const facts = written !== undefined && (this.folds.get('written') ?? !hasLog);
+    if (this.sideDrawn.changed(stage, row, cannot, this.run?.id, this.run?.ref, facts)) {
       const name = row.name;
-      const why = ran?.state === 'failed' ? ran.failure : ran?.why;
+      const why = whyWords(ran);
       const start = (kind: 'gitlab.runManualJob' | 'gitlab.retryJob', job: number): void => this.act({ stage, name }, { kind, job });
       const over = ran !== undefined && (ran.state === 'failed' || ran.state === 'canceled' || ran.state === 'success');
       set(
-        this.sideTop,
+        this.sideHead,
         h(
           'header',
           { class: 'pl-side-head' },
           h('h3', {}, exact(name)),
           ran !== undefined ? runState(ran.state, ran.state === 'failed' && ran.allowFailure ? 'Failed, allowed' : RUN_WORDS[ran.state]) : this.run !== undefined && h('span', { class: 'run-state none' }, icon('minus'), h('span', {}, 'Not in this run')),
           ran?.seconds !== undefined && h('span', { class: 'muted' }, seconds(ran.seconds)),
-          button('Close this job', { class: 'icon-btn pl-side-close' }, () => this.act({ stage, name }), icon('cross')),
-        ),
-        why !== undefined && h('p', { class: 'pl-side-why' }, ...worded(why)),
-        ran === undefined && this.run !== undefined && h('p', { class: 'pl-side-why' }, 'The file has this job, and this run has not: its rules did not ask for it here.'),
-        written === undefined && h('p', { class: 'muted' }, 'Not written in this repository: it comes with the run.'),
-        ran !== undefined &&
+          ran !== undefined &&
+            h(
+              'span',
+              { class: 'pl-side-ways' },
+              ran.state === 'manual' && cannot === undefined && button(`Start ${name}\u2026`, { class: 'primary small with-icon' }, () => start('gitlab.runManualJob', ran.id), icon('play'), 'Start Job\u2026'),
+              over && cannot === undefined && button(`Run ${name} again\u2026`, { class: `${ran.state === 'success' ? 'quiet' : 'secondary'} small with-icon` }, () => start('gitlab.retryJob', ran.id), icon('cycle'), 'Run Again\u2026'),
+              ran.state === 'failed' &&
+                button('Ask Codevello', { class: 'secondary small with-icon' }, () => {
+                  const diagnosis = this.log.shown?.diagnosis;
+                  this.shell.askChat(`The job \`${name}\` of pipeline #${this.run?.id ?? ''} on \`${this.run?.ref ?? ''}\` failed.${diagnosis === undefined ? '' : ` It looks like this: ${diagnosis.text}`}`, this.log.text, `Failed job ${name}`);
+                }, icon('chat'), 'Ask Codevello'),
+              soundsLikePlan(name) && !/apply|destroy/i.test(name) && (ran.state === 'success' || ran.state === 'failed') && button(`What would ${name} change?`, { class: 'secondary small' }, () => void this.plan.load({ job: ran.id }), 'What Would Change?'),
+            ),
           h(
-            'div',
-            { class: 'form-actions pl-side-ways' },
-            ran.state === 'manual' && cannot === undefined && button(`Start ${name}\u2026`, { class: 'primary with-icon' }, () => start('gitlab.runManualJob', ran.id), icon('play'), 'Start Job\u2026'),
-            over && cannot === undefined && button(`Run ${name} again\u2026`, { class: ran.state === 'success' ? 'quiet with-icon' : 'secondary with-icon' }, () => start('gitlab.retryJob', ran.id), icon('cycle'), 'Run Again\u2026'),
-            ran.state === 'failed' &&
-              button('Ask Codevello', { class: 'secondary with-icon' }, () => {
-                const diagnosis = this.log.shown?.diagnosis;
-                this.shell.askChat(`The job \`${name}\` of pipeline #${this.run?.id ?? ''} on \`${this.run?.ref ?? ''}\` failed.${diagnosis === undefined ? '' : ` It looks like this: ${diagnosis.text}`}`, this.log.text, `Failed job ${name}`);
-              }, icon('chat'), 'Ask Codevello'),
-            soundsLikePlan(name) && !/apply|destroy/i.test(name) && (ran.state === 'success' || ran.state === 'failed') && button(`What would ${name} change?`, { class: 'secondary' }, () => void this.plan.load({ job: ran.id }), 'What Would Change?'),
-            ran.url !== '' && button('Open in GitLab', { class: 'link with-icon' }, () => this.shell.openUrl(ran.url), 'Open in GitLab', icon('external')),
+            'span',
+            { class: 'pl-side-tools' },
+            ran !== undefined && ran.url !== '' && button(`Open ${name} in GitLab`, { class: 'icon-btn' }, () => this.shell.openUrl(ran.url), icon('external')),
+            written !== undefined &&
+              button('What the file says about this job', { class: 'icon-btn', 'aria-expanded': String(facts), 'data-key': 'written' }, () => {
+                this.folds.set('written', !facts);
+                this.drawSide();
+                this.sideHead.querySelector<HTMLElement>('[data-key="written"]')?.focus();
+              }, icon('file')),
+            button('Close this job', { class: 'icon-btn pl-side-close' }, () => this.act({ stage, name }), icon('cross')),
           ),
+        ),
+        // Of a failure the log below says more, once it has found the cause: then this goes.
+        why !== undefined && h('p', { class: `pl-side-why${ran?.state === 'failed' ? ' pl-failure' : ''}` }, ...worded(why)),
+        ran === undefined && this.run !== undefined && h('p', { class: 'pl-side-why' }, 'The file has this job, and this run has not: its rules did not ask for it here.'),
         ran !== undefined && (ran.state === 'manual' || over) && cannot !== undefined && h('p', { class: 'pl-side-why pl-cannot' }, icon('lock'), h('span', {}, ...worded(cannot))),
-        written !== undefined && this.written(written),
       );
+      set(this.sideRest, written === undefined && h('p', { class: 'muted' }, 'Not written in this repository: it comes with the run.'), written !== undefined && facts && this.written(written));
     }
-    // A job that never began has written nothing, and the server would only say so.
-    const hasLog = ran !== undefined && ran.state !== 'manual' && ran.state !== 'created' && ran.state !== 'skipped' && ran.state !== 'waiting';
     if (!hasLog) {
       this.log.close();
       this.logOf = undefined;

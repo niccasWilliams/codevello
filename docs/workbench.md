@@ -361,10 +361,22 @@ a line of their own. A job that waits for a press has the button **Start…**, o
 canceled **Run Again…**, and above the stages stands how many wait. Where the user may not start
 them, the reason stands there and the buttons do not.
 
-A press on a job opens it beside the stages with its log. For a failure the likely cause and the
-lines that say it come first. Below, the steps of the runner fold and say how long each took;
-errors, warnings and commands are told apart by a line at the edge and by a word for a screen
-reader, never by colour alone. The colours of the job are those of the terminal of the theme.
+The stages come first in the tab. The run stands above them in two lines: which run and how it
+stands, then its commit, who started it and when, and what can be done with it. What the file has to
+say stands under the stages as one line that opens, such as **2 included files could not be read**;
+it is open without a press only where something will fail or is worth a look.
+
+A press on a job opens it beside the stages, and the room is then its log's: the run becomes one
+line, the stages a narrow list of jobs to choose from, and the log takes the height that is left and
+is the one thing that scrolls. What starting a job would do is shown right under its name, with the
+button that does it. What is said by the word for a state is not said again in a sentence, and the
+sentence every failed script gets makes way for the cause once the log has found it. In a tab too
+narrow for two columns the open job stands above the stages instead.
+
+In a log, the likely cause of a failure and the lines that say it come first. Below, the steps of
+the runner fold and say how long each took; errors, warnings and commands are told apart by a line
+at the edge and by a word for a screen reader, never by colour alone. The colours of the job are
+those of the terminal of the theme, and the number of a line stands back behind what the line says.
 **Find** looks through the whole log in the program. A log that is still written stays at its end
 until somebody scrolls up.
 

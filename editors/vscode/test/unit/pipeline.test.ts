@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keyLines, lastLine, logRows, logText, MAX_SHOWN_LINES, mergeLog, pieces } from '../../src/shared/logView';
-import { copyName, folded, FOLD_OVER, groupWords, progress, sharedName, stageViews, stageWords, together, waitingForClick, type Entry } from '../../src/shared/pipelineView';
+import { copyName, findingsWords, folded, FOLD_OVER, groupWords, progress, sharedName, stageViews, stageWords, together, waitingForClick, whyWords, type Entry } from '../../src/shared/pipelineView';
 import { arrived, follows, type Heard, lookedWords, Looker, LONGEST_MS, nextLook, RUN_PACE, RUNS_PACE, sourceWords, startFacts, type Timers } from '../../src/shared/pipelineWatch';
-import type { JobLog, JobRun, PipelineDetail, PipelineRun, RunState, WrittenJob, WrittenPipeline } from '../../src/shared/workbench';
+import type { Finding, JobLog, JobRun, PipelineDetail, PipelineRun, RunState, WrittenJob, WrittenPipeline } from '../../src/shared/workbench';
 import { jobLog, pipelineDetail, pipelineRuns } from '../../src/shared/workbenchRead';
 import { StandIn } from '../standin/workbench';
 
@@ -243,6 +243,30 @@ test('what a stage and a group say in words, and which state speaks for several 
   assert.deepEqual(progress(going), { done: 2, total: 4, atWork: ['unit'] });
   assert.deepEqual(waitingForClick(going).map((job) => job.name), ['browser']);
   assert.deepEqual(waitingForClick(undefined), []);
+});
+
+test('what a job says under its name is not what the word for its state says already', () => {
+  const job = (state: RunState, more: Partial<JobRun> = {}): JobRun => ({ id: 1, name: 'job', state, allowFailure: false, artifacts: [], url: '', ...more });
+  assert.equal(whyWords(undefined), undefined);
+  // "Waits for a click" and "Waiting for a runner" are the words of the state itself.
+  assert.equal(whyWords(job('manual', { why: 'Waits for somebody to start it.' })), undefined);
+  assert.equal(whyWords(job('pending', { why: 'Waits for a runner.' })), undefined);
+  assert.equal(whyWords(job('created', { why: 'Waits for the stage test.' })), 'Waits for the stage test.');
+  assert.equal(whyWords(job('skipped', { why: 'Skipped after a failure before it: unit.' })), 'Skipped after a failure before it: unit.');
+  assert.equal(whyWords(job('failed', { failure: 'The job ran into its time limit.', why: 'never said' })), 'The job ran into its time limit.');
+  assert.equal(whyWords(job('success')), undefined);
+});
+
+test('what the file has to say is one line under the stages, open only where something is wrong', () => {
+  const finding = (id: string, severity: Finding['severity'], text: string): Finding => ({ id, severity, text });
+  assert.equal(findingsWords([]), undefined);
+  // The same include at two places is one file that could not be read.
+  const unread = [finding('include-not-read', 'note', 'No local copy of `a`.'), finding('include-not-read', 'note', 'No local copy of `a`.'), finding('include-not-read', 'note', 'No local copy of `b`.')];
+  assert.deepEqual(findingsWords(unread), { words: '2 included files could not be read', open: false, worst: 'note' });
+  assert.deepEqual(findingsWords(unread.slice(0, 2)), { words: '1 included file could not be read', open: false, worst: 'note' });
+  assert.deepEqual(findingsWords([finding('moving-version', 'note', 'It moves.')]), { words: '1 thing good to know in the file', open: false, worst: 'note' });
+  assert.deepEqual(findingsWords([...unread, finding('image-not-reachable', 'error', 'Cannot be pulled.')]), { words: '1 thing will fail, 2 good to know in the file', open: true, worst: 'error' });
+  assert.deepEqual(findingsWords([finding('include-not-found', 'warning', 'No such file.'), finding('include-not-found', 'warning', 'No other file.')]), { words: '2 things worth a look in the file', open: true, worst: 'warning' });
 });
 
 test('of many jobs, those that need a look stay in sight', () => {
