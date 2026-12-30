@@ -421,6 +421,52 @@ databases, storage, disks, key vaults, registries, and a resource group with wha
 one list of these types is in `crates/codevello-terraform/src/types.rs`. A type that is not in it
 is not marked, so no `danger` does not mean that nothing can be lost.
 
+## A `pyproject.toml` as it reads
+
+`repo/pyproject` tells what a `pyproject.toml` says, for a view beside its text. It takes `cwd`,
+the absolute `path` of the file, and optionally `text` and `roots`. With `text` the program reads
+what the editor holds, saved or not, so the view follows the file while it is typed. Without it the
+file on disk is read. Only a file of that name below `cwd` is taken, never one a link leads to, and
+nothing larger than 1 MiB. Nothing is written, and no registry is asked.
+
+The answer has the line of every entry, so that an editor can lead from each to its place:
+
+- `about`: name, version, description and the Python it needs, each as written and, where that is not
+  plain, in words (`says`). A version that is set when the package is built says who sets it, as far
+  as the file tells.
+- `groups`: the dependencies, by where they belong: `main` is always installed, `optional` is an
+  extra, `group` is for those who work on the project (PEP 735, uv, Poetry, PDM), `environment` is
+  one of Hatch. Every dependency has `written`, the same in words (`means`) and how firmly it is
+  `held`: `fixed`, `bounded`, `open`, `any`, `elsewhere` or `unknown`. A condition is told in `only`,
+  another origin in `from`, the version of the lock file in `locked`.
+- `sources`: indexes, where the package is published to, and packages that come from a repository, a
+  folder or a file. **What signs in is never part of an answer**: user and password of an address and
+  a token in its query are left out in the program, and `hidden` says that there was something.
+- `commands`: programs the project installs, what it offers to other programs, and the named tasks of
+  PDM, Hatch, Poe and taskipy.
+- `tools`: every table under `tool`, with all its settings and their lines. For a tool the program
+  knows, `says` is one sentence about what is set, and `untold` counts the settings that sentence
+  does not cover. A tool it does not know has `known: false` and no sentence: nothing is made up.
+- `build`: the build backend and what it needs.
+- `pipeline`: what the jobs of the GitLab pipeline use of the file: which one installs from it and
+  with which groups, runs a tool the file sets up, starts one of its commands, builds or publishes the
+  package. This is read from the lines of the scripts and has the `certainty` `read`. Where only the
+  name of a job or a target of `make` says so, or where the file is in a folder the job is not seen
+  to work in, it is `guessed`. Absent without a pipeline file.
+- `rest`: everything else in the file, by name, so that nothing in it goes unseen.
+
+A dependency whose package a repository on this machine publishes, or that names a repository, has
+the `state` that [`repo/versions`](#versions-of-a-part) gives it: `outdated`, `missing`, `moving` or
+`current`, with `newest`. If the file on disk has the same entry, `use` is the id that
+`repo.changeVersion` takes.
+
+A text that cannot be read answers with `broken`: the reason, `line` and `column`, and nothing else.
+An editor keeps what it showed last.
+
+In VS Code the button in the title bar of a `pyproject.toml` opens the view beside the text
+(`Ctrl+K V`, as for Markdown). Every entry leads to its line, the entry the cursor is in is marked,
+and a guess is dashed and called a guess.
+
 ## Calling off a request
 
 `$/cancel_request` with the `requestId` ends every request under `repo/`, `git/` and `gitlab/`

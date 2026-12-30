@@ -8,6 +8,7 @@ mod git;
 mod gitlab;
 mod guide;
 mod proposal;
+mod pyproject;
 mod repo;
 mod say;
 mod template;

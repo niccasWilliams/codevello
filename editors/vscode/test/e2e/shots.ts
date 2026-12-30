@@ -61,9 +61,9 @@ const theWindow = (port: number): ReturnType<typeof connect> =>
   connect(port, 'the editor window', (target) => target.type === 'page' && target.url.includes('workbench'));
 
 /** The pages of the extension: the chat in the side bar, the settings and the workbench in a tab. */
-type Place = 'chat' | 'settings' | 'workbench';
+type Place = 'chat' | 'settings' | 'workbench' | 'pyproject';
 /** What only the page of each has, to tell them apart when both are open. */
-const MARK: Readonly<Record<Place, string>> = { chat: '.scroller', settings: '.settings', workbench: '.wb' };
+const MARK: Readonly<Record<Place, string>> = { chat: '.scroller', settings: '.settings', workbench: '.wb', pyproject: '.pyproject' };
 
 async function theView(port: number, place: Place = 'chat'): Promise<Awaited<ReturnType<typeof connect>>> {
   const listed = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as Target[];
@@ -373,6 +373,10 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return read(port, asked, 'workbench');
       case 'holdWorkbench':
         return hold(port, asked, 'workbench').then(() => null);
+      case 'clickPyproject':
+        return click(port, asked, 'pyproject').then(() => null);
+      case 'readPyproject':
+        return read(port, asked, 'pyproject');
       case 'release':
         return release(port).then(() => null);
       case 'press':
@@ -389,7 +393,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|clickWindow|clickSettings|clickWorkbench|holdWorkbench|release|press|write|read|readSettings|readWorkbench|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|clickWindow|clickSettings|clickWorkbench|holdWorkbench|clickPyproject|release|press|write|read|readSettings|readWorkbench|readPyproject|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }

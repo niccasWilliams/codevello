@@ -4,6 +4,16 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## Unreleased
+
+- **`pyproject.toml` beside its text.** A button in the title bar of the file (`Ctrl+K V`) opens a
+  page that says what the file means, most important first: the project, the dependencies by group
+  with each constraint in words, the sources, the commands, every tool with what is set in one
+  sentence, the build system, and what the jobs of the GitLab pipeline use of it.
+- Every entry leads to its line, the entry the cursor is in is marked, and the page follows the
+  text while you type. If the text cannot be read, it says at which line and keeps what it showed.
+- A user, a password or a token in the address of a source is never shown.
+
 ## 0.4.1
 
 - **Several chats at the same time.** **New Chat** opens a chat beside the others and stops

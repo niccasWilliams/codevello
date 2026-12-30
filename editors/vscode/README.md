@@ -272,6 +272,28 @@ of it: a suggestion is a card, and its button opens the usual preview.
 request in its prompt, beside the chats that are at work. Nothing is sent until you send it. The
 head of the workbench names the chats that work on the repository right now, each a press away.
 
+## pyproject.toml beside its text
+
+A `pyproject.toml` has a button in its title bar, **Open Preview to the Side** (`Ctrl+K V`, as for
+Markdown). It opens a page beside the text that says what the file means, most important first:
+
+- the project: name, version, description and the Python it needs, in words;
+- the dependencies by group and optional part, each with its constraint in words (`~=0.27.0` is
+  "0.27.0 or newer, below 0.28") and whether it is pinned, a range or open, with the version the
+  lock file holds and the index, repository or folder it comes from;
+- the sources, the commands the project installs and the named tasks;
+- every tool with what is set, in one sentence, and all its settings to unfold;
+- the build system, and what the jobs of the GitLab pipeline use of the file: which one installs
+  with which groups, runs which tool, builds or publishes. A conclusion from a name alone is dashed
+  and called a guess.
+
+Every entry leads to its line, and the entry the cursor is in is marked. The page follows the text
+while you type, before anything is saved. If the text cannot be read, the page says at which line
+and keeps what it showed last. The text stays the editor's: the page changes nothing in the file.
+What signs in, such as a user and password in the address of an index, is never shown. uv and
+PEP 621, Poetry, dependency groups, Hatch and PDM are read; a table of a tool Codevello does not
+know is listed as written.
+
 ## Writing GitLab pipelines
 
 In `.gitlab-ci.yml` and the files it includes, Codevello helps while you type. It works from the

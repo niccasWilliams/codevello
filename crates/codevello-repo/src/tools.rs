@@ -209,7 +209,12 @@ fn joined(mut items: Vec<String>) -> String {
     items.join(", ")
 }
 
-fn flat_toml(text: &str, name: String, value: &Spanned<DeValue>, settings: &mut Settings) {
+pub(crate) fn flat_toml(
+    text: &str,
+    name: String,
+    value: &Spanned<DeValue>,
+    settings: &mut Settings,
+) {
     let line = line_of(text, value.span().start);
     let plain = |value: &DeValue| match value {
         DeValue::String(text) => Some(text.to_string()),
