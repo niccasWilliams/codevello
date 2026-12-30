@@ -39,6 +39,17 @@ html {
   --vscode-gitDecoration-addedResourceForeground: #81b88b;
   --vscode-gitDecoration-modifiedResourceForeground: #e2c08d;
   --vscode-gitDecoration-deletedResourceForeground: #c74e39;
+  --vscode-diffEditor-insertedLineBackground: #9bb95533;
+  --vscode-diffEditor-removedLineBackground: #ff000033;
+  --vscode-diffEditor-insertedTextBackground: #9ccc2c33;
+  --vscode-diffEditor-removedTextBackground: #ff000033;
+  --vscode-debugTokenExpression-name: #c586c0;
+  --vscode-debugTokenExpression-string: #ce9178;
+  --vscode-debugTokenExpression-number: #b5cea8;
+  --vscode-debugTokenExpression-boolean: #4e94ce;
+  --vscode-symbolIcon-classForeground: #ee9d28;
+  --vscode-symbolIcon-functionForeground: #b180d7;
+  --vscode-symbolIcon-variableForeground: #75beff;
   background: #1f1f1f;
 }
 
@@ -76,6 +87,14 @@ html.light {
   --vscode-gitDecoration-addedResourceForeground: #587c0c;
   --vscode-gitDecoration-modifiedResourceForeground: #895503;
   --vscode-gitDecoration-deletedResourceForeground: #ad0707;
+  --vscode-diffEditor-insertedTextBackground: #9ccc2c40;
+  --vscode-debugTokenExpression-name: #9b46b0;
+  --vscode-debugTokenExpression-string: #a31515;
+  --vscode-debugTokenExpression-number: #098658;
+  --vscode-debugTokenExpression-boolean: #0000ff;
+  --vscode-symbolIcon-classForeground: #d67e00;
+  --vscode-symbolIcon-functionForeground: #652d90;
+  --vscode-symbolIcon-variableForeground: #007acc;
   background: #ffffff;
 }
 
@@ -115,6 +134,17 @@ html.hc {
   --vscode-gitDecoration-addedResourceForeground: #a1e3ad;
   --vscode-gitDecoration-modifiedResourceForeground: #e2c08d;
   --vscode-gitDecoration-deletedResourceForeground: #c74e39;
+  /* High contrast fills no line of a comparison: it frames what differs. */
+  --vscode-diffEditor-insertedLineBackground: initial;
+  --vscode-diffEditor-removedLineBackground: initial;
+  --vscode-diffEditor-insertedTextBackground: initial;
+  --vscode-diffEditor-removedTextBackground: initial;
+  --vscode-diffEditor-insertedTextBorder: #33ff2e;
+  --vscode-diffEditor-removedTextBorder: #ff008f;
+  --vscode-debugTokenExpression-name: #ffffff;
+  --vscode-debugTokenExpression-string: #f48771;
+  --vscode-debugTokenExpression-number: #89d185;
+  --vscode-debugTokenExpression-boolean: #75bdfe;
   background: #000000;
 }
 body {

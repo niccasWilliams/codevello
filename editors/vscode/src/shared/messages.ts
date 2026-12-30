@@ -1,6 +1,7 @@
 // The messages between the webview and the extension host. Those from the webview are
 // checked field by field before anything acts on them: a webview is a web page.
 
+import type { InlineDiff } from './inlineDiff';
 import type { Change, ContextAnswer, Frame, Item, SettingsSection } from './model';
 import { SETTINGS_SECTIONS } from './model';
 import { isPart, type Strip, type WorkbenchPart } from './workbenchMessages';
@@ -43,7 +44,12 @@ export type ToView =
    */
   | { readonly type: 'scale'; readonly images: readonly { readonly name: string; readonly data: string }[] }
   /** The content of a picture that was asked for, or without `data` that it is not there. */
-  | { readonly type: 'picture'; readonly id: string; readonly mimeType?: string; readonly data?: string };
+  | { readonly type: 'picture'; readonly id: string; readonly mimeType?: string; readonly data?: string }
+  /**
+   * The lines a step changed, as the page asked for them with `seq`. Without `diff` the texts
+   * are not there any more.
+   */
+  | { readonly type: 'diff'; readonly seq: number; readonly id: string; readonly diff?: InlineDiff };
 
 export type FromView =
   | { readonly type: 'ready' }
@@ -90,6 +96,8 @@ export type FromView =
     }
   | { readonly type: 'decline'; readonly requestId: string }
   | { readonly type: 'openDiff'; readonly id: string }
+  /** Asks for the lines a step changed, to show them in the chat; `id` names the step. */
+  | { readonly type: 'getDiff'; readonly seq: number; readonly id: string }
   /** Shows what a suggestion of the model would do; `id` names the step that made it. */
   | { readonly type: 'proposal'; readonly id: string }
   /** Opens all changes of an answer at once; `id` names the item that lists them. */
@@ -273,6 +281,10 @@ export function fromView(value: unknown): FromView | undefined {
       const { seq, tokens } = value;
       const length = tokens === null || (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 1000 && tokens <= 100_000_000);
       return typeof seq === 'number' && Number.isSafeInteger(seq) && length ? { type: 'setWindow', seq, tokens } : undefined;
+    }
+    case 'getDiff': {
+      const { seq, id } = value;
+      return typeof seq === 'number' && Number.isSafeInteger(seq) && short(id) && id !== '' ? { type: 'getDiff', seq, id } : undefined;
     }
     case 'getContext': {
       const { seq } = value;

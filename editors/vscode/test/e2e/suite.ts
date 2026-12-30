@@ -128,6 +128,28 @@ async function aPlainAnswerIsStreamed(api: TestApi): Promise<void> {
   await shot('light-answer');
 }
 
+/** The lines of a change as the view draws them: each with its sign and its number, and what is set off in them. */
+interface ShownLines {
+  readonly lines: string[];
+  readonly marks: string[];
+  /** A line too long for the view moves in its block: the chat itself is no wider than its room. */
+  readonly pageIsWider: boolean;
+}
+
+const shownLines = (within: string): Promise<ShownLines | null> =>
+  inView<ShownLines | null>(
+    `(() => { const block = doc.querySelector(${JSON.stringify(`${within} .diff`)}); const scroller = doc.querySelector('.scroller'); return block === null ? null : {
+      lines: [...block.querySelectorAll('.diff-row')].map((row) => row.querySelector('.diff-sign > span').textContent + row.querySelector('.diff-no').textContent + ' ' + row.querySelector('.diff-code').textContent),
+      marks: [...block.querySelectorAll('.diff-mark')].map((mark) => mark.textContent),
+      pageIsWider: scroller.scrollWidth > scroller.clientWidth }; })()`,
+  );
+
+/** Back to where the chat goes on, after a step further up was looked at. */
+const toTheEnd = (): Promise<boolean> => inView<boolean>("(() => { const room = doc.querySelector('.scroller'); room.scrollTop = room.scrollHeight; return true; })()");
+
+/** The change of the guide, as its lines read in the chat. */
+const GUIDE_LINES: ShownLines = { lines: ['1 # Guide', '2 ', `\u22123 ${BEFORE}`, `+3 ${AFTER}`], marks: ['30', '60'], pageIsWider: false };
+
 async function anEditWaitsForApprovalAndIsShownAsADiff(api: TestApi): Promise<void> {
   await asked(api, PROMPTS.edit);
   const edit = await waitingEdit(api, 0);
@@ -135,6 +157,13 @@ async function anEditWaitsForApprovalAndIsShownAsADiff(api: TestApi): Promise<vo
   assert.deepEqual(edit.diff, { label: GUIDE, canOpen: true, additions: 1, deletions: 1 });
   // In this mode every change asks, so there is no "for the session" to offer.
   assert.deepEqual(edit.approval?.choices.map((choice) => choice.role), ['once', 'deny']);
+  // The change is in sight where it is asked for, and so are its answers below it.
+  const lines = await until('the lines of the change in its approval', () => shownLines('.item.approval'));
+  assert.deepEqual(lines, GUIDE_LINES);
+  const answers = await inView<{ below: boolean; inSight: boolean }>(
+    "(() => { const card = doc.querySelector('.item.approval'); const [lines, choices, room] = [card.querySelector('.diff'), card.querySelector('.choices'), doc.querySelector('.scroller')].map((part) => part.getBoundingClientRect()); return { below: choices.top >= lines.bottom, inSight: choices.bottom <= room.bottom && lines.top >= room.top }; })()",
+  );
+  assert.deepEqual(answers, { below: true, inSight: true });
   await shot('light-approval');
   await theme('Default Dark Modern');
   await shot('dark-approval');
@@ -299,6 +328,16 @@ async function allowingOnceWritesTheFile(api: TestApi): Promise<void> {
   assert.equal(tools(api)[1]?.status, 'done');
   assert.equal(lastText(api), ANSWERS.edited);
   await shot('dark-done');
+  // The step opens to the lines it changed, and closes again.
+  const head = '.row.tool[data-status="done"] > .row-line > button.row-head';
+  assert.equal(await shownLines('.row.tool[data-status="done"]'), null, 'closed, a step shows one line');
+  await press(head);
+  const lines = await until('the lines of the change in its step', () => shownLines('.row.tool[data-status="done"]'));
+  assert.deepEqual(lines, GUIDE_LINES);
+  await shot('dark-done-lines');
+  await press(head);
+  await until('the step to close', async () => (await shownLines('.row.tool[data-status="done"]')) === null);
+  await toTheEnd();
 }
 
 /** The lists above the prompt, as they read: each entry with what stands beside its name. */
@@ -1178,7 +1217,7 @@ const shownChat = (): Promise<Shown> =>
   inView<Shown>(
     `(() => { const scroller = doc.querySelector('.scroller');
       return { items: Number(doc.querySelector('.transcript').dataset.items ?? -1),
-        openDiff: [...doc.querySelectorAll('.transcript button')].filter((entry) => /review diff/i.test(entry.textContent)).length,
+        openDiff: [...doc.querySelectorAll('.transcript button')].filter((entry) => /open diff/i.test(entry.textContent)).length,
         approvals: doc.querySelectorAll('.item.approval, .choices button, .question .options button').length,
         stats: [...doc.querySelectorAll('.stats')].map((entry) => entry.getAttribute('aria-label')),
         viewChanges: doc.querySelectorAll('.item.changes [data-focus="view"]').length,
@@ -1394,6 +1433,13 @@ async function theChatIsBackInANewWindow(api: TestApi, before: Before): Promise<
   assert.equal(shown.overflows, true);
   assert.equal(shown.atEnd, true, 'the end of the chat is in sight');
   await shot('chats-reopened');
+  // The lines of a change in a chat that was opened again come from the program when its step is opened.
+  await press('.row.tool[data-status="done"] > .row-line > button.row-head');
+  assert.deepEqual(await until('the lines of the change that was kept', () => shownLines('.row.tool[data-status="done"]')), GUIDE_LINES);
+  await shot('chats-reopened-lines');
+  await press('.row.tool[data-status="done"] > .row-line > button.row-head');
+  await until('the step to close', async () => (await shownLines('.row.tool[data-status="done"]')) === null);
+  await toTheEnd();
   // The texts come from the program when they are asked for.
   await press('.item.changes [data-focus="view"]');
   await until('all changes in one view', () => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Changes of this answer (1 file)');
