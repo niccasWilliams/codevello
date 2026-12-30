@@ -127,6 +127,25 @@ export async function gitlab({ until, shot, key, theme }: Tools): Promise<void> 
     editor.revealRange(new vscode.Range(place, place), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   };
 
+  // Under `inputs`, a new line is enough: the name is chosen from a list that opens by itself,
+  // and so is its value. Nothing is typed but Enter.
+  goTo(at('environment: staging', 'environment: staging'.length));
+  await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  await key('Enter');
+  await pause(1500);
+  await key('Enter');
+  await until('the name of the input', () => document.getText().includes('environment: staging\n      replicas: '));
+  await pause(1500);
+  await key('Enter');
+  await until('its value', () => document.getText().includes('environment: staging\n      replicas: 2\n'));
+  // A new line in a script opens nothing, or the next Enter would write what nobody wanted.
+  goTo(at('ls -l dist', 'ls -l dist'.length));
+  await key('Enter');
+  await pause(1000);
+  await key('Enter');
+  await until('two empty lines', () => /ls -l dist\n[ -]*\n[ -]*\n/.test(document.getText()));
+  await editor.edit((change) => change.replace(new vscode.Range(new vscode.Position(0, 0), document.positionAt(document.getText().length)), PIPELINE));
+
   // Typed the way a hand does, so that the list opens by itself and keeps up with the word.
   const end = document.positionAt(document.getText().length);
   goTo(end);

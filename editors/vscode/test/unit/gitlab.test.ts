@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { isCandidate } from '../../src/gitlab/candidate';
+import { Elsewhere, keywordPlaces } from '../../src/gitlab/elsewhere';
 import { Decoder, encode } from '../../src/gitlab/wire';
 
 test('messages arrive whole however the bytes are cut', () => {
@@ -36,6 +37,37 @@ test('the program starts only for files that may be a pipeline', () => {
   for (const [path, text, wanted] of cases) {
     assert.equal(isCandidate(path, text), wanted, path);
   }
+});
+
+test('keywords are left to another extension only once it has explained one', async () => {
+  let now = 0;
+  const text = 'include:\n  - local: a.yml\nstages: [a]\nbuild:\n  image: x\n';
+  assert.deepEqual(keywordPlaces(text), [1, 28]);
+  const elsewhere = new Elsewhere(() => now);
+  const asked: number[] = [];
+  const answers = (known: readonly number[]) => (offset: number): Promise<boolean> => {
+    asked.push(offset);
+    return Promise.resolve(known.includes(offset));
+  };
+  // Installed, but without its schema: it stays silent, and is not asked with every key.
+  assert.equal(await elsewhere.look(text, answers([])), false);
+  assert.equal(await elsewhere.look(text, answers([28])), false);
+  assert.deepEqual([asked, elsewhere.explained], [[1, 28], false]);
+  now += 10_000;
+  assert.equal(await elsewhere.look(text, answers([28])), true);
+  assert.equal(elsewhere.explained, true);
+  now += 10_000;
+  assert.equal(await elsewhere.look(text, answers([28])), false, 'it is said once');
+  elsewhere.forget();
+  assert.equal(elsewhere.explained, false);
+  assert.equal(await elsewhere.look('build:\n  script: x\n', answers([28])), false, 'nothing to ask about');
+});
+
+test('the way to sign in is offered where the program names it', () => {
+  const help = readFileSync(join(process.cwd(), 'src/gitlab/help.ts'), 'utf8');
+  const lookup = readFileSync(join(process.cwd(), '../../crates/codevello-forge/src/lookup.rs'), 'utf8');
+  const named = /message\.includes\('([^']+)'\)/.exec(help)?.[1] ?? 'nothing';
+  assert.ok(lookup.replace(/\\\n\s*/g, '').includes(named), named);
 });
 
 const manifest = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {

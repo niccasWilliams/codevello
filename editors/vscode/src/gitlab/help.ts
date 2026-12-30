@@ -9,12 +9,17 @@ import { ensureExecutable } from '../agent/process';
 import { program } from '../agent/program';
 import { isRecord } from '../shared/read';
 import { isCandidate } from './candidate';
+import { Elsewhere } from './elsewhere';
 import { Server } from './server';
 
 /** The program names a file that is only in Git by this. */
 const SOURCE_SCHEME = 'codevello-gitlab';
 const ADD_ROOT = 'codevello.gitlab.addRoot';
 const DISABLE_CHECK = 'codevello.gitlab.disableCheck';
+const SIGN_IN = 'codevello.gitlabSignIn';
+const YAML = 'redhat.vscode-yaml';
+/** The files the YAML extension has a schema for. */
+const KNOWN_NAME = /\.gitlab-ci\.ya?ml$/;
 /** By any language: other extensions give these files one of their own. */
 const FILES: vscode.DocumentSelector = { scheme: 'file', pattern: '**/*.{yml,yaml}' };
 /** How often a program that ended by itself is started again in one window. */
@@ -28,9 +33,9 @@ function shared(name: 'keywords' | 'predefinedVariables', other: string): [on: b
   return [chosen !== 'off', chosen === 'auto' && vscode.extensions.getExtension(other) !== undefined];
 }
 
-function settingsForProgram(): Record<string, unknown> {
+function settingsForProgram(isExplained: boolean): Record<string, unknown> {
   const own = settings();
-  const [keywords, keywordsElsewhere] = shared('keywords', 'redhat.vscode-yaml');
+  const [keywords, isInstalled] = shared('keywords', YAML);
   const [predefinedVariables, predefinedElsewhere] = shared('predefinedVariables', 'gitlab.gitlab-workflow');
   return {
     roots: own.get('roots', []),
@@ -38,8 +43,9 @@ function settingsForProgram(): Record<string, unknown> {
     variables: own.get('variables', {}),
     registries: own.get('registries', []),
     disabledChecks: own.get('disabledChecks', []),
+    askServer: own.get('askServer', true),
     keywords,
-    keywordsElsewhere,
+    keywordsElsewhere: isInstalled && isExplained,
     predefinedVariables,
     predefinedElsewhere,
   };
@@ -115,6 +121,9 @@ export class GitlabHelp implements vscode.Disposable {
   private restarts = 0;
   /** Files the program has open. */
   private readonly open = new Set<string>();
+  private readonly elsewhere = new Elsewhere();
+  /** The place another extension is asked about, where this one has to keep still. */
+  private silent: string | undefined;
   private readonly found = vscode.languages.createDiagnosticCollection('codevello-gitlab');
   private readonly parts: { dispose(): unknown }[];
 
@@ -136,7 +145,10 @@ export class GitlabHelp implements vscode.Disposable {
       vscode.workspace.onDidChangeWorkspaceFolders(({ added, removed }) =>
         this.server?.notify('workspace/didChangeWorkspaceFolders', { event: { added: folders(added), removed: folders(removed) } }),
       ),
-      vscode.extensions.onDidChange(() => this.sendSettings()),
+      vscode.extensions.onDidChange(() => {
+        this.elsewhere.forget();
+        this.sendSettings();
+      }),
       vscode.workspace.onDidChangeConfiguration((change) => {
         if (change.affectsConfiguration('codevello.gitlab.enabled') || change.affectsConfiguration('codevello.executablePath')) {
           this.restarts = 0;
@@ -146,7 +158,7 @@ export class GitlabHelp implements vscode.Disposable {
           this.sendSettings();
         }
       }),
-      vscode.languages.registerCompletionItemProvider(FILES, { provideCompletionItems: (document, at) => this.complete(document, at) }, '$', '.', ':', ' ', '[', '/', '"', "'", '@'),
+      vscode.languages.registerCompletionItemProvider(FILES, { provideCompletionItems: (document, at, _, context) => this.complete(document, at, context) }, '$', '.', ':', ' ', '[', '/', '"', "'", '@', '\n'),
       vscode.languages.registerHoverProvider(FILES, { provideHover: (document, at) => this.hover(document, at) }),
       vscode.languages.registerDefinitionProvider(FILES, { provideDefinition: (document, at) => this.definition(document, at) }),
       vscode.languages.registerCodeActionsProvider(FILES, { provideCodeActions: (_, __, { diagnostics }) => this.actions(diagnostics) }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
@@ -155,6 +167,11 @@ export class GitlabHelp implements vscode.Disposable {
       vscode.commands.registerCommand(DISABLE_CHECK, (code?: unknown) => this.disable(code)),
     ];
     this.lookAtAll();
+  }
+
+  /** Looks at everything again: the user signed in to a server or out of one. */
+  refresh(): void {
+    this.sendSettings();
   }
 
   /** Whether the program runs, for a test. */
@@ -214,7 +231,7 @@ export class GitlabHelp implements vscode.Disposable {
       processId: process.pid,
       capabilities: {},
       workspaceFolders: folders(vscode.workspace.workspaceFolders ?? []),
-      initializationOptions: { sources: true, suggestAgain: 'editor.action.triggerSuggest', settings: settingsForProgram() },
+      initializationOptions: { sources: true, suggestAgain: 'editor.action.triggerSuggest', settings: settingsForProgram(this.elsewhere.explained) },
     });
     server.notify('initialized', {});
     return server;
@@ -232,7 +249,7 @@ export class GitlabHelp implements vscode.Disposable {
   }
 
   private sendSettings(): void {
-    this.server?.notify('workspace/didChangeConfiguration', { settings: settingsForProgram() });
+    this.server?.notify('workspace/didChangeConfiguration', { settings: settingsForProgram(this.elsewhere.explained) });
   }
 
   private tell(method: string, document: vscode.TextDocument): void {
@@ -244,6 +261,10 @@ export class GitlabHelp implements vscode.Disposable {
 
   private receive(method: string, params: Record<string, unknown>): void {
     const uri = text(params['uri']);
+    if (method === 'codevello/suggestAgain') {
+      this.suggestAgain(uri, position(params['position']));
+      return;
+    }
     if (method !== 'textDocument/publishDiagnostics' || !this.open.has(uri)) {
       return;
     }
@@ -254,20 +275,55 @@ export class GitlabHelp implements vscode.Disposable {
     }
   }
 
-  private async at(what: string, document: vscode.TextDocument, place: vscode.Position): Promise<unknown> {
+  /** The server of GitLab had more to say: a list that is open, or was empty, is made anew. */
+  private suggestAgain(uri: string, place: vscode.Position): void {
+    const editor = vscode.window.activeTextEditor;
+    if (editor?.document.uri.toString() === uri && editor.selection.isEmpty && editor.selection.active.isEqual(place)) {
+      void vscode.commands.executeCommand('editor.action.triggerSuggest');
+    }
+  }
+
+  /** Finds out whether the YAML extension explains keywords here, without holding anything up. */
+  private lookElsewhere(document: vscode.TextDocument): void {
+    if (!KNOWN_NAME.test(document.uri.path) || vscode.extensions.getExtension(YAML) === undefined) {
+      return;
+    }
+    const explains = async (offset: number): Promise<boolean> => {
+      const place = document.positionAt(offset);
+      this.silent = `${document.uri.toString()}:${offset}`;
+      try {
+        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', document.uri, place);
+        return hovers.length > 0;
+      } finally {
+        this.silent = undefined;
+      }
+    };
+    this.elsewhere.look(document.getText(), explains).then(
+      (isNew) => isNew && this.sendSettings(),
+      (error: unknown) => this.log(`GitLab help: ${String(error)}`),
+    );
+  }
+
+  private async at(what: string, document: vscode.TextDocument, place: vscode.Position, more: Record<string, unknown> = {}): Promise<unknown> {
     const uri = document.uri.toString();
     if (!this.open.has(uri)) {
       return undefined;
     }
-    return this.server?.ask(`textDocument/${what}`, { textDocument: { uri }, position: { line: place.line, character: place.character } });
+    return this.server?.ask(`textDocument/${what}`, { textDocument: { uri }, position: { line: place.line, character: place.character }, ...more });
   }
 
-  private async complete(document: vscode.TextDocument, place: vscode.Position): Promise<vscode.CompletionItem[]> {
-    const answer = await this.at('completion', document, place);
-    return entries(isRecord(answer) ? answer['items'] : undefined).map(item);
+  private async complete(document: vscode.TextDocument, place: vscode.Position, context: vscode.CompletionContext): Promise<vscode.CompletionList> {
+    this.lookElsewhere(document);
+    const answer = await this.at('completion', document, place, { context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter } });
+    const { items, isIncomplete } = isRecord(answer) ? answer : {};
+    return new vscode.CompletionList(entries(items).map(item), isIncomplete === true);
   }
 
   private async hover(document: vscode.TextDocument, place: vscode.Position): Promise<vscode.Hover | undefined> {
+    if (this.silent === `${document.uri.toString()}:${document.offsetAt(place)}`) {
+      return undefined;
+    }
+    this.lookElsewhere(document);
     const answer = await this.at('hover', document, place);
     return isRecord(answer) ? new vscode.Hover(markdown(answer['contents']), range(answer['range'])) : undefined;
   }
@@ -294,7 +350,11 @@ export class GitlabHelp implements vscode.Disposable {
           return action;
         };
         const hide = make(`Turn off the hint "${code}"`, DISABLE_CHECK, [code]);
-        return code === 'include-not-read' ? [make('Add a folder with GitLab repositories…', ADD_ROOT, []), hide] : [hide];
+        if (code !== 'include-not-read') {
+          return [hide];
+        }
+        const signIn = entry.message.includes('Sign in to GitLab') ? [make('Sign in to GitLab…', SIGN_IN, [])] : [];
+        return [...signIn, make('Add a folder with GitLab repositories…', ADD_ROOT, []), hide];
       });
   }
 

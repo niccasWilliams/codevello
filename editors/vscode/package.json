@@ -538,7 +538,12 @@
         "codevello.gitlab.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Help while writing GitLab pipeline files: suggestions, explanations, links to where something is defined, and hints about what is certain to fail. Works from the files on this machine, without a model and without the network."
+          "markdownDescription": "Help while writing GitLab pipeline files: suggestions, explanations, links to where something is defined, and hints about what is certain to fail. Works from the files on this machine, without a model. What is missing there is read from your GitLab server, see `#codevello.gitlab.askServer#`."
+        },
+        "codevello.gitlab.askServer": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Read from the GitLab server what a pipeline includes and this machine lacks, such as a component in a version that was never fetched. Only the server the repository is on is asked, only if you are signed in there, and nothing is changed: no `git fetch` runs."
         },
         "codevello.gitlab.roots": {
           "type": "array",
@@ -626,7 +631,7 @@
             "off"
           ],
           "enumDescriptions": [
-            "Leave the keywords in files called *.gitlab-ci.yml to the YAML extension, if it is installed, so that nothing is suggested twice",
+            "Leave the keywords in files called *.gitlab-ci.yml to the YAML extension once it explains them there, so that nothing is suggested twice",
             "Always suggest and explain keywords",
             "Never suggest or explain keywords"
           ],

@@ -1,13 +1,15 @@
 //! Serves an editor over the Language Server Protocol.
 //!
-//! One thread answers, one reads, and one looks for repositories. Nothing is written to disk
-//! and nothing is sent anywhere but back to the editor.
+//! One thread answers, one reads, one looks for repositories, and a few wait for the GitLab
+//! server if there is somebody to ask it. Nothing is written to disk, and nothing but such a
+//! question is sent anywhere but back to the editor.
 
 use crate::check::{check, Severity};
-use crate::complete::{complete, Item, Kind};
+use crate::complete::{complete, opens_by_itself, Item, Kind};
 use crate::images::{self, Images};
 use crate::include::Workspace;
 use crate::look::{definition, hover};
+use crate::origin::{Answer, Origin, Question, Refusal};
 use crate::repos::Repos;
 use crate::settings::Settings;
 use crate::source::{Place, Position};
@@ -18,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -28,6 +31,10 @@ const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 /// How long nothing is typed before findings are looked for. A word that is only half written
 /// should not be called wrong.
 const SETTLE: Duration = Duration::from_millis(600);
+/// Answers of the GitLab server often come together, and are looked at together.
+const GATHER: Duration = Duration::from_millis(40);
+/// Questions to the GitLab server at the same time.
+const ASKING: usize = 4;
 /// How old the list of repositories may get before opening or saving a file renews it.
 const REPOS_KEPT: Duration = Duration::from_secs(60);
 /// The address of a file that is only in Git; the number behind it is its [`FileId`].
@@ -40,11 +47,18 @@ enum Event {
     Message(Value),
     /// Repositories, with the number of the search that found them.
     Found(Repos, Images, usize),
+    /// What the GitLab server said.
+    Answered(Question, Result<Answer, Refusal>),
     End,
 }
 
-/// Answers the editor at the other end of `input` and `output` until it says goodbye.
-pub fn serve(input: impl Read + Send + 'static, output: impl Write) -> io::Result<()> {
+/// Answers the editor at the other end of `input` and `output` until it says goodbye. What is
+/// not on this machine is asked of `origin`, if there is one.
+pub fn serve(
+    input: impl Read + Send + 'static,
+    output: impl Write,
+    origin: Option<Arc<dyn Origin>>,
+) -> io::Result<()> {
     let (events, inbox) = channel();
     let reader = events.clone();
     thread::spawn(move || {
@@ -57,7 +71,8 @@ pub fn serve(input: impl Read + Send + 'static, output: impl Write) -> io::Resul
         // The server is gone already if this fails.
         let _ = reader.send(Event::End);
     });
-    let mut server = Server::new(output, events);
+    let questions = origin.map(|origin| ask_with(&origin, &events));
+    let mut server = Server::new(output, events, questions);
     loop {
         let event = match server.due {
             Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
@@ -70,10 +85,42 @@ pub fn serve(input: impl Read + Send + 'static, output: impl Write) -> io::Resul
                 }
             }
             Ok(Event::Found(repos, images, search)) => server.found(repos, images, search),
-            Err(RecvTimeoutError::Timeout) => server.publish()?,
+            Ok(Event::Answered(question, answer)) => server.answered(question, answer),
+            Err(RecvTimeoutError::Timeout) => {
+                server.publish()?;
+                server.ask_origin();
+                server.offer_again()?;
+            }
             Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+}
+
+/// Starts the threads that wait for the GitLab server, and returns where to put questions.
+fn ask_with(origin: &Arc<dyn Origin>, events: &Sender<Event>) -> Sender<Question> {
+    let (questions, waiting) = channel::<Question>();
+    let waiting: Arc<Mutex<Receiver<Question>>> = Arc::new(Mutex::new(waiting));
+    for _ in 0..ASKING {
+        let (origin, events, waiting) = (origin.clone(), events.clone(), waiting.clone());
+        thread::spawn(move || loop {
+            let next = waiting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv();
+            let Ok(question) = next else { return };
+            let answer = catch_unwind(AssertUnwindSafe(|| origin.look_up(&question)));
+            let answer = answer.unwrap_or_else(|_| {
+                Err(Refusal {
+                    why: "Asking the GitLab server failed.".to_owned(),
+                    everything: false,
+                })
+            });
+            if events.send(Event::Answered(question, answer)).is_err() {
+                return;
+            }
+        });
+    }
+    questions
 }
 
 fn read_message(input: &mut impl BufRead) -> io::Result<Option<Value>> {
@@ -106,9 +153,18 @@ struct Document {
     version: Value,
 }
 
+/// Suggestions that were given while the GitLab server was still being asked.
+struct Offered {
+    params: Value,
+    labels: Vec<String>,
+}
+
 struct Server<W> {
     output: W,
     events: Sender<Event>,
+    /// Where questions to the GitLab server go. `None` if there is nobody to ask.
+    questions: Option<Sender<Question>>,
+    offered: Option<Offered>,
     workspace: Workspace,
     settings: Settings,
     folders: Vec<PathBuf>,
@@ -129,10 +185,12 @@ struct Server<W> {
 }
 
 impl<W: Write> Server<W> {
-    fn new(output: W, events: Sender<Event>) -> Self {
+    fn new(output: W, events: Sender<Event>, questions: Option<Sender<Question>>) -> Self {
         Self {
             output,
             events,
+            questions,
+            offered: None,
             workspace: Workspace::default(),
             settings: Settings::default(),
             folders: Vec::new(),
@@ -178,7 +236,43 @@ impl<W: Write> Server<W> {
             }
         };
         self.send(answer)?;
+        if self.workspace.answers.has_wanted() && self.due.is_none() {
+            self.soon();
+        }
         Ok(true)
+    }
+
+    fn answered(&mut self, question: Question, answer: Result<Answer, Refusal>) {
+        self.workspace.answers.put(question, answer);
+        if self.is_found {
+            let soon = Instant::now() + GATHER;
+            self.due = Some(self.due.map_or(soon, |due| due.min(soon)));
+        }
+    }
+
+    /// Passes on what the last look at the open files was missing.
+    fn ask_origin(&mut self) {
+        for question in self.workspace.answers.take_wanted() {
+            // The threads are there as long as this server is.
+            let _ = self.questions.as_ref().map(|to| to.send(question));
+        }
+    }
+
+    /// Tells the editor to ask for suggestions again if the GitLab server had more to say.
+    fn offer_again(&mut self) -> io::Result<()> {
+        if self.workspace.answers.is_waiting() {
+            return Ok(());
+        }
+        let Some(Offered { params, labels }) = self.offered.take() else {
+            return Ok(());
+        };
+        let items = catch_unwind(AssertUnwindSafe(|| self.suggestions(&params)));
+        let now = items.ok().flatten().map(|(_, items)| labels_of(&items));
+        if now.is_none_or(|now| now == labels) {
+            return Ok(());
+        }
+        let place = json!({ "uri": params["textDocument"]["uri"], "position": params["position"] });
+        self.send(json!({ "method": "codevello/suggestAgain", "params": place }))
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
@@ -250,7 +344,7 @@ impl<W: Write> Server<W> {
             "capabilities": {
                 // Whole texts: a pipeline file is small, and nothing can get out of step.
                 "textDocumentSync": { "openClose": true, "change": 1, "save": true },
-                "completionProvider": { "triggerCharacters": ["$", ".", ":", " ", "[", "/", "\"", "'", "@"] },
+                "completionProvider": { "triggerCharacters": ["$", ".", ":", " ", "[", "/", "\"", "'", "@", "\n"] },
                 "hoverProvider": true,
                 "definitionProvider": true,
                 "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } }
@@ -273,6 +367,8 @@ impl<W: Write> Server<W> {
     }
 
     fn look_for_repos(&mut self) {
+        // Settings, folders or a sign-in may have changed.
+        self.workspace.answers.try_again();
         self.search += 1;
         self.searched = Some(Instant::now());
         let search = self.search;
@@ -307,6 +403,8 @@ impl<W: Write> Server<W> {
             }
             self.workspace.set_repos(repos);
             self.workspace.images = images;
+            // Without the repositories everything seemed to be missing.
+            self.workspace.answers.forget_wanted();
             self.is_found = true;
             self.soon();
         }
@@ -324,6 +422,8 @@ impl<W: Write> Server<W> {
             return;
         };
         self.workspace.files.open(path.clone(), text.to_owned());
+        self.workspace.answers.forget_wanted();
+        self.offered = None;
         let version = version.clone();
         self.documents
             .insert(uri.to_owned(), Document { path, version });
@@ -389,6 +489,7 @@ impl<W: Write> Server<W> {
 
     fn view(&mut self, path: &Path) -> Option<View> {
         self.workspace.settings = self.settings.for_file(path);
+        self.workspace.answers.on = self.questions.is_some() && self.settings.ask_server;
         self.workspace.view(path)
     }
 
@@ -407,10 +508,27 @@ impl<W: Write> Server<W> {
     }
 
     fn completion(&mut self, params: &Value) -> Option<Value> {
-        let (view, offset) = self.place(params)?;
-        let items = complete(&mut self.workspace, &view, offset);
+        let (view, items) = self.suggestions(params)?;
+        let answers = &self.workspace.answers;
+        let is_open = answers.on && (answers.has_wanted() || answers.is_waiting());
+        self.offered = is_open.then(|| Offered {
+            params: params.clone(),
+            labels: labels_of(&items),
+        });
         let items: Vec<_> = items.iter().map(|item| self.item(&view, item)).collect();
-        Some(json!({ "isIncomplete": false, "items": items }))
+        Some(json!({ "isIncomplete": is_open, "items": items }))
+    }
+
+    fn suggestions(&mut self, params: &Value) -> Option<(View, Vec<Item>)> {
+        let (view, offset) = self.place(params)?;
+        // A list that opens with every new line would be in the way of the next line break.
+        let is_new_line = params["context"]["triggerCharacter"] == "\n";
+        let items = if is_new_line && !opens_by_itself(&view, offset) {
+            Vec::new()
+        } else {
+            complete(&mut self.workspace, &view, offset)
+        };
+        Some((view, items))
     }
 
     fn item(&self, view: &View, item: &Item) -> Value {
@@ -487,7 +605,7 @@ impl<W: Write> Server<W> {
     }
 
     fn address(&self, file: FileId) -> Option<String> {
-        let (repo, id, path) = match &self.workspace.files.get(file).place {
+        let (repo, label, id, path) = match &self.workspace.files.get(file).place {
             Place::Disk(path) => {
                 // The editor may know an open file by another name than the disk does.
                 let open = self
@@ -497,30 +615,32 @@ impl<W: Write> Server<W> {
                 let address = || Url::from_file_path(path).ok().map(String::from);
                 return open.map(|(uri, _)| uri.clone()).or_else(address);
             }
-            Place::Commit { repo, id, path } => (repo, id, path),
+            Place::Commit { repo, id, path } => {
+                let label = self.workspace.repos.at(repo).map(|repo| repo.label());
+                (Some(repo), label.unwrap_or_default(), id, path)
+            }
+            Place::Server { project, id, path } => (None, project.clone(), id, path),
         };
         if !self.shows_sources {
             // The file as it is in the folder now is the next best.
             let path = path
                 .split('/')
-                .fold(repo.clone(), |folder, part| folder.join(part));
+                .fold(repo?.clone(), |folder, part| folder.join(part));
             return path
                 .is_file()
                 .then(|| Url::from_file_path(&path).ok())
                 .flatten()
                 .map(String::from);
         }
-        let label = self
-            .workspace
-            .repos
-            .at(repo)
-            .map(|repo| repo.label())
-            .unwrap_or_default();
         let mut address = Url::parse(&format!("{SOURCE_SCHEME}:/")).ok()?;
         address.set_path(&format!("/{label}@{}/{path}", id.get(..8).unwrap_or(id)));
         address.set_query(Some(&file.0.to_string()));
         Some(address.into())
     }
+}
+
+fn labels_of(items: &[Item]) -> Vec<String> {
+    items.iter().map(|item| item.label.clone()).collect()
 }
 
 /// The path behind a `file:` address, under the name the disk knows it by.

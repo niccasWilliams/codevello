@@ -18,7 +18,9 @@ regex.workspace = true
 reqwest.workspace = true
 tracing.workspace = true
 url.workspace = true
+codevello-auth.workspace = true
 codevello-core.workspace = true
+codevello-gitlab.workspace = true
 codevello-terraform.workspace = true
 
 [dev-dependencies]

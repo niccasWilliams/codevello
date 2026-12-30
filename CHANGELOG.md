@@ -6,6 +6,29 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Help with GitLab pipelines reads from the GitLab server what this machine lacks: a component or file
+  in a version that was never fetched, or of a project that is not checked out, by tag, commit,
+  branch, `1.2` or `~latest`. Only the server of the repository is asked, only if you are signed in
+  there, and only to read; no `git fetch` runs. Typing never waits for it, and hints and suggestions
+  are renewed when the answer is there. `codevello.gitlab.askServer` turns it off. See
+  [docs/gitlab.md](docs/gitlab.md#what-is-read-from-the-gitlab-server).
+- Pointing at an include, a component or `inputs` says what it is, its version and what it takes, and
+  pointing at the value of an input explains the input.
+
+### Changed
+
+- The inputs of an included file are listed as soon as a new line under `inputs:` begins, without a
+  letter typed, and a chosen input leads on to its default as well as to its options.
+- A note about a version that is not on this machine says why the server did not help and what to do.
+
+### Fixed
+
+- VS Code: with the YAML extension of Red Hat installed, nobody explained or suggested keywords in
+  `.gitlab-ci.yml` if that extension had no schema for it, for example without access to the internet.
+  Keywords are now left to it only once it has explained one.
+
 ## [0.4.1] - 2026-12-29
 
 There is no version 0.4.0: it was tagged, and held back before anything was published.

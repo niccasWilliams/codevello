@@ -111,17 +111,20 @@ impl Check<'_> {
         let site = self.view.site.clone();
         for include in self.view.includes() {
             match workspace.locate(&include.ask, &site, &site) {
-                Err(Gap::Unclear) => {}
+                // What the server says follows in a moment.
+                Err(Gap::Unclear | Gap::Loading) => {}
                 Err(reason) => {
                     let (severity, code) = match &reason {
                         // Its rules may be there to leave out a file that does not exist.
-                        Gap::NoFile { .. } if include.conditional => continue,
+                        Gap::NoFile { .. } | Gap::NotOnServer { .. } if include.conditional => {
+                            continue
+                        }
                         // The file may be made by a job or be ignored by Git, but GitLab reads
                         // includes from the commit, where it is missing then as well.
                         Gap::NoFile { own: true, .. } | Gap::Outside(_) | Gap::Circle(_) => {
                             (Severity::Error, "include-not-found")
                         }
-                        Gap::NoFile { certain: true, .. } => {
+                        Gap::NoFile { certain: true, .. } | Gap::NotOnServer { .. } => {
                             (Severity::Warning, "include-not-found")
                         }
                         _ => (Severity::Note, "include-not-read"),
@@ -133,6 +136,9 @@ impl Check<'_> {
                         if let Standing::Other { wanted, why } = &located.standing {
                             let message = format!("`{wanted}` was asked for, but {why}. What is suggested here may differ from what GitLab uses.");
                             self.add(include.span, Severity::Note, "include-not-read", message);
+                            continue;
+                        }
+                        if matches!(located.standing, Standing::Loading { .. }) {
                             continue;
                         }
                         let inputs = workspace.inputs(located.file, &located.site);

@@ -141,8 +141,10 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     changed: () => {
       overview.soon();
       lenses.again();
+      gitlabHelp.refresh();
     },
   });
+  const gitlabHelp = new GitlabHelp(context.extensionPath, (line) => log.info(line));
   const overview: OverviewStrip = new OverviewStrip(context.workspaceState, controller, view, () => workbench.source, (line) => log.warn(line));
   const lenses: VersionLenses = new VersionLenses(controller, () => workbench.source);
   const review = new Review(controller, diffs);
@@ -195,7 +197,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     overview,
     lenses,
     review,
-    new GitlabHelp(context.extensionPath, (line) => log.info(line)),
+    gitlabHelp,
     controller.onDidChange(() => {
       // An answer given in the chat closes the diff that asked for it.
       if (controller.waiting !== waited) {

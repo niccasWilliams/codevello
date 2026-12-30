@@ -227,6 +227,12 @@ impl Client {
         Ok(answer)
     }
 
+    /// The bytes behind an address of the API. They are not kept here.
+    pub(crate) async fn raw(&self, url: Url) -> Result<Vec<u8>, ForgeError> {
+        let response = self.fetch(url, HeaderMap::new()).await?;
+        self.body(response).await
+    }
+
     /// A `GET` that follows the redirects GitLab sends for a project that has moved. A success
     /// or `304 Not Modified` comes back.
     async fn fetch(&self, mut url: Url, headers: HeaderMap) -> Result<Response, ForgeError> {

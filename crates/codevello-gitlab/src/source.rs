@@ -22,6 +22,12 @@ pub enum Place {
         id: String,
         path: String,
     },
+    /// The same as the GitLab server sent it: project, full commit id, path.
+    Server {
+        project: String,
+        id: String,
+        path: String,
+    },
 }
 
 #[derive(Debug)]

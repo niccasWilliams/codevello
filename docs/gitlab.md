@@ -2,8 +2,8 @@
 
 `codevello gitlab lsp` helps to write `.gitlab-ci.yml` and the files it includes: it suggests what
 can be written, explains what is there, leads to where it is defined and says what is certain to
-fail. It reads files on this machine and nothing else. No model is asked, nothing is downloaded,
-no program of a repository is started, and nothing is written.
+fail. It reads files on this machine, and from your GitLab server what is missing here. No model is
+asked, no program of a repository is started, and nothing is written, neither here nor there.
 
 The VS Code extension starts it with the first pipeline file. Any other editor can start it as a
 language server over standard input and output.
@@ -11,6 +11,7 @@ language server over standard input and output.
 - [What it does](#what-it-does)
 - [Settings](#settings)
 - [Where included files come from](#where-included-files-come-from)
+- [What is read from the GitLab server](#what-is-read-from-the-gitlab-server)
 - [What it cannot know](#what-it-cannot-know)
 - [Beside other extensions](#beside-other-extensions)
 - [Limits](#limits)
@@ -24,11 +25,18 @@ language server over standard input and output.
 | `needs:`, `dependencies:` | Jobs that run in this pipeline |
 | `stage:` | The stages of the pipeline |
 | `include:` | Files of this repository; projects, files and refs of local repositories; components with their newest version |
-| `inputs:` | The inputs the included file declares, required ones first, and their options |
+| `inputs:` | The inputs the included file declares, required ones first; behind the colon their options, `true` and `false`, or the default |
 | `$` and `variables:` | Variables of the job, its templates, the pipeline and all included files; those entered in the settings; those GitLab sets |
 | `!reference [` | Jobs and their keys |
 | `image:`, `services:` | Images that pipelines of local repositories use, the most used first |
 | Any key | The keywords that fit there, with an explanation |
+
+Under `inputs:` the list opens by itself on a new line, since nobody knows those names by heart.
+Elsewhere a new line opens nothing: the next Enter would take a suggestion nobody wanted.
+
+Pointing at an `include` or a component says what it is, in which version it was read and which
+inputs it takes; pointing at an input or its value gives its description, type, default and whether
+it is required.
 
 Pointing at a job shows it as GitLab puts it together, and beside every value the file and line it
 comes from. Pointing at a variable lists all places that set it, the one that counts first. "Go to
@@ -45,7 +53,7 @@ turns it off in `codevello.gitlab.disabledChecks`:
 | `job-without-script` | A job that does nothing |
 | `input-missing`, `input-unknown`, `input-value` | Inputs that do not fit what the file declares |
 | `include-not-found` | An included file that is not there, leads out of its repository or includes itself |
-| `include-not-read` | A note: this file, or the version asked for, is not on this machine |
+| `include-not-read` | A note: this file, or the version asked for, is not on this machine, and why the GitLab server did not help |
 | `image-not-reachable` | An image outside `codevello.gitlab.registries`; only if that is filled in |
 | `duplicate-key`, `keyword-spelling` | A key that has no effect, or is one letter off |
 
@@ -61,6 +69,7 @@ without that prefix as `initializationOptions.settings` and in `workspace/didCha
 | Setting | Meaning |
 |---|---|
 | `enabled` | Off, nothing is started. VS Code only. |
+| `askServer` | Read from the GitLab server what this machine lacks, on by default. See [below](#what-is-read-from-the-gitlab-server). |
 | `roots` | Folders to look for repositories in, besides the workspace. One that holds them all is enough. |
 | `projects` | The folder of a project whose Git address does not name it: `{"group/project": "/path"}` |
 | `variables` | Variables that exist only in the settings of GitLab, with a description or `{"description", "value"}`. A value is needed only where it decides which file is included. No secrets. |
@@ -86,8 +95,9 @@ of the including repository decides.
    commit. A tag comes before a branch of the same name. The working copy stays as it is. Only
    `git cat-file` and `git ls-tree` run for this, which know no hooks, filters or text converters;
    fetching what a partial clone lacks is switched off.
-3. If Git does not have it, the files in the folder are used, a note says so, and nothing is
-   called wrong because of them.
+3. If Git does not have it, that version is read from the GitLab server.
+4. Until the server has answered, or if it does not, the files in the folder are used, a note says
+   why, and nothing is called wrong because of them.
 
 "As last fetched" can be older than the server. `git fetch` is left to you.
 
@@ -95,9 +105,31 @@ of the including repository decides.
 merged deeply, lists replaced, then `extends` over at most eleven levels, then `!reference`.
 Inputs are filled in before that, each include with its own.
 
+## What is read from the GitLab server
+
+A project that is not checked out here, a tag, commit or branch that was never fetched, and what
+`1`, `1.2` or `~latest` stands for. These versions mean the newest release that fits, or the newest
+tag where a project has no releases. Your own repository in Git stays as it is: no `git fetch` runs.
+
+- **Which server.** The one the repository of the pipeline is on, and only if you are signed in
+  there, in the workbench of VS Code or with **Codevello: Sign In to GitLab**. The token goes to no
+  other address. A component that names another server is not looked up: GitLab includes components
+  of its own server only.
+- **What is sent.** Requests that read: the project, the version, and the files that are included.
+  The scope `read_api` is enough.
+- **When.** After a pause in typing, so that half a version number is not asked for, and beside
+  everything else: suggestions never wait for the network. When the answer is there, hints are
+  renewed and a list of suggestions at the same place opens again with what is now known.
+- **How long it counts.** Files of a commit for as long as the program runs, in memory only. A
+  version is looked up again after five minutes, a refusal after one, and at once after a sign-in.
+
+Without a sign-in, a network or the right to see the project, a note says which of these it is and
+what to do about it. Another editor can use a sign-in made in VS Code; it is told that there is more
+to suggest by the notification `codevello/suggestAgain`, with `uri` and `position`.
+
 ## What it cannot know
 
-- `include:remote` and `include:template`: nothing is downloaded, and GitLab's own templates are
+- `include:remote` and `include:template`: neither is downloaded, and GitLab's own templates are
   not part of this program.
 - Variables from the settings of a project, group or instance, unless you enter them, and those a
   job hands on in a `dotenv` report.
@@ -117,8 +149,8 @@ Values that look like a credential, by their name or their form, are shown as hi
 
 The **YAML extension of Red Hat** also suggests and explains keywords in files called
 `*.gitlab-ci.yml`, from a schema it fetches from the internet. With `auto`, keywords are left to it
-there, and only there: it does not know a module called `python.yml`. If it cannot fetch the
-schema, set `codevello.gitlab.keywords` to `on`. It marks `!reference` as an unknown tag until its
+there as soon as it has explained one, and only there: it does not know a module called
+`python.yml`, and without the schema it knows no keyword at all. It marks `!reference` as an unknown tag until its
 own setting says `"yaml.customTags": ["!reference sequence"]`.
 
 The **GitLab extension** suggests the variables GitLab sets in `*.gitlab-ci.yml`; `auto` leaves

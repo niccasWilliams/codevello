@@ -76,6 +76,19 @@ pub fn complete(workspace: &mut Workspace, view: &View, offset: usize) -> Vec<It
     items
 }
 
+/// Whether a list of suggestions helps on a line that is still empty, before anybody asked: where
+/// the names cannot be known by heart.
+pub fn opens_by_itself(view: &View, offset: usize) -> bool {
+    cursor(&view.source, offset).is_some_and(|at| {
+        at.slot == Slot::Open && !at.in_text && takes_inputs(&at.path) && at.prefix.is_empty()
+    })
+}
+
+/// Whether a key at this place is an input of an included file.
+fn takes_inputs(path: &[String]) -> bool {
+    scope(path) == "include.inputs"
+}
+
 /// In the middle of a key, `$` starts nothing.
 fn is_key_place(at: &Cursor) -> bool {
     at.has_colon && !at.in_text
@@ -304,7 +317,7 @@ impl Place<'_> {
 
     fn keys(&mut self, scope: &str) {
         let path = &self.at.path;
-        if path.last().is_some_and(|last| last == "inputs") && scope != "spec.inputs" {
+        if takes_inputs(path) {
             self.inputs();
             return;
         }
@@ -428,7 +441,7 @@ impl Place<'_> {
                 self.references_of_project();
             }
             ("include", "component") => self.components(),
-            _ if scope.ends_with("inputs") && scope != "spec.inputs" => self.input_values(name),
+            ("include.inputs", _) => self.input_values(name),
             _ => {}
         }
         if self.workspace.settings.keywords {
@@ -648,11 +661,7 @@ impl Place<'_> {
             self.value(Item {
                 about,
                 rank: usize::from(!likely),
-                detail: site
-                    .repo
-                    .as_ref()
-                    .map(|repo| repo.label())
-                    .unwrap_or_default(),
+                detail: site.label().unwrap_or_default(),
                 ..item(&format!("/{path}"), Kind::File)
             });
         }
@@ -800,7 +809,9 @@ impl Place<'_> {
             } else {
                 Takes::Value
             };
-            let again = !input.options.is_empty() || input.kind == "boolean";
+            let has_default = (input.default.as_ref().and_then(|default| default.text()))
+                .is_some_and(|text| !text.is_empty());
+            let again = !input.options.is_empty() || input.kind == "boolean" || has_default;
             self.key(
                 Item {
                     again,
@@ -868,22 +879,41 @@ pub fn about_file(workspace: &Workspace, file: FileId) -> String {
         text.join("\n").trim().to_owned()
     };
     let mut about = plain(&described.unwrap_or_else(comment));
-    let inputs = declared(source);
+    let mut inputs = declared(source);
+    inputs.sort_by_key(|input| !input.is_required());
     if !inputs.is_empty() {
-        let inputs: Vec<_> = inputs
-            .iter()
-            .map(|input| {
-                let need = if input.is_required() {
-                    " (required)"
-                } else {
-                    ""
-                };
-                format!("- {}{need}", code(&input.name))
-            })
-            .collect();
+        let inputs: Vec<_> = inputs.iter().map(input_line).collect();
         about = format!("{about}\n\nInputs:\n{}", inputs.join("\n"));
     }
     about.trim().to_owned()
+}
+
+/// An input in one line of a list.
+pub fn input_line(input: &Input) -> String {
+    let need = if input.is_required() {
+        ", required".to_owned()
+    } else {
+        let default = input.default.as_ref().and_then(|default| default.text());
+        let default = default.filter(|default| !default.is_empty());
+        default.map_or_else(String::new, |default| {
+            format!(
+                ", {} if not set",
+                code(&short(&shown(&input.name, default)))
+            )
+        })
+    };
+    let about = input.description.as_deref().unwrap_or_default();
+    let about = about.lines().next().unwrap_or_default();
+    let about = if about.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", plain(about))
+    };
+    format!(
+        "- {} ({}{need}){about}",
+        code(&input.name),
+        plain(&input.kind)
+    )
 }
 
 /// Makes `v1.10.0` greater than `v1.9.0`, and everything that is no version smaller than both.

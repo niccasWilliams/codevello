@@ -238,6 +238,11 @@ pub fn standing(standing: &Standing) -> String {
             code(branch)
         ),
         Standing::Fetched { name, .. } => format!("at {}, as last fetched", code(name)),
+        Standing::Served { name } => format!("at {}, from the GitLab server", code(name)),
+        Standing::Loading { wanted } => format!(
+            "from your folder for now: {} is being read from the GitLab server",
+            code(wanted)
+        ),
         Standing::Other { wanted, why } => {
             format!(
                 "not certain: {} was asked for, but {}",
@@ -262,9 +267,25 @@ pub fn gap(gap: &Gap) -> String {
         Gap::Template(_) => {
             "This template is part of GitLab. Jobs and variables from it are not known here.".to_owned()
         }
-        Gap::NoProject { project } => format!(
+        Gap::NoProject { project, server } if server.is_empty() => format!(
             "No local copy of {} was found, so its jobs and variables are not known here. If you have one, add the folder it is in to `codevello.gitlab.roots`.",
             code(project)
+        ),
+        Gap::NoProject { project, server } => format!(
+            "No local copy of {} was found, so its jobs and variables are not known here. {} Or, if you have a copy, add the folder it is in to `codevello.gitlab.roots`.",
+            code(project),
+            escape_keeping_code(server)
+        ),
+        Gap::Loading => "This is being read from the GitLab server.".to_owned(),
+        Gap::NotSent { project, why } => format!(
+            "This part of {} is not known here. {}",
+            code(project),
+            escape_keeping_code(why)
+        ),
+        Gap::NotOnServer { project, path } => format!(
+            "{} has no file {} in the version that is included, says the GitLab server.",
+            code(project),
+            code(path)
         ),
         Gap::NoFile { path, own: true, .. } => format!("This repository has no file {}.", code(path)),
         Gap::NoFile { path, repo, certain: true, .. } => {

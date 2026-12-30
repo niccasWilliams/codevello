@@ -41,7 +41,7 @@ cargo test --workspace
 | `codevello-terraform` | Terraform: its files, what a plan changes, names and dangers of resource types |
 | `codevello-repo` | What a repository is: environment, map, versions it takes from others |
 | `codevello-git` | Branches: where one stands, the way to the main branch, changes shown before they are made |
-| `codevello-forge` | The API of a GitLab server: pipelines, logs, protection, tags, packages |
+| `codevello-forge` | The API of a GitLab server: pipelines, logs, protection, tags, files, packages |
 | `codevello-agent` | System prompt and the tool loop |
 | `codevello-tui` | Terminal interface |
 | `codevello-acp` | The agent for editors: Agent Client Protocol over standard input and output |

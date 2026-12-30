@@ -3,9 +3,8 @@
 mod support;
 
 use codevello_gitlab::check::{check, Severity};
-#[cfg(unix)]
-use support::commit;
-use support::{git, repo, write, World, STOREFRONT};
+use codevello_gitlab::complete::opens_by_itself;
+use support::{commit, git, repo, write, World, STOREFRONT};
 
 const ENTRY: &str = "shop/storefront/.gitlab-ci.yml";
 
@@ -749,4 +748,91 @@ fn another_server_with_the_same_project_is_not_mistaken_for_it() {
     world.discover();
     let text = "include:\n  - project: elsewhere/ci\n    file: /x.yml\na:\n  extends: .none\n";
     assert_eq!(world.findings(ENTRY, text), ["include-not-read: /x.yml"]);
+}
+
+const COMPONENT: &str =
+    "include:\n  - component: git.example.com/platform/tools/components/lint@2.3.0\n";
+
+#[test]
+fn inputs_are_offered_on_an_empty_line_and_values_right_behind_the_colon() {
+    let mut world = World::new();
+    write(
+        &world.path("platform/tools/components"),
+        &[(
+            "templates/deploy.yml",
+            "spec:\n  inputs:\n    a-note:\n      default: none\n    dry-run:\n      type: boolean\n      default: false\n    target:\n      options: [staging, production]\n    zone:\n---\nx:\n  script: [y]\n",
+        )],
+    );
+    commit(&world.path("platform/tools/components"), "Deploy");
+    git(&world.path("platform/tools/components"), &["tag", "2.4.0"]);
+    let head = "include:\n  - component: $CI_SERVER_FQDN/platform/tools/components/deploy@2.4.0\n    inputs:\n";
+    // Whether another extension explains the keywords makes no difference for inputs.
+    for keywords in [true, false] {
+        world.workspace.settings.keywords = keywords;
+        let labels = world.labels(ENTRY, &format!("{head}      |\n"));
+        assert_eq!(labels, ["target", "zone", "a-note", "dry-run"]);
+        let labels = world.labels(ENTRY, &format!("{head}      target: staging\n      |\n"));
+        assert_eq!(labels, ["zone", "a-note", "dry-run"]);
+        let value = |world: &mut World, name: &str| {
+            world.labels(ENTRY, &format!("{head}      {name}: |\n"))
+        };
+        assert_eq!(value(&mut world, "target"), ["staging", "production"]);
+        assert_eq!(value(&mut world, "dry-run"), ["true", "false"]);
+        assert_eq!(value(&mut world, "a-note"), ["none"]);
+    }
+    // A name that has values to choose from leads straight to them.
+    let items = world.suggestions(ENTRY, &format!("{head}      |\n"));
+    let again: Vec<_> = items.iter().map(|item| item.again).collect();
+    assert_eq!(again, [true, false, true, true]);
+}
+
+#[test]
+fn the_list_opens_by_itself_only_where_inputs_are_missing() {
+    let mut world = World::new();
+    let cases = [
+        (format!("{COMPONENT}    inputs:\n      |\n"), true),
+        (format!("{COMPONENT}    |\n"), false),
+        ("x:\n  script:\n    - a\n    |\n".to_owned(), false),
+        ("x:\n  script: [y]\n  inputs:\n    |\n".to_owned(), false),
+        ("spec:\n  inputs:\n    |\n---\n".to_owned(), false),
+    ];
+    for (text, expected) in cases {
+        let (view, at) = world.open(ENTRY, &text);
+        assert_eq!(opens_by_itself(&view, at), expected, "{text}");
+    }
+}
+
+#[test]
+fn an_include_is_explained_at_its_key_its_address_and_its_inputs() {
+    let mut world = World::new();
+    let inputs = "    inputs:\n      stage: test\n";
+    let text = format!("{COMPONENT}{inputs}");
+    for keywords in [true, false] {
+        world.workspace.settings.keywords = keywords;
+        let mut at = |what: &str| {
+            let place = text.find(what).unwrap() + 1;
+            let marked = format!("{}|{}", &text[..place], &text[place..]);
+            world.hover(ENTRY, &marked).unwrap_or_default()
+        };
+        for place in ["component:", "git.example.com"] {
+            let shown = at(place);
+            assert!(
+                shown.starts_with("**lint** · component of `platform/tools/components`"),
+                "{shown}"
+            );
+            assert!(shown.contains("Read at `2.3.0`"), "{shown}");
+            assert!(shown.contains("Checks the style of the code"), "{shown}");
+            assert!(
+                shown.contains("- `stage` (string, `test` if not set)"),
+                "{shown}"
+            );
+        }
+        assert!(at("include:").contains("- Component `lint` at `2.3.0`"));
+        assert!(at("inputs:").contains("- `stage` (string, `test` if not set)"));
+        for place in ["stage:", "test"] {
+            let shown = at(place);
+            assert!(shown.starts_with("**stage** · string, optional"), "{shown}");
+        }
+        assert_eq!(at("include:").contains("GitLab documentation"), keywords);
+    }
 }

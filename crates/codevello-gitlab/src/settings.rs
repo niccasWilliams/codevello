@@ -28,6 +28,8 @@ pub struct Settings {
     pub predefined_variables: bool,
     /// Another extension suggests them in files called `….gitlab-ci.yml`.
     pub predefined_elsewhere: bool,
+    /// Whether to read from the GitLab server what this machine lacks.
+    pub ask_server: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             keywords_elsewhere: false,
             predefined_variables: true,
             predefined_elsewhere: false,
+            ask_server: true,
         }
     }
 }

@@ -2,9 +2,11 @@
 
 use crate::git::{Git, RefKind};
 use crate::images::Images;
+use crate::origin::{Answer, Answers, Known, Question, Target, What};
 use crate::repos::{Repo, Repos};
 use crate::settings::Settings;
 use crate::source::{FileStore, Place};
+use crate::text::code;
 use crate::yaml::{FileId, Node, Span};
 use std::collections::HashMap;
 use std::fs;
@@ -33,6 +35,21 @@ pub enum At {
     /// The files as they are in the folder.
     Working,
     Commit(String),
+    /// As the GitLab server has them at a commit that is not on this machine.
+    Server {
+        from: Target,
+        commit: String,
+    },
+}
+
+impl Site {
+    /// What to call it in a sentence; `None` for a file outside of any repository.
+    pub fn label(&self) -> Option<String> {
+        match &self.at {
+            At::Server { from, .. } => Some(from.project.clone()),
+            _ => self.repo.as_ref().map(|repo| repo.label()),
+        }
+    }
 }
 
 /// How sure it is that a file is the one GitLab would take.
@@ -44,6 +61,10 @@ pub enum Standing {
     CheckedOut { branch: String },
     /// Read from Git at the tag, branch or commit asked for, as last fetched.
     Fetched { name: String, kind: RefKind },
+    /// Read from the GitLab server at the version asked for. The name says which one that is.
+    Served { name: String },
+    /// For now what is on this machine, until the server has answered.
+    Loading { wanted: String },
     /// Something else than was asked for, because that is not on this machine.
     Other { wanted: String, why: String },
 }
@@ -64,8 +85,14 @@ pub enum Gap {
     Remote(String),
     /// Part of GitLab itself.
     Template(String),
-    /// No checkout of the project was found.
-    NoProject { project: String },
+    /// No checkout of the project was found. If the server was asked, why it did not help.
+    NoProject { project: String, server: String },
+    /// The GitLab server is being asked.
+    Loading,
+    /// The GitLab server did not send a file or list of the version that is included.
+    NotSent { project: String, why: String },
+    /// The version that is included has no such file, says the GitLab server.
+    NotOnServer { project: String, path: String },
     /// The repository is there, but not the file.
     NoFile {
         path: String,
@@ -214,6 +241,8 @@ pub struct Workspace {
     commits: HashMap<(PathBuf, String), Option<Listing>>,
     /// Which state of a repository a `ref` stands for, looked up again after a moment.
     states: HashMap<(PathBuf, Option<String>), (Instant, At, Standing)>,
+    /// What the GitLab server said about what is not here.
+    pub answers: Answers,
 }
 
 /// Paths in order.
@@ -253,16 +282,16 @@ impl Workspace {
     pub fn read(&mut self, site: &Site, path: &str) -> Result<FileId, Gap> {
         let missing = |certain| Gap::NoFile {
             path: path.to_owned(),
-            repo: site
-                .repo
-                .as_ref()
-                .map_or_else(String::new, |repo| repo.label()),
+            repo: site.label().unwrap_or_default(),
             certain,
             own: false,
         };
         let parts = inside(path).ok_or_else(|| Gap::Outside(path.to_owned()))?;
         if parts.is_empty() {
             return Err(Gap::Unclear);
+        }
+        if let At::Server { from, commit } = &site.at {
+            return self.served(from, commit, &parts.join("/"));
         }
         if let (At::Commit(id), Some(repo)) = (&site.at, &site.repo) {
             let path = parts.join("/");
@@ -300,6 +329,42 @@ impl Workspace {
         }
     }
 
+    fn served(&mut self, from: &Target, commit: &str, path: &str) -> Result<FileId, Gap> {
+        let place = Place::Server {
+            project: from.project.clone(),
+            id: commit.to_owned(),
+            path: path.to_owned(),
+        };
+        if let Some(file) = self.files.known(&place) {
+            return Ok(file);
+        }
+        let what = What::File {
+            commit: commit.to_owned(),
+            path: path.to_owned(),
+        };
+        match self.sent(from, what)? {
+            Answer::File(text) => Ok(self.files.put_commit(place, text)),
+            _ => Err(Gap::NotOnServer {
+                project: from.project.clone(),
+                path: path.to_owned(),
+            }),
+        }
+    }
+
+    fn sent(&mut self, from: &Target, what: What) -> Result<Answer, Gap> {
+        let from = from.clone();
+        let project = from.project.clone();
+        match self.answers.about(Question { from, what }) {
+            Known::Answer(answer) => Ok(answer),
+            Known::Waiting => Err(Gap::Loading),
+            Known::Refused(why) => Err(Gap::NotSent { project, why }),
+            Known::Off => Err(Gap::NotSent {
+                project,
+                why: String::new(),
+            }),
+        }
+    }
+
     /// Finds everything `ask` names. `from` is the file it is written in, `root` the one the
     /// pipeline starts with, whose project the variables in an address are about.
     pub fn locate(&mut self, ask: &Ask, from: &Site, root: &Site) -> Result<Vec<Located>, Gap> {
@@ -332,7 +397,14 @@ impl Workspace {
                 let long = format!("templates/{}/template.yml", component.name);
                 let file = match self.named(&site, &long, standing.clone()) {
                     Ok(file) => Ok(file),
-                    Err(_) => self.named(&site, &short, standing),
+                    Err(first) => {
+                        self.named(&site, &short, standing)
+                            .map_err(|second| match first {
+                                // As long as one of the two is not known, neither is missing.
+                                Gap::Loading | Gap::NotSent { .. } => first,
+                                _ => second,
+                            })
+                    }
                 };
                 file.map(|file| vec![file])
             }
@@ -341,16 +413,23 @@ impl Workspace {
 
     fn local(&mut self, path: &str, from: &Site) -> Result<Vec<Located>, Gap> {
         if path.contains('*') {
-            let listing = self.listing(from);
+            let listing = self.try_listing(from)?;
             let pattern = path.trim_start_matches('/');
             let paths: Vec<_> = (listing.iter())
                 .filter(|path| is_yaml(path) && matches(pattern, path))
                 .cloned()
                 .collect();
-            let found = paths
-                .iter()
-                .filter_map(|path| self.named(from, path, Standing::Beside).ok());
-            return Ok(found.collect());
+            let mut found = Vec::new();
+            let mut open = None;
+            for path in &paths {
+                match self.named(from, path, Standing::Beside) {
+                    Ok(file) => found.push(file),
+                    // Without one of them nobody may say that something is missing.
+                    Err(gap @ (Gap::Loading | Gap::NotSent { .. })) => open = Some(gap),
+                    Err(_) => {}
+                }
+            }
+            return open.map_or(Ok(found), Err);
         }
         let own = |gap| match gap {
             Gap::NoFile {
@@ -371,7 +450,7 @@ impl Workspace {
     }
 
     fn named(&mut self, site: &Site, path: &str, standing: Standing) -> Result<Located, Gap> {
-        let certain_state = !matches!(standing, Standing::Other { .. });
+        let certain_state = !matches!(standing, Standing::Other { .. } | Standing::Loading { .. });
         match self.read(site, path) {
             Ok(file) => Ok(Located {
                 file,
@@ -426,20 +505,27 @@ impl Workspace {
             Some(name) if !is_current => Some(self.expand(name, root)?),
             _ => None,
         };
-        let missing = || Gap::NoProject {
-            project: project.trim_matches('/').to_owned(),
-        };
+        let project = project.trim_matches('/');
+        let own_root = root.repo.as_ref().map(|own| own.root.clone());
+        let given = root.repo.as_ref().and_then(|repo| repo.host());
+        let from = own_root.map(|root| Target {
+            root,
+            host: host.clone().filter(|host| given != Some(host.as_str())),
+            project: project.to_owned(),
+        });
         let branch = reference
             .as_deref()
             .map(|name| name.trim_start_matches("refs/heads/"));
         let found = self.repos.find(project, host.as_deref(), branch);
-        let found = found.ok_or_else(missing)?;
+        let Some(found) = found else {
+            return self.elsewhere(from, project, reference);
+        };
         let repo = if is_root(&found.repo) {
             root.repo.clone().unwrap_or(found.repo)
         } else {
             found.repo
         };
-        let (at, standing) = self.state(&repo, reference);
+        let (at, standing) = self.state(&repo, reference.clone());
         let standing = match standing {
             Standing::Other { .. } => standing,
             _ if found.other_host => Standing::Other {
@@ -451,12 +537,100 @@ impl Workspace {
             },
             standing => standing,
         };
+        // The newest release this machine knows may not be the newest there is.
+        let is_partial = matches!(&standing, Standing::Fetched { name, .. }
+            if reference.as_ref().is_some_and(|wanted| !names(wanted, name)));
+        if let (true, Some(from)) = (
+            is_partial || matches!(standing, Standing::Other { .. }),
+            from,
+        ) {
+            return Ok(self.or_served((&repo, found.other_host), from, reference, at, standing));
+        }
         let site = Site {
             root: repo.root.clone(),
             repo: Some(repo),
             at,
         };
         Ok((site, standing))
+    }
+
+    /// A project that is not on this machine, as the server has it.
+    fn elsewhere(
+        &mut self,
+        from: Option<Target>,
+        project: &str,
+        reference: Option<String>,
+    ) -> Result<(Site, Standing), Gap> {
+        let missing = |server: String| Gap::NoProject {
+            project: project.to_owned(),
+            server,
+        };
+        let from = from.ok_or_else(|| missing(String::new()))?;
+        let wanted = reference
+            .clone()
+            .unwrap_or_else(|| "the default branch".to_owned());
+        match self.sent(&from, What::Version(reference)) {
+            Ok(Answer::Version { commit, name }) => {
+                Ok((served_site(None, from, commit), Standing::Served { name }))
+            }
+            Ok(_) => Err(Gap::NotSent {
+                project: project.to_owned(),
+                why: format!("The GitLab server has no version {}.", code(&wanted)),
+            }),
+            Err(Gap::NotSent { why, .. }) => Err(missing(why)),
+            Err(gap) => Err(gap),
+        }
+    }
+
+    /// The state the server names, if it can say better than this machine. The checkout
+    /// `may_differ` from the project if its address names another server.
+    fn or_served(
+        &mut self,
+        (repo, may_differ): (&Arc<Repo>, bool),
+        from: Target,
+        reference: Option<String>,
+        at: At,
+        standing: Standing,
+    ) -> (Site, Standing) {
+        let site = |at| Site {
+            root: repo.root.clone(),
+            repo: Some(Arc::clone(repo)),
+            at,
+        };
+        let answer = self.sent(&from, What::Version(reference));
+        let standing = match (answer, standing) {
+            (Ok(Answer::Version { commit, name }), standing) => {
+                let is_here = self.commit(repo, &commit).is_some();
+                // Whoever works on the branch that is meant sees their own changes.
+                let branch = repo.git.branch().filter(|branch| *branch == name);
+                if let Some(branch) = branch.filter(|_| is_here || !may_differ) {
+                    return (site(At::Working), Standing::CheckedOut { branch });
+                }
+                // What is here needs no network, not even the next time.
+                if is_here {
+                    let kind = match standing {
+                        Standing::Fetched { kind, .. } => kind,
+                        _ => RefKind::Commit,
+                    };
+                    return (site(At::Commit(commit)), Standing::Fetched { name, kind });
+                }
+                let site = served_site(Some(Arc::clone(repo)), from, commit);
+                return (site, Standing::Served { name });
+            }
+            (Err(Gap::Loading), Standing::Other { wanted, .. }) => Standing::Loading { wanted },
+            (Ok(_), Standing::Other { wanted, why }) => Standing::Other {
+                wanted,
+                why: format!("{why}. The GitLab server does not have it either"),
+            },
+            (Err(Gap::NotSent { why: server, .. }), Standing::Other { wanted, why })
+                if !server.is_empty() =>
+            {
+                let why = format!("{why}. {}", server.trim_end_matches('.'));
+                Standing::Other { wanted, why }
+            }
+            (_, standing) => standing,
+        };
+        (site(at), standing)
     }
 
     /// Replaces the variables GitLab knows before a pipeline exists. The error names the first
@@ -516,13 +690,27 @@ impl Workspace {
 
     /// The paths of the YAML files of a repository in the state of `site`.
     pub fn listing(&mut self, site: &Site) -> Listing {
+        self.try_listing(site).unwrap_or_default()
+    }
+
+    fn try_listing(&mut self, site: &Site) -> Result<Listing, Gap> {
+        if let At::Server { from, commit } = &site.at {
+            let commit = commit.clone();
+            let mut paths = match self.sent(from, What::Files { commit })? {
+                Answer::Files(paths) => paths,
+                _ => Vec::new(),
+            };
+            paths.retain(|path| is_yaml(path));
+            paths.sort();
+            return Ok(Arc::new(paths));
+        }
         if let (At::Commit(id), Some(repo)) = (&site.at, &site.repo) {
-            return self.commit(repo, id).unwrap_or_default();
+            return Ok(self.commit(repo, id).unwrap_or_default());
         }
         let mut paths = Vec::new();
         yaml_files(&site.root, "", 0, &mut paths);
         paths.sort();
-        Arc::new(paths)
+        Ok(Arc::new(paths))
     }
 
     fn commit(&mut self, repo: &Repo, id: &str) -> Option<Listing> {
@@ -576,6 +764,23 @@ impl Workspace {
     }
 }
 
+/// Whether `found` is the very tag, branch or commit that was asked for.
+fn names(wanted: &str, found: &str) -> bool {
+    let bare = wanted
+        .strip_prefix("refs/heads/")
+        .or(wanted.strip_prefix("refs/tags/"));
+    wanted == found || bare == Some(found)
+}
+
+fn served_site(repo: Option<Arc<Repo>>, from: Target, commit: String) -> Site {
+    Site {
+        repo,
+        // No folder: two versions of a project are two places.
+        root: PathBuf::from(format!("{}@{commit}", from.project)),
+        at: At::Server { from, commit },
+    }
+}
+
 fn wanted_state(git: &Git, reference: Option<&str>) -> (At, Standing) {
     let checked_out = git.branch();
     let Some(name) = reference
@@ -622,7 +827,7 @@ fn wanted_state(git: &Git, reference: Option<&str>) -> (At, Standing) {
 }
 
 /// The newest released version that `1`, `1.2` or `~latest` stands for.
-fn newest(tags: &[String], wanted: &str) -> Option<String> {
+pub fn newest(tags: &[String], wanted: &str) -> Option<String> {
     let numbers = |text: &str| -> Option<Vec<u64>> {
         text.split('.').map(|part| part.parse().ok()).collect()
     };

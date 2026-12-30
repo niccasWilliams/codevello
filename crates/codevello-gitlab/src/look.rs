@@ -1,12 +1,12 @@
 //! What something in a file means and where it is defined.
 
-use crate::complete::about_file;
-use crate::include::{Ask, Located, Site, Workspace};
+use crate::complete::{about_file, input_line};
+use crate::include::{Ask, Component, Gap, Include, Located, Site, Workspace};
 use crate::keywords::{keyword, scope, values};
 use crate::pipeline::{parts, Input, GLOBAL_KEYS};
 use crate::predefined;
 use crate::text::{as_yaml, block, code, gap, plain, short, standing, with_origins};
-use crate::view::{Variable, View};
+use crate::view::{redacted, Variable, View};
 use crate::yaml::{Node, Span, Value};
 use std::sync::Arc;
 
@@ -34,6 +34,10 @@ enum Target {
     /// An input of the file that is included here.
     Input(String),
     Include,
+    /// All includes of this file, at the key they stand under.
+    Includes,
+    /// The inputs of the file that is included here.
+    Inputs,
     Reference(Vec<String>),
 }
 
@@ -164,8 +168,14 @@ fn on_key(place: &str, name: &str, above: &[String]) -> Target {
     if place == "spec.inputs" {
         return Target::OwnInput(name);
     }
-    if place.ends_with("inputs") {
-        return Target::Input(name);
+    match (place, name.as_str()) {
+        ("include.inputs", _) => return Target::Input(name),
+        ("include", "inputs") => return Target::Inputs,
+        ("include", "local" | "project" | "component" | "file" | "remote" | "template") => {
+            return Target::Include;
+        }
+        ("", "include") => return Target::Includes,
+        _ => {}
     }
     if place == "variables" || place.ends_with(".variables") {
         let job = above.first().filter(|_| above.len() > 1).cloned();
@@ -193,6 +203,7 @@ fn on_value(place: &str, name: &str, node: &Node, is_top: bool) -> Option<Target
         | ("include", "local" | "file" | "project" | "component" | "remote" | "template" | "ref") => {
             Some(Target::Include)
         }
+        ("include.inputs", _) => Some(Target::Input(name.to_owned())),
         _ if values(place, name).iter().any(|(value, _)| *value == text) => Some(Target::Choice {
             scope: place.to_owned(),
             name: name.to_owned(),
@@ -207,14 +218,31 @@ pub fn hover(workspace: &mut Workspace, view: &View, offset: usize) -> Option<(S
     let (target, span) = target(view, offset)?;
     let explain = workspace.settings.keywords;
     let text = match target {
-        Target::Keyword { scope, name } => {
-            let keyword = keyword(&scope, &name).filter(|_| explain)?;
-            format!(
-                "**{}**\n\n{}\n\n[GitLab documentation]({})",
-                plain(&name),
-                keyword.about,
-                keyword.link()
-            )
+        Target::Keyword { scope, name } => explain.then(|| explained(&scope, &name))??,
+        Target::Includes => {
+            let own = explain.then(|| explained("", "include")).flatten();
+            let includes = view.includes().into_iter().take(MAX_SHOWN);
+            let lines: Vec<_> = includes.filter_map(|one| include_line(&one)).collect();
+            let list = (!lines.is_empty()).then(|| lines.join("\n"));
+            let parts: Vec<_> = list.into_iter().chain(own).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))?
+        }
+        Target::Inputs => {
+            let own = explain.then(|| explained("include", "inputs")).flatten();
+            let list = match included(workspace, view, offset) {
+                Ok(found) => {
+                    let inputs = found.iter();
+                    let inputs = inputs.flat_map(|one| workspace.inputs(one.file, &one.site).list);
+                    let mut inputs: Vec<_> = inputs.collect();
+                    inputs.sort_by_key(|input| !input.is_required());
+                    let lines: Vec<_> = inputs.iter().map(input_line).collect();
+                    (!lines.is_empty()).then(|| lines.join("\n"))
+                }
+                Err(Gap::Unclear) => None,
+                Err(reason) => Some(gap(&reason)),
+            };
+            let parts: Vec<_> = list.into_iter().chain(own).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))?
         }
         Target::Choice { scope, name, value } => {
             let choice = values(&scope, &name)
@@ -230,14 +258,17 @@ pub fn hover(workspace: &mut Workspace, view: &View, offset: usize) -> Option<(S
             let inputs = workspace.inputs(view.file, &view.site);
             input(inputs.get(&name)?)
         }
-        Target::Input(name) => {
-            let found = included(workspace, view, offset).ok()?;
-            let inputs = found
-                .iter()
-                .map(|file| workspace.inputs(file.file, &file.site));
-            let inputs: Vec<_> = inputs.collect();
-            input(inputs.iter().find_map(|inputs| inputs.get(&name))?)
-        }
+        Target::Input(name) => match included(workspace, view, offset) {
+            Ok(found) => {
+                let inputs = found
+                    .iter()
+                    .map(|file| workspace.inputs(file.file, &file.site));
+                let inputs: Vec<_> = inputs.collect();
+                input(inputs.iter().find_map(|inputs| inputs.get(&name))?)
+            }
+            Err(Gap::Unclear) => return None,
+            Err(reason) => gap(&reason),
+        },
         Target::Include => include(workspace, view, offset)?,
         Target::Reference(path) => {
             let path: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -253,6 +284,47 @@ pub fn hover(workspace: &mut Workspace, view: &View, offset: usize) -> Option<(S
         }
     };
     Some((text, span))
+}
+
+/// Includes and components named in one explanation.
+const MAX_SHOWN: usize = 20;
+
+fn explained(scope: &str, name: &str) -> Option<String> {
+    let keyword = keyword(scope, name)?;
+    Some(format!(
+        "**{}**\n\n{}\n\n[GitLab documentation]({})",
+        plain(name),
+        keyword.about,
+        keyword.link()
+    ))
+}
+
+/// An include in one line of a list: what it is and where it comes from.
+fn include_line(include: &Include) -> Option<String> {
+    Some(match &include.ask {
+        Ask::Component(address) => match Component::parse(address) {
+            Some(parsed) => format!(
+                "- Component {} at {}, from {}",
+                code(parsed.name),
+                code(parsed.version),
+                code(parsed.project)
+            ),
+            None => format!("- Component {}", code(address)),
+        },
+        Ask::Project {
+            project,
+            file: Some(file),
+            reference,
+        } => {
+            let version = reference.as_deref().map(code);
+            let version = version.unwrap_or_else(|| "the default branch".to_owned());
+            format!("- {} at {version}, from {}", code(file), code(project))
+        }
+        Ask::Local(path) => format!("- {} of this repository", code(path)),
+        Ask::Remote(address) => format!("- {} from the web", code(&redacted(address))),
+        Ask::Template(name) => format!("- Template {} of GitLab", code(name)),
+        Ask::Project { file: None, .. } | Ask::Unclear => return None,
+    })
 }
 
 fn job(workspace: &Workspace, view: &View, name: &str) -> Option<String> {
@@ -415,11 +487,7 @@ fn input(input: &Input) -> String {
     text
 }
 
-fn included(
-    workspace: &mut Workspace,
-    view: &View,
-    offset: usize,
-) -> Result<Vec<Located>, crate::include::Gap> {
+fn included(workspace: &mut Workspace, view: &View, offset: usize) -> Result<Vec<Located>, Gap> {
     let ask = view
         .include_at(offset)
         .map_or(Ask::Unclear, |include| include.ask);
@@ -430,23 +498,22 @@ fn included(
 fn include(workspace: &mut Workspace, view: &View, offset: usize) -> Option<String> {
     let found = match included(workspace, view, offset) {
         Ok(found) => found,
-        Err(crate::include::Gap::Unclear) => return None,
+        Err(Gap::Unclear) => return None,
         Err(reason) => return Some(gap(&reason)),
+    };
+    let ask = view.include_at(offset).map(|include| include.ask);
+    let component = match &ask {
+        Some(Ask::Component(address)) => Component::parse(address).map(|parsed| parsed.name),
+        _ => None,
     };
     let mut texts = Vec::new();
     for located in found.iter().take(5) {
-        let repo = located
-            .site
-            .repo
-            .as_ref()
-            .map(|repo| repo.label())
-            .unwrap_or_default();
-        let mut text = format!(
-            "**{}** in {}\n\nRead {}",
-            plain(&located.path),
-            code(&repo),
-            standing(&located.standing)
-        );
+        let repo = located.site.label().unwrap_or_default();
+        let title = match component {
+            Some(name) => format!("**{}** · component of {}", plain(name), code(&repo)),
+            None => format!("**{}** in {}", plain(&located.path), code(&repo)),
+        };
+        let mut text = format!("{title}\n\nRead {}", standing(&located.standing));
         let about = about_file(workspace, located.file);
         if !about.is_empty() {
             text = format!("{text}\n\n{about}");
@@ -511,7 +578,7 @@ pub fn definition(workspace: &mut Workspace, view: &View, offset: usize) -> Vec<
                 })
                 .collect()
         }
-        Target::Include => {
+        Target::Include | Target::Inputs => {
             let files = included(workspace, view, offset)
                 .unwrap_or_default()
                 .into_iter();
@@ -528,7 +595,7 @@ pub fn definition(workspace: &mut Workspace, view: &View, offset: usize) -> Vec<
             let node = view.pipeline.reference(&path);
             node.map(|node| node.span).into_iter().collect()
         }
-        Target::Keyword { .. } | Target::Choice { .. } => Vec::new(),
+        Target::Keyword { .. } | Target::Choice { .. } | Target::Includes => Vec::new(),
     };
     // A place that leads to itself is of no use, unless it is all there is.
     if places.len() > 1 {
