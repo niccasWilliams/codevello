@@ -32,6 +32,8 @@ pub async fn run(args: SessionArgs, ctx: Context) -> Result<()> {
     }
     let docs_dir = config.preferences.docs_dir.as_deref();
     policy.set_docs_dir(knowledge::locate(docs_dir, &ctx.workspace_root));
+    policy.set_allow_other_repositories(config.security.allow_other_repositories);
+    policy.set_readable_folders(&config.security.readable_folders);
     let mcp = ctx.connect_mcp(&config).await;
     let workspace_name = ctx.workspace_root.file_name().map_or_else(
         || "workspace".into(),

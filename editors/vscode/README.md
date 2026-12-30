@@ -70,6 +70,12 @@ Three modes decide how often you are asked:
   warning of the program is shown first and has to be confirmed. While it is on, a line above
   the prompt says so and switches it off. It holds for the chat it was switched on in.
 
+Codevello can also **read in other repositories**, such as the one of a CI component or an SDK.
+The folders open in the window need no question. For any other place it asks once, with the
+name and place of the repository: once, for this chat or always. What you allowed for good is
+listed under **Behavior** in the settings, where you take it back or turn all of this off. It
+never changes anything there, in no mode; for that, open a chat in that repository.
+
 These rules are enforced by the program, not by the view. An organisation can ship
 connections and security settings that users cannot loosen; see
 [Configuration](https://github.com/niccasWilliams/codevello#configuration).

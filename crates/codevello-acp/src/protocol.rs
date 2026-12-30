@@ -17,6 +17,7 @@ pub(crate) const ALLOW_ONCE: &str = "allow-once";
 pub(crate) const ALLOW_SESSION: &str = "allow-session";
 /// Also the later commands that begin the same way.
 pub(crate) const ALLOW_ALIKE: &str = "allow-alike";
+pub(crate) const ALLOW_ALWAYS: &str = "allow-always";
 pub(crate) const DENY: &str = "deny";
 
 /// Reads the parameters of a request; what does not fit is the editor's mistake. The text it
@@ -331,12 +332,26 @@ pub(crate) fn approval_call(
             json!({ "type": "content", "content": text(args_preview) }),
             json!({ "server": server, "tool": tool, "arguments": args_preview }),
         ),
+        ApprovalKind::ReadElsewhere { place } => {
+            let kind = if place.is_repository {
+                "repository"
+            } else {
+                "folder"
+            };
+            let (name, folder) = (place.name(), place.root.to_string_lossy());
+            (
+                format!("Read in the {kind} {name}, which is at {folder}"),
+                // The title says it all.
+                Value::Null,
+                json!({ "name": name, "folder": folder, "isRepository": place.is_repository }),
+            )
+        }
     };
     let mut call = json!({
         "toolCallId": call_id,
         "title": title,
         "status": "pending",
-        "content": [content],
+        "content": if content.is_null() { json!([]) } else { json!([content]) },
         "rawInput": raw_input,
         "_meta": { format!("{META_PREFIX}reason"): reason },
     });
@@ -359,6 +374,7 @@ pub(crate) fn approval_options(kind: &ApprovalKind, mode: PermissionMode) -> Val
     if kind.can_allow_for_session(mode) {
         let name = match kind {
             ApprovalKind::ShellCommand { .. } => "Allow this exact command for the session",
+            ApprovalKind::ReadElsewhere { .. } => "Allow reading there for this chat",
             _ => "Allow this tool for the session",
         };
         options.push(json!({ "optionId": ALLOW_SESSION, "name": name, "kind": "allow_always" }));
@@ -367,6 +383,13 @@ pub(crate) fn approval_options(kind: &ApprovalKind, mode: PermissionMode) -> Val
         options.push(json!({
             "optionId": ALLOW_ALIKE,
             "name": format!("Allow `{beginning} …` for the session"),
+            "kind": "allow_always",
+        }));
+    }
+    if kind.can_allow_always() {
+        options.push(json!({
+            "optionId": ALLOW_ALWAYS,
+            "name": "Always allow reading there, saved in your settings",
             "kind": "allow_always",
         }));
     }
@@ -393,6 +416,7 @@ pub(crate) fn approval_decision(
         Some(ALLOW_ONCE) => ApprovalDecision::AllowOnce,
         Some(ALLOW_SESSION) => ApprovalDecision::AllowForSession,
         Some(ALLOW_ALIKE) => ApprovalDecision::AllowAlike,
+        Some(ALLOW_ALWAYS) => ApprovalDecision::AllowAlways,
         _ => ApprovalDecision::Deny,
     }
 }
@@ -637,6 +661,20 @@ mod tests {
             ids(&push, PermissionMode::AskOnWrite),
             [ALLOW_ONCE, ALLOW_SESSION, DENY]
         );
+        let elsewhere = ApprovalKind::ReadElsewhere {
+            place: codevello_core::Place {
+                root: "/srv/sdk".into(),
+                is_repository: true,
+            },
+        };
+        for mode in [
+            PermissionMode::ReadOnly,
+            PermissionMode::AskOnWrite,
+            PermissionMode::Auto,
+        ] {
+            let offered = [ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALWAYS, DENY];
+            assert_eq!(ids(&elsewhere, mode), offered);
+        }
         for kind in [&push, &command] {
             assert_eq!(ids(kind, PermissionMode::Auto), [ALLOW_ONCE, DENY]);
         }

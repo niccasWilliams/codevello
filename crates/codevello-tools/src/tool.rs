@@ -162,6 +162,21 @@ impl BuiltinTool {
         }
     }
 
+    /// The same call for a file or folder by another name for it.
+    #[must_use]
+    pub fn at(mut self, name: String) -> Self {
+        match &mut self {
+            Self::ListFiles { subpath, .. } | Self::GrepSearch { subpath, .. } => {
+                *subpath = Some(name);
+            }
+            Self::ReadFile { path, .. }
+            | Self::EditFile { path, .. }
+            | Self::WriteFile { path, .. } => *path = name,
+            Self::RunShell { .. } | Self::Background { .. } | Self::AskUser { .. } => {}
+        }
+        self
+    }
+
     /// The command line the call would run, if it is one.
     pub fn command(&self) -> Option<&str> {
         match self {
@@ -392,7 +407,7 @@ fn reading_specs() -> Vec<ToolSpec> {
             "List the files in the workspace, or below `subpath`, honouring .gitignore.",
             &[],
             json!({
-                "subpath": string("Directory relative to the workspace root."),
+                "subpath": string("Directory relative to the workspace root, or the absolute path of one elsewhere."),
                 "max_results": integer("Default 200, at most 500."),
             }),
         ),
@@ -403,7 +418,7 @@ fn reading_specs() -> Vec<ToolSpec> {
              `start_line` where a page ends.",
             &["path"],
             json!({
-                "path": string("Path relative to the workspace root."),
+                "path": string("Path relative to the workspace root, or the absolute path of a file elsewhere."),
                 "start_line": integer("First line, from 1 (default 1)."),
                 "max_lines": integer("Default and maximum 600."),
             }),
@@ -415,7 +430,7 @@ fn reading_specs() -> Vec<ToolSpec> {
             &["pattern"],
             json!({
                 "pattern": string("Regular expression; escape literal metacharacters."),
-                "subpath": string("Directory or file to search, relative to the workspace root."),
+                "subpath": string("Directory or file to search, relative to the workspace root, or the absolute path of one elsewhere."),
                 "case_insensitive": { "type": "boolean", "description": "Default false." },
                 "max_matches": integer("Default 60, at most 200."),
             }),

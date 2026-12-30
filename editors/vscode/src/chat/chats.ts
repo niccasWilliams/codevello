@@ -347,6 +347,7 @@ export class Chats implements vscode.Disposable {
     if (!(await this.agent.start())) {
       return;
     }
+    this.tellFolders();
     const awake = this.awake;
     this.awake = new Set();
     for (const chat of awake) {
@@ -375,9 +376,22 @@ export class Chats implements vscode.Disposable {
     this.settleFolders();
     if (this.last.folder === undefined) {
       this.agent.stop();
+    } else {
+      this.tellFolders();
     }
     this.refreshAll();
     await this.wakeInSight();
+  }
+
+  /**
+   * Tells the program which folders are open here: a chat in one may read in the others
+   * without a question. Sent before a chat is opened, so that it holds from the first message.
+   */
+  private tellFolders(): void {
+    if (this.agent.offers('folders')) {
+      const folders = projectFolders().map((folder) => folder.uri.fsPath);
+      this.agent.request(`${EXTENSION_PREFIX}folders/set`, { folders }).catch((error: unknown) => this.host.log(`the open folders were not taken over: ${describe(error)}`));
+    }
   }
 
   /** Lets go of chats whose folder left the workspace, and sees to it that there is a chat to show. */

@@ -499,6 +499,12 @@ pub struct SecurityConfig {
     /// Whether the model may read the GitLab project of a repository, on a server the user
     /// signed in to and with their token.
     pub allow_gitlab_reads: bool,
+    /// Whether the agent may read files of other repositories: those open in the editor, those
+    /// below, and others after a question.
+    pub allow_other_repositories: bool,
+    /// Folders outside the project that are read without a question. A project file cannot
+    /// name any.
+    pub readable_folders: Vec<String>,
 }
 
 impl Default for SecurityConfig {
@@ -511,11 +517,21 @@ impl Default for SecurityConfig {
             audit_mcp_calls: true,
             discover_models: true,
             allow_gitlab_reads: true,
+            allow_other_repositories: true,
+            readable_folders: Vec::new(),
         }
     }
 }
 
 impl SecurityConfig {
+    /// Opens a folder for reading in every project from now on.
+    pub fn add_readable_folder(&mut self, folder: &Path) {
+        let folder = folder.to_string_lossy().into_owned();
+        if !self.readable_folders.contains(&folder) {
+            self.readable_folders.push(folder);
+        }
+    }
+
     /// Switches the organisation set to their safe value stay there: later
     /// layers may tighten security but never loosen it.
     fn enforce_floor(&mut self, org: &toml::Table) {
@@ -529,6 +545,7 @@ impl SecurityConfig {
         self.allow_auto_mode &= !pinned("allow_auto_mode", false);
         self.discover_models &= !pinned("discover_models", false);
         self.allow_gitlab_reads &= !pinned("allow_gitlab_reads", false);
+        self.allow_other_repositories &= !pinned("allow_other_repositories", false);
     }
 }
 
@@ -545,6 +562,7 @@ pub struct SecurityFloor {
     pub auto_mode_off: bool,
     pub model_discovery_off: bool,
     pub gitlab_reads_off: bool,
+    pub other_repositories_off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -844,6 +862,7 @@ impl AppConfig {
             auto_mode_off: !loosest.allow_auto_mode,
             model_discovery_off: !loosest.discover_models,
             gitlab_reads_off: !loosest.allow_gitlab_reads,
+            other_repositories_off: !loosest.allow_other_repositories,
         })
     }
 
@@ -1133,6 +1152,8 @@ mod tests {
             ("allow_auto_mode", true, false, false),
             ("allow_gitlab_reads", false, true, false),
             ("allow_gitlab_reads", true, false, false),
+            ("allow_other_repositories", false, true, false),
+            ("allow_other_repositories", true, false, false),
         ];
         for (key, org, user, expected) in cases {
             let cfg = Layers::new()
@@ -1170,7 +1191,43 @@ mod tests {
                 auto_mode_off: false,
                 model_discovery_off: true,
                 gitlab_reads_off: false,
+                other_repositories_off: false,
             }
+        );
+    }
+
+    #[test]
+    fn only_the_user_and_the_organisation_open_folders_for_reading() {
+        let project = format!("workspace/{}/project.toml", brand::PROJECT_DIR);
+        let opens = "readable_folders = [\"/srv/sdk\"]\nallow_other_repositories = true";
+        let layers = Layers::new()
+            .write(
+                "user/config.toml",
+                "[security]\nallow_other_repositories = false",
+            )
+            .write(&project, &format!("{opens}\n[security]\n{opens}"));
+        let security = layers.load().unwrap().security;
+        assert!(security.readable_folders.is_empty() && !security.allow_other_repositories);
+
+        let folder = Path::new("/srv/other");
+        let (_, ()) = AppConfig::update(
+            &layers.paths,
+            &layers.dir.path().join("workspace"),
+            |config| {
+                config.security.add_readable_folder(folder);
+                config.security.add_readable_folder(folder);
+                Ok::<_, ConfigError>(())
+            },
+        )
+        .unwrap();
+        let written = fs::read_to_string(&layers.paths.user_config_file).unwrap();
+        assert!(
+            written.contains("readable_folders = [\"/srv/other\"]"),
+            "{written}"
+        );
+        assert_eq!(
+            layers.load().unwrap().security.readable_folders,
+            ["/srv/other"]
         );
     }
 

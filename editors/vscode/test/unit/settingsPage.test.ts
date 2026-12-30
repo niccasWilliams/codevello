@@ -165,6 +165,26 @@ test('a list that arrives late does not close the form that was opened meanwhile
   assert.equal(page.element.textContent, form);
 });
 
+test('a folder that may always be read is taken back with one press', async () => {
+  const { Behavior } = await import('../../src/settings/page/behavior');
+  asked.length = 0;
+  const page = new Behavior('behavior');
+  const setting = (value: string[], editable = true): unknown => ({ settings: [{ key: 'readableFolders', value, editable, source: 'user' }], files: [] });
+  const load = page.load();
+  await answered(0, 'settings/get', setting(['/srv/sdk', '/srv/ci']));
+  await load;
+  press(page.element, 'Remove /srv/sdk');
+  assert.deepEqual((asked[1] as { params?: unknown }).params, { key: 'readableFolders', value: ['/srv/ci'] });
+  const again = page.load();
+  await answered(2, 'settings/get', setting(['/srv/ci']));
+  await again;
+  press(page.element, 'Remove /srv/ci');
+  // The last one leaves nothing set.
+  assert.deepEqual((asked[3] as { params?: unknown }).params, { key: 'readableFolders', value: null });
+  press(page.element, 'Add a readable folder');
+  assert.equal((asked[4] as { type?: string }).type, 'browse');
+});
+
 test('of two readings of the settings the later one is shown', async () => {
   const { Behavior } = await import('../../src/settings/page/behavior');
   asked.length = 0;

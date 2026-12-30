@@ -4,6 +4,13 @@ The extension and the `codevello` program it contains are released together and 
 version. What changed in the program is in the
 [release notes](https://github.com/niccasWilliams/codevello/releases).
 
+## Unreleased
+
+- **Codevello can read in other repositories**, such as the one of a CI component or an SDK. It
+  asks once for each, with its name and place: once, for this chat or always. The folders open
+  in the window need no question. It never changes anything there, in no mode. **Behavior** in
+  the settings lists what may always be read, takes it back and turns all of it off.
+
 ## 0.4.1
 
 - **Several chats at the same time.** **New Chat** opens a chat beside the others and stops

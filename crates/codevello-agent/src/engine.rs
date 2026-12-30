@@ -18,8 +18,8 @@ use crate::seen::SeenFiles;
 use crate::thrift;
 use crate::usage::{conversation_parts, tools_part, ContextPart, ContextPartKind};
 use codevello_core::{
-    BrandIdentity, ContextBundle, ContextSource, ContextSourceKind, PolicyDecision, PolicyEngine,
-    SecretRedactor, ToolAction, ToolRisk, REDACTED,
+    BrandIdentity, ContextBundle, ContextSource, ContextSourceKind, PermissionMode, Place,
+    PolicyDecision, PolicyEngine, SecretRedactor, ToolAction, ToolRisk, REDACTED,
 };
 use codevello_llm::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, MessageRole, StreamEvent, TokenUsage,
@@ -40,6 +40,7 @@ use tokio::time::MissedTickBehavior;
 
 mod attach;
 mod commands;
+mod elsewhere;
 mod together;
 
 pub use attach::{sift_images, too_many_images, HandedOver, MAX_HANDED_OVER_BYTES};
@@ -105,6 +106,8 @@ pub struct AgentEngine {
     host_tools: Option<Arc<dyn HostTools>>,
     /// The tools of the front end the running turn offers.
     offered: Mutex<Vec<HostTool>>,
+    /// Places outside the project the user did not open, until the user writes again.
+    refused: Mutex<Vec<Place>>,
 }
 
 struct RunningCommand {
@@ -207,6 +210,7 @@ impl AgentEngine {
             open_files: None,
             host_tools: None,
             offered: Mutex::default(),
+            refused: Mutex::default(),
         }
     }
 
@@ -357,12 +361,18 @@ impl AgentEngine {
     /// What the editor shows of a file the agent may read, if that is not what is saved.
     pub async fn unsaved_text(&self, path: &str) -> Option<String> {
         let open = self.open_files.as_ref()?;
-        let resolved = {
-            let policy = self.policy.read().await;
-            let resolved = policy.resolve_path(std::path::Path::new(path)).ok()?;
-            (!policy.is_protected_file(&resolved)).then_some(resolved)?
-        };
-        open_files::unsaved(open.as_ref(), &resolved).await
+        let policy = self.policy.read().await.clone();
+        Self::unsaved_under(&policy, open.as_ref(), path).await
+    }
+
+    async fn unsaved_under(
+        policy: &PolicyEngine,
+        open: &dyn OpenFiles,
+        path: &str,
+    ) -> Option<String> {
+        let resolved = policy.resolve_readable(std::path::Path::new(path)).ok()?;
+        let resolved = (!policy.is_protected_file(&resolved)).then_some(resolved)?;
+        open_files::unsaved(open, &resolved).await
     }
 
     /// Waits until a file the policy lets the agent change has no unsaved changes. `false` if
@@ -407,13 +417,12 @@ impl AgentEngine {
                 return Err(reason)
             }
         }
-        let resolved = policy.resolve_path(std::path::Path::new(path))?;
+        let resolved = policy.resolve_readable(std::path::Path::new(path))?;
         // A longer one loses its middle on the way to the model.
         if lines.is_none() && text.chars().count() <= MAX_RESULT_CHARS {
             self.seen.note_all(&resolved, text);
         }
-        let shown = policy.display_path(&resolved);
-        let mut shown = shown.unwrap_or_else(|| path.to_owned());
+        let mut shown = policy.shown_path(&resolved);
         if let Some((first, last)) = lines {
             shown = format!("{shown}#L{first}-L{last}");
         }
@@ -510,6 +519,7 @@ impl AgentEngine {
         self.history.push(prompt);
         self.background.confirm();
         self.prompts = 1;
+        self.forget_refused_places();
         self.report_history(&events).await;
         self.answer(auto, connection, &events).await;
     }
@@ -706,6 +716,7 @@ impl AgentEngine {
             self.history.push(prompt.into());
             self.prompts += 1;
         }
+        self.forget_refused_places();
         let _ = events.send(AgentEvent::MessagesTaken).await;
         self.report_history(events).await;
         true
@@ -831,11 +842,19 @@ impl AgentEngine {
         let _ = events.send(AgentEvent::HistoryChanged(saved)).await;
     }
 
+    /// What the policy has the model know: the mode, and what is readable outside the project.
+    async fn standing(&self) -> (PermissionMode, Option<Vec<String>>) {
+        let policy = self.policy.read().await;
+        (policy.mode(), policy.readable_elsewhere())
+    }
+
     async fn request_messages(&self, sight: &Sight) -> Vec<ChatMessage> {
+        let (mode, readable) = self.standing().await;
         let system_prompt = build_system_prompt(
             &self.brand,
             &self.workspace_name,
-            self.policy.read().await.mode(),
+            mode,
+            readable.as_deref(),
             &self.context,
             self.mcp.read().await.statuses(),
         );
@@ -895,10 +914,11 @@ impl AgentEngine {
         };
         let own = self.offered_host_tools().await;
         let own = own.into_iter().map(|tool| tool.definition);
-        let mode = self.policy.read().await.mode();
+        let (mode, readable) = self.standing().await;
+        let readable = readable.as_deref();
         let mcp = self.mcp.read().await;
         let (name, servers) = (&self.workspace_name, mcp.statuses());
-        let mut parts = prompt_parts(&self.brand, name, mode, &self.context, servers);
+        let mut parts = prompt_parts(&self.brand, name, mode, readable, &self.context, servers);
         let builtin: Vec<ToolDefinition> = builtin_definitions().chain(own).collect();
         let kind = ContextPartKind::BuiltinTools;
         parts.push(tools_part(kind, "Built-in tools", &builtin));
@@ -1013,19 +1033,10 @@ impl AgentEngine {
             Ok(approval) => approval,
             Err(reason) => return ToolOutcome::blocked(&reason),
         };
-        let target = tool.target_path().unwrap_or_default().to_owned();
-        if let BuiltinTool::ReadFile { .. } = tool {
-            let policy = self.policy.read().await.clone();
-            let shown = self.unsaved_text(&target).await;
-            // Before it is read: what is written in between has then not been seen.
-            self.saw(&policy, &target, shown.as_deref(), |text| {
-                tool.read_unsaved(text)
-                    .map_or_else(Vec::new, |page| page.whole)
-            });
-            if let Some(page) = shown.and_then(|text| tool.read_unsaved(&text)) {
-                return ToolOutcome::ok(page.output.content, page.output.summary);
-            }
+        if tool.only_reads() {
+            return self.read(tool, approval, call, events).await;
         }
+        let target = tool.target_path().unwrap_or_default().to_owned();
         // Before the change is computed: what the user has typed may be what it is about.
         if action.risk == ToolRisk::Write && self.unsaved_text(&target).await.is_some() {
             if self.settled(call, &target, events).await {
@@ -1043,18 +1054,10 @@ impl AgentEngine {
             }
         }
         let replaces = matches!(tool, BuiltinTool::WriteFile { .. });
-        let staged = {
-            let policy = self.policy.read().await.clone();
-            // Reading and searching files block, which others that run beside must not feel.
-            let staged = tokio::task::spawn_blocking(move || tool.stage(&policy)).await;
-            match staged {
-                Ok(Ok(staged)) => staged,
-                Ok(Err(error)) => return ToolOutcome::failed(error.to_string(), "Failed"),
-                Err(_) => {
-                    let content = "The tool ended on an internal error.".to_owned();
-                    return ToolOutcome::failed(content, "Failed");
-                }
-            }
+        let policy = self.policy.read().await.clone();
+        let staged = match stage(tool, policy).await {
+            Ok(staged) => staged,
+            Err(why) => return ToolOutcome::failed(why, "Failed"),
         };
 
         match staged {
@@ -1322,29 +1325,14 @@ impl AgentEngine {
         let Some(reason) = approval else {
             return true;
         };
-        let (responder, decision) = oneshot::channel();
         let command = match &kind {
             ApprovalKind::ShellCommand { command, .. } => Some(command.clone()),
             _ => None,
         };
-        let request = ApprovalRequest {
-            call_id: call.id.clone(),
-            tool_name: call.name.clone(),
-            reason,
-            kind,
-            change,
-            responder,
-        };
-        if events
-            .send(AgentEvent::ApprovalRequested(request))
-            .await
-            .is_err()
-        {
-            return false;
-        }
-        match decision.await {
-            Ok(ApprovalDecision::AllowOnce) => true,
-            Ok(decision @ (ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike)) => {
+        let decision = self.ask_approval(reason, call, kind, change, events).await;
+        match decision {
+            ApprovalDecision::AllowOnce => true,
+            ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike => {
                 let mut policy = self.policy.write().await;
                 match (command, decision) {
                     (None, _) => policy.allow_for_session(&call.name),
@@ -1355,10 +1343,44 @@ impl AgentEngine {
                 }
                 true
             }
-            // A dropped responder means the UI went away; treat it like a refusal.
-            Ok(ApprovalDecision::Deny) | Err(_) => false,
+            // Nothing that changes something can be allowed for good.
+            ApprovalDecision::AllowAlways | ApprovalDecision::Deny => false,
         }
     }
+
+    /// Puts a question to the user and waits for the answer.
+    async fn ask_approval(
+        &self,
+        reason: String,
+        call: &ToolCall,
+        kind: ApprovalKind,
+        change: Option<FileChange>,
+        events: &Events,
+    ) -> ApprovalDecision {
+        let (responder, decision) = oneshot::channel();
+        let request = ApprovalRequest {
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            reason,
+            kind,
+            change,
+            responder,
+        };
+        let asked = events.send(AgentEvent::ApprovalRequested(request)).await;
+        if asked.is_err() {
+            return ApprovalDecision::Deny;
+        }
+        // A dropped responder means the UI went away; treat it like a refusal.
+        decision.await.unwrap_or(ApprovalDecision::Deny)
+    }
+}
+
+/// The part of a call that has no side effect. Reading and searching files block, which others
+/// that run beside must not feel.
+async fn stage(tool: BuiltinTool, policy: PolicyEngine) -> Result<Staged, String> {
+    let staged = tokio::task::spawn_blocking(move || tool.stage(&policy)).await;
+    let staged = staged.map_err(|_| "The tool ended on an internal error.".to_owned())?;
+    staged.map_err(|error| error.to_string())
 }
 
 /// What is left of a count after the history lost `freed` tokens. Nobody has counted that.

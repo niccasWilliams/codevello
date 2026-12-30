@@ -34,7 +34,7 @@ way an editor has to know about.
 ```json
 { "agentCapabilities": { "_meta": { "codevello/extensions": {
   "changes": 1, "chats": 1, "commands": 1, "connections": 1, "connectionEditing": 1, "context": 1,
-  "fileSearch": 1, "images": 1, "mcp": 1, "mcpImport": 1, "messages": 1,
+  "fileSearch": 1, "folders": 1, "images": 1, "mcp": 1, "mcpImport": 1, "messages": 1,
   "modelDiscovery": 1, "modelRefresh": 1, "retry": 1, "settings": 1
 } } } }
 ```
@@ -844,6 +844,29 @@ the mode a chat starts in, not even one that was in it before and is opened agai
 - In `auto`, `codevello/reason` names what was found: "The auto mode asks here: `git push` sends
   commits to another machine."
 
+### Approving to read in another repository
+
+Reading, listing and searching outside the project asks once for each repository, in every mode:
+
+```json
+{ "sessionId": "sess_1",
+  "toolCall": { "toolCallId": "call_1", "status": "pending",
+    "title": "Read in the repository sdk, which is at /home/me/work/sdk",
+    "rawInput": { "name": "sdk", "folder": "/home/me/work/sdk", "isRepository": true } },
+  "options": [
+    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+    { "optionId": "allow-session", "name": "Allow reading there for this chat", "kind": "allow_always" },
+    { "optionId": "allow-always", "name": "Always allow reading there, saved in your settings", "kind": "allow_always" },
+    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }] }
+```
+
+- `folder` is the root of the repository, or the folder of the file where there is none.
+- The answer covers every file there except those with credentials. Changes are refused without a
+  question.
+- `allow-always` adds the folder to the setting `readableFolders` and holds in every open chat. If it
+  cannot be saved, it holds for this chat and a `notice` says so.
+- Folders named with [`_codevello/folders/set`](#_codevellofoldersset) need no question.
+
 ## File changes
 
 A tool call that changed a file says so in `_meta` when it ends, and again when the chat is loaded:
@@ -1258,6 +1281,8 @@ A `missing` value that is not given does not prevent saving: the server then has
 | `auditMcpCalls` | whether MCP calls are logged | `now` |
 | `discoverModels` | whether the connection in use is asked for its models without being told to | `now` |
 | `allowGitlabReads` | whether the agent may read the GitLab project of a repository, where the user signed in | `now` |
+| `allowOtherRepositories` | whether the agent may read files outside the project | `now` |
+| `readableFolders` | a list of absolute paths, `~` allowed: folders outside the project that are read without a question. A folder that is added has to exist and may be no disk and no home directory; one that is left out is closed again | `now` |
 
 - `source`: `default`, `organization`, `user` or, for the knowledge folder, `project`.
 - `default`: what a reset leads to.
@@ -1378,6 +1403,20 @@ turn and then changes nothing. While another turn runs, it is refused like any p
 ```
 
 ## Files
+
+### `_codevello/folders/set`
+
+The folders open in the editor, as absolute paths. Every chat may read in them without a question,
+those opened later too, and change files only in its own project. Send it after `initialize`, and
+again with the whole list when it changes; one that is no longer in it is closed. Name only what the
+user opened. A disk or a home directory is left out.
+
+```json
+{ "folders": ["/home/me/work/shop", "/home/me/work/sdk"] }
+```
+```json
+{}
+```
 
 ### `_codevello/files/search`
 

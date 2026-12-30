@@ -121,7 +121,7 @@ pub(crate) type Choice = (&'static [Chord], ApprovalDecision, Cow<'static, str>)
 /// Longest beginning of a command the footer names; "deny" has to fit behind it.
 const MAX_BEGINNING_CHARS: usize = 24;
 
-pub(crate) static DECISIONS: [Choice; 4] = [
+pub(crate) static DECISIONS: [Choice; 5] = [
     (
         &[Chord::Key(KeyCode::Char('y')), Chord::Key(KeyCode::Enter)],
         ApprovalDecision::AllowOnce,
@@ -136,6 +136,11 @@ pub(crate) static DECISIONS: [Choice; 4] = [
         &[Chord::Key(KeyCode::Char('p'))],
         ApprovalDecision::AllowAlike,
         Cow::Borrowed("allow commands that begin like it, pressed twice"),
+    ),
+    (
+        &[Chord::Key(KeyCode::Char('w'))],
+        ApprovalDecision::AllowAlways,
+        Cow::Borrowed("always allow reading in that repository, pressed twice"),
     ),
     (
         &[Chord::Key(KeyCode::Char('n')), Chord::Key(KeyCode::Esc)],
@@ -171,13 +176,16 @@ impl Approval {
         let kind = &self.request.kind;
         let exact = kind.can_allow_for_session(mode).then_some(match kind {
             ApprovalKind::ShellCommand { .. } => "allow it this session",
+            ApprovalKind::ReadElsewhere { .. } => "allow for this session",
             _ => "allow this tool for the session",
         });
         let alike = kind.beginning_to_allow(mode).map(|beginning| {
             let short: String = beginning.chars().take(MAX_BEGINNING_CHARS).collect();
             format!("allow `{short} …`")
         });
+        let always = kind.can_allow_always();
         let label = move |decision, label: &Cow<'static, str>| match decision {
+            ApprovalDecision::AllowAlways => always.then_some("always allow".into()),
             ApprovalDecision::AllowForSession => exact.map(Cow::Borrowed),
             ApprovalDecision::AllowAlike => alike.clone().map(Cow::Owned),
             _ => Some(label.clone()),
@@ -186,7 +194,11 @@ impl Approval {
         DECISIONS.iter().filter_map(move |(keys, decision, text)| {
             let mut label = label(*decision, text)?;
             if confirming == Some(*decision) {
-                label = "once more to allow for the whole session".into();
+                label = match decision {
+                    ApprovalDecision::AllowAlways => "once more to save it in your settings",
+                    _ => "once more to allow for the whole session",
+                }
+                .into();
             }
             Some((*keys, *decision, label))
         })
@@ -216,9 +228,11 @@ impl Approval {
             }
             Some(ApprovalDecision::Deny) => Some(ApprovalDecision::Deny),
             Some(_) if !self.is_read() => None,
-            Some(decision @ (ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike))
-                if confirming != Some(decision) =>
-            {
+            Some(
+                decision @ (ApprovalDecision::AllowForSession
+                | ApprovalDecision::AllowAlike
+                | ApprovalDecision::AllowAlways),
+            ) if confirming != Some(decision) => {
                 self.confirming = Some(decision);
                 None
             }
@@ -382,6 +396,12 @@ impl App {
             return;
         };
         if let Some(approval) = state.approval.take() {
+            let decision = match (&approval.request.kind, decision) {
+                (ApprovalKind::ReadElsewhere { place }, ApprovalDecision::AllowAlways) => {
+                    state.keep_readable(place)
+                }
+                _ => decision,
+            };
             // A stopped turn has dropped its receiver; there is nobody left to tell.
             let _ = approval.request.responder.send(decision);
         }
@@ -970,5 +990,65 @@ mod tests {
         }
         app.on_key(key(KeyCode::Char('p'))).await;
         assert_eq!(decision.try_recv(), Ok(ApprovalDecision::AllowAlike));
+    }
+
+    /// A question about the repository `sdk`, which is in the folder of the test.
+    async fn app_asked_about_sdk() -> (App, tempfile::TempDir, Receiver<ApprovalDecision>) {
+        let (mut app, dir) = test_app().await;
+        let (request, decision) = approval_request();
+        let root = dir.path().join("sdk");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let place = codevello_core::Place {
+            root,
+            is_repository: true,
+        };
+        let kind = ApprovalKind::ReadElsewhere { place };
+        let request = ApprovalRequest { kind, ..request };
+        app.state.apply(AgentEvent::ApprovalRequested(request));
+        settle(&mut app);
+        (app, dir, decision)
+    }
+
+    #[tokio::test]
+    async fn reading_elsewhere_is_asked_with_name_and_place_and_can_be_kept() {
+        let (mut app, dir, mut decision) = app_asked_about_sdk().await;
+        let screen = render(&app.state, 140, 30);
+        assert!(screen.contains("reading in another repository"), "{screen}");
+        assert!(screen.contains("Repository") && screen.contains("sdk"));
+        assert!(screen.contains("Place") && screen.contains("W always allow"));
+
+        app.on_key(key(KeyCode::Char('w'))).await;
+        assert_eq!(decision.try_recv(), Err(TryRecvError::Empty));
+        let screen = render(&app.state, 140, 30);
+        assert!(screen.contains("once more to save it"), "{screen}");
+        app.on_key(key(KeyCode::Char('w'))).await;
+
+        assert_eq!(decision.try_recv(), Ok(ApprovalDecision::AllowAlways));
+        let saved = std::fs::read_to_string(&app.state.paths.user_config_file).unwrap();
+        assert!(saved.contains("readable_folders"), "{saved}");
+        let sdk = dir.path().join("sdk").to_string_lossy().into_owned();
+        assert_eq!(app.state.config.security.readable_folders, [sdk]);
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_saved_holds_for_the_session_and_says_so() {
+        let (mut app, dir, mut decision) = app_asked_about_sdk().await;
+        // A folder where the file would be.
+        app.state.paths.user_config_file = dir.path().to_path_buf();
+        for _ in 0..2 {
+            app.on_key(key(KeyCode::Char('w'))).await;
+        }
+        assert_eq!(decision.try_recv(), Ok(ApprovalDecision::AllowForSession));
+        assert_eq!(app.state.config.security.readable_folders.len(), 0);
+        assert!(render(&app.state, 140, 40).contains("Not saved"));
+    }
+
+    #[tokio::test]
+    async fn only_reading_elsewhere_can_be_allowed_for_good() {
+        let (mut app, _dir, mut decision) = app_with_mcp_approval().await;
+        for _ in 0..2 {
+            app.on_key(key(KeyCode::Char('w'))).await;
+        }
+        assert_eq!(decision.try_recv(), Err(TryRecvError::Empty));
     }
 }

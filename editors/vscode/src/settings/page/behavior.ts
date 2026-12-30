@@ -14,7 +14,7 @@ interface Known {
   readonly title: string;
   readonly help: string;
   readonly section: 'behavior' | 'context';
-  readonly kind: 'switch' | 'text' | 'long' | 'mode' | 'folder';
+  readonly kind: 'switch' | 'text' | 'long' | 'mode' | 'folder' | 'folders';
   readonly placeholder?: string;
 }
 
@@ -26,6 +26,8 @@ const KNOWN: Readonly<Record<string, Known>> = {
   auditMcpCalls: { title: 'Log MCP calls', section: 'behavior', kind: 'switch', help: 'Writes every call of an MCP tool to the audit log of the program.' },
   discoverModels: { title: 'Find new models', section: 'behavior', kind: 'switch', help: 'Asks the connection in use which models it offers, at most every six hours, and marks the new ones in the list.' },
   allowGitlabReads: { title: 'Read GitLab in a chat', section: 'behavior', kind: 'switch', help: 'Whether Codevello may read the GitLab project of a repository in a chat: its pipelines, logs and merge requests, where you signed in. It changes nothing there, and the workbench reads the same either way.' },
+  allowOtherRepositories: { title: 'Read other repositories', section: 'behavior', kind: 'switch', help: 'Whether Codevello may read files outside the project. It asks once for each repository, except for the folders open in this window and those below. It never changes anything there, in no mode, and files with credentials stay closed.' },
+  readableFolders: { title: 'Always readable', section: 'behavior', kind: 'folders', help: 'Folders outside the project that are read without a question, in every chat. An approval you gave for always is listed here.' },
   language: { title: 'Language of answers', section: 'context', kind: 'text', placeholder: 'auto', help: 'The language answers are written in. "auto" follows the language you write in.' },
   responseStyle: { title: 'Style of answers', section: 'context', kind: 'long', placeholder: 'Short, without preamble', help: 'How answers should read, in your own words. Up to 500 characters.' },
   knowledgeFolder: { title: 'Knowledge folder', section: 'context', kind: 'folder', placeholder: 'None', help: 'A folder of documents to look things up in, such as a handbook. A relative path is looked for in each project.' },
@@ -116,6 +118,8 @@ export class Behavior {
     } else if (known.kind === 'mode') {
       const options = list(setting['options']).map(record).map((option) => ({ value: text(option['id']) ?? '', name: text(option['name']) ?? text(option['id']) ?? '', ...(text(option['description']) === undefined ? {} : { description: text(option['description']) ?? '' }) }));
       control = choice(known.title, options, text(value) ?? '', save, { disabled: !editable, search: false });
+    } else if (known.kind === 'folders') {
+      control = this.folders(list(value).map(text).filter((folder) => folder !== undefined), editable, save);
     } else {
       const field = known.kind === 'long' ? h('textarea', { rows: '2', spellcheck: 'true', maxlength: '500', placeholder: known.placeholder, disabled: !editable }) : input('', { placeholder: known.placeholder, disabled: !editable, maxlength: known.kind === 'text' ? '40' : undefined });
       field.value = text(value) ?? '';
@@ -171,6 +175,22 @@ export class Behavior {
         this.feedback(key).element,
       ),
       h('div', { class: 'setting-control' }, control),
+    );
+  }
+
+  /** A list of folders: each can be taken out, and one more chosen in the editor's dialog. */
+  private folders(folders: readonly string[], editable: boolean, save: (next: unknown) => void): HTMLElement {
+    const without = (folder: string): unknown => (folders.length === 1 ? null : folders.filter((other) => other !== folder));
+    return h(
+      'div',
+      { class: 'folder-list' },
+      folders.length === 0 && h('p', { class: 'muted' }, 'None'),
+      ...folders.map((folder) =>
+        h('div', { class: 'folder-row' }, h('code', { class: 'path' }, folder), button('Remove', { class: 'quiet small', disabled: !editable, 'aria-label': `Remove ${folder}` }, () => save(without(folder)))),
+      ),
+      button('Add\u2026', { class: 'quiet', disabled: !editable, 'aria-label': 'Add a readable folder' }, () => {
+        void browse('folder').then((path) => path !== undefined && save([...folders, path]));
+      }),
     );
   }
 

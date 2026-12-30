@@ -414,6 +414,26 @@ test('a folder that is added ends no answer, and one that leaves takes its chats
   assert.equal((await window.calls('session/close')).length, 1);
 });
 
+test('the program learns which folders are open, before the first chat and whenever that changes', async (context) => {
+  const window = open(context, undefined, undefined, ['folders']);
+  await ready(window);
+  const told = async (): Promise<unknown[]> => (await window.calls('_codevello/folders/set')).map((call) => call.params);
+  const [shop, storefront] = [window.shop.uri.fsPath, window.storefront.uri.fsPath];
+  assert.deepEqual(await told(), [{ folders: [shop] }]);
+  editor.folders = [window.shop, window.storefront];
+  await window.chats.foldersChanged();
+  assert.deepEqual((await told()).at(-1), { folders: [shop, storefront] });
+  editor.folders = [window.shop];
+  await window.chats.foldersChanged();
+  assert.deepEqual((await told()).at(-1), { folders: [shop] });
+});
+
+test('a program that knows nothing of open folders is not told', async (context) => {
+  const window = open(context, undefined, undefined, []);
+  await ready(window);
+  assert.deepEqual(await window.calls('_codevello/folders/set'), []);
+});
+
 test('a window that goes leaves its chats in their tabs, for the next one to find', async (context) => {
   const window = open(context);
   const chat = await ready(window);

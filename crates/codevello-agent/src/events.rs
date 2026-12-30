@@ -1,7 +1,7 @@
 //! Everything the agent loop reports to, or asks of, its front end.
 
 use crate::saved::SavedHistory;
-use codevello_core::{Image, ImageError, PermissionMode};
+use codevello_core::{Image, ImageError, PermissionMode, Place};
 use codevello_llm::{ContextWindow, TokenUsage};
 use codevello_tools::{AnswerOption, FileChange, UnifiedDiff};
 use tokio::sync::oneshot;
@@ -9,11 +9,15 @@ use tokio::sync::oneshot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalDecision {
     AllowOnce,
-    /// Also every later call of this tool; of commands only this one, word for word.
+    /// Also every later call of this tool; of commands only this one, word for word; of another
+    /// repository every file in it.
     AllowForSession,
     /// Also every everyday command that starts like this one, see
     /// [`ApprovalKind::ShellCommand::beginning`].
     AllowAlike,
+    /// From now on in every chat. Only for [`ApprovalKind::ReadElsewhere`], and only once the
+    /// front end has written the folder into the user's settings, where it can be taken back.
+    AllowAlways,
     Deny,
 }
 
@@ -35,6 +39,11 @@ pub enum ApprovalKind {
         tool: String,
         args_preview: String,
     },
+    /// Files of another repository, or of a folder outside the project, are to be read. The
+    /// answer is about the place and not only about the file that is wanted now.
+    ReadElsewhere {
+        place: Place,
+    },
 }
 
 impl ApprovalKind {
@@ -47,7 +56,14 @@ impl ApprovalKind {
             Self::FileWrite { .. } => false,
             Self::ShellCommand { .. } => mode == PermissionMode::AskOnWrite,
             Self::McpWrite { .. } => mode != PermissionMode::ReadOnly,
+            // Reading is the same in every mode.
+            Self::ReadElsewhere { .. } => true,
         }
+    }
+
+    /// Whether [`ApprovalDecision::AllowAlways`] is an answer.
+    pub fn can_allow_always(&self) -> bool {
+        matches!(self, Self::ReadElsewhere { .. })
     }
 
     /// The beginning of a command that can be allowed for the session in `mode`, if any.

@@ -9,6 +9,11 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+mod reading;
+
+pub use reading::Place;
+use reading::Reading;
+
 /// Files that routinely hold credentials. The agent may neither read nor write them.
 const PROTECTED_NAMES: &[&str] = &[
     ".netrc",
@@ -68,6 +73,11 @@ const RUN_BY_ENDING: &[&str] = &[".code-workspace"];
 const EXAMPLES: &[&str] = &[".example", ".sample", ".template"];
 /// First path segment under which the file tools reach the knowledge folder.
 pub const DOCS_ALIAS: &str = "@docs";
+
+/// What the model is told that wants to change a file of another repository.
+const NEVER_CHANGED: &str = "Files outside this project are never changed from this chat, in no \
+    mode, also where they may be read. Do not try another way: tell the user what should change \
+    there, and that it takes a chat opened in that repository";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -201,6 +211,8 @@ pub struct PolicyEngine {
     require_diff_confirmation: bool,
     allow_auto_mode: bool,
     allow_server_reads: bool,
+    /// What may be read outside the project.
+    reading: Reading,
     /// Folders for temporary files, whose content the auto mode lets commands delete.
     temporary_dirs: Vec<PathBuf>,
     session_approved_tools: HashSet<String>,
@@ -227,6 +239,7 @@ impl PolicyEngine {
             require_diff_confirmation,
             allow_auto_mode: false,
             allow_server_reads: true,
+            reading: Reading::new(BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())),
             temporary_dirs: temporary_dirs(),
             session_approved_tools: HashSet::new(),
             approved_commands: HashSet::new(),
@@ -359,12 +372,7 @@ impl PolicyEngine {
     /// workspace, or inside the knowledge folder for an `@docs/…` path, even through `..`
     /// segments and symlinks.
     pub fn resolve_path(&self, raw: &Path) -> Result<PathBuf, String> {
-        let (root, relative, scope) = match (raw.strip_prefix(DOCS_ALIAS), &self.docs_root) {
-            (Ok(relative), Some(docs)) => (docs, relative, "the knowledge folder"),
-            _ => (&self.workspace_root, raw, "the workspace"),
-        };
-        let resolved = resolve_symlinks(&normalize(&root.join(relative)))
-            .map_err(|err| format!("cannot resolve {}: {err}", raw.display()))?;
+        let (resolved, root, scope) = self.locate(raw)?;
         if resolved.starts_with(root) {
             Ok(resolved)
         } else {
@@ -373,6 +381,20 @@ impl PolicyEngine {
                 raw.display()
             ))
         }
+    }
+
+    /// Where a path leads, with `..` and every link followed, the root it has to be in and what
+    /// that is called.
+    fn locate(&self, raw: &Path) -> Result<(PathBuf, &Path, &'static str), String> {
+        let (root, relative, scope) = match (raw.strip_prefix(DOCS_ALIAS), &self.docs_root) {
+            (Ok(relative), Some(docs)) => (docs, relative, "the knowledge folder"),
+            _ => (&self.workspace_root, raw, "the workspace"),
+        };
+        let path = normalize(&root.join(relative));
+        self.stays_on_known_shares(&path, raw)?;
+        let resolved = resolve_symlinks(&path)
+            .map_err(|err| format!("cannot resolve {}: {err}", raw.display()))?;
+        Ok((resolved, root, scope))
     }
 
     /// The name a resolved file goes by in tool output: relative to the workspace, or
@@ -463,6 +485,10 @@ impl PolicyEngine {
     pub fn evaluate(&self, action: &ToolAction) -> PolicyDecision {
         if let Some(target) = &action.target_path {
             match self.resolve_path(target) {
+                Err(_) if action.risk == ToolRisk::Read => return self.evaluate_reading(target),
+                Err(reason) if action.risk == ToolRisk::Write => {
+                    return PolicyDecision::deny(format!("{reason}. {NEVER_CHANGED}"));
+                }
                 Err(reason) => return PolicyDecision::deny(reason),
                 Ok(resolved) if self.is_protected_file(&resolved) => {
                     return PolicyDecision::deny(format!(

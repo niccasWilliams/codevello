@@ -10,7 +10,7 @@ use crate::session::{config_error, load_config};
 use codevello_core::brand::PROJECT_DIR;
 use codevello_core::{
     fsutil, knowledge, AppConfig, ConfigLayers, KnowledgeIndex, Layer, PermissionMode,
-    SecurityFloor, DEFAULT_INSTRUCTIONS,
+    PolicyEngine, SecurityFloor, DEFAULT_INSTRUCTIONS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -34,9 +34,11 @@ enum Key {
     AuditMcpCalls,
     DiscoverModels,
     AllowGitlabReads,
+    AllowOtherRepositories,
+    ReadableFolders,
 }
 
-const KEYS: [Key; 10] = [
+const KEYS: [Key; 12] = [
     Key::Language,
     Key::ResponseStyle,
     Key::KnowledgeFolder,
@@ -47,6 +49,8 @@ const KEYS: [Key; 10] = [
     Key::AuditMcpCalls,
     Key::DiscoverModels,
     Key::AllowGitlabReads,
+    Key::AllowOtherRepositories,
+    Key::ReadableFolders,
 ];
 
 #[derive(Deserialize)]
@@ -85,6 +89,8 @@ impl Key {
             Self::AuditMcpCalls => "auditMcpCalls",
             Self::DiscoverModels => "discoverModels",
             Self::AllowGitlabReads => "allowGitlabReads",
+            Self::AllowOtherRepositories => "allowOtherRepositories",
+            Self::ReadableFolders => "readableFolders",
         }
     }
 
@@ -101,6 +107,8 @@ impl Key {
             Self::AuditMcpCalls => ["security", "audit_mcp_calls"],
             Self::DiscoverModels => ["security", "discover_models"],
             Self::AllowGitlabReads => ["security", "allow_gitlab_reads"],
+            Self::AllowOtherRepositories => ["security", "allow_other_repositories"],
+            Self::ReadableFolders => ["security", "readable_folders"],
         }
     }
 
@@ -112,6 +120,8 @@ impl Key {
             Self::AuditMcpCalls => floor.mcp_audit_on,
             Self::DiscoverModels => floor.model_discovery_off,
             Self::AllowGitlabReads => floor.gitlab_reads_off,
+            // Without the one, the other has no effect.
+            Self::AllowOtherRepositories | Self::ReadableFolders => floor.other_repositories_off,
             _ => false,
         }
     }
@@ -129,6 +139,8 @@ impl Key {
             Self::AuditMcpCalls => json!(security.audit_mcp_calls),
             Self::DiscoverModels => json!(security.discover_models),
             Self::AllowGitlabReads => json!(security.allow_gitlab_reads),
+            Self::AllowOtherRepositories => json!(security.allow_other_repositories),
+            Self::ReadableFolders => json!(security.readable_folders),
         }
     }
 
@@ -154,6 +166,13 @@ impl Key {
             Self::DiscoverModels => security.discover_models = from.security.discover_models,
             Self::AllowGitlabReads => {
                 security.allow_gitlab_reads = from.security.allow_gitlab_reads;
+            }
+            Self::AllowOtherRepositories => {
+                security.allow_other_repositories = from.security.allow_other_repositories;
+            }
+            Self::ReadableFolders => {
+                let folders = &from.security.readable_folders;
+                security.readable_folders.clone_from(folders);
             }
         }
     }
@@ -221,6 +240,25 @@ impl Key {
             Self::AuditMcpCalls => security.audit_mcp_calls = switch()?,
             Self::DiscoverModels => security.discover_models = switch()?,
             Self::AllowGitlabReads => security.allow_gitlab_reads = switch()?,
+            Self::AllowOtherRepositories => security.allow_other_repositories = switch()?,
+            Self::ReadableFolders => {
+                let named = value.as_array().and_then(|folders| {
+                    let folders = folders.iter().map(|folder| folder.as_str());
+                    folders.collect::<Option<Vec<_>>>()
+                });
+                let expected = || refused("The value must be a list of folders.".to_owned());
+                let mut folders: Vec<String> = Vec::new();
+                for folder in named.ok_or_else(expected)? {
+                    // One that is gone since may stay in the list, or no other could be removed.
+                    if !security.readable_folders.iter().any(|kept| kept == folder) {
+                        PolicyEngine::readable_folder(folder).map_err(refused)?;
+                    }
+                    if !folders.iter().any(|known| known == folder) {
+                        folders.push(folder.to_owned());
+                    }
+                }
+                security.readable_folders = folders;
+            }
         }
         Ok(())
     }
@@ -472,6 +510,11 @@ impl Server {
                     let mut policy = session.policy.write().await;
                     policy.set_allow_server_reads(security.allow_gitlab_reads);
                 }
+                Key::AllowOtherRepositories => {
+                    let mut policy = session.policy.write().await;
+                    policy.set_allow_other_repositories(security.allow_other_repositories);
+                }
+                Key::ReadableFolders => session.set_readable_folders(saved).await,
             }
         }
     }

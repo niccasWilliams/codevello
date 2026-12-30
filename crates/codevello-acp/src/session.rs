@@ -256,6 +256,8 @@ impl Session {
         );
         policy.set_allow_auto_mode(security.allow_auto_mode);
         policy.set_allow_server_reads(security.allow_gitlab_reads);
+        policy.set_allow_other_repositories(security.allow_other_repositories);
+        policy.set_readable_folders(&security.readable_folders);
         policy.set_docs_dir(knowledge::locate(
             config.preferences.docs_dir.as_deref(),
             &root,
@@ -356,6 +358,13 @@ impl Session {
         let docs = self.config().preferences.docs_dir;
         let docs = knowledge::locate(docs.as_deref(), &self.root);
         self.policy.write().await.set_docs_dir(docs);
+    }
+
+    /// Takes over the folders outside the project that `saved` opens for reading.
+    pub(crate) async fn set_readable_folders(&self, saved: &AppConfig) {
+        let folders = &saved.security.readable_folders;
+        self.configure(|config| config.security.readable_folders.clone_from(folders));
+        self.policy.write().await.set_readable_folders(folders);
     }
 
     /// Has the next turn read the instructions and rules again.

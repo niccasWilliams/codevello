@@ -40,6 +40,11 @@ function isOpen(item: Item): boolean {
   return item.kind === 'tool' ? item.approval !== undefined && item.approval.outcome === undefined : item.kind === 'question' && item.answer === undefined;
 }
 
+/** Whether an answer can hold beyond this chat, as for reading in another repository. */
+function keeps(approval: Approval): boolean {
+  return approval.choices.some((choice) => choice.id === 'allow-always');
+}
+
 /**
  * A step that is over, went well and changed no file. Several of them between two things
  * the agent said are one line until they are asked for; what failed, what changed a file
@@ -827,7 +832,7 @@ export class TranscriptView {
       !refused && item.status === 'failed' && item.note !== undefined && h('span', { class: 'note' }, exact(item.note)),
       time !== undefined && h('span', { class: 'took' }, time),
     );
-    const how = outcome === 'allowed-session' ? ' \u00b7 allowed for this chat' : item.status === 'done' && item.note !== undefined ? ` \u00b7 ${item.note}` : '';
+    const how = outcome === 'allowed-session' ? (item.approval !== undefined && keeps(item.approval) ? ' \u00b7 allowed' : ' \u00b7 allowed for this chat') : item.status === 'done' && item.note !== undefined ? ` \u00b7 ${item.note}` : '';
     const title = h('span', { class: 'row-title', title: `${item.title}${how}` }, ...titled(item.title));
     const detail = item.detail.trim();
     const body =
@@ -931,7 +936,13 @@ export class TranscriptView {
       code.appendChild(exact(named));
       return [code];
     }
+    if (choice.id === 'allow-always') {
+      return ['Always, saved in your settings'];
+    }
     if (choice.id === 'allow-session') {
+      if (keeps(approval)) {
+        return ['For this chat'];
+      }
       return [approval.kind === 'command' ? 'This exact command' : approval.kind === 'mcp' ? 'This tool' : 'Always'];
     }
     return worded(choice.label);
@@ -969,7 +980,7 @@ export class TranscriptView {
     }
     const choose = (id: string): void => send({ type: 'approve', requestId: approval.requestId, choice: id });
     const now = h('div', { class: 'choices' });
-    const later = h('div', { class: 'choices later', role: 'group', 'aria-label': 'Allow for this chat' }, h('span', { class: 'later-label' }, 'For this chat'));
+    const later = h('div', { class: 'choices later', role: 'group', 'aria-label': keeps(approval) ? 'Allow for longer' : 'Allow for this chat' }, h('span', { class: 'later-label' }, keeps(approval) ? 'Or allow' : 'For this chat'));
     for (const choice of approval.choices) {
       if (choice.role !== 'session') {
         const key = h('kbd', { title: choice.role === 'once' ? 'Ctrl+Enter' : 'Escape' }, choice.role === 'once' ? 'Ctrl+\u21b5' : 'Esc');

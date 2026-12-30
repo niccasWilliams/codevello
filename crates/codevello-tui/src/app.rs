@@ -51,6 +51,7 @@ const EVERYTHING_PINNED: SecurityFloor = SecurityFloor {
     auto_mode_off: true,
     model_discovery_off: true,
     gitlab_reads_off: true,
+    other_repositories_off: true,
 };
 
 /// Everything the terminal UI needs from the process that starts it.

@@ -7,6 +7,7 @@ use crate::state::AppState;
 use crate::style::Palette;
 use crate::text::{fit, hang, printable, wrap};
 use codevello_agent::{ApprovalDecision, ApprovalKind};
+use codevello_core::Place;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::Line;
@@ -87,9 +88,21 @@ fn heading(kind: &ApprovalKind, p: &Palette) -> Line<'static> {
             let call = format!("MCP call · {} · {}", printable(server), printable(tool));
             vec![call.fg(p.warning).bold()]
         }
+        ApprovalKind::ReadElsewhere { place } => {
+            let what = format!("reading in {} · {}", what(place), printable(&place.name()));
+            vec![what.fg(p.warning).bold()]
+        }
     });
     heading.push(" ".into());
     Line::from(heading)
+}
+
+fn what(place: &Place) -> &'static str {
+    if place.is_repository {
+        "another repository"
+    } else {
+        "a folder outside the project"
+    }
 }
 
 /// The bottom border while part of the body has never been on screen: how much is left to
@@ -148,6 +161,16 @@ fn body(kind: &ApprovalKind, width: usize, p: &Palette) -> Vec<Line<'static>> {
             let arguments = args_preview.lines();
             let arguments = arguments.map(|line| printable(line).into_owned().fg(p.accent));
             rows.extend(arguments.flat_map(|line| wrap(line.into(), width)));
+            rows
+        }
+        ApprovalKind::ReadElsewhere { place } => {
+            let label = if place.is_repository {
+                "Repository"
+            } else {
+                "Folder"
+            };
+            let mut rows = target(label, &place.name(), width, p);
+            rows.extend(target("Place", &place.root.to_string_lossy(), width, p));
             rows
         }
     }

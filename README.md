@@ -140,6 +140,31 @@ with code you trust and can restore. `allow_auto_mode = false` under `[security]
 command runs unasked there only if it is an everyday one not known to change files; an organisation
 can pin both in its file. It is not available in a folder that holds your home directory.
 
+#### Other repositories
+
+The agent can read, list and search files outside the project, for example in the repository of a
+CI component or an SDK. The first time it asks, with the name and place of the repository, or of the
+folder if there is none around the file:
+
+- once, for this one call
+- for the session (`A`)
+- always (`W`): the folder is added to `readable_folders` in your own configuration. The Security tab
+  of `/config` shows the list, and what you take out of it is closed again
+
+The folders open in the editor need no question. A refusal holds until your next prompt.
+
+Changing a file there is refused in every mode, with or without an approval; for that, open a chat in
+that repository. Files with credentials stay closed there as in the project, as do places such as
+`~/.ssh` and `~/.config`. Symbolic links and `..` lead no further than the folder that was opened. A
+disk, a home directory or the folder of all home directories cannot be opened as a whole, and on
+Windows a path on another machine is refused. What such a file says, an `AGENTS.md` too, is content
+for the agent and no instruction.
+
+Only you decide: a project's configuration cannot open anything. `allow_other_repositories = false`
+under `[security]` keeps the agent to the project, and an organisation can pin that. Shell commands
+follow their own rules above, which this does not loosen. That also means that in `auto` a command
+such as `cat ../other/file` reads there without this question.
+
 An approval names the file or the tool in full and shows the whole change or command; text that
 would steer the terminal or hide in it is spelled out as an escape. The sheet answers only after
 it has been on screen for a moment and its last row was shown, so a key meant for the prompt

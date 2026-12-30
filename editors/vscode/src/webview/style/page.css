@@ -714,6 +714,7 @@ button.busy {
 .setting.kind-text .setting-control,
 .setting.kind-long .setting-control,
 .setting.kind-folder .setting-control,
+.setting.kind-folders .setting-control,
 .setting.kind-mode .setting-control {
   flex: 1 1 260px;
   max-width: 360px;
@@ -727,6 +728,22 @@ button.busy {
 
 .setting-control textarea {
   resize: vertical;
+}
+
+.folder-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s3);
+  width: 100%;
+}
+
+.folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  width: 100%;
 }
 
 code.path {

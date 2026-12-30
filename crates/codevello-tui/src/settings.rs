@@ -4,8 +4,8 @@ use crate::app::{add_missing, App};
 use crate::modal::{digit_index, navigate, Modal};
 use codevello_agent::facts_by_name;
 use codevello_core::{
-    knowledge, same_origin, AppConfig, AuthType, ImageInput, ModelProfile, SecurityFloor,
-    ThemeRegistry, WireApi, DEFAULT_PROFILE,
+    knowledge, same_origin, AppConfig, AuthType, ImageInput, ModelProfile, PolicyEngine,
+    SecurityFloor, ThemeRegistry, WireApi, DEFAULT_PROFILE,
 };
 use crossterm::event::KeyCode;
 
@@ -76,6 +76,8 @@ pub(crate) enum Field {
     ConfirmDiffs,
     AllowShell,
     AuditMcp,
+    OtherRepositories,
+    ReadableFolders,
     Language,
     ResponseStyle,
     DocsDir,
@@ -109,6 +111,8 @@ impl Field {
             Self::ConfirmDiffs => ("Confirm diffs", "Show and confirm every file change in auto mode too. Off lets auto mode apply them at once."),
             Self::AllowShell => ("Shell commands", "Let the agent propose shell commands. In ask mode each one asks unless allowed for the session."),
             Self::AuditMcp => ("MCP audit log", "Log MCP tool calls (tool, time, status) without tokens or payloads. Applies on restart."),
+            Self::OtherRepositories => ("Other repositories", "Let the agent read files outside the project, never change them. It asks once for each repository."),
+            Self::ReadableFolders => ("Readable folders", "Folders outside the project that are read without asking, by their full path, separated by semicolons. Empty takes all back."),
             Self::Language => ("Language", "Preferred language for replies, e.g. en or de."),
             Self::ResponseStyle => ("Response style", "Tells the agent how to structure and phrase its replies."),
             Self::DocsDir => ("Knowledge folder", "Folder of Markdown documents on how you work; the agent reads them as @docs/ and keeps them current. Empty unsets it."),
@@ -122,6 +126,7 @@ impl Field {
             Self::ConfirmDiffs => floor.diff_confirmation_on,
             Self::AllowShell => floor.shell_commands_off,
             Self::AuditMcp => floor.mcp_audit_on,
+            Self::OtherRepositories | Self::ReadableFolders => floor.other_repositories_off,
             _ => false,
         }
     }
@@ -171,6 +176,7 @@ impl Field {
             Self::Language => config.preferences.language.clone(),
             Self::ResponseStyle => config.preferences.response_style.clone(),
             Self::DocsDir => config.preferences.docs_dir.clone().unwrap_or_default(),
+            Self::ReadableFolders => config.security.readable_folders.join("; "),
             _ => return None,
         })
     }
@@ -267,6 +273,8 @@ impl Settings {
                 Field::ConfirmDiffs,
                 Field::AllowShell,
                 Field::AuditMcp,
+                Field::OtherRepositories,
+                Field::ReadableFolders,
             ],
             Tab::Preferences => vec![
                 Field::Language,
@@ -408,6 +416,7 @@ impl App {
             Field::ApiKey => self.store_api_key(&value),
             Field::NewConnection => self.add_connection(&value),
             Field::DocsDir => self.set_docs_dir(non_empty(value)).await,
+            Field::ReadableFolders => self.set_readable_folders(&value).await,
             _ => {
                 if !field.set_text(&mut self.state.config, value) {
                     return;
@@ -437,6 +446,21 @@ impl App {
         let saved = self.state.save_config()?;
         let folder = self.state.config.preferences.docs_dir.as_deref();
         Ok(format!("{saved} · {}", knowledge::describe(folder, &root)))
+    }
+
+    /// Opens the folders that are named for reading, and closes those that no longer are.
+    async fn set_readable_folders(&mut self, written: &str) -> Result<String, String> {
+        let folders = written.split(';').map(str::trim);
+        let folders: Vec<String> = folders
+            .filter(|folder| !folder.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for folder in &folders {
+            PolicyEngine::readable_folder(folder)?;
+        }
+        self.policy.write().await.set_readable_folders(&folders);
+        self.state.config.security.readable_folders = folders;
+        self.state.save_config()
     }
 
     /// Enter on a row: start editing a text field, or toggle, cycle and save anything else.
@@ -491,6 +515,10 @@ impl App {
             }
             Field::AuditMcp => {
                 toggle(&mut config.security.audit_mcp_calls);
+            }
+            Field::OtherRepositories => {
+                let on = toggle(&mut config.security.allow_other_repositories);
+                self.policy.write().await.set_allow_other_repositories(on);
             }
             Field::ShowThinking => {
                 self.state.show_thinking = toggle(&mut config.preferences.show_thinking);
@@ -989,6 +1017,50 @@ mod tests {
 
         press(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]).await;
         assert!(app.state.config.security.require_diff_confirmation);
+    }
+
+    #[tokio::test]
+    async fn readable_folders_are_checked_reach_the_policy_and_are_taken_back() {
+        let (mut app, _dir) = test_app().await;
+        let other = tempfile::tempdir().unwrap();
+        let sdk = other.path().join("sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        app.run_command("/config").await;
+        press(&mut app, &[KeyCode::Char('3')]).await;
+        press(&mut app, &[KeyCode::Down; 12]).await;
+        // The switch above the last field, off and on again.
+        press(&mut app, &[KeyCode::Up, KeyCode::Enter]).await;
+        assert_eq!(app.policy.read().await.readable_elsewhere(), None);
+        press(&mut app, &[KeyCode::Enter]).await;
+        assert_eq!(app.policy.read().await.readable_elsewhere(), Some(vec![]));
+        press(&mut app, &[KeyCode::Down]).await;
+        press(&mut app, &[KeyCode::Enter]).await;
+        let editing = open(&app).editing.as_ref().unwrap();
+        assert_eq!(editing.field, Field::ReadableFolders);
+
+        type_text(&mut app, "sdk").await;
+        press(&mut app, &[KeyCode::Enter]).await;
+        assert!(matches!(&open(&app).status, Some(Err(_))));
+        let kept = |app: &App| app.state.config.security.readable_folders.join("|");
+        assert_eq!(kept(&app), "");
+
+        press(&mut app, &[KeyCode::Enter]).await;
+        let written = sdk.to_string_lossy().into_owned();
+        type_text(&mut app, &format!("{written}; ")).await;
+        press(&mut app, &[KeyCode::Enter]).await;
+        assert_eq!(kept(&app), written);
+        let may_read = |app: &App| {
+            let policy = app.policy.clone();
+            let sdk = sdk.clone();
+            async move { policy.read().await.resolve_readable(&sdk).is_ok() }
+        };
+        assert!(may_read(&app).await);
+
+        press(&mut app, &[KeyCode::Enter]).await;
+        press(&mut app, &vec![KeyCode::Backspace; written.chars().count()]).await;
+        press(&mut app, &[KeyCode::Enter]).await;
+        assert_eq!(kept(&app), "");
+        assert!(!may_read(&app).await);
     }
 
     #[tokio::test]

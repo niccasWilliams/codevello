@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -114,6 +114,8 @@ pub(crate) struct Server {
     looking: Mutex<HashMap<Id, Arc<Notify>>>,
     /// Where the user has the program look for repositories, by project.
     pub roots: workbench::Roots,
+    /// The folders open in the editor, which every chat may read.
+    folders: Mutex<Vec<PathBuf>>,
 }
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -143,6 +145,7 @@ where
         gitlab: workbench::Gitlab::default(),
         looking: Mutex::default(),
         roots: workbench::Roots::default(),
+        folders: Mutex::default(),
     });
     let mut frames = FrameReader::new(input);
     let read = loop {
@@ -182,6 +185,12 @@ struct FileSearch {
     query: String,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+/// The folders open in the editor.
+#[derive(Debug, Deserialize)]
+struct OpenFolders {
+    folders: Vec<PathBuf>,
 }
 
 /// A message that waits, by the id the editor gave it.
@@ -420,6 +429,7 @@ impl Server {
                         "connectionEditing": 1,
                         "context": 1,
                         "fileSearch": 1,
+                        "folders": 1,
                         "images": 1,
                         "mcp": 1,
                         "mcpImport": 1,
@@ -453,7 +463,9 @@ impl Server {
         let mut opened = session_state(&session).await;
         let id = session.id.clone();
         opened["sessionId"] = id.as_str().into();
-        settle(place, Arc::new(session), None)?;
+        let session = Arc::new(session);
+        settle(place, session.clone(), None)?;
+        self.open_folders(&session).await;
         Ok((id, opened))
     }
 
@@ -534,7 +546,9 @@ impl Server {
                 .await;
         }
         let state = session_state(&session).await;
-        settle(place, Arc::new(session), Some(&awaited))?;
+        let session = Arc::new(session);
+        settle(place, session.clone(), Some(&awaited))?;
+        self.open_folders(&session).await;
         Ok((session_id, state))
     }
 
@@ -645,7 +659,31 @@ impl Server {
             out: self.out.clone(),
             features: self.features(),
             brand: self.host.brand.clone(),
+            paths: self.host.paths.clone(),
         }
+    }
+
+    /// Takes over which folders are open in the editor, for the chats that are open and those
+    /// to come. Beside its own project, each may read in them.
+    async fn set_folders(&self, request: Value) -> Result<Value, RpcError> {
+        let OpenFolders { folders } = params(request)?;
+        if folders.iter().any(|folder| !folder.is_absolute()) {
+            let why = "every folder must be an absolute path";
+            return Err(RpcError::invalid_params(why));
+        }
+        *locked(&self.folders) = folders;
+        for session in self.sessions() {
+            self.open_folders(&session).await;
+        }
+        Ok(json!({}))
+    }
+
+    /// Lets a chat that is open read in the folders of the editor. Called once
+    /// [`Self::sessions`] has it, so that none misses a change made meanwhile.
+    async fn open_folders(&self, session: &Session) {
+        let mut policy = session.policy.write().await;
+        let folders = locked(&self.folders).clone();
+        policy.set_open_folders(&folders);
     }
 
     /// Stops the session's turn and its commands and forgets the session. One that is not there
@@ -987,6 +1025,7 @@ impl Server {
             "messages/withdraw" => self.withdraw(request).await,
             "changes/undo" => self.undo_changes(id, request).await,
             "files/search" => self.search_files(request).await,
+            "folders/set" => self.set_folders(request).await,
             _ => Err(RpcError::method_not_found(method)),
         }
     }

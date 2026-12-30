@@ -42,6 +42,11 @@
 # In an editor the agent may read the pipelines, logs and protection of a repository's GitLab
 # project once you signed in there. false keeps that to yourself.
 # allow_gitlab_reads = true
+# The agent may read files of other repositories, never change them. It asks once for each,
+# except for the folders named here by their full path and those open in the editor. false
+# keeps it to the project.
+# allow_other_repositories = true
+# readable_folders = ["~/work/sdk"]
 
 # A company AI gateway: base URL and model here, the key in the credential store.
 # `data_boundary` is what the UI shows about where your code travels: local, internal

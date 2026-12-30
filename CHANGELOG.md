@@ -6,6 +6,15 @@ Notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Reading in other repositories.** The agent can read, list and search files outside the project, such
+  as the repository of a CI component or an SDK. It asks once for each repository, with its name and
+  place: once, for this session or always. The folders open in the editor need no question. It never
+  changes anything there, in no mode, and files with credentials stay closed. What you allowed for
+  good stands in your settings, `readable_folders` under `[security]`, and is taken back there.
+  `allow_other_repositories = false` keeps the agent to the project, and an organisation can pin that.
+
 ## [0.4.1] - 2026-12-29
 
 There is no version 0.4.0: it was tagged, and held back before anything was published.

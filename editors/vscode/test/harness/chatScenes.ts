@@ -170,6 +170,12 @@ function approvals(): Item[] {
       reason: 'This tool changes something outside the project.',
       choices: [ONCE, { id: 'allow-session', label: 'Allow this tool for the session', role: 'session' }, DENY],
     }),
+    asks('read', 'Read in the repository sdk, which is at /home/me/work/sdk', {
+      kind: 'other',
+      body: '',
+      reason: 'This is outside the project. Files there are read and never changed.',
+      choices: [ONCE, { id: 'allow-session', label: 'Allow reading there for this chat', role: 'session' }, { id: 'allow-always', label: 'Always allow reading there, saved in your settings', role: 'session' }, DENY],
+    }),
   ];
 }
 

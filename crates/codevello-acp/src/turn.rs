@@ -18,8 +18,8 @@ use codevello_agent::{
     Question,
 };
 use codevello_core::{
-    BrandIdentity, ChangeTexts, PermissionMode, SavedChange, SavedMessage, ROLE_ASSISTANT,
-    ROLE_USER,
+    AppConfig, BrandIdentity, ChangeTexts, ConfigError, ConfigPaths, PermissionMode, Place,
+    SavedChange, SavedMessage, ROLE_ASSISTANT, ROLE_USER,
 };
 use codevello_llm::{ContextWindow, TokenUsage};
 use serde_json::{json, Value};
@@ -39,6 +39,7 @@ pub(crate) struct Channel {
     pub out: Outbox,
     pub features: ClientFeatures,
     pub brand: BrandIdentity,
+    pub paths: ConfigPaths,
 }
 
 impl Channel {
@@ -551,12 +552,40 @@ impl<'a> Reporter<'a> {
         });
         let asked = "session/request_permission";
         let answer = self.channel.out.request(asked, params).await;
-        let decision = approval_decision(&answer, &options);
+        let mut decision = approval_decision(&answer, &options);
+        if let (ApprovalKind::ReadElsewhere { place }, ApprovalDecision::AllowAlways) =
+            (&request.kind, decision)
+        {
+            decision = self.keep_readable(place).await;
+        }
         if decision != ApprovalDecision::Deny {
             let fields = json!({ "toolCallId": call_id, "status": "in_progress" });
             self.update("tool_call_update", fields).await;
         }
         let _ = request.responder.send(decision);
+    }
+
+    /// Writes a place that may always be read into the user's settings and opens it in every
+    /// chat. Where that fails, the answer holds for this chat.
+    async fn keep_readable(&self, place: &Place) -> ApprovalDecision {
+        let (paths, project) = (self.channel.paths.clone(), self.session.root.clone());
+        let folder = place.root.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            AppConfig::update(&paths, &project, |config| {
+                config.security.add_readable_folder(&folder);
+                Ok::<_, ConfigError>(())
+            })
+        });
+        if let Ok(Ok((config, ()))) = saved.await {
+            for session in self.chats.all() {
+                session.set_readable_folders(&config).await;
+            }
+            return ApprovalDecision::AllowAlways;
+        }
+        let why = "Your settings could not be written, so reading there is allowed for this chat \
+                   only.";
+        self.notice("warning", "Not saved", why).await;
+        ApprovalDecision::AllowForSession
     }
 
     /// Puts the model's question to the user as a form. An editor without forms cannot ask,

@@ -4,9 +4,11 @@ use crate::composer::{Completions, Composer};
 use crate::layout::LayoutCache;
 use crate::modal::{Approval, Asking, Guard, Modal};
 use crate::queue::Queue;
-use codevello_agent::{facts_by_name, AgentEvent, AttachedFileInfo, Compaction, Question};
+use codevello_agent::{
+    facts_by_name, AgentEvent, ApprovalDecision, AttachedFileInfo, Compaction, Question,
+};
 use codevello_core::{
-    AppConfig, BrandIdentity, ConfigPaths, ContextBundle, PermissionMode, SavedMessage,
+    AppConfig, BrandIdentity, ConfigPaths, ContextBundle, PermissionMode, Place, SavedMessage,
     SeasonalEffect, SecurityFloor, SessionRecord, Theme, ThemeRegistry, AUTO_MODE_WARNING,
     DEMO_PROFILE,
 };
@@ -318,6 +320,29 @@ impl AppState {
             .save_user_config(&self.paths)
             .map(|()| "Saved".to_owned())
             .map_err(|e| format!("Could not save settings: {e}"))
+    }
+
+    /// Writes a place that may always be read into the user's settings and says so. Where that
+    /// fails, the answer holds for the session.
+    pub fn keep_readable(&mut self, place: &Place) -> ApprovalDecision {
+        let before = self.config.security.readable_folders.clone();
+        self.config.security.add_readable_folder(&place.root);
+        match self.save_config() {
+            Ok(_) => {
+                let body = format!(
+                    "{} can be read in every session. The Security tab of /config takes it back.",
+                    place.root.display()
+                );
+                self.notify(NoticeLevel::Info, "Saved in your settings", body);
+                ApprovalDecision::AllowAlways
+            }
+            Err(problem) => {
+                self.config.security.readable_folders = before;
+                let body = format!("{problem}. It is allowed for this session.");
+                self.notify(NoticeLevel::Warning, "Not saved", body);
+                ApprovalDecision::AllowForSession
+            }
+        }
     }
 
     pub fn apply(&mut self, event: AgentEvent) {

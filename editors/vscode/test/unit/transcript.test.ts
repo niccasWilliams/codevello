@@ -548,6 +548,31 @@ test('in the mode that runs through, a command is allowed for one time only', ()
   assert.equal(tool(log.snapshot()).approval?.choices.length, 3);
 });
 
+test('reading in another repository is asked by name and place, and is neither a change nor a command', () => {
+  const log = new Transcript((path) => path);
+  const place = '/home/me/sdk';
+  const request = {
+    sessionId: 's',
+    toolCall: {
+      toolCallId: 'call-3',
+      title: `Read in the repository sdk, which is at ${place}`,
+      status: 'pending',
+      rawInput: { name: 'sdk', folder: place, isRepository: true },
+    },
+    options: [
+      { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'allow-session', name: 'Allow reading there for this chat', kind: 'allow_always' },
+      { optionId: 'allow-always', name: 'Always allow reading there, saved in your settings', kind: 'allow_always' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ],
+  };
+  log.approvalRequested('a1', request, 'auto');
+  const approval = tool(log.snapshot()).approval;
+  assert.equal(approval?.kind, 'other');
+  assert.match(approval?.title ?? '', /repository sdk.*\/home\/me\/sdk/);
+  assert.deepEqual(approval?.choices.map((choice) => choice.id), ['allow-once', 'allow-session', 'allow-always', 'deny']);
+});
+
 test('images of a chat that is opened again belong to their message, and one that is gone is a mark', () => {
   const log = new Transcript((path) => path);
   const chunk = (content: unknown): void => void log.update({ sessionUpdate: 'user_message_chunk', messageId: 'msg_0', content });

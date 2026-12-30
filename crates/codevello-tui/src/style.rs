@@ -90,7 +90,9 @@ impl Palette {
     pub fn decision(&self, decision: ApprovalDecision) -> Color {
         match decision {
             ApprovalDecision::AllowOnce => self.success,
-            ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlike => self.accent,
+            ApprovalDecision::AllowForSession
+            | ApprovalDecision::AllowAlike
+            | ApprovalDecision::AllowAlways => self.accent,
             ApprovalDecision::Deny => self.error,
         }
     }

@@ -242,6 +242,11 @@ fn value(field: &Field, state: &AppState, has_api_key: bool, p: &Palette) -> Spa
         Field::ConfirmDiffs => switch(security.require_diff_confirmation, p.success, p.warning),
         Field::AllowShell => switch(security.allow_shell_commands, p.warning, p.success),
         Field::AuditMcp => switch(security.audit_mcp_calls, p.success, p.muted),
+        Field::OtherRepositories => switch(security.allow_other_repositories, p.warning, p.success),
+        Field::ReadableFolders => match security.readable_folders.as_slice() {
+            [] => "none".fg(p.muted),
+            folders => folders.join("; ").fg(p.text),
+        },
         Field::Language => config.preferences.language.clone().fg(p.text),
         Field::ResponseStyle => config.preferences.response_style.clone().fg(p.text),
         Field::DocsDir => match &config.preferences.docs_dir {
