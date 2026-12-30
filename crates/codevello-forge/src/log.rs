@@ -4,6 +4,10 @@
 //! failed, the error with its surroundings, and the end. Every line keeps the number it has in
 //! the whole log, so that more can be asked for. Nothing leaves here with a credential in it that
 //! can be recognised.
+//!
+//! Beside the text of a line goes what a page needs to draw it: what the line is, the colours it
+//! was written in, and the sections of the runner with how long each took. Colours are numbers
+//! and places, never the escape sequences themselves.
 
 mod diagnose;
 mod read;
@@ -15,14 +19,16 @@ use crate::error::ForgeError;
 use crate::jobs::Job;
 use crate::pipelines::RunState;
 use codevello_core::SecretRedactor;
-use read::Reader;
+pub use read::{Colour, Run, Style};
+use read::{Line, Reader};
 use reqwest::header::CONTENT_RANGE;
 use reqwest::{Response, StatusCode};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio::sync::Mutex as Gate;
+use tokio::sync::{Mutex as Gate, OwnedMutexGuard};
 
 /// GitLab itself stops at 100 MB unless told otherwise, and runners at 4.
 const MAX_LOG_BYTES: u64 = 128 * 1024 * 1024;
@@ -31,6 +37,9 @@ const MAX_KEPT_LOGS: usize = 4;
 /// Lines handed out for one question.
 const MAX_ASKED: usize = 500;
 const DEFAULT_ASKED: usize = 100;
+/// Lines handed out for something that was looked for; how many there are is said beside them.
+const MAX_FOUND: usize = 200;
+const MAX_TITLE_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +51,12 @@ pub struct JobLog {
     pub sections: Vec<Section>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnosis: Option<Diagnosis>,
+    /// What the runner did, in order, as far as the log marks it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    /// How many lines have what was looked for. Of many, only the first are in `sections`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<usize>,
 }
 
 /// Lines that follow each other in the log: the first has the number `first_line`.
@@ -52,6 +67,9 @@ pub struct Section {
     pub reason: Reason,
     pub first_line: usize,
     pub lines: Vec<String>,
+    /// One for every line, or none if no line has anything to mark.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -61,6 +79,49 @@ pub enum Reason {
     Command,
     End,
     Asked,
+    Found,
+}
+
+/// What a line is, where its words tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    /// The runner shows the command it is about to run.
+    Command,
+    Error,
+    Warning,
+}
+
+/// How a line is drawn: what it is, and the colours it was written in.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct Mark {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<Run>,
+}
+
+impl Mark {
+    fn of(line: &Line) -> Self {
+        Self {
+            kind: reduce::kind(line),
+            runs: line.runs.clone(),
+        }
+    }
+}
+
+/// A part of the job as the runner marks it in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    /// As the runner names it: `step_script`.
+    pub name: String,
+    pub title: String,
+    pub first_line: usize,
+    pub lines: usize,
+    /// How long it took. Missing while it goes on, and where the log does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u64>,
 }
 
 /// What it most likely is.
@@ -101,14 +162,71 @@ pub fn reduce(job: u64, log: &[u8], facts: &Facts, redactor: &SecretRedactor) ->
     reduced(job, &reader, facts, redactor)
 }
 
+/// Takes the credentials out of a section. A line that loses something loses its colours too:
+/// where they were is no longer where they would be drawn.
+fn hide(section: &mut Section, redactor: &SecretRedactor) {
+    for (line, mark) in section.lines.iter_mut().zip(&mut section.marks) {
+        let clean = secrets::clean(redactor, line);
+        if clean != *line {
+            mark.runs.clear();
+            *line = clean;
+        }
+    }
+    if section.marks.iter().all(|mark| *mark == Mark::default()) {
+        section.marks.clear();
+    }
+}
+
+/// The sections of the runner. The heading of one it does not know is the line it begins with.
+fn steps(reader: &Reader, lines: &[Cow<Line>], redactor: &SecretRedactor) -> Vec<Step> {
+    let heading = |first: usize| {
+        let at = lines
+            .binary_search_by_key(&first, |line| line.number)
+            .ok()?;
+        let text = secrets::clean(redactor, lines[at].text.trim());
+        (!text.is_empty()).then(|| text.chars().take(MAX_TITLE_CHARS).collect::<String>())
+    };
+    let step = |marked: &read::Marked| {
+        let known = step_title(&marked.name).map(str::to_owned);
+        let title = known.or_else(|| heading(marked.first));
+        Step {
+            title: title.unwrap_or_else(|| marked.name.replace('_', " ")),
+            name: marked.name.clone(),
+            first_line: marked.first,
+            lines: marked.last.unwrap_or(reader.total()).max(marked.first) + 1 - marked.first,
+            seconds: marked.seconds,
+        }
+    };
+    reader.marked().iter().map(step).collect()
+}
+
+/// What the sections of the runner are, in plain words.
+fn step_title(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "resolve_secrets" => "Getting secrets",
+        "prepare_executor" => "Preparing the runner",
+        "prepare_script" => "Preparing the environment",
+        "get_sources" => "Getting the sources",
+        "restore_cache" => "Restoring the cache",
+        "download_artifacts" => "Getting artifacts of earlier jobs",
+        "step_script" | "build_script" | "user_script" => "The script",
+        "release" => "Creating the release",
+        "after_script" => "After the script",
+        "archive_cache" | "archive_cache_on_failure" => "Saving the cache",
+        "upload_artifacts_on_success" | "upload_artifacts_on_failure" => "Keeping artifacts",
+        "cleanup_file_variables" => "Cleaning up",
+        _ => return None,
+    })
+}
+
 fn reduced(job: u64, reader: &Reader, facts: &Facts, redactor: &SecretRedactor) -> JobLog {
     let lines = reader.lines();
     let clean = |text: &str| secrets::clean(redactor, text);
     let found = diagnose::diagnose(&lines, facts);
     let keep = found.as_ref().and_then(|found| found.at);
     let mut sections = reduce::reduce(&lines, facts.state, keep);
-    for line in sections.iter_mut().flat_map(|section| &mut section.lines) {
-        *line = clean(line);
+    for section in &mut sections {
+        hide(section, redactor);
     }
     let line = keep.map_or(0, |at| lines[at].number);
     JobLog {
@@ -120,6 +238,8 @@ fn reduced(job: u64, reader: &Reader, facts: &Facts, redactor: &SecretRedactor) 
             text: clean(&found.text),
             line,
         }),
+        steps: steps(reader, &lines, redactor),
+        found: None,
     }
 }
 
@@ -146,23 +266,83 @@ fn asked(
         }));
     };
     // A gap would shift the numbers of all lines after it.
-    let texts = wanted
+    let wanted = wanted
         .enumerate()
         .take_while(|(offset, line)| line.number == first_line + offset)
-        .map(|(_, line)| secrets::clean(redactor, &line.text));
-    let section = Section {
+        .map(|(_, line)| line);
+    let wanted: Vec<&Cow<Line>> = wanted.collect();
+    let mut section = Section {
         title: "Lines from the log".to_owned(),
         reason: Reason::Asked,
         first_line,
-        lines: texts.collect(),
+        lines: wanted.iter().map(|line| line.text.clone()).collect(),
+        marks: wanted.iter().map(|line| Mark::of(line)).collect(),
     };
+    hide(&mut section, redactor);
     Ok(JobLog {
         job,
         total_lines: reader.total(),
         complete: facts.state.is_over() && reader.is_whole(),
         sections: vec![section],
         diagnosis: None,
+        steps: steps(reader, &lines, redactor),
+        found: None,
     })
+}
+
+/// The lines that have `needle` in them, whatever its case.
+fn found(
+    job: u64,
+    reader: &Reader,
+    facts: &Facts,
+    redactor: &SecretRedactor,
+    needle: &str,
+) -> JobLog {
+    let needle = needle.trim().to_lowercase();
+    let lines = reader.lines();
+    // Looked for in what is shown. What is hidden cannot be found, and so not be guessed at
+    // letter by letter. Only a line that may show it is cleaned, which is the slow part.
+    let hidden = "[redacted]".contains(&needle);
+    let has = |line: &&Cow<Line>| {
+        let may = hidden || line.text.to_lowercase().contains(&needle);
+        may && secrets::clean(redactor, &line.text)
+            .to_lowercase()
+            .contains(&needle)
+    };
+    let mut sections: Vec<Section> = Vec::new();
+    let mut count = 0;
+    for line in lines.iter().filter(|_| !needle.is_empty()).filter(has) {
+        count += 1;
+        if count > MAX_FOUND {
+            continue;
+        }
+        let follows = |last: &&mut Section| last.first_line + last.lines.len() == line.number;
+        match sections.last_mut().filter(follows) {
+            Some(last) => {
+                last.lines.push(line.text.clone());
+                last.marks.push(Mark::of(line));
+            }
+            None => sections.push(Section {
+                title: "Found".to_owned(),
+                reason: Reason::Found,
+                first_line: line.number,
+                lines: vec![line.text.clone()],
+                marks: vec![Mark::of(line)],
+            }),
+        }
+    }
+    for section in &mut sections {
+        hide(section, redactor);
+    }
+    JobLog {
+        job,
+        total_lines: reader.total(),
+        complete: facts.state.is_over() && reader.is_whole(),
+        sections,
+        diagnosis: None,
+        steps: steps(reader, &lines, redactor),
+        found: Some(count),
+    }
 }
 
 struct KeptLog {
@@ -201,19 +381,7 @@ impl Client {
         from: Option<usize>,
         lines: Option<usize>,
     ) -> Result<JobLog, ForgeError> {
-        let facts = Facts::from(&self.job(project, job).await?);
-        let reader = self.logs.reader((project, job), &self.redactor);
-        let mut reader = reader.lock().await;
-        if !reader.is_final() {
-            match self.read_on(project, job, &mut reader).await {
-                // A job that never ran has no log, and that is what its state explains.
-                Err(ForgeError::NotFound(_)) if from.is_none() && reader.total() == 0 => {}
-                read => read?,
-            }
-            if facts.state.is_over() && reader.total() > 0 {
-                reader.finish();
-            }
-        }
+        let (facts, reader) = self.log_read(project, job, from.is_none()).await?;
         match from {
             Some(from) => {
                 let count = lines.unwrap_or(DEFAULT_ASKED);
@@ -221,6 +389,41 @@ impl Client {
             }
             None => Ok(reduced(job, &reader, &facts, &self.redactor)),
         }
+    }
+
+    /// The lines of a job's log that have `needle` in them, and how many there are.
+    pub async fn log_with(
+        &self,
+        project: u64,
+        job: u64,
+        needle: &str,
+    ) -> Result<JobLog, ForgeError> {
+        let (facts, reader) = self.log_read(project, job, true).await?;
+        Ok(found(job, &reader, &facts, &self.redactor, needle))
+    }
+
+    /// The log of a job as far as it is written, read on from where it was left. With
+    /// `may_be_missing`, a job that never ran has an empty log.
+    async fn log_read(
+        &self,
+        project: u64,
+        job: u64,
+        may_be_missing: bool,
+    ) -> Result<(Facts, OwnedMutexGuard<Reader>), ForgeError> {
+        let facts = Facts::from(&self.job(project, job).await?);
+        let reader = self.logs.reader((project, job), &self.redactor);
+        let mut reader = reader.lock_owned().await;
+        if !reader.is_final() {
+            match self.read_on(project, job, &mut reader).await {
+                // A job that never ran has no log, and that is what its state explains.
+                Err(ForgeError::NotFound(_)) if may_be_missing && reader.total() == 0 => {}
+                read => read?,
+            }
+            if facts.state.is_over() && reader.total() > 0 {
+                reader.finish();
+            }
+        }
+        Ok((facts, reader))
     }
 
     /// The lines of a log as they are, and whether that is all of it. Credentials in them are

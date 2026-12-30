@@ -29,6 +29,8 @@ pub(crate) use servers::Gitlab;
 
 /// The level of the role that may change the settings of a project.
 const MAINTAINER: u64 = 40;
+/// The level of the role that may start, retry and cancel jobs.
+const DEVELOPER: u64 = 30;
 /// Pipelines the model is told of at once.
 const TOLD_PIPELINES: usize = 10;
 
@@ -86,6 +88,8 @@ struct LogRequest {
     job: u64,
     from: Option<usize>,
     lines: Option<usize>,
+    /// Text to look for. The answer is then the lines that have it.
+    find: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -156,11 +160,22 @@ async fn read(
         "pipeline" => {
             let wanted: PipelineRequest = params(request)?;
             let pipeline = client.pipeline(id, wanted.id).await;
-            pipeline.map(|pipeline| json!(pipeline))
+            // Said with the run, so that a page offers nothing that would be refused.
+            let cannot = cannot_run(&client, &project).await.ok().flatten();
+            pipeline.map(|pipeline| {
+                let mut answer = json!(pipeline);
+                if let Some(why) = cannot {
+                    answer["cannotRun"] = json!(why);
+                }
+                answer
+            })
         }
         "log" => {
             let wanted: LogRequest = params(request)?;
-            let log = client.log(id, wanted.job, wanted.from, wanted.lines).await;
+            let log = match &wanted.find {
+                Some(needle) => client.log_with(id, wanted.job, needle).await,
+                None => client.log(id, wanted.job, wanted.from, wanted.lines).await,
+            };
             log.map(|log| json!(log))
         }
         "plan" => {
@@ -453,6 +468,26 @@ pub(super) async fn prepare(
         "replaceVersion" => replace::prepare(server, root, params(request)?).await,
         _ => Err(actions::unknown_kind("gitlab", kind)),
     }
+}
+
+/// Why the user cannot start, retry or cancel jobs in `project`, if so: the token, or the role.
+/// A branch that is protected can still refuse somebody who gets past this.
+async fn cannot_run(client: &Client, project: &Project) -> Result<Option<String>, RpcError> {
+    if let Some(why) = lacks(client, "runJobs").await? {
+        return Ok(Some(why));
+    }
+    let role = match project.level {
+        Some(level) if level >= DEVELOPER => return Ok(None),
+        None => return Ok(None),
+        Some(20..) => "Reporter",
+        Some(15..) => "Planner",
+        Some(_) => "Guest",
+    };
+    Ok(Some(format!(
+        "Your role in {} is {role}. Starting, retrying and canceling jobs takes the role \
+         Developer: ask a maintainer of the project.",
+        project.path
+    )))
 }
 
 /// Why the token is not enough for the feature `id`, if it is not.

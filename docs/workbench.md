@@ -345,6 +345,83 @@ knowledge is, and `actions/run` fetches first where it matters.
 | `git.saveStrategy` | `strategy` (`null` forgets the choice), `origin` (needed) |
 | `git.savePlan` | `answers`, `choice`, `done`, or `forget`: `true` |
 
+## Pipelines and job logs
+
+`gitlab/pipelines` lists the newest runs, `gitlab/pipeline { id }` one run with its stages and jobs,
+`gitlab/log { job }` what matters of a job log. All three only read.
+
+A run says what started it (`source`, as the server names it) and, where it is asked for by itself,
+who (`by`). A job that has not run says in `why` what is in its way: it waits for somebody to start
+it, for a runner, for a stage before it, or it was skipped after a failure, with the names of the
+jobs that failed. A job that runs says since when (`started`).
+
+Starting, retrying and canceling jobs are changes like every other: `gitlab.runManualJob`,
+`gitlab.retryJob` and `gitlab.cancelPipeline` through `actions/preview` and `actions/run`, with the
+care `shared`. Where the user may not do that, `gitlab/pipeline` says why in `cannotRun`, so that an
+editor can say it where the button would be: the token lacks the scope, or the role in the project
+is below Developer. The preview refuses for the same reason, whatever an editor shows. Rules of a
+protected branch or environment are known to the server alone; it refuses then, and the outcome
+says so.
+
+**A log** is cut down to what matters: the commands, the first failure, the end. With `from` and
+`lines` it gives those lines as they are, with `find` the lines that have that text, whatever its
+case, and in `found` how many there are; the first 200 are in the answer.
+
+- `steps` are the parts the runner marks in a log: getting the sources, the script, the cache,
+  cleaning up. Each has a title in plain words, its first line, how many lines it has and how long
+  it took. A section a script opens inside one of them belongs to that one.
+- `marks`, one beside every line, say what a line is (`command`, `error`, `warning`) and the colours
+  it was written in, as `runs`: from where to where in the line, counted in UTF-16 units as an
+  editor counts, a foreground and a background, bold, dim, italic, underline. A colour is a number
+  from 0 to 15 for the sixteen colours every terminal theme names, or red, green and blue.
+
+No escape sequence leaves the program. Colours are numbers and places beside the text, so an editor
+never has to read what a job printed as anything but text. Secrets are taken out before all of
+this, as they always were: a line that lost something has no colours left, since no place in it
+is where it was, and `find` looks through the text that is shown and never through what was hidden.
+So looking for a value cannot say whether a hidden one has it.
+
+### In the editor
+
+The pipeline part asks again by itself while its tab is in sight: a run that goes on every 5 s, the
+list of runs every 15 s while something runs and every 30 s while nothing does, the log of a job
+that still runs every 4 s and only for the lines that are new. The program asks the server with the
+tag of the answer it has, so a look that brings nothing new costs next to nothing. After a failure
+the wait doubles, up to five minutes, and a server that asks for a pause gets it; a press on **Look
+again now** asks at once. With the tab covered or the window hidden, nothing is asked. When the
+server was asked last stands beside the run.
+
+A run that appears takes nobody away from what they read. It is told above the stages with its
+branch, who started it, how and when, and **Show It** goes there. Only somebody who looks at the
+newest run with no job open, no change shown and no plan in sight is moved on by itself.
+
+Jobs are rows in the column of their stage: a sign and a word for the state, how long it took or
+since when it runs, and in a line below what is in its way or why it failed. Jobs that one entry of
+the file became, with `parallel` or a matrix, are one group that opens. Of more than eight jobs in a
+stage those that need no look fold away, and jobs of the file that are not in this run stand behind
+a line of their own. A job that waits for a press has the button **Start…**, one that failed or was
+canceled **Run Again…**, and above the stages stands how many wait. Where the user may not start
+them, the reason stands there and the buttons do not.
+
+The stages come first in the tab. The run stands above them in two lines: which run and how it
+stands, then its commit, who started it and when, and what can be done with it. What the file has to
+say stands under the stages as one line that opens, such as **2 included files could not be read**;
+it is open without a press only where something will fail or is worth a look.
+
+A press on a job opens it beside the stages, and the room is then its log's: the run becomes one
+line, the stages a narrow list of jobs to choose from, and the log takes the height that is left and
+is the one thing that scrolls. What starting a job would do is shown right under its name, with the
+button that does it. What is said by the word for a state is not said again in a sentence, and the
+sentence every failed script gets makes way for the cause once the log has found it. In a tab too
+narrow for two columns the open job stands above the stages instead.
+
+In a log, the likely cause of a failure and the lines that say it come first. Below, the steps of
+the runner fold and say how long each took; errors, warnings and commands are told apart by a line
+at the edge and by a word for a screen reader, never by colour alone. The colours of the job are
+those of the terminal of the theme, and the number of a line stands back behind what the line says.
+**Find** looks through the whole log in the program. A log that is still written stays at its end
+until somebody scrolls up.
+
 ## Versions of a part
 
 A repository can publish several things with versions of their own. Tags such as `sdk/1.2.0`,

@@ -207,3 +207,81 @@ fn hostile_input_is_survived() {
         reduce(1, log, &facts, &redactor);
     }
 }
+
+fn failed() -> Facts {
+    Facts {
+        state: RunState::Failed,
+        failure: Some("script_failure".to_owned()),
+        tags: Vec::new(),
+    }
+}
+
+#[test]
+fn a_line_says_what_it_is_and_one_that_hid_something_has_no_colours_left() {
+    let log = "\x1b[0Ksection_start:10:step_script\r\x1b[0K\x1b[36;1mExecuting\x1b[0;m\n\
+               \x1b[32;1m$ deploy --token abcdefgh12345678\x1b[0;m\n\
+               \x1b[33mWARNING: this is old\x1b[0m\n\
+               \x1b[31merror: it broke\x1b[0m\n\
+               \x1b[0Ksection_end:52:step_script\r\x1b[0K\x1b[31;1mERROR: Job failed: exit code 1\x1b[0;m\n";
+    let reduced = reduce(1, log.as_bytes(), &failed(), &SecretRedactor::new());
+    let lines = reduced.sections.iter().flat_map(|section| {
+        assert_eq!(section.lines.len(), section.marks.len());
+        section.lines.iter().zip(&section.marks)
+    });
+    let told: Vec<(&str, Option<Kind>, usize)> = lines
+        .map(|(line, mark)| (line.as_str(), mark.kind, mark.runs.len()))
+        .collect();
+    assert!(told.contains(&("$ deploy --token [REDACTED]", Some(Kind::Command), 0)));
+    assert!(told.contains(&("WARNING: this is old", Some(Kind::Warning), 1)));
+    assert!(told.contains(&("error: it broke", Some(Kind::Error), 1)));
+    assert!(told.contains(&("ERROR: Job failed: exit code 1", Some(Kind::Error), 1)));
+    let json = serde_json::to_string(&reduced).unwrap();
+    assert!(!json.contains("abcdefgh"), "{json}");
+    assert!(!json.contains("\\u001b"), "{json}");
+    let steps: Vec<_> = reduced.steps.iter().collect();
+    assert_eq!(steps.len(), 1);
+    let step = (steps[0].title.as_str(), steps[0].first_line, steps[0].lines);
+    assert_eq!((step, steps[0].seconds), (("The script", 1, 4), Some(42)));
+}
+
+#[test]
+fn a_section_of_a_script_is_called_what_its_first_line_says() {
+    let log = "section_start:10:build_docs[collapsed=true]\r\x1b[0KBuilding the docs\nfirst\n\
+               section_end:12:build_docs\r\x1b[0K\nlast\n";
+    let reduced = reduce(1, log.as_bytes(), &failed(), &SecretRedactor::new());
+    let titles: Vec<&str> = reduced
+        .steps
+        .iter()
+        .map(|step| step.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Building the docs"]);
+    assert_eq!(
+        (reduced.steps[0].lines, reduced.steps[0].seconds),
+        (2, Some(2))
+    );
+}
+
+#[test]
+fn what_is_looked_for_is_found_in_what_is_shown_and_never_in_what_is_hidden() {
+    let redactor = SecretRedactor::new();
+    let mut reader = Reader::new(redactor.clone());
+    reader.feed(
+        b"one Timeout\ntwo\nthree timeout\n\x1b[31mfour TIMEOUT\x1b[0m\npassword=hunter2secret\n",
+    );
+    reader.finish();
+    let look = |needle: &str| found(1, &reader, &failed(), &redactor, needle);
+    let hits = look(" timeout ");
+    assert_eq!(hits.found, Some(3));
+    let places: Vec<(usize, usize)> = hits
+        .sections
+        .iter()
+        .map(|section| (section.first_line, section.lines.len()))
+        .collect();
+    assert_eq!(places, [(1, 1), (3, 2)]);
+    assert!(hits.sections.iter().all(|one| one.reason == Reason::Found));
+    assert_eq!(hits.sections[1].marks[1].runs.len(), 1);
+    // A hidden value cannot be looked for, which would tell it letter by letter.
+    assert_eq!(look("hunter2").found, Some(0));
+    assert_eq!(look("redacted").found, Some(1));
+    assert_eq!(look("  ").found, Some(0));
+}

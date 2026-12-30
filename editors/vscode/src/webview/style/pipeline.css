@@ -1,0 +1,1243 @@
+/* The pipeline part: one run as its head, the stages as columns of rows, and the job that is
+   open beside them with its log. Rows and lines, no boxes inside boxes. The accent marks what
+   waits for the user and the job that is open, nothing else; a state is always a sign and a
+   word. A log is drawn in the colours the terminal of the theme has. */
+
+.part.pipeline-part {
+  max-width: 1480px;
+}
+
+/* ----- the run ----- */
+
+/* Two lines at most: which run and how it stands, then what it is of and what can be done
+   with it. A line cuts what does not fit short and says it whole to a pointer that rests. */
+.pl-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding-bottom: var(--s4);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.pl-head-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s2) var(--s5);
+  min-width: 0;
+  min-height: 28px;
+}
+
+.pl-head-line.pl-wraps {
+  flex-wrap: wrap;
+}
+
+.pl-run {
+  flex: 0 1 auto;
+  min-width: 12ch;
+  margin-left: -6px;
+  font-size: 1.25em;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--fg);
+}
+
+.pl-run .picker-label,
+.pl-doing,
+.pl-commit,
+.pl-facts {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-run .picker-label {
+  min-width: 0;
+}
+
+.pl-run .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.pl-state {
+  flex: none;
+}
+
+.pl-state .run-state {
+  font-size: 1.08em;
+  font-weight: 600;
+}
+
+.pl-state .run-state .icon,
+.pl-state .run-state .spin {
+  width: 15px;
+  height: 15px;
+}
+
+.pl-doing {
+  /* What gives way first: the stages below say the same in more detail. */
+  flex: 0 1000 auto;
+  min-width: 0;
+  color: var(--muted);
+}
+
+/* The stages say what is at work as well, so here it is said where a line has room for it. */
+.pl-at-work {
+  display: none;
+}
+
+@media (min-width: 1100px) {
+  .pl-at-work {
+    display: inline;
+  }
+}
+
+.pl-sub {
+  gap: var(--s2) var(--s4);
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.pl-commit {
+  flex: 0 1 auto;
+  min-width: 6ch;
+  color: var(--fg);
+}
+
+.pl-facts {
+  flex: 0 2 auto;
+  min-width: 0;
+}
+
+.pl-file {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.pl-file .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.pl-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s3) var(--s4);
+  margin-left: auto;
+}
+
+.pl-looked {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s3);
+  margin-left: auto;
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.pl-live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pl-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pl-pulse 1600ms ease-in-out infinite;
+}
+
+@keyframes pl-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* ----- what needs saying above the stages ----- */
+
+.pl-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.pl-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+  padding: var(--s4) var(--s5);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  min-width: 0;
+  animation: pl-arrive 700ms var(--ease);
+}
+
+@keyframes pl-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.pl-note > .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+
+.pl-note.pl-stale,
+.pl-note.cannot {
+  border-left-color: var(--warn);
+}
+
+.pl-note.pl-stale > .icon,
+.pl-note.cannot > .icon {
+  color: var(--warn);
+}
+
+.pl-note-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-news-title {
+  margin-left: var(--s4);
+  color: var(--muted);
+}
+
+.pl-news-facts {
+  font-size: var(--small);
+}
+
+.pl-cannot {
+  flex-basis: 100%;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.pl-note-ways {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-left: auto;
+}
+
+/* ----- the stages ----- */
+
+.pl-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s7);
+  align-items: start;
+}
+
+.pl-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  min-width: 0;
+}
+
+.pl-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(218px, 1fr));
+  gap: var(--s7) var(--s6);
+  align-items: start;
+  min-width: 0;
+}
+
+.pl-stage {
+  min-width: 0;
+}
+
+.pl-stage > header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  padding-bottom: var(--s3);
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.pl-stage > header h3 {
+  font-size: 1.15em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pl-step {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  font-size: var(--micro);
+  line-height: 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* Under the name in every stage, so that the rows of all stages begin on one line. */
+.pl-stage-state {
+  grid-column: 2;
+  min-height: 1.5em;
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.pl-stage-state .run-state {
+  white-space: normal;
+}
+
+.pl-jobs {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pl-job,
+.pl-group {
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pl-job {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-left: 2px solid transparent;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.pl-job:hover {
+  background: var(--tint);
+}
+
+.pl-job.open {
+  background: var(--tint-strong);
+  border-left-color: var(--accent);
+}
+
+.pl-job-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  width: 100%;
+  min-height: 30px;
+  padding: var(--s3) var(--s3) var(--s3) var(--s4);
+  color: var(--fg);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.pl-group-fold:hover {
+  background: var(--tint);
+}
+
+.pl-job-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s3);
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pl-job-name .icon {
+  flex: none;
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.run-sign {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+}
+
+.run-sign .icon,
+.run-sign .spin {
+  width: 13px;
+  height: 13px;
+}
+
+.pl-job-name .run-sign .icon {
+  color: var(--muted);
+}
+
+.pl-job-name .run-sign.success .icon {
+  color: var(--ok);
+}
+
+.pl-job-name .run-sign.failed .icon {
+  color: var(--err);
+}
+
+.pl-job.allowed .pl-job-name .run-sign.failed .icon {
+  color: var(--warn);
+}
+
+.pl-job-name .run-sign.running .spin,
+.pl-job-name .run-sign.manual .icon {
+  color: var(--accent);
+}
+
+.pl-times {
+  font-family: var(--vscode-font-family);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.pl-job-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s4);
+  margin-left: auto;
+  font-size: var(--small);
+  color: var(--muted);
+  min-width: 0;
+}
+
+.pl-job-word {
+  text-align: right;
+}
+
+.pl-job.failed:not(.allowed) .pl-job-word,
+.pl-job.running .pl-job-word,
+.pl-job.manual .pl-job-word,
+.pl-group.failed > .pl-job-main .pl-job-word,
+.pl-group.running > .pl-job-main .pl-job-word {
+  color: var(--fg);
+}
+
+.pl-job-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pl-job.unrun .pl-job-name,
+.pl-job.skipped .pl-job-name,
+.pl-job.created .pl-job-name {
+  font-weight: 400;
+}
+
+.pl-job.unrun .pl-job-name {
+  color: var(--muted);
+}
+
+.pl-job-why {
+  grid-column: 1 / -1;
+  padding: 0 var(--s3) var(--s3) calc(var(--s4) + 13px + var(--s3));
+  font-size: var(--small);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.pl-job-act {
+  margin-right: var(--s3);
+}
+
+.pl-copies {
+  padding-left: var(--s5);
+}
+
+.pl-copies > .pl-job:last-child {
+  border-bottom: 0;
+}
+
+.pl-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  padding-left: var(--s4);
+  font-size: var(--small);
+  text-align: left;
+}
+
+.pl-fold .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.pl-stage > .pl-fold {
+  display: flex;
+}
+
+.pl-none {
+  margin: var(--s3) 0 0;
+  font-size: var(--small);
+}
+
+.pl-incomplete {
+  margin: 0;
+  font-size: var(--small);
+}
+
+/* What the file has to say: one line under the stages, which opens. */
+.pl-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+/* A line of the part, not a link to somewhere: in the colour of what is said aside. */
+.pl-more > button.pl-more-fold {
+  margin-top: 0;
+  padding-left: 0;
+  color: var(--muted);
+}
+
+.pl-more > button.pl-more-fold:hover,
+.pl-more > button.pl-more-fold[aria-expanded='true'] {
+  color: var(--fg);
+}
+
+.pl-more-fold.error .icon:nth-child(2) {
+  color: var(--err);
+}
+
+.pl-more-fold.warning .icon:nth-child(2) {
+  color: var(--warn);
+}
+
+.pl-more > .findings {
+  max-width: 100ch;
+}
+
+/* ----- the job that is open ----- */
+
+.pl-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+  padding-left: var(--s7);
+  border-left: 1px solid var(--line);
+}
+
+.pl-side:focus {
+  outline: none;
+}
+
+.pl-side-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.pl-side-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+}
+
+.pl-side-head h3 {
+  font-family: var(--mono);
+  font-size: 1.25em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pl-side-head .run-state {
+  font-size: 1em;
+}
+
+.pl-side-ways {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.pl-side-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-left: auto;
+}
+
+.pl-side-tools [aria-expanded='true'] {
+  color: var(--fg);
+  background: var(--tint-strong);
+}
+
+.pl-side-why {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-side-why > .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+  color: var(--warn);
+}
+
+/* The log has found the cause and says it right below: the sentence every failure gets goes. */
+.pl-side:has(.pl-cause-text) .pl-failure {
+  display: none;
+}
+
+/* While a change is shown, with the button that makes it, nothing else asks to be pressed. */
+.pl-side:has(> .change-slot > .change) .pl-side-ways,
+.pl-side-ways:empty,
+.pl-side-top:empty {
+  display: none;
+}
+
+.pl-side > .change-slot > .change {
+  max-width: none;
+}
+
+.pl-written {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s7);
+  margin: 0;
+  font-size: var(--small);
+}
+
+.pl-fact {
+  display: flex;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.pl-fact dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pl-fact dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ----- its log ----- */
+
+.pl-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.pl-log:empty {
+  display: none;
+}
+
+.pl-log-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+}
+
+.pl-find-box {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  flex: 1 1 200px;
+  max-width: 340px;
+  min-height: var(--row);
+  padding: 0 var(--s4);
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line-strong));
+  border-radius: var(--radius);
+}
+
+.pl-find-box:focus-within {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.pl-find-box .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.pl-find-box input.pl-find {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.pl-find::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--muted));
+}
+
+.pl-log-size {
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.pl-log-bar > button,
+.pl-log-bar > .pl-live {
+  margin-left: auto;
+}
+
+.pl-log-top:empty,
+.pl-log-foot:empty {
+  display: none;
+}
+
+.pl-cause {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--err);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.pl-cause-text {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  margin: 0;
+  padding: var(--s4) var(--s5);
+  overflow-wrap: anywhere;
+}
+
+.pl-cause-text > .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  color: var(--err);
+}
+
+.pl-cause-lines {
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.pl-cause-lines,
+.pl-log-body {
+  font-family: var(--mono);
+  font-size: var(--mono-size);
+  line-height: 1.5;
+  color: var(--vscode-terminal-foreground, var(--fg));
+}
+
+.pl-found {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  font-size: var(--small);
+}
+
+.pl-log-body {
+  position: relative;
+  max-height: 62vh;
+  overflow: auto;
+  padding-bottom: var(--s3);
+  /* What a terminal of this theme stands on, which is what its colours are chosen for. */
+  background: var(--vscode-terminal-background, var(--vscode-panel-background, var(--vscode-editor-background)));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.pl-log-none {
+  margin: 0;
+  padding: var(--s4) var(--s5);
+  font-family: var(--vscode-font-family);
+}
+
+.pl-step-row {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--vscode-terminal-background, var(--vscode-panel-background, var(--vscode-editor-background)));
+  border-bottom: 1px solid var(--line);
+}
+
+.pl-step-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  padding: var(--s3) var(--s4);
+  font-family: var(--vscode-font-family);
+  font-size: var(--small);
+  font-weight: 600;
+  color: var(--fg);
+  text-align: left;
+  background: var(--tint);
+  border: 0;
+  border-radius: 0;
+}
+
+.pl-step-fold:hover {
+  background: var(--tint-strong);
+}
+
+.pl-step-fold > .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.pl-step-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-step-facts {
+  display: inline-flex;
+  gap: var(--s5);
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pl-step-time {
+  min-width: 5ch;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--fg);
+}
+
+.pl-log-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: var(--s3) var(--s4) var(--s1);
+  font-family: var(--vscode-font-family);
+  font-size: var(--micro);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pl-line {
+  display: grid;
+  grid-template-columns: 6ch minmax(0, 1fr);
+  gap: var(--s4);
+  padding-right: var(--s4);
+  border-left: 3px solid transparent;
+}
+
+/* The number of a line is for finding it again, and stands back behind what the line says. */
+.pl-line-no,
+.pl-line > button.pl-line-no {
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+  text-align: right;
+  text-decoration: none;
+  color: var(--muted);
+  opacity: 0.6;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+button.pl-line-no {
+  display: block;
+}
+
+.pl-line > button.pl-line-no:hover,
+.pl-line > button.pl-line-no:focus-visible {
+  color: var(--vscode-textLink-foreground, var(--accent));
+  text-decoration: underline;
+  opacity: 1;
+}
+
+.pl-line-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pl-line.command .pl-line-text {
+  font-weight: 700;
+  color: var(--vscode-terminal-ansiGreen, var(--ok));
+}
+
+.pl-line.warning {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+}
+
+.pl-line.error {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+}
+
+.pl-line.cause {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 22%, transparent);
+}
+
+.pl-line.flash {
+  animation: pl-flash 1400ms var(--ease);
+}
+
+@keyframes pl-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+}
+
+.pl-gap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  margin: var(--s1) 0;
+  padding: var(--s1) var(--s4) var(--s1) calc(6ch + var(--s4) + 3px);
+  font-family: var(--vscode-font-family);
+  font-size: var(--small);
+  border-top: 1px dashed var(--line-strong);
+  border-bottom: 1px dashed var(--line-strong);
+}
+
+.pl-log-foot {
+  font-size: var(--small);
+}
+
+.pl-log-foot p {
+  margin: 0;
+}
+
+/* What was looked for. */
+mark.log-hit,
+.log-hit {
+  color: inherit;
+  background: var(--vscode-editor-findMatchHighlightBackground, color-mix(in srgb, var(--warn) 40%, transparent));
+  border-radius: 2px;
+  outline: 1px solid var(--vscode-editor-findMatchBorder, transparent);
+}
+
+/* The colours a job wrote in, as the terminal of the theme has them. */
+.ansi-bold {
+  font-weight: 700;
+}
+
+.ansi-dim {
+  opacity: 0.7;
+}
+
+.ansi-italic {
+  font-style: italic;
+}
+
+.ansi-underline {
+  text-decoration: underline;
+}
+
+.ansi-fg-black { color: var(--vscode-terminal-ansiBlack, #000000); }
+.ansi-fg-red { color: var(--vscode-terminal-ansiRed, #cd3131); }
+.ansi-fg-green { color: var(--vscode-terminal-ansiGreen, #0dbc79); }
+.ansi-fg-yellow { color: var(--vscode-terminal-ansiYellow, #e5e510); }
+.ansi-fg-blue { color: var(--vscode-terminal-ansiBlue, #2472c8); }
+.ansi-fg-magenta { color: var(--vscode-terminal-ansiMagenta, #bc3fbc); }
+.ansi-fg-cyan { color: var(--vscode-terminal-ansiCyan, #11a8cd); }
+.ansi-fg-white { color: var(--vscode-terminal-ansiWhite, #e5e5e5); }
+.ansi-fg-bright-black { color: var(--vscode-terminal-ansiBrightBlack, #666666); }
+.ansi-fg-bright-red { color: var(--vscode-terminal-ansiBrightRed, #f14c4c); }
+.ansi-fg-bright-green { color: var(--vscode-terminal-ansiBrightGreen, #23d18b); }
+.ansi-fg-bright-yellow { color: var(--vscode-terminal-ansiBrightYellow, #f5f543); }
+.ansi-fg-bright-blue { color: var(--vscode-terminal-ansiBrightBlue, #3b8eea); }
+.ansi-fg-bright-magenta { color: var(--vscode-terminal-ansiBrightMagenta, #d670d6); }
+.ansi-fg-bright-cyan { color: var(--vscode-terminal-ansiBrightCyan, #29b8db); }
+.ansi-fg-bright-white { color: var(--vscode-terminal-ansiBrightWhite, #e5e5e5); }
+.ansi-bg-black { background-color: var(--vscode-terminal-ansiBlack, #000000); }
+.ansi-bg-red { background-color: var(--vscode-terminal-ansiRed, #cd3131); }
+.ansi-bg-green { background-color: var(--vscode-terminal-ansiGreen, #0dbc79); }
+.ansi-bg-yellow { background-color: var(--vscode-terminal-ansiYellow, #e5e510); }
+.ansi-bg-blue { background-color: var(--vscode-terminal-ansiBlue, #2472c8); }
+.ansi-bg-magenta { background-color: var(--vscode-terminal-ansiMagenta, #bc3fbc); }
+.ansi-bg-cyan { background-color: var(--vscode-terminal-ansiCyan, #11a8cd); }
+.ansi-bg-white { background-color: var(--vscode-terminal-ansiWhite, #e5e5e5); }
+.ansi-bg-bright-black { background-color: var(--vscode-terminal-ansiBrightBlack, #666666); }
+.ansi-bg-bright-red { background-color: var(--vscode-terminal-ansiBrightRed, #f14c4c); }
+.ansi-bg-bright-green { background-color: var(--vscode-terminal-ansiBrightGreen, #23d18b); }
+.ansi-bg-bright-yellow { background-color: var(--vscode-terminal-ansiBrightYellow, #f5f543); }
+.ansi-bg-bright-blue { background-color: var(--vscode-terminal-ansiBrightBlue, #3b8eea); }
+.ansi-bg-bright-magenta { background-color: var(--vscode-terminal-ansiBrightMagenta, #d670d6); }
+.ansi-bg-bright-cyan { background-color: var(--vscode-terminal-ansiBrightCyan, #29b8db); }
+.ansi-bg-bright-white { background-color: var(--vscode-terminal-ansiBrightWhite, #e5e5e5); }
+
+/* ----- a job is open: the room is its log's ----- */
+
+@media (min-width: 861px) {
+  /* The part is as high as the tab, so that the log has all that is left and is the one
+     thing that scrolls. */
+  .wb-panel:has(> .pipeline-part.job-open) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--s5);
+  }
+
+  .part.pipeline-part.job-open {
+    flex: 1 1 0;
+    width: 100%;
+    min-height: 420px;
+    gap: var(--s5);
+  }
+
+  .job-open > * {
+    flex: none;
+  }
+
+  /* The run in one line. */
+  .job-open > .pl-head {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--s2) var(--s5);
+    padding-bottom: var(--s3);
+  }
+
+  .job-open > .pl-head > .pl-head-line:not(.pl-wraps) {
+    display: contents;
+  }
+
+  .job-open .pl-run {
+    font-size: 1.15em;
+  }
+
+  .job-open .pl-doing,
+  .job-open .pl-commit,
+  .job-open .pl-facts,
+  .job-open .pl-file,
+  .job-open .pl-plan,
+  .job-open .pl-gitlab {
+    display: none;
+  }
+
+  .job-open .pl-tools {
+    margin-left: 0;
+  }
+
+  .job-open > .pl-body {
+    flex: 1 1 0;
+    min-height: 340px;
+    grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--s6);
+    align-items: stretch;
+  }
+
+  /* The jobs beside it stay a narrow list to choose from: a sign, a name, how long. */
+  /* Each column is what its content is placed in, so that nothing in it reaches past the tab. */
+  .job-open .pl-left,
+  .job-open .pl-side {
+    position: relative;
+  }
+
+  .job-open .pl-left {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    gap: var(--s4);
+  }
+
+  .job-open .pl-board {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
+  }
+
+  .job-open .pl-stage > header {
+    padding-bottom: var(--s2);
+  }
+
+  .job-open .pl-stage > header h3 {
+    font-size: 1em;
+  }
+
+  .job-open .pl-stage-state,
+  .job-open .pl-job-word,
+  .job-open .pl-job-why {
+    display: none;
+  }
+
+  /* What can be done with a job stays at its row, as a sign: the words are at the open job. */
+  .job-open .pl-job-act {
+    gap: 0;
+    padding: 0 var(--s3);
+    font-size: 0;
+  }
+
+  .job-open .pl-job-main {
+    min-height: 26px;
+    padding-top: var(--s2);
+    padding-bottom: var(--s2);
+  }
+
+  .job-open .pl-side {
+    min-height: 0;
+    overflow-y: auto;
+    gap: var(--s4);
+    padding-left: var(--s6);
+  }
+
+  .job-open .pl-side > * {
+    flex: none;
+  }
+
+  .job-open .pl-side > .pl-log {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .job-open .pl-log-body {
+    flex: 1 1 0;
+    min-height: 9rem;
+    max-height: none;
+  }
+
+  /* The lines that say the cause are in the log as well: above it they take a few rows. */
+  .job-open .pl-cause-lines {
+    max-height: calc(6em + 2 * var(--s3));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+
+/* ----- narrow tabs: beside another editor, or on a small screen ----- */
+
+@media (max-width: 860px) {
+  .pl-head-line {
+    flex-wrap: wrap;
+  }
+
+  .pl-doing,
+  .pl-commit,
+  .pl-facts {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .pl-looked,
+  .pl-tools {
+    margin-left: 0;
+  }
+
+  /* The job that was opened comes first: it is what was asked for. */
+  .pl-side {
+    order: -1;
+    padding: 0 0 var(--s6);
+    border-left: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .pl-note-ways {
+    margin-left: 0;
+  }
+
+  .pl-line {
+    grid-template-columns: 4ch minmax(0, 1fr);
+  }
+
+  .pl-gap {
+    padding-left: var(--s4);
+  }
+
+  .pl-step-facts {
+    flex-direction: column;
+    gap: 0;
+    text-align: right;
+  }
+}
+
+/* High contrast: a tint says nothing there, so a line of its own kind says it. */
+.vscode-high-contrast .pl-line.warning,
+.vscode-high-contrast .pl-line.error,
+.vscode-high-contrast .pl-line.cause {
+  background: none;
+}
+
+.vscode-high-contrast .pl-line.warning {
+  border-left-style: dashed;
+}
+
+.vscode-high-contrast .pl-line.cause {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--err));
+  outline-offset: -1px;
+}
+
+.vscode-high-contrast .pl-job.open,
+.vscode-high-contrast .pl-job:hover,
+.vscode-high-contrast .pl-group-fold:hover,
+.vscode-high-contrast .pl-step-fold:hover {
+  background: none;
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--accent));
+  outline-offset: -1px;
+}
+
+.vscode-high-contrast .pl-step-fold {
+  background: none;
+}
+
+.vscode-high-contrast .pl-line-no,
+.vscode-high-contrast .pl-line > button.pl-line-no {
+  opacity: 1;
+}
+
+.vscode-high-contrast mark.log-hit {
+  background: none;
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--accent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-pulse,
+  .pl-note,
+  .pl-line.flash {
+    animation: none;
+  }
+
+  .pl-job {
+    transition: none;
+  }
+}

@@ -692,11 +692,17 @@ export interface PipelineRun {
   readonly created: string;
   readonly seconds?: number;
   readonly url: string;
+  /** What started it, as GitLab names it: `push`, `web`, `schedule`. */
+  readonly source?: string;
+  /** Who started it. Only `gitlab/pipeline` says so, a list does not. */
+  readonly by?: string;
 }
 // gitlab/pipeline { id }
 export interface PipelineDetail extends PipelineRun {
   readonly stages: readonly { readonly name: string; readonly jobs: readonly JobRun[] }[];
   readonly downstream: readonly (PipelineRun & { readonly project: string })[];
+  /** Why the user cannot start, retry or cancel jobs here, if so: the token or the role. */
+  readonly cannotRun?: string;
 }
 export interface JobRun {
   readonly id: number;
@@ -704,19 +710,62 @@ export interface JobRun {
   readonly state: RunState;
   readonly allowFailure: boolean;
   readonly seconds?: number;
+  /** When it began to run, for a job that still does. */
+  readonly started?: string;
   readonly failure?: string;
+  /** Why it has not run, as far as the other jobs of the pipeline tell. */
+  readonly why?: string;
   readonly runner?: string;
   readonly artifacts: readonly string[];
   readonly url: string;
 }
-// gitlab/log { job, from?, lines? }: the parts that matter. With `from`, those lines as they are.
+/** A colour of a terminal: 0 to 15 are the ones every theme names, three numbers are red, green and blue. */
+export type LogColour = number | readonly [number, number, number];
+/** A piece of a line that is drawn in one way. `from` and `to` count as a string does. */
+export interface LogRun {
+  readonly from: number;
+  readonly to: number;
+  readonly fg?: LogColour;
+  readonly bg?: LogColour;
+  readonly bold?: boolean;
+  readonly dim?: boolean;
+  readonly italic?: boolean;
+  readonly underline?: boolean;
+}
+/** How a line is drawn: what it is, and the colours it was written in. */
+export interface LogMark {
+  readonly kind?: 'command' | 'error' | 'warning';
+  readonly runs?: readonly LogRun[];
+}
+export interface LogSection {
+  readonly title: string;
+  readonly reason: 'error' | 'command' | 'end' | 'asked' | 'found';
+  readonly firstLine: number;
+  readonly lines: readonly string[];
+  /** One for every line, or none at all. */
+  readonly marks?: readonly LogMark[];
+}
+/** A part of the job as the runner marks it in the log, with how long it took. */
+export interface LogStep {
+  readonly name: string;
+  readonly title: string;
+  readonly firstLine: number;
+  readonly lines: number;
+  readonly seconds?: number;
+}
+// gitlab/log { job, from?, lines?, find? }: the parts that matter. With `from`, those lines as
+// they are. With `find`, the lines that have that text.
 export interface JobLog {
   readonly job: number;
   readonly totalLines: number;
   readonly complete: boolean;
-  readonly sections: readonly { readonly title: string; readonly reason: 'error' | 'command' | 'end' | 'asked'; readonly firstLine: number; readonly lines: readonly string[] }[];
+  readonly sections: readonly LogSection[];
   /** What it most likely is, where a known pattern fits. */
   readonly diagnosis?: { readonly text: string; readonly line: number };
+  /** What the runner did, in order, where the log marks it. */
+  readonly steps?: readonly LogStep[];
+  /** With `find`: how many lines have it. Of many, only the first are in `sections`. */
+  readonly found?: number;
 }
 // gitlab/plan { pipeline } or { mergeRequest } or { job }: what Terraform would change, as the jobs of
 // a pipeline planned it. Read from what the jobs kept; nothing is planned or applied. No value of

@@ -507,3 +507,107 @@ async fn what_a_pipeline_would_change_is_told_without_a_value() {
         assert!(editor.ask("gitlab/plan", wrong).await.is_err());
     }
 }
+
+/// A server with one run that has a job waiting for a press, and this role in the project.
+fn with_role(level: u64) -> Fake {
+    Fake::start(move |request| match request.what().as_str() {
+        "GET /projects/platform%2Fapp" => ok(json!({
+            "id": 7, "path_with_namespace": "platform/app", "default_branch": "main",
+            "web_url": "https://git.example.com/platform/app",
+            "permissions": { "project_access": { "access_level": level } },
+        })),
+        "GET /projects/7/pipelines/9" => ok(json!({
+            "id": 9, "status": "manual", "ref": "main", "sha": NEW, "source": "web",
+            "user": { "name": "Robin Example", "username": "robin" },
+        })),
+        "GET /projects/7/pipelines/9/jobs" => {
+            ok(json!([{ "id": 5, "name": "roll out", "stage": "last", "status": "manual" }]))
+        }
+        "GET /projects/7/jobs/5" => ok(
+            json!({ "id": 5, "name": "roll out", "stage": "last", "status": "manual",
+                    "ref": "main", "commit": { "id": NEW } }),
+        ),
+        "GET /projects/7/deployments" => ok(json!([])),
+        _ => base(request, "api"),
+    })
+}
+
+#[tokio::test]
+async fn somebody_who_may_not_start_jobs_is_told_why_with_the_run_and_before_a_change() {
+    let fake = with_role(20);
+    let mut editor = Editor::on(&format!("{}/platform/app.git", fake.url())).await;
+    editor.sign_in(&fake).await;
+    let run = editor.ask("gitlab/pipeline", json!({ "id": 9 })).await;
+    let run = run.unwrap();
+    let why = run["cannotRun"].as_str().unwrap();
+    assert!(
+        why.contains("Reporter") && why.contains("Developer"),
+        "{why}"
+    );
+    assert_eq!(
+        (&run["by"], &run["source"]),
+        (&json!("Robin Example"), &json!("web"))
+    );
+    let job = &run["stages"][0]["jobs"][0];
+    assert_eq!(job["why"], "Waits for somebody to start it.");
+    // An editor that offers the button anyway gets no further than the preview.
+    let request = json!({ "kind": "gitlab.runManualJob", "job": 5 });
+    let (id, preview) = editor.preview(request).await;
+    assert_eq!(preview["blocked"], run["cannotRun"]);
+    assert!(editor.run(&id, None).await.is_err());
+    assert_eq!(fake.changes(), [""; 0]);
+
+    let fake = with_role(30);
+    let mut editor = Editor::on(&format!("{}/platform/app.git", fake.url())).await;
+    editor.sign_in(&fake).await;
+    let run = editor.ask("gitlab/pipeline", json!({ "id": 9 })).await;
+    assert!(run.unwrap().get("cannotRun").is_none());
+}
+
+#[tokio::test]
+async fn a_log_is_looked_through_as_it_is_shown_and_its_colours_are_places_beside_the_text() {
+    let log = format!(
+        "\x1b[0Ksection_start:10:step_script\r\x1b[0K\x1b[32;1m$ make test\x1b[0;m\n\
+         export DEPLOY_TOKEN={}\n\
+         \x1b[31merror: two tests failed\x1b[0m\n\
+         \x1b[0Ksection_end:52:step_script\r\x1b[0K\x1b[31;1mERROR: Job failed: exit code 1\x1b[0;m\n",
+        token()
+    );
+    let fake = Fake::start(move |request| match request.what().as_str() {
+        "GET /projects/7/jobs/5" => ok(
+            json!({ "id": 5, "name": "unit", "stage": "test", "status": "failed",
+                    "failure_reason": "script_failure" }),
+        ),
+        "GET /projects/7/jobs/5/trace" => Answer::Raw(200, vec![], log.as_bytes().to_vec()),
+        _ => base(request, "read_api"),
+    });
+    let mut editor = Editor::on(&format!("{}/platform/app.git", fake.url())).await;
+    editor.sign_in(&fake).await;
+    let whole = editor.ask("gitlab/log", json!({ "job": 5 })).await.unwrap();
+    let step = &whole["steps"][0];
+    assert_eq!(
+        (&step["title"], &step["seconds"]),
+        (&json!("The script"), &json!(42))
+    );
+
+    let found = editor
+        .ask("gitlab/log", json!({ "job": 5, "find": "FAILED" }))
+        .await;
+    let found = found.unwrap();
+    assert_eq!(found["found"], 2, "{found}");
+    let sections = found["sections"].as_array().unwrap();
+    assert!(sections.iter().all(|section| section["reason"] == "found"));
+    let first = &sections[0];
+    assert_eq!(first["lines"][0], "error: two tests failed");
+    let mark = &first["marks"][0];
+    assert_eq!(mark["kind"], "error");
+    assert_eq!(mark["runs"], json!([{ "from": 0, "to": 23, "fg": 1 }]));
+
+    // What was taken out of a line cannot be looked for, and no escape sequence gets through.
+    let hidden = editor
+        .ask("gitlab/log", json!({ "job": 5, "find": token() }))
+        .await;
+    assert_eq!(hidden.unwrap()["found"], 0);
+    assert!(!editor.said.contains(&token()));
+    assert!(!editor.said.contains("\\u001b"), "{}", editor.said);
+}

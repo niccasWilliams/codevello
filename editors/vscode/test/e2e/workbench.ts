@@ -26,6 +26,8 @@ export interface Tools extends Base {
   readonly release: () => Promise<unknown>;
   /** What an expression yields in the workbench page, with `doc` and `win` naming it. */
   readonly read: <T>(expression: string) => Promise<T>;
+  /** The same while the window is as large as a picture of `size` is taken at. */
+  readonly sized: <T>(size: { width: number; height: number; scale: number; sideBar?: number }, expression: string) => Promise<T>;
   /** The same in the chat view. */
   readonly readChat: <T>(expression: string) => Promise<T>;
 }
@@ -33,13 +35,17 @@ export interface Tools extends Base {
 const SIZE = { width: 1280, height: 860, scale: 2, withoutTitle: true };
 /** The window as somebody has it at work: not large, with the chat open in the side bar. */
 const BESIDE = { width: 1280, height: 800, scale: 1, sideBar: 300 };
+/** The whole window as somebody has it open, with the side bar beside the tab. */
+const WIDE = { width: 1280, height: 800, scale: 2, sideBar: 300 };
 /** The themes beside the dark one that pictures are taken in. */
 const OTHER_LOOKS = [['light', 'Default Light Modern'], ['hc-dark', 'Default High Contrast'], ['hc-light', 'Default High Contrast Light']] as const;
+/** For an expression in the page: on how many lines the elements in sight that match stand. */
+const LINES = `const lines = (at) => [...doc.querySelectorAll(at)].filter((el) => el.getClientRects().length > 0).map((el) => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2).sort((a, b) => a - b).reduce((count, y, index, all) => count + (index === 0 || y - all[index - 1] > 10 ? 1 : 0), 0);`;
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const quoted = (text: string): string => JSON.stringify(text);
 
 export async function workbench(api: TestApi, tools: Tools): Promise<void> {
-  const { until, shot, theme, click, read } = tools;
+  const { until, shot, theme, click, read, sized } = tools;
   const text = (selector: string): Promise<string> => read<string>(`doc.querySelector(${quoted(selector)})?.textContent ?? ''`);
   const count = (selector: string): Promise<number> => read<number>(`doc.querySelectorAll(${quoted(selector)}).length`);
   /** The first button whose words are `words`, marked so that the pointer can find it. */
@@ -121,8 +127,17 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   assert.equal(await count('.notice'), 0, await text('.notice'));
   await shot('workbench-real-map-dark', SIZE);
   await tab('Pipeline');
-  await until('the written pipeline of the real program', async () => (await count('.job')) >= 5);
-  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.pipe-stage h3')].map((el) => el.textContent)`), ['build', 'test', 'package', 'deploy']);
+  await until('the written pipeline of the real program', async () => (await count('.pl-job')) >= 5);
+  // The stages come first. What could not be read is one line under them, which opens.
+  assert.equal(await count('.pipeline-part .part-head'), 0, 'no heading stands between the tabs and the stages');
+  assert.match(await text('.pl-more-fold'), /^2 included files could not be read$/);
+  assert.ok(await read<boolean>(`(doc.querySelector('.pl-board').compareDocumentPosition(doc.querySelector('.pl-more')) & 4) !== 0`), 'what the file says stands under the stages');
+  assert.equal(await count('.pl-more .finding'), 0);
+  await click('.pl-more-fold');
+  await until('what could not be read', async () => (await count('.pl-more .finding')) === 2);
+  await click('.pl-more-fold');
+  await until('the line to fold again', async () => (await count('.pl-more .finding')) === 0);
+  assert.deepEqual(await read<string[]>(`[...doc.querySelectorAll('.pl-stage h3')].map((el) => el.textContent)`), ['build', 'test', 'package', 'deploy']);
   await shot('workbench-real-pipeline-dark', SIZE);
   await tab('Branches');
   await until('the branch of the real program', async () => (await text('.path-name')) === 'feature/retry-payments');
@@ -407,8 +422,8 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the versions worth a look', async () => (await count('.use')) === 7);
   await click(await mark('All (11)'));
   await tab('Pipeline');
-  await until('the invented pipeline under the pointer', async () => (await count('.job')) >= 5);
-  await heldAcross('the choice of a run', '.pipe-run', 'repo/pipeline');
+  await until('the invented pipeline under the pointer', async () => (await count('.pl-job')) >= 5);
+  await heldAcross('the choice of a run', '.pl-run', 'repo/pipeline');
   await until('the runs to choose from', async () => (await count('.menu .menu-item')) >= 2);
   await tools.key('Escape');
   await tab('Template');
@@ -578,26 +593,177 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await tab('Versions');
   await until('the versions after coming back', async () => (await count('.use')) === 11);
 
-  // A pipeline is followed while the tab is in sight: the run fails without a press.
-  // The run was looked at above already, so it starts once more.
-  standin.set({ looks: 0 });
+  // A pipeline is followed while the tab is in sight. The run was looked at above already,
+  // so it starts once more, and stays as it is until the steps below have seen it run.
+  standin.set({ looks: 0, holds: true });
   await tab('Pipeline');
-  await until('the running pipeline', async () => (await count('.job.running')) >= 1);
-  assert.match(await text('.pipe-live'), /live/i);
-  await shot('workbench-pipeline-dark', SIZE);
-  await until('the run to fail by itself', async () => (await count('.job.failed')) >= 1, 40_000);
+  await until('the running pipeline', async () => (await count('.pl-job.running')) >= 1);
+  // The plan that was read above is closed, so that the run itself is in sight.
+  if ((await count('.planned .planned-head')) > 0) {
+    await click('.planned .planned-head .icon-btn');
+    await until('the plan to close', async () => (await count('.planned .planned-head')) === 0);
+  }
+  assert.match(await text('.pl-head .pl-live'), /live/i);
+  assert.match(await text('.pl-looked-words'), /^Looked/, 'when the server was asked last is in sight');
+  assert.match(await text('.pl-facts'), /Robin Example/, 'who started the run');
+  // Jobs that wait for a press are named above the stages, and each of them says so itself.
+  assert.match(await text('.pl-waits'), /2 jobs wait for you/);
+  assert.equal(await count('.pl-job.manual > .pl-job-act'), 2);
+  assert.match(await text('.pl-job.created .pl-job-why'), /Waits for the stage/, 'a job that has not run says what is in its way');
+  assert.equal(await count('.pl-job.manual .pl-job-why'), 0, 'a job that waits for a press says so once, in the word for its state');
+  // What the stand-in says of the file has taken the place of what the real program said.
+  assert.match(await text('.pl-more-fold'), /^1 thing will fail in the file$/);
+  assert.equal(await count('.pl-more .finding'), 1, 'what will fail is open without a press');
+  // In a window as somebody has it open, the run is two lines and every stage is in sight
+  // with its first job, without scrolling.
+  const stagesAtFirst = await sized<{ lines: number; stages: boolean[]; scrolled: number }>(
+    WIDE,
+    `(() => { ${LINES} const panel = doc.querySelector('.wb-panel'); const bottom = panel.getBoundingClientRect().bottom; const within = (el) => el.getBoundingClientRect().bottom <= bottom; return { lines: lines('.pl-head button'), stages: [...doc.querySelectorAll('.pl-stage')].map((stage) => within(stage.querySelector('header')) && within(stage.querySelector('.pl-job'))), scrolled: panel.scrollTop }; })()`,
+  );
+  assert.deepEqual(stagesAtFirst, { lines: 2, stages: [true, true, true, true, true], scrolled: 0 });
+  await shot('workbench-pipeline-dark', WIDE);
+
+  // The log of a job that still runs is followed: lines arrive without a press.
+  await click('[data-key="job:test/unit"]');
+  await until('the log of the running job', async () => (await count('.pl-log-body .pl-line')) > 5);
+  assert.match(await text('.pl-log-bar .pl-live'), /following/i);
+  const size = await text('.pl-log-size');
+  await until('lines that arrive by themselves', async () => (await text('.pl-log-size')) !== size, 20_000);
+  // With a job open the room is its log's: the run is one line, the jobs a narrow list beside
+  // it, and the log is what scrolls. A tab too narrow for two columns stacks them instead.
+  const fits = await sized<{ page: number[]; panel: number[]; head: number; log: number[]; side: number[]; left: number }>(
+    WIDE,
+    `(() => { ${LINES} const box = (at) => doc.querySelector(at).getBoundingClientRect(); const panel = doc.querySelector('.wb-panel'); return { page: [doc.scrollingElement.scrollHeight, win.innerHeight], panel: [panel.scrollHeight, panel.clientHeight, box('.wb-panel').bottom], head: lines('.pl-head button'), log: [box('.pl-log-body').height, box('.pl-log-body').bottom], side: [doc.querySelector('.pl-side').scrollHeight, doc.querySelector('.pl-side').clientHeight], left: box('.pl-left').width }; })()`,
+  );
+  const said = JSON.stringify(fits);
+  assert.ok((fits.page[0] ?? 0) <= (fits.page[1] ?? 0) + 1, `the page does not scroll: ${said}`);
+  assert.ok((fits.panel[0] ?? 0) <= (fits.panel[1] ?? 0) + 1, `nor does the tab: ${said}`);
+  assert.ok((fits.side[0] ?? 0) <= (fits.side[1] ?? 0) + 1, `nor the job beside the stages: ${said}`);
+  assert.equal(fits.head, 1, `the run is one line: ${said}`);
+  assert.ok(fits.left <= 240, `the jobs are a narrow list: ${said}`);
+  assert.ok((fits.log[0] ?? 0) >= 300 && (fits.log[1] ?? 0) <= (fits.panel[2] ?? 0), `the log has the room that is left: ${said}`);
+  await shot('workbench-log-live-dark', WIDE);
+
+  // Somebody else starts a pipeline. With a job open it is told, and what is read stays.
+  const lists = calls('gitlab/pipelines');
+  standin.set({ newRun: true });
+  await until('the new run to be told without a press', async () => (await count('.pl-news')) === 1, 45_000);
+  assert.ok(calls('gitlab/pipelines') > lists, 'the list of runs is asked for by itself');
+  assert.match(await text('.pl-news'), /New pipeline #8131 on dev/);
+  await until('who started it', async () => /Sam Example.*started by hand/.test(await text('.pl-news')));
+  assert.match(await text('.pl-run'), /#8124/, 'the run that is read stays in sight');
+  assert.match(await text('.pl-side-head h3'), /unit/, 'and so does the job that is open');
+  await read(`(() => { doc.querySelector('.pl-news').scrollIntoView({ block: 'center' }); return true; })()`);
+  await shot('workbench-pipeline-news-dark', WIDE);
+  await press('Show It', '.pl-news');
+  await until('the new run', async () => /#8131/.test(await text('.pl-run')) && (await count('.pl-job.running')) >= 2);
+  assert.equal(await count('.pl-news'), 0);
+  assert.equal(await read<boolean>(`doc.querySelector('.pl-side').hidden`), true, 'what was open of the other run is closed');
+  // A run that is gone from the server is left for the newest one there is.
+  standin.set({ newRun: false });
+  await click('[data-key="look"]');
+  await until('the run from before', async () => /#8124/.test(await text('.pl-run')) && (await count('.pl-job.manual')) >= 2);
+  // Whoever looks at the newest run and has nothing open is taken along to a newer one.
+  const follows = calls('gitlab/pipelines');
+  standin.set({ newRun: true });
+  await until('the new run to be followed without a press', async () => /#8131/.test(await text('.pl-run')) && (await count('.pl-job.running')) >= 2, 45_000);
+  assert.ok(calls('gitlab/pipelines') > follows, 'it was seen by asking again, by itself');
+  assert.equal(await count('.pl-news'), 0, 'nothing has to be pressed, so nothing asks for it');
+  standin.set({ newRun: false });
+  await click('[data-key="look"]');
+  await until('the run from before, once more', async () => /#8124/.test(await text('.pl-run')) && (await count('.pl-job.manual')) >= 2);
+
+  // Starting a job by hand: the button is at the job, what it would do is shown first, and
+  // nothing starts before the press there.
+  const [previews, started] = [calls('actions/preview'), calls('actions/run')];
+  await press('Start\u2026', '.pl-job.manual');
+  await until('what starting the job would do', async () => (await count('.pl-side .change .change-steps li')) >= 1);
+  assert.equal(calls('actions/preview'), previews + 1);
+  assert.equal(standin.calls.filter((call) => call.method === 'actions/preview').at(-1)?.params['kind'], 'gitlab.runManualJob');
+  assert.equal(calls('actions/run'), started, 'nothing is started before the press on what was shown');
+  assert.match(await text('.pl-side-head h3'), /browser/);
+  assert.equal(await count('.pl-side .pl-side-why'), 0, 'that it waits to be started is said once, by its state');
+  // What starting would do is in sight at once, with the button that does it.
+  const inSight = await sized<{ top: number; bottom: number; panel: number[]; scrolled: number[] }>(
+    WIDE,
+    `(() => { const panel = doc.querySelector('.wb-panel'); const hit = [...doc.querySelectorAll('.pl-side .change button')].find((el) => el.textContent.trim() === 'Start Job').getBoundingClientRect(); return { top: hit.top, bottom: hit.bottom, panel: [panel.getBoundingClientRect().top, panel.getBoundingClientRect().bottom], scrolled: [panel.scrollTop, doc.querySelector('.pl-side').scrollTop] }; })()`,
+  );
+  assert.ok(inSight.top >= (inSight.panel[0] ?? 0) && inSight.bottom <= (inSight.panel[1] ?? 0), `the button that starts the job is in sight: ${JSON.stringify(inSight)}`);
+  assert.deepEqual(inSight.scrolled, [0, 0], 'and nothing was scrolled for it');
+  await shot('workbench-pipeline-start-dark', WIDE);
+  await press('Start Job', '.pl-side .change');
+  await until('the job to be started', () => calls('actions/run') === started + 1);
+
+  // A reporter sees the jobs and may not start them: the reason stands there, and no button.
+  await click('.pl-side-close');
+  await until('the job to close', () => read<boolean>(`doc.querySelector('.pl-side').hidden`));
+  standin.set({ role: 'reporter' });
+  await click('[data-key="look"]');
+  await until('why the jobs cannot be started', async () => /Your role in .* is Reporter/.test(await text('.pl-waits.cannot')));
+  assert.equal(await count('.pl-job-act'), 0);
+  // With such a job open, the reason stands at the job and not above the stages as well.
+  await click('.pl-job.manual .pl-job-main');
+  await until('the reason at the job', async () => /Reporter/.test(await text('.pl-side .pl-cannot')));
+  assert.equal(await count('.pl-waits'), 0);
+  await click('.pl-side-close');
+  await until('the job to close again', () => read<boolean>(`doc.querySelector('.pl-side').hidden`));
+  standin.set({ role: 'developer', holds: false });
+  await click('[data-key="look"]');
+  await until('the buttons again', async () => (await count('.pl-job.manual > .pl-job-act')) >= 1);
+
+  // The run goes on by itself now, and fails without a press.
+  await until('the run to fail by itself', async () => (await count('.pl-job.failed')) >= 1, 40_000);
+  assert.equal(await count('.pl-head .pl-live'), 0, 'a run that is over is not followed');
   // The part is left while the log is still being read. Come back to, it asks for the log again.
   const logs = calls('gitlab/log');
   standin.set({ delay: 3000 });
-  await press('Why did it fail?');
+  await click('[data-key="job:test/unit"]');
   await until('the log to be asked for', () => calls('gitlab/log') > logs);
   await tab('Branches');
   standin.set({ delay: 0 });
   await tab('Pipeline');
-  await until('the log', async () => (await count('.log-lines li')) > 5);
-  assert.match(await text('.log-diagnosis'), /Most likely/);
-  assert.ok((await count('.log-lines li.marked')) >= 1, 'the line it failed at is marked');
-  await shot('workbench-log-dark', SIZE);
+  await until('the log', async () => (await count('.pl-log-body .pl-line')) > 5);
+  // What matters of a failure stands first: the cause in a sentence, and the lines that say it.
+  assert.match(await text('.pl-cause'), /Most likely/);
+  assert.equal(await read<string>(`win.getComputedStyle(doc.querySelector('.pl-side .pl-failure')).display`), 'none', 'the cause is said once: the sentence every failure gets has made way for it');
+  // The number of a line stands back behind what the line says.
+  assert.ok(Number(await read<string>(`win.getComputedStyle(doc.querySelector('.pl-log-body .pl-line-no')).opacity`)) < 1);
+  assert.equal(await read<string>(`win.getComputedStyle(doc.querySelector('.pl-log-body .pl-line-no')).color`), await read<string>(`win.getComputedStyle(doc.querySelector('.pl-log-size')).color`), 'in the colour of what is said aside, not that of a link');
+  assert.ok((await count('.pl-cause-lines .pl-line')) >= 2);
+  assert.equal(await count('.pl-log-body .pl-line.cause'), 1, 'the line it failed at is marked');
+  assert.ok((await count('.pl-log-body .pl-line.error')) >= 2, 'errors are told from other lines');
+  assert.ok((await count('.pl-log-body .pl-line.command')) >= 1, 'and so are the commands of the script');
+  // The colours the job wrote in are classes that the theme fills, and the text stays text.
+  assert.ok((await count('.pl-log .ansi-fg-red, .pl-log .ansi-fg-bright-red')) >= 2);
+  assert.notEqual(await read<string>(`win.getComputedStyle(doc.querySelector('.pl-log .ansi-fg-bright-red')).color`), await read<string>(`win.getComputedStyle(doc.querySelector('.pl-log-body')).color`), 'the colour of the theme is applied');
+  assert.equal(await read<number>(`doc.querySelectorAll('.pl-log-body .pl-line-text *:not(span):not(mark)').length`), 0, 'a line is text in spans, and nothing else');
+  // The steps of the runner fold, and say how long each took.
+  assert.ok((await count('.pl-step-row')) >= 5);
+  assert.match(await text('.pl-step-row.failed'), /The script.*383 lines.*3 min 34 s/);
+  const folded = await count('.pl-log-body .pl-line');
+  await click('.pl-step-row.failed .pl-step-fold');
+  await until('the step to fold', async () => (await count('.pl-log-body .pl-line')) < folded);
+  await click('.pl-step-row.failed .pl-step-fold');
+  await until('the step to open again', async () => (await count('.pl-log-body .pl-line')) === folded);
+  await shot('workbench-log-dark', WIDE);
+  await theme('Default Light Modern');
+  await shot('workbench-log-light', WIDE);
+  await theme('Default Dark Modern');
+  // Looking for something goes through the whole log, in the program.
+  const finds = (): number => standin.calls.filter((call) => call.method === 'gitlab/log' && call.params['find'] === 'fail').length;
+  await typeInto('.pl-find', 'fail');
+  await read(`doc.querySelector('.pl-find').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  await until('what was found', async () => /3 lines have/.test(await text('.pl-found')));
+  assert.equal(finds(), 1);
+  assert.equal(await count('.pl-log-body mark.log-hit'), 3);
+  await press('Back to the log', '.pl-found');
+  await until('the log again', async () => (await count('.pl-step-row')) >= 5);
+  await click('.pl-side-close');
+  await until('the job to close', () => read<boolean>(`doc.querySelector('.pl-side').hidden`));
+  await theme('Default Light Modern');
+  await read(`(() => { doc.querySelector('.pl-head').scrollIntoView({ block: 'center' }); return true; })()`);
+  await shot('workbench-pipeline-light', WIDE);
+  await theme('Default Dark Modern');
 
   // Signing in: the token goes to the host and is gone from the page at once.
   standin.set({ signedIn: false });

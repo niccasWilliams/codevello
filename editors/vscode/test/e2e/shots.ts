@@ -117,6 +117,29 @@ async function sideBarTo(window: Session, width: number): Promise<void> {
   await pause(900);
 }
 
+/**
+ * What `expression` yields in the workbench while the window is as large as a picture of
+ * `size` is taken at: how a page is laid out depends on the room it has, and how large the
+ * window of a run is depends on the screen it runs on.
+ */
+async function measure(port: number, size: Size, expression: string): Promise<unknown> {
+  const window = await theWindow(port);
+  try {
+    await window.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false });
+    await pause(1200);
+    if (size.sideBar !== undefined) {
+      await sideBarTo(window, size.sideBar);
+    }
+    try {
+      return await read(port, expression, 'workbench');
+    } finally {
+      await window.send('Emulation.clearDeviceMetricsOverride');
+    }
+  } finally {
+    window.close();
+  }
+}
+
 async function picture(port: number, size: Size | undefined): Promise<{ png: Buffer; said?: unknown }> {
   const window = await theWindow(port);
   try {
@@ -381,6 +404,10 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
         return click(port, asked, 'workbench').then(() => null);
       case 'readWorkbench':
         return read(port, asked, 'workbench');
+      case 'measureWorkbench': {
+        const { size, expression } = JSON.parse(asked) as { size: Size; expression: string };
+        return measure(port, size, expression);
+      }
       case 'holdWorkbench':
         return hold(port, asked, 'workbench').then(() => null);
       case 'clickPyproject':
@@ -403,7 +430,7 @@ export function serve(dir: string, port: number, pictures: string | undefined): 
   };
   let busy = false;
   const timer = setInterval(() => {
-    const request = readdirSync(dir).find((file) => /\.(picture|click|clickWindow|clickSettings|clickWorkbench|holdWorkbench|clickPyproject|release|press|write|read|readSettings|readWorkbench|readPyproject|look)$/.test(file));
+    const request = readdirSync(dir).find((file) => /\.(picture|click|clickWindow|clickSettings|clickWorkbench|holdWorkbench|clickPyproject|release|press|write|read|readSettings|readWorkbench|measureWorkbench|readPyproject|look)$/.test(file));
     if (busy || request === undefined) {
       return;
     }

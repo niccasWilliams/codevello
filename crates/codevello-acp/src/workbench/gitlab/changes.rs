@@ -1,6 +1,6 @@
 //! Starting and stopping jobs, and a new merge request.
 
-use super::{lacks, place, refused, Place};
+use super::{cannot_run, lacks, place, refused, Place};
 use crate::rpc::RpcError;
 use crate::server::Server;
 use crate::workbench::actions::{Care, Prepared, Preview, Step};
@@ -144,7 +144,7 @@ pub(super) async fn start_job(
     }
     let blocked = match why_not(&job, manual) {
         Some(why) => Some(why),
-        None => lacks(&client, "runJobs").await?,
+        None => cannot_run(&client, &project).await?,
     };
     let (verb, how) = if manual {
         ("Run", "play")
@@ -233,7 +233,7 @@ pub(super) async fn cancel_pipeline(
     let blocked = if run.state.is_over() {
         Some(format!("The pipeline is over: {}.", run.state.word()))
     } else {
-        lacks(&client, "runJobs").await?
+        cannot_run(&client, &project).await?
     };
     let preview = Preview {
         title: format!("Cancel pipeline {} in {}", run.id, project.path),
