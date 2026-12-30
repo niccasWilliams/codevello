@@ -6,6 +6,10 @@ import { ACTIONS } from './workbench';
 import type {
   ActionKind,
   ActionRequest,
+  Around,
+  AroundPlace,
+  AroundTarget,
+  AroundVariable,
   Aspect,
   Branch,
   Certainty,
@@ -164,6 +168,57 @@ export function environment(value: unknown): Environment {
       return folder === undefined ? undefined : { folder, origin: origin(record(layer)['origin']), rules: rules(record(layer)['rules']) };
     }, 64),
     suggested: rules(entry['suggested']),
+    ...optional('around', around(entry['around'])),
+  };
+}
+
+/** A few names and how many more there are. */
+function few(entry: Record<string, unknown>): { jobs: string[]; more: number } {
+  return { jobs: texts(entry['jobs']).slice(0, 20), more: whole(entry['more']) };
+}
+
+/** What lies around the jobs. Where the program says nothing about a place, nobody knows whether jobs get there. */
+function around(value: unknown): Around | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  return {
+    places: many(value['places'], (one): AroundPlace | undefined => {
+      const entry = record(one);
+      const name = text(entry['name']);
+      return name === undefined
+        ? undefined
+        : {
+            kind: oneOf(['registry', 'index', 'web'] as const, entry['kind'], 'web'),
+            name,
+            reach: oneOf(['yes', 'no', 'unknown'] as const, entry['reach'], 'unknown'),
+            why: text(entry['why']) ?? '',
+            takes: many(entry['takes'], (taken) => {
+              const image = text(record(taken)['name']);
+              return image === undefined ? undefined : { name: image, blocked: record(taken)['blocked'] === true, ...optional('place', place(record(taken)['place'])) };
+            }, 50),
+            more: whole(entry['more']),
+          };
+    }, 200),
+    runners: many(value['runners'], (one) => {
+      const tag = text(record(one)['tag']);
+      return tag === undefined ? undefined : { tag, ...few(record(one)) };
+    }, 200),
+    untagged: whole(value['untagged']),
+    targets: many(value['targets'], (one): AroundTarget | undefined => {
+      const entry = record(one);
+      const name = text(entry['name']);
+      return name === undefined ? undefined : { name, ...few(entry), stacks: texts(entry['stacks']).slice(0, 20), certainty: certainty(entry['certainty']) };
+    }, 200),
+    variables: many(value['variables'], (one): AroundVariable | undefined => {
+      const entry = record(one);
+      const name = text(entry['name']);
+      // A name only: whatever else an answer may carry about a variable is not taken.
+      return name === undefined ? undefined : { name, given: oneOf(['nowhere', 'settings', 'file'] as const, entry['given'], 'nowhere'), ...few(entry), ...optional('place', place(entry['place'])), certainty: certainty(entry['certainty']) };
+    }, 500),
+    findings: many(value['findings'], finding, 200),
+    jobs: whole(value['jobs']),
+    incomplete: value['incomplete'] === true,
   };
 }
 

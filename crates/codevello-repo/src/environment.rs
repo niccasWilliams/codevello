@@ -158,7 +158,7 @@ fn lies_under(entry: &str, outer: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn is_public(host: &str) -> bool {
+pub(crate) fn is_public(host: &str) -> bool {
     PUBLIC_REGISTRIES.contains(&host)
 }
 

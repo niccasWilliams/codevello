@@ -4,6 +4,7 @@
 //! [`Index`] keeps what was read of every repository and reads again only what changed.
 //! Everything else here is an answer made from one [`Snapshot`] of it.
 
+mod around;
 mod built;
 mod change;
 mod distance;
@@ -31,6 +32,7 @@ mod version;
 mod when;
 mod works;
 
+pub use around::{around, Around, Asked, Given, Needed, Outside, OutsideKind, Taken, Target};
 pub use change::{change_version, NewVersion, To};
 pub use distance::{distance, Alike, Difference, Distance, Evidence, Kept, Standing, Use, Ways};
 pub use environment::{

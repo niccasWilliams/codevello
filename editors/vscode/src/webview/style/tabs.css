@@ -1,0 +1,1175 @@
+/* The parts Template and Environment. Both begin the same way: a heading nobody can miss, the
+   state in one sentence, at most one thing to do. Then a picture, then rows. Kinds have the
+   colours they have on the map, and so has the border: red, with what lies behind it hatched.
+   A dashed line is a guess, here as there. */
+
+.template-part,
+.environment-part {
+  --k-component: var(--vscode-charts-purple, #b180d7);
+  --k-package: var(--vscode-charts-orange, #d18616);
+  --k-image: var(--vscode-charts-blue, #3794ff);
+  --k-run: var(--vscode-charts-green, #89d185);
+  --k-blocked: var(--err);
+  --paper: var(--vscode-editor-background);
+  gap: var(--s7);
+}
+
+/* ----- the head ----- */
+
+.tab-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+}
+
+.tab-name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.tab-name h2 {
+  font-size: 1.75em;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.tab-name p {
+  max-width: 100ch;
+}
+
+.tab-said {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  max-width: 92ch;
+  padding: var(--s5) var(--s6);
+  border-left: 3px solid var(--line-strong);
+  border-radius: 0 var(--radius-l) var(--radius-l) 0;
+  background: var(--tint);
+}
+
+.tab-said > .icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.tab-said p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tab-said strong {
+  font-size: 1.25em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.tab-said-more {
+  display: block;
+  margin-top: var(--s1);
+  color: var(--muted);
+}
+
+.tab-said.ok {
+  border-left-color: var(--ok);
+}
+
+.tab-said.ok > .icon {
+  color: var(--ok);
+}
+
+.tab-said.warn {
+  border-left-color: var(--warn);
+}
+
+.tab-said.warn > .icon {
+  color: var(--warn);
+}
+
+.tab-said.err {
+  border-left-color: var(--err);
+}
+
+.tab-said.err > .icon {
+  color: var(--err);
+}
+
+.tab-main:empty,
+.tab-main:has(> :empty:only-child) {
+  display: none;
+}
+
+.template-align {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+}
+
+.template-align .muted {
+  flex: 1 1 30ch;
+  max-width: 64ch;
+  font-size: var(--small);
+}
+
+.template-align .primary {
+  min-height: 30px;
+  padding: 0 var(--s6);
+}
+
+/* ----- a group of rows ----- */
+
+.tab-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.tab-group > h3,
+.tab-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  font-size: 1.25em;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.tab-group > h3:focus-visible {
+  outline-offset: 3px;
+}
+
+.tab-fold > summary {
+  display: inline-flex;
+}
+
+.tab-fold > summary .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.tab-count {
+  min-width: 1.7em;
+  padding: 1px var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 0.68em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--muted);
+}
+
+.tab-about {
+  max-width: 84ch;
+}
+
+.tab-fold .tab-about {
+  margin-bottom: var(--s5);
+}
+
+.tab-attention {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tab-attention li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s3) var(--s4);
+  max-width: 92ch;
+}
+
+.tab-attention li > .icon {
+  margin-top: 2px;
+  color: var(--err);
+}
+
+.tab-attention .attention-ways {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+}
+
+.tab-attention .primary {
+  min-height: 30px;
+  padding: 0 var(--s6);
+}
+
+/* ----- the template: the way from it to this repository ----- */
+
+.route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 1.5fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.route-station {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--s1);
+  min-width: 0;
+  padding: var(--s5) var(--s6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--tint);
+}
+
+.route-from {
+  border-top: 3px solid var(--k-component);
+}
+
+.route-to {
+  border-top: 3px solid var(--accent);
+}
+
+.route-name {
+  font-size: 1.2em;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.route-station code {
+  align-self: flex-start;
+}
+
+.route-sub {
+  font-size: var(--small);
+}
+
+.route-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  margin-top: var(--s2);
+  font-size: var(--small);
+}
+
+.route-ways:empty {
+  display: none;
+}
+
+.route-lanes {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  margin: 0;
+  padding: var(--s2) 0;
+  list-style: none;
+}
+
+.route-none {
+  flex-direction: row;
+  align-items: center;
+  padding: var(--s5) 0;
+  font-size: var(--small);
+  text-align: center;
+  /* Nothing leads from one to the other. */
+  background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+}
+
+.route-none span {
+  padding: 0 var(--s4);
+  background: var(--paper);
+}
+
+.route-lane {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 0;
+  --lane: var(--muted);
+}
+
+.route-lane:hover:not(:disabled) {
+  background: var(--tint);
+}
+
+.route-lane:focus-visible {
+  outline-offset: -1px;
+}
+
+.route-lane:disabled {
+  opacity: 0.45;
+}
+
+/* The line of a lane. What is the same runs through. What is not here yet stops short of the
+   repository. What is done differently comes from both ends and does not meet. */
+.lane-track {
+  position: absolute;
+  inset: 0;
+}
+
+.lane-track::before,
+.lane-track::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 1px);
+  height: 2px;
+  background: var(--lane);
+}
+
+.lane-track::before {
+  left: 0;
+  right: 0;
+}
+
+.lane-track::after {
+  display: none;
+}
+
+.lane-same {
+  --lane: var(--ok);
+}
+
+.lane-purpose {
+  --lane: var(--line-strong);
+}
+
+.lane-new {
+  --lane: var(--warn);
+}
+
+.lane-new .lane-track::before {
+  right: 14%;
+}
+
+/* Where the line ends: a stop. */
+.lane-new .lane-track::after {
+  display: block;
+  top: calc(50% - 5px);
+  right: 14%;
+  width: 2px;
+  height: 10px;
+}
+
+.lane-differs {
+  --lane: var(--warn);
+}
+
+.lane-differs .lane-track::before {
+  top: calc(50% - 4px);
+  right: 50%;
+}
+
+.lane-differs .lane-track::after {
+  display: block;
+  top: calc(50% + 2px);
+  left: 50%;
+  right: 0;
+}
+
+.lane-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 1px var(--s4);
+  border-radius: 999px;
+  background: var(--paper);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.lane-label strong {
+  font-size: 1.2em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lane-label .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--lane);
+}
+
+.lane-purpose .lane-label .icon {
+  color: var(--muted);
+}
+
+/* ----- the template: one difference ----- */
+
+.template-forms:empty {
+  display: none;
+}
+
+.template-form h3 {
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.template-form input {
+  width: 100%;
+  max-width: 64ch;
+}
+
+.differences {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.difference {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0 var(--s3);
+  padding: var(--s5) 0;
+  border-top: 1px solid var(--line);
+}
+
+.difference-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.difference-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+  min-width: 0;
+}
+
+.difference-text {
+  flex: 1 1 28ch;
+  min-width: 0;
+  font-size: 1.08em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.difference-why {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  max-width: 96ch;
+}
+
+.diff-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.diff-state .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--warn);
+}
+
+.use {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.use-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+
+.use-bars i {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+
+.use-bars i:nth-child(1) {
+  height: 5px;
+}
+
+.use-bars i:nth-child(2) {
+  height: 8px;
+}
+
+.use-bars i:nth-child(3) {
+  height: 11px;
+}
+
+.use-high {
+  color: var(--fg);
+}
+
+.use-high .use-bars i,
+.use-medium .use-bars i:nth-child(-n + 2),
+.use-low .use-bars i:nth-child(1) {
+  background: var(--fg);
+}
+
+.difference-ways {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+}
+
+.both-sides > summary {
+  font-size: var(--small);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.both-sides > .fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding-top: var(--s3);
+}
+
+.evidence-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3) var(--s6);
+  font-size: var(--small);
+}
+
+.evidence-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  padding-left: var(--s4);
+  border-left: 2px solid var(--line-strong);
+}
+
+.evidence-side:first-child {
+  border-left-color: var(--k-component);
+}
+
+.evidence-side:last-child {
+  border-left-color: var(--accent);
+}
+
+.evidence-text {
+  overflow-wrap: anywhere;
+}
+
+.difference-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.difference-comment .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+}
+
+.keep-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.keep-form[hidden] {
+  display: none;
+}
+
+.keep-form input {
+  flex: 1 1 260px;
+  max-width: 56ch;
+}
+
+.alike {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--small);
+}
+
+.alike li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+}
+
+.alike .icon {
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  color: var(--ok);
+}
+
+.distance-unseen ul {
+  margin: 0;
+  padding-left: var(--s6);
+  font-size: var(--small);
+}
+
+.template-more {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+  padding-top: var(--s6);
+  border-top: 1px solid var(--line);
+  font-size: var(--small);
+}
+
+/* ----- the environment: what is within reach, and what lies behind the border ----- */
+
+.reach {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) auto minmax(0, 1fr);
+  grid-template-areas:
+    'inside border outside'
+    'targets targets targets'
+    'unknown unknown unknown';
+  gap: var(--s5) 0;
+}
+
+.reach-zone {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  min-width: 0;
+  padding: var(--s5) var(--s6) var(--s6);
+}
+
+.reach-zone > h3 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  font-size: 1em;
+  font-weight: 400;
+}
+
+.reach-zone-name {
+  font-size: 1.2em;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.reach-inside {
+  grid-area: inside;
+  border: 1px solid var(--line-strong);
+  border-right: 0;
+  border-radius: var(--radius-l) 0 0 var(--radius-l);
+  background: var(--tint);
+}
+
+.reach-outside {
+  grid-area: outside;
+  border: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 var(--radius-l) var(--radius-l) 0;
+}
+
+/* As on the map: what lies behind the border is hatched in its colour. */
+.reach-outside.hatched {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--err) 9%, transparent) 0 2px, transparent 2px 9px);
+}
+
+.reach-unknown {
+  grid-area: unknown;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-l);
+}
+
+.reach-unknown > h3 .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.reach-unknown > h3 .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.reach-unknown > h3 .muted {
+  font-size: var(--small);
+}
+
+/* The border itself: the red bar of the map, with what it stands for written on it. */
+.reach-border {
+  grid-area: border;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3px;
+}
+
+.reach-line {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: var(--k-blocked);
+}
+
+.reach-border.yes .reach-line {
+  inset: 0 1px;
+  background: var(--line-strong);
+}
+
+.reach-border.unsaid .reach-line {
+  background: none;
+  border-left: 3px dashed var(--line-strong);
+}
+
+.reach-border-word {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s4) 2px;
+  border: 1px solid var(--k-blocked);
+  border-radius: 999px;
+  background: var(--paper);
+  font-size: var(--micro);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  /* Upright, as a sign on a fence: it takes no room from either side. */
+  writing-mode: vertical-rl;
+  color: var(--k-blocked);
+}
+
+.reach-border-word .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.reach-border.yes .reach-border-word,
+.reach-border.unsaid .reach-border-word {
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
+
+.reach-border.unsaid .reach-border-word {
+  border-style: dashed;
+}
+
+.reach-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--s4);
+}
+
+.reach-places {
+  display: contents;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reach-outside .reach-places,
+.reach-unknown .reach-places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4);
+}
+
+.reach-none {
+  align-self: center;
+  font-size: var(--small);
+}
+
+.reach-none:empty {
+  display: none;
+}
+
+/* A box of a kind: its colour on the left, as the band a container has on the map. */
+.reach-jobs,
+.reach-place {
+  --k: var(--k-run);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s4);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--s3) var(--s5) var(--s3) var(--s4);
+  border: 1px solid color-mix(in srgb, var(--k) 55%, var(--line-strong));
+  border-left: 4px solid var(--k);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.reach-jobs > .icon,
+.reach-place > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--k);
+}
+
+.place-registry {
+  --k: var(--k-image);
+}
+
+.place-index {
+  --k: var(--k-package);
+}
+
+.place-web {
+  --k: var(--muted);
+}
+
+/* A registry is a warehouse: ribs along its left, as the containers on the map have them. */
+.place-registry {
+  border-left: 0;
+  background:
+    repeating-linear-gradient(180deg, var(--k) 0 1.5px, transparent 1.5px 4px) left / 4px 100% no-repeat,
+    var(--paper);
+  padding-left: calc(var(--s4) + 4px);
+}
+
+.reach-place.is-no {
+  border-color: var(--k-blocked);
+  border-left-color: var(--k-blocked);
+}
+
+.reach-place.is-no > .icon {
+  color: var(--k-blocked);
+}
+
+.reach-place.is-no.place-registry {
+  background:
+    repeating-linear-gradient(180deg, var(--k-blocked) 0 1.5px, transparent 1.5px 4px) left / 4px 100% no-repeat,
+    var(--paper);
+}
+
+.reach-place.is-unknown {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+.reach-words {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.reach-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.reach-sub {
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.reach-taken {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s3);
+  font-size: var(--small);
+}
+
+.reach-taken .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--k-blocked);
+}
+
+/* Where jobs deliver to stands outside both sides: no file says whether a job gets there. */
+.reach-targets {
+  grid-area: targets;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+  padding: 0 var(--s2);
+}
+
+.reach-targets > .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.reach-targets > .eyebrow .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.reach-targets ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reach-target {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s3);
+  padding: 2px var(--s5) 2px var(--s4);
+  border: 1px solid color-mix(in srgb, var(--k-run) 55%, var(--line-strong));
+  border-left: 4px solid var(--k-run);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.reach-target strong {
+  font-weight: 600;
+}
+
+.reach-target .reach-sub {
+  overflow-wrap: anywhere;
+}
+
+.reach-target.guessed {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+/* ----- the environment: what jobs need from outside ----- */
+
+.needs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s6) var(--s7);
+  align-items: start;
+}
+
+.need {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  padding-top: var(--s4);
+  border-top: 2px solid var(--line-strong);
+}
+
+.need h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin: 0;
+  font-size: 1.08em;
+  font-weight: 600;
+}
+
+.need h4 .icon {
+  color: var(--muted);
+}
+
+.need > p:empty {
+  display: none;
+}
+
+.need > p.muted {
+  font-size: var(--small);
+}
+
+.need-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.need-rows li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  min-width: 0;
+}
+
+.need-rows .muted,
+.need-rows .link {
+  font-size: var(--small);
+}
+
+.need-rows code {
+  overflow-wrap: anywhere;
+}
+
+.need .fold-part > summary {
+  font-size: var(--small);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.need .fold-body {
+  padding-top: var(--s3);
+}
+
+.environment-part .env-form {
+  max-width: 76ch;
+}
+
+/* ----- narrow ----- */
+
+@media (max-width: 760px) {
+  .needs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 620px) {
+  .tab-name h2 {
+    font-size: 1.5em;
+  }
+
+  .tab-said strong {
+    font-size: 1.12em;
+  }
+
+  .evidence-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The way runs from top to bottom, and the lanes are a list between the two ends. */
+  .route {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s2);
+  }
+
+  .route-lanes {
+    padding: 0 var(--s6);
+    border-left: 2px solid var(--line-strong);
+    margin-left: var(--s6);
+  }
+
+  .route-lane {
+    place-items: center start;
+  }
+
+  .lane-track {
+    display: none;
+  }
+
+  .lane-label {
+    padding-left: 0;
+  }
+
+  /* The border lies across: within reach above it, the rest below. */
+  .reach {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'inside' 'border' 'outside' 'targets' 'unknown';
+    gap: 0;
+  }
+
+  .reach-inside {
+    border: 1px solid var(--line-strong);
+    border-bottom: 0;
+    border-radius: var(--radius-l) var(--radius-l) 0 0;
+  }
+
+  .reach-outside {
+    border: 1px solid var(--line);
+    border-top: 0;
+    border-radius: 0 0 var(--radius-l) var(--radius-l);
+  }
+
+  .reach-border {
+    width: auto;
+    height: 3px;
+  }
+
+  .reach-border.unsaid .reach-line {
+    border-left: 0;
+    border-top: 3px dashed var(--line-strong);
+  }
+
+  .reach-targets,
+  .reach-unknown {
+    margin-top: var(--s5);
+  }
+
+  .reach-border-word {
+    padding: 1px var(--s4);
+    writing-mode: horizontal-tb;
+  }
+}
+
+/* ----- high contrast: borders carry what colour carried ----- */
+
+.vscode-high-contrast .tab-said,
+.vscode-high-contrast .route-station,
+.vscode-high-contrast .reach-inside {
+  background: none;
+  border-color: var(--vscode-contrastBorder, var(--fg));
+}
+
+.vscode-high-contrast .tab-said {
+  border: 1px solid var(--vscode-contrastBorder, var(--fg));
+  border-left-width: 3px;
+}
+
+.vscode-high-contrast .reach-outside.hatched {
+  background: none;
+}
+
+.vscode-high-contrast .reach-outside,
+.vscode-high-contrast .reach-jobs,
+.vscode-high-contrast .reach-place,
+.vscode-high-contrast .reach-target {
+  border-color: var(--vscode-contrastBorder, var(--fg));
+}
+
+.vscode-high-contrast .reach-place.is-no {
+  border-width: 2px;
+  border-color: var(--vscode-contrastActiveBorder, var(--err));
+}
+
+.vscode-high-contrast .reach-place.is-unknown,
+.vscode-high-contrast .reach-unknown {
+  border-style: dashed;
+}
+
+.vscode-high-contrast .use-high .use-bars i,
+.vscode-high-contrast .use-medium .use-bars i:nth-child(-n + 2),
+.vscode-high-contrast .use-low .use-bars i:nth-child(1) {
+  background: var(--vscode-contrastActiveBorder, var(--fg));
+}
+
+@media (forced-colors: active) {
+  .lane-track::before,
+  .lane-track::after,
+  .reach-line {
+    background: CanvasText;
+  }
+}

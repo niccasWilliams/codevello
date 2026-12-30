@@ -25,6 +25,10 @@ Notable changes are listed here. The format follows
   version at every stop.
 - VS Code: questions above the map, such as **How is our image made?** and **What is blocked?**,
   where the map can answer them.
+- `repo/environment` says what the files name around the jobs, in `around`: the registries and
+  package indexes with whether the rules let a job get there, the tags jobs ask a runner for, where
+  jobs deliver to, and the names of variables no file gives a value. It is read from the files, no
+  server is asked, and there is never the value of a variable.
 
 ### Changed
 
@@ -32,6 +36,14 @@ Notable changes are listed here. The format follows
   entries of the kind `artifact` any more: the files a job hands on are said with the job.
 - VS Code: the graph of every connection and the list are still there, under **Graph** and **List**.
   Many jobs, images or repositories fold and unfold; no picture is shrunk to fit.
+- VS Code: **Environment** shows where jobs run instead of asking first: one sentence about the
+  state, the change that settles a failing job, and a picture of what is within reach and what lies
+  behind the border, in the signs and colours of the map. The questions about the rules are folded
+  away once they are answered, and what the files suggest can be confirmed with one button.
+- VS Code: **Template** shows the way from the template to the repository: what is not here yet,
+  what is done differently, what differs on purpose and what is the same. A difference is a short
+  row with the one thing to do about it; what stands on both sides is behind a fold. **Bring in
+  Line** is now **Hand to an Agent**, and **Meant to Be So** is **Keep It Different**.
 
 ## [0.4.1] - 2026-12-29
 

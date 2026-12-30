@@ -31,6 +31,8 @@ export interface Tools extends Base {
 }
 
 const SIZE = { width: 1280, height: 860, scale: 2, withoutTitle: true };
+/** The window as somebody has it at work: not large, with the chat open in the side bar. */
+const BESIDE = { width: 1280, height: 800, scale: 1, sideBar: 300 };
 /** The themes beside the dark one that pictures are taken in. */
 const OTHER_LOOKS = [['light', 'Default Light Modern'], ['hc-dark', 'Default High Contrast'], ['hc-light', 'Default High Contrast Light']] as const;
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -71,6 +73,20 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
       await shot(`${name}-${short}`, SIZE);
     }
     await theme('Default Dark Modern');
+  };
+  /** A part with the chat open beside it, dark and light. Only pictures: a run without them skips this. */
+  const besideTheChat = async (name: string): Promise<void> => {
+    if (process.env['CODEVELLO_E2E_SHOTS'] === undefined) {
+      return;
+    }
+    await vscode.commands.executeCommand('codevello.focus');
+    await read<number>(`doc.querySelector('.wb-panel').scrollTop = 0`);
+    await shot(`${name}-beside-dark`, BESIDE);
+    await theme('Default Light Modern');
+    await shot(`${name}-beside-light`, BESIDE);
+    await theme('Default Dark Modern');
+    await vscode.commands.executeCommand('workbench.action.closeSidebar');
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
   };
   const typeInto = (selector: string, value: string): Promise<string> =>
     read<string>(`(() => { const input = doc.querySelector(${quoted(selector)}); input.focus(); input.value = ${quoted(value)}; input.dispatchEvent(new win.Event('input', { bubbles: true })); return input.value; })()`);
@@ -156,8 +172,16 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the versions of the real program', async () => (await count('.use')) >= 4);
   await shot('workbench-real-versions-dark', SIZE);
   await tab('Environment');
-  await until('the environment of the real program', async () => (await count('.env-form .field')) >= 4);
+  // The program says what the files name around the jobs, and the page draws it as a picture:
+  // the jobs within reach, and the rules to answer, since nobody said anything here yet.
+  await until('the environment of the real program', async () => (await count('.reach .reach-jobs')) === 1 && (await count('.env-form .field')) >= 4);
+  assert.match(await text('.reach-jobs .reach-name'), /^\d+ jobs?$/);
+  assert.match(await text('.environment-part .tab-said'), /Nobody said yet what the jobs of this repository can reach\./);
   await shot('workbench-real-environment-dark', SIZE);
+  await besideTheChat('workbench-real-environment');
+  await tab('Template');
+  await until('the template of the real program', async () => (await count('.template-part .tab-said')) === 1);
+  await besideTheChat('workbench-real-template');
 
   // ----- a stand-in with a server, pipelines that run and versions that are behind -----
 
@@ -365,7 +389,20 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the tick to change', async () => (await read<string>(`doc.querySelector('.tick-row').getAttribute('aria-checked')`)) !== ticked);
   await click('.tick-row');
   await tab('Environment');
-  await until('the invented environment under the pointer', async () => (await count('.env-form .field')) >= 4);
+  // What fails stands first, with the one change that settles it; behind the border lies what jobs do not reach.
+  await until('the invented environment', async () => (await count('.reach-outside .reach-place')) >= 1 && (await count('.env-form .field')) >= 4);
+  assert.match(await text('.environment-part .tab-said'), /1 job cannot get its image here\./);
+  assert.match(await text('.reach-outside'), /Behind the border[\s\S]*docker\.io[\s\S]*python:3\.12/i);
+  assert.match(await text('.reach-inside'), /registry\.example\.com/);
+  assert.equal(await text('.tab-attention .primary'), 'Use registry.example.com/docker/python:3.12');
+  // Of a variable there is its name and who uses it, and nothing else.
+  assert.match(await text('#env-needs'), /DEPLOY_TOKEN\s*used by deploy-dev/);
+  await besideTheChat('workbench-environment');
+  // The rules are answered already, so they are folded away. Unfolded, they are no second main thing to do.
+  assert.equal(await read<boolean>(`doc.querySelector('#env-rules').open`), false);
+  await click('#env-rules > summary');
+  await until('the rules to unfold', () => read<boolean>(`doc.querySelector('#env-rules').open`));
+  assert.equal(await read<number>(`[...doc.querySelectorAll('.environment-part button.primary')].filter((el) => el.getClientRects().length > 0).length`), 1, 'one main thing to do');
   // Answers that are being given are not read again under one's hands; the frame around them is.
   await heldAcross('an answer about the environment', () => mark('Through a proxy'), 'repo/overview');
   await until('the answer to be taken', () => read<boolean>(`[...doc.querySelectorAll('.env-form [role="radio"]')].some((el) => el.textContent.trim() === 'Through a proxy' && el.getAttribute('aria-checked') === 'true')`));
@@ -604,12 +641,26 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await vscode.commands.executeCommand('codevello.openWorkbench', 'template');
   await until('the distance to the template', async () => (await text('.wb-tab[aria-selected="true"]')).startsWith('Template') && (await count('.differences > li')) >= 8);
   // One of the eleven is gone: the component was brought to its newest version above.
-  assert.match(await text('.wb-panel'), /10 differences/);
+  assert.match(await text('.template-part .tab-said'), /10 things differ from its template platform\/service-template\./);
+  // The way from the template to here: one lane for each way a part can stand, and each leads to its rows.
+  const lanes = await read<string[]>(`[...doc.querySelectorAll('.route-lane')].map((el) => el.dataset.lane + ' ' + el.querySelector('strong').textContent)`);
+  assert.deepEqual(lanes.slice(0, 3), ['new 7', 'differs 3', 'purpose 2']);
+  assert.match(lanes[3] ?? '', /^same 1\d$/);
+  assert.equal(await read<boolean>(`doc.querySelector('#lane-same').open`), false, 'what is the same is folded away');
+  await click('.route-lane.lane-same');
+  await until('what is the same to unfold', () => read<boolean>(`doc.querySelector('#lane-same').open && doc.activeElement === doc.querySelector('#lane-same > summary')`));
+  await click('#lane-same > summary');
+  await read<number>(`doc.querySelector('.wb-panel').scrollTop = 0`);
+  // What stands on both sides is behind a fold of the row, not in the way.
+  assert.equal(await read<boolean>(`doc.querySelector('.difference .both-sides').open`), false);
   await shot('workbench-template-dark', SIZE);
   await inEveryLook('workbench-template');
+  await besideTheChat('workbench-template');
   const starts = (): number => standin.calls.filter((call) => call.method === 'actions/run').length;
   const ran = starts();
-  assert.match(await text('.template-align .primary'), /^Bring \d+ in Line\u2026$/);
+  // The part was first looked at where no template was named. One that is there now starts with its
+  // ticks set: everything but what the template calls optional.
+  assert.match(await text('.template-align .primary'), /^Hand 9 to an Agent\u2026$/);
   await click('.template-align .primary');
   await until('the task in full', async () => (await count('.change .task-prompt')) >= 1);
   assert.match(await text('.change .task-prompt'), /Limits/, 'every word the agent is told is shown');
