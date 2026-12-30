@@ -15,6 +15,22 @@ Notable changes are listed here. The format follows
   good stands in your settings, `readable_folders` under `[security]`, and is taken back there.
   `allow_other_repositories = false` keeps the agent to the project, and an organisation can pin that.
 
+### Changed
+
+- **What commands print takes less room in the conversation.** Colours and the earlier states of a
+  progress bar are gone, and a long row of passed tests, build steps or waiting becomes a note with
+  the number of lines and how to read them. Failures, warnings, totals and the end stay, and a failure
+  in the middle of a long test run is no longer cut away with everything around it. In scripted
+  sessions with test runs, build logs and Terraform plans the requests got about 40 to 50 percent
+  smaller, in one that mostly reads code about 10 percent.
+- When older results are shortened, a page of a file that was read again later goes with them. The
+  newer result stays.
+
+### Fixed
+
+- A credential with a colour code in the middle of it is recognised and hidden in the output of a
+  command.
+
 ## [0.4.1] - 2026-12-29
 
 There is no version 0.4.0: it was tagged, and held back before anything was published.

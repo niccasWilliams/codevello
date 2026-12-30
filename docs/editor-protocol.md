@@ -719,6 +719,11 @@ Needs no capability of the editor.
 All that was printed, at most 16,000 characters, with a note in the middle where something is
 missing.
 
+What a command prints reaches the editor as it reaches the model, here and in the updates of a
+running call: without colours, with a progress bar in its last state only, and with a note such as
+`[131 lines of passed tests or progress left out; send the output to a file to read them]` in place
+of a long row of lines that only say that all is well.
+
 ```json
 { "sessionId": "sess_1", "id": "c2" }
 ```
@@ -1365,7 +1370,8 @@ step. `sessionId` is required.
   first one, after the conversation got shorter and where the provider does not count. `contextWindow` is `null` when
   nobody knows it. `tokens` are estimates (four characters each), so show the parts
   as shares, not as exact numbers.
-- Older long tool results are shortened once that saves enough. `parts` and `estimatedTokens` count
+- Older long tool results are shortened once that saves enough. Pages of files that were read again
+  later go with them. `parts` and `estimatedTokens` count
   them the way the next request carries them. If the conversation has to be summarised first, that
   request is smaller still.
 - `fixed` parts go out with every request, `conversation` grows. `kind` is `systemPrompt`,

@@ -6,6 +6,7 @@ mod diff;
 mod error;
 mod files;
 mod locate;
+mod noise;
 mod output;
 mod shell;
 mod tool;

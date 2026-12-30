@@ -1,6 +1,8 @@
-//! What a turn sends to the model, measured with a fixed script: read, search, edit, test.
+//! What a turn sends to the model, measured with fixed scripts: read, search, edit, test, and look
+//! at what builds and Terraform print.
 //!
-//! `cargo test -p codevello-agent --test request_size -- --nocapture` prints every request.
+//! `cargo test -p codevello-agent --test request_size -- --nocapture` prints every request,
+//! what each tool adds to all of them, and what they cost where a provider caches.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,6 +20,7 @@ use codevello_llm::{
 };
 use codevello_mcp::{AuditLogger, McpManager};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -32,6 +35,8 @@ struct Player {
     /// The rounds of the turn that is running.
     round: Mutex<usize>,
     requests: Mutex<Vec<String>>,
+    /// Bytes of the results of each tool, in all requests together.
+    results: Mutex<BTreeMap<String, usize>>,
 }
 
 #[async_trait]
@@ -42,6 +47,14 @@ impl LlmProvider for Player {
         _: mpsc::Sender<StreamEvent>,
     ) -> Result<ChatResponse, LlmError> {
         self.requests.lock().unwrap().push(as_text(&request));
+        let calls = request.messages.iter().flat_map(|m| &m.tool_calls);
+        let names: BTreeMap<_, _> = calls.map(|call| (&call.id, &call.name)).collect();
+        for message in &request.messages {
+            if let Some(name) = message.tool_call_id.as_ref().and_then(|id| names.get(id)) {
+                let mut results = self.results.lock().unwrap();
+                *results.entry((*name).clone()).or_default() += message.content.len();
+            }
+        }
         let round = std::mem::replace(&mut *self.round.lock().unwrap(), 0);
         let id = self.requests.lock().unwrap().len();
         let calls = self.script.get(round).cloned().unwrap_or_default();
@@ -110,14 +123,67 @@ fn edit(path: &str, old: &str, new: &str) -> (&'static str, Value) {
     ("edit_file", arguments)
 }
 
+/// A command that prints what is in `file`.
+fn prints(file: &str) -> (&'static str, Value) {
+    let program = if cfg!(windows) { "Get-Content" } else { "cat" };
+    (
+        "run_shell",
+        json!({ "command": format!("{program} {file}") }),
+    )
+}
+
 /// A test run that prints one line per test, as most runners do.
 fn test_run() -> (&'static str, Value) {
-    let command = if cfg!(windows) {
-        "Get-Content results.txt"
-    } else {
-        "cat results.txt"
+    prints("results.txt")
+}
+
+/// Work whose results are mostly what commands print.
+fn printing_script() -> Script {
+    vec![
+        vec![read("src/invoice.rs")],
+        vec![prints("suite.txt")],
+        vec![edit(
+            "src/invoice.rs",
+            "entry.amount * 7)",
+            "entry.net * 7)",
+        )],
+        vec![read("src/invoice.rs")],
+        vec![prints("suite.txt")],
+        vec![prints("plan.txt")],
+        vec![edit(
+            "src/invoice.rs",
+            "entry.amount * 9)",
+            "entry.net * 9)",
+        )],
+        vec![prints("plan.txt")],
+        vec![],
+    ]
+}
+
+/// 800 tests of which one in the middle failed, in a run that says so only there.
+fn suite() -> String {
+    let test = |n: usize| {
+        let result = if n == 400 { "FAILED" } else { "ok" };
+        format!("test ledger::tests::the_total_of_case_{n}_is_right ... {result}\n")
     };
-    ("run_shell", json!({ "command": command }))
+    (0..800).map(test).collect()
+}
+
+/// What Terraform prints, which colours its output for a pipe as well.
+fn plan() -> String {
+    let refreshed = (0..80).map(|n| {
+        format!("\u{1b}[0m\u{1b}[1maws_s3_bucket.b{n}: Refreshing state... [id=b-{n}]\u{1b}[0m\n")
+    });
+    let line = "      \u{1b}[32m+\u{1b}[0m\u{1b}[0m";
+    let created = (0..8).map(|n| {
+        let known = ["arn", "id", "policy", "region", "website_domain"];
+        let known = known.map(|name| format!("{line} {name} = (known after apply)\n"));
+        format!(
+            "\u{1b}[1m  # aws_s3_bucket.new{n}\u{1b}[0m will be created\n{}",
+            known.concat()
+        )
+    });
+    refreshed.chain(created).collect()
 }
 
 fn script() -> Script {
@@ -187,6 +253,8 @@ fn fill(root: &Path, task: usize) {
     fs::write(root.join("web/bundle.js"), bundle).unwrap();
     let results = (0..160).map(|n| format!("test ledger::tests::v{task}_case_{n} ... ok\n"));
     fs::write(root.join("results.txt"), results.collect::<String>()).unwrap();
+    fs::write(root.join("suite.txt"), suite()).unwrap();
+    fs::write(root.join("plan.txt"), plan()).unwrap();
 }
 
 /// Bytes at the start of `next` that a provider has already seen in `previous`.
@@ -216,6 +284,7 @@ async fn bytes_sent(script: &Script, tasks: usize) -> usize {
         script: script.clone(),
         round: Mutex::default(),
         requests: Mutex::default(),
+        results: Mutex::default(),
     });
     let connection = Connection::with_provider(player.clone(), &ModelProfile::default());
 
@@ -241,6 +310,12 @@ async fn bytes_sent(script: &Script, tasks: usize) -> usize {
         previous = request;
     }
     println!("in all: {sent} bytes, {repeated} of them as before");
+    // Anthropic: a tenth for what is read from the cache, a quarter more for what is written.
+    let cost = repeated / 10 + (sent - repeated) / 4 * 5;
+    println!("costs as much as {cost} bytes without a cache");
+    for (tool, bytes) in player.results.lock().unwrap().iter() {
+        println!("{tool:>12}: {:>2} %", bytes * 100 / sent);
+    }
     sent
 }
 
@@ -264,8 +339,7 @@ async fn run_task(engine: &mut AgentEngine, connection: &Connection) {
     tokio::join!(engine.run_turn(prompt.into(), connection, tx), approve);
 }
 
-/// The limits are what was measured, rounded up: a change that sends more has to say why. The last
-/// one did for two sentences on talking to the user, and for reminding a silent model sooner.
+/// The limits are what was measured, rounded up: a change that sends more has to say why.
 #[tokio::test]
 async fn long_turns_stay_within_their_budget() {
     let whole = script();
@@ -274,10 +348,12 @@ async fn long_turns_stay_within_their_budget() {
         .filter(|round| **round != [read("web/bundle.js")]);
     let ordinary: Script = ordinary.cloned().collect();
     // (what, script, tasks, most bytes)
+    let printing = printing_script();
     let cases = [
-        ("one task", &ordinary, 1, 1_250_000),
-        ("one task that opens a bundled file", &whole, 1, 1_340_000),
-        ("four tasks in one conversation", &ordinary, 4, 7_150_000),
+        ("builds and plans", &printing, 1, 190_000),
+        ("one task", &ordinary, 1, 1_170_000),
+        ("one task that opens a bundled file", &whole, 1, 1_250_000),
+        ("four tasks in one conversation", &ordinary, 4, 6_550_000),
     ];
     for (what, script, tasks, limit) in cases {
         println!("{what}:");

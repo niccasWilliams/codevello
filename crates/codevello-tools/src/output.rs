@@ -1,6 +1,7 @@
 //! What a running command has printed so far: bounded in memory, readable at any moment and
 //! never handed out with a secret in it.
 
+use crate::noise::{condensed, without_escapes};
 use codevello_core::SecretRedactor;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -9,6 +10,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Longest output a finished command reports.
 pub(crate) const MAX_OUTPUT_CHARS: usize = 16_000;
+/// Stands between what a command printed on its two streams.
+pub(crate) const STDERR: &str = "[stderr]\n";
 /// Bytes kept from the start and from the end of each output stream while the command runs.
 /// A character takes at most four bytes, so either end alone can fill the final output.
 const CAPTURED_END_BYTES: usize = MAX_OUTPUT_CHARS * 4;
@@ -47,22 +50,25 @@ impl CommandOutput {
         self.streams().iter().map(Captured::bytes).sum()
     }
 
-    /// Everything printed so far without secrets, cut in the middle to `max_chars`. The end of
-    /// a stream that is still open may be half a secret and is held back until it is not.
+    /// Everything printed so far without secrets and without what is only for the eye, cut in the
+    /// middle to `max_chars`. The end of a stream that is still open may be half a secret and is
+    /// held back until it is not.
     pub fn text(&self, max_chars: usize) -> String {
         let streams = {
             let streams = self.streams();
             [&streams[0], &streams[1]].map(|stream| (stream.to_text(), stream.ended))
         };
         let shown = streams.map(|(text, ended)| self.shown(&text, ended));
-        truncate_middle(&joined(shown), max_chars).into_owned()
+        truncate_middle(&condensed(&joined(shown)), max_chars).into_owned()
     }
 
     fn shown(&self, text: &str, ended: bool) -> String {
+        // First, or a colour in the middle of a secret would hide it from the redactor.
+        let text = without_escapes(text, ended);
         if ended {
-            self.redactor.redact(text)
+            self.redactor.redact(&text)
         } else {
-            self.redactor.redact_unfinished(text)
+            self.redactor.redact_unfinished(&text)
         }
     }
 
@@ -90,7 +96,10 @@ impl CommandOutput {
             }
             news[at].push_str(new);
         }
-        (truncate_middle(&joined(news), max_chars).into_owned(), now)
+        (
+            truncate_middle(&condensed(&joined(news)), max_chars).into_owned(),
+            now,
+        )
     }
 
     /// The last line with something on it, of the stream that printed last.
@@ -145,26 +154,16 @@ fn joined([mut text, stderr]: [String; 2]) -> String {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        text.push_str("[stderr]\n");
+        text.push_str(STDERR);
         text.push_str(&stderr);
     }
     text
 }
 
-/// A line without the sequences that colour it or move the cursor.
+/// A line without what would move the cursor.
 fn plain(line: &str) -> String {
-    let mut plain = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(next) = chars.next() {
-        if next == '\u{1b}' {
-            if chars.next() == Some('[') {
-                let _ = chars.find(|c| ('@'..='~').contains(c));
-            }
-        } else if next == '\t' || !next.is_control() {
-            plain.push(next);
-        }
-    }
-    plain
+    let shown = line.chars().filter(|c| *c == '\t' || !c.is_control());
+    shown.collect()
 }
 
 /// The two ends of a stream: a command that prints without limit must not take the memory of
@@ -301,9 +300,31 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_secret_is_hidden_and_a_failure_between_many_passed_tests_is_not_cut_away() {
+        let key = ["ghp_", "abcdefghijkl", "\u{1b}[0m", "mnopqrstuvwx"].concat();
+        let passed = |from: usize| -> String {
+            let tests = from..from + 1_000;
+            let lines = tests.map(|n| format!("test case_{n} ... \u{1b}[32mok\u{1b}[0m\n"));
+            lines.collect()
+        };
+        let printed = format!("{key}\n{}test bad ... FAILED\n{}", passed(0), passed(1_000));
+        assert!(printed.len() > 3 * MAX_OUTPUT_CHARS);
+        let output = CommandOutput::new(SecretRedactor::new());
+        output.push(Stream::Stdout, printed.as_bytes());
+        output.streams()[Stream::Stdout as usize].ended = true;
+
+        let told = output.text(MAX_OUTPUT_CHARS);
+        assert!(told.starts_with("[REDACTED]\n["), "{told}");
+        assert!(told.contains("\ntest bad ... FAILED\n"), "{told}");
+        assert!(told.ends_with("test case_1999 ... ok\n"), "{told}");
+        assert!(told.len() < 1_000, "{told}");
+        assert_eq!(output.since(Seen::default(), MAX_OUTPUT_CHARS).0, told);
+    }
+
+    #[test]
     fn what_is_new_adds_up_to_everything_and_never_shows_a_secret() {
         let key = ["ghp_", "abcdefghijkl", "mnopqrstuvwx"].concat();
-        let printed = format!("über token {key}\nnext line\ndone");
+        let printed = format!("\u{1b}[1müber\u{1b}[0m token {key}\nnext line\ndone");
         let expected = "über token [REDACTED]\nnext line\ndone";
         for step in 1..printed.len() {
             let output = CommandOutput::new(SecretRedactor::new());
