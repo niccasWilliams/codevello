@@ -107,7 +107,9 @@ export async function pyproject(api: TestApi, tools: Tools): Promise<void> {
 
   // The stand-in keeps answers of the program for this very project. They are still what it says.
   const here = [realpathSync(tools.project), tools.project];
-  const asWork = (answer: unknown): unknown => JSON.parse(here.reduce((json, folder) => json.split(JSON.stringify(folder).slice(1, -1)).join(FOLDER), JSON.stringify(answer)));
+  /** Below the folder Windows goes on with its own sign. */
+  const slashes = (_: string, value: unknown): unknown => (typeof value === 'string' && value.startsWith(FOLDER) ? value.replaceAll('\\', '/') : value);
+  const asWork = (answer: unknown): unknown => JSON.parse(here.reduce((json, folder) => json.split(JSON.stringify(folder).slice(1, -1)).join(FOLDER), JSON.stringify(answer)), slashes);
   const asked = (typed: string): Promise<unknown> => api.controller.call('repo/pyproject', { cwd: tools.project, path, text: typed, roots: [beside] }, false);
   const hint = 'Write the stand-in anew: node scripts/pyproject-standin.mjs';
   assert.deepEqual(asWork(await asked(FILE)), answerOf('full'), hint);
