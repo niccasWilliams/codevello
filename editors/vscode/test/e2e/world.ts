@@ -159,11 +159,13 @@ export async function world(api: TestApi, tools: Tools, drawn: boolean, shots: b
   assert.equal(await frames(), resting, 'a world at rest draws nothing');
   const cost = await read<{ calls: string; triangles: string }>(`({ calls: doc.querySelector('.world').dataset.calls, triangles: doc.querySelector('.world').dataset.triangles })`);
 
-  // Turned by the button below the picture: it moves, and comes to rest again.
+  // Turned by the button below the picture: it moves, and comes to rest with its things elsewhere.
+  const places = (): Promise<string> => read<string>(`[...doc.querySelectorAll('.wd-sign:not(.out)')].map((el) => { const box = el.getBoundingClientRect(); return el.dataset.id + Math.round(box.x) + ',' + Math.round(box.y); }).join(' ')`);
+  const placed = await places();
   const rate = await read<number>(`(async () => { const world = doc.querySelector('.world'); const before = Number(world.dataset.frames); const start = win.performance.now(); doc.querySelector('.world-tools button[aria-label="Turn right"]').click(); await new Promise((done) => setTimeout(done, 450)); return (Number(world.dataset.frames) - before) / ((win.performance.now() - start) / 1000); })()`);
   // How fast is said below and not judged: a machine without a graphics card, shared with others,
-  // may take half a second for a picture.
-  await until('the world to turn', async () => (await frames()) > resting + 1);
+  // may take half a second for a picture, and a system set to move nothing turns it in one.
+  await until('the world to turn', async () => (await frames()) > resting && (await places()) !== placed);
   await atRest();
   await click('.world-tools button[aria-label="Zoom in"]');
   await click('.world-tools button[aria-label="Zoom in"]');
