@@ -222,7 +222,9 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
     );
   const atFirst = await until('the works fitted into their room', async () => {
     const now = await fitted();
-    return now.over <= 1 && now.below <= 0 ? now : undefined;
+    // In a window as low as some screens leave it, they are as small as words allow and are scrolled.
+    const low = (await read<number>('win.innerHeight')) < 700;
+    return (now.over <= 1 && now.below <= 0) || (low && now.zoom === 0.75) ? now : undefined;
   });
   assert.ok(atFirst !== undefined && atFirst.zoom >= 0.75, `the works are shown at ${atFirst?.zoom ?? 0}`);
   assert.ok(atFirst.words >= 10.99, `the smallest words are ${atFirst.words} pixels`);
@@ -347,6 +349,9 @@ export async function workbench(api: TestApi, tools: Tools): Promise<void> {
   await until('the head of the program that is put back', async () => (await text('.wb-gitlab')) === 'robin.example');
   const stack = '.map-svg .node.kind-stack.prod';
   await until('the stack of the checkout service', async () => (await count(stack)) >= 1 && (await count('.wb-panel .state.busy')) === 0);
+  // In a low window the graph begins at what is read first, and the stack stands below its edge.
+  await click('.map-tools button[aria-label="Show everything"]');
+  await until('the stack in the frame', () => read<boolean>(`(() => { const [box, frame] = [doc.querySelector('${stack}'), doc.querySelector('.map-svg')].map((el) => el.getBoundingClientRect()); return box.top >= frame.top && box.bottom <= frame.bottom; })()`));
   await click(stack);
   await until('the stack to be picked before the program ends', async () => (await text('.map-caption .caption-name')) === 'infra');
   held = [];

@@ -146,7 +146,7 @@ export async function world(api: TestApi, tools: Tools, drawn: boolean, shots: b
   assert.deepEqual(signs.wrong, []);
   assert.ok(signs.small >= 11, `the words of a sign are ${signs.small} pixels`);
   // In a small frame a thing may be a pin until the camera is nearer; most have their name at once.
-  assert.ok(signs.named >= signs.things * 0.6, `${signs.named} of ${signs.things} things have their name in sight`);
+  assert.ok(signs.named >= signs.things * ((await read<number>('win.innerHeight')) < 700 ? 0.5 : 0.6), `${signs.named} of ${signs.things} things have their name in sight`);
 
   // At rest nothing is drawn: the count of pictures stands still.
   const resting = await frames();

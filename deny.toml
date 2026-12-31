@@ -16,6 +16,10 @@ ignore = [
     # can end the connection to the Secret Service: saving a key then falls back to the kernel
     # keyring, nothing is disclosed. Goes away with the move to keyring 4.
     { id = "RUSTSEC-2026-0724", reason = "session bus only, falls back to the kernel keyring" },
+    # The same peer, a program of the same user, can also have a message use up memory or end
+    # the program. It could do both without the bus; nothing is disclosed.
+    { id = "RUSTSEC-2026-0740", reason = "session bus only, by a program of the same user" },
+    { id = "RUSTSEC-2026-0741", reason = "session bus only, by a program of the same user" },
 ]
 
 [licenses]

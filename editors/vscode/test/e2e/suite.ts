@@ -667,11 +667,15 @@ async function stopAndASelectionWorkWhileAnAnswerIsWritten(api: TestApi): Promis
     const before = stopped();
     await asked(api, PROMPTS.stream);
     await until('the answer to grow', () => lastText(api).length > STREAM_OPENING.length + 60);
+    // The page is a moment behind: until then the answer before this one is the last it shows.
+    await until('the page to write it', () => inView<boolean>(`doc.querySelector('button.stop') !== null && ([...doc.querySelectorAll('.item.answer .prose')].at(-1)?.closest('.item').matches(':has(~ .item.notice)') === false)`));
     if (how === 'pointer') {
       // Once in the paragraph that is done, once in the one that is being written.
       for (const which of ['p', 'p:last-of-type']) {
         const [chosen, kept, same] = await inView<[string, string, boolean]>(
           `(async () => { const paragraph = [...doc.querySelectorAll('.item.answer .prose')].at(-1).querySelector('${which}');
+            // Whoever selects by hand presses first, which takes the cursor out of the prompt for good.
+            win.dispatchEvent(new win.PointerEvent('pointerdown')); doc.activeElement?.blur();
             const range = doc.createRange(); range.setStart(paragraph.firstChild, 2); range.setEnd(paragraph.firstChild, 20);
             const selection = win.getSelection(); selection.removeAllRanges(); selection.addRange(range);
             const chosen = selection.toString(); const length = paragraph.textContent.length;
@@ -2497,7 +2501,11 @@ async function whatIsNotSavedIsReadAndNeverPassedOver(api: TestApi): Promise<voi
 
 /** What of a change far inside a long line is in sight, where its lines are drawn in `within`. */
 interface LongLine {
-  /** What is set off in the lines, and whether each is in sight without moving anything. */
+  /**
+   * What is set off in the lines, and whether each is in sight without moving anything. In a
+   * window too low for all of it, what stands above the answers may be out of sight: how large
+   * the window of a run is depends on the screen it runs on.
+   */
   readonly marks: { text: string; inSight: boolean }[];
   /** The lines could be moved sideways, and how far they are. */
   readonly moves: boolean;
@@ -2513,7 +2521,8 @@ const longLine = (within: string): Promise<LongLine | null> =>
     `(() => { const block = doc.querySelector(${JSON.stringify(`${within} .diff`)}); const lines = block?.querySelector('.diff-scroll'); if (!lines) { return null; }
       const room = lines.getBoundingClientRect(); const page = doc.querySelector('.scroller').getBoundingClientRect(); const left = room.left + lines.querySelector('.diff-gutter').offsetWidth;
       const high = parseFloat(win.getComputedStyle(lines.querySelector('.diff-lines')).lineHeight);
-      return { marks: [...block.querySelectorAll('.diff-mark')].map((mark) => { const at = mark.getBoundingClientRect(); return { text: mark.textContent, inSight: at.left >= left && at.right <= room.right && at.top >= page.top && at.bottom <= page.bottom }; }),
+      const item = doc.querySelector(${JSON.stringify(within)}); const last = item.parentElement.lastElementChild.getBoundingClientRect(); const low = last.bottom - item.getBoundingClientRect().top > page.height;
+      return { marks: [...block.querySelectorAll('.diff-mark')].map((mark) => { const at = mark.getBoundingClientRect(); return { text: mark.textContent, inSight: at.left >= left && at.right <= room.right && (low || (at.top >= page.top && at.bottom <= page.bottom)) }; }),
         moves: lines.scrollWidth > lines.clientWidth, moved: Math.round(lines.scrollLeft),
         takes: [...block.querySelectorAll('.diff-row:not(.same)')].map((row) => Math.round(row.getBoundingClientRect().height / high)),
         asides: [...block.querySelectorAll('.diff-aside')].map((aside) => aside.textContent) }; })()`,

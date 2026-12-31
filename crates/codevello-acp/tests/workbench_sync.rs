@@ -126,7 +126,7 @@ impl Editor {
     async fn start(kind: Kind) -> Self {
         isolate();
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
         git(&root, &["init", "-q", "--bare", "server.git"]);
         git(&root, &["clone", "-q", "server.git", "work"]);
         let (server, work) = (root.join("server.git"), root.join("work"));
@@ -146,7 +146,9 @@ impl Editor {
         let fake = gitlab(server.clone(), kind);
         let address = format!("{}/platform/app.git", fake.url());
         git(&work, &["remote", "set-url", "origin", &address]);
-        let behind = format!("url.{}.insteadOf", server.display());
+        // As an address, a folder of Windows is written with the slashes Git has everywhere.
+        let folder = server.to_str().unwrap().replace('\\', "/");
+        let behind = format!("url.{folder}.insteadOf");
         git(&work, &["config", &behind, &address]);
 
         let redactor = SecretRedactor::new();
@@ -174,11 +176,11 @@ impl Editor {
     }
 
     fn work(&self) -> PathBuf {
-        fs::canonicalize(self.dir.path()).unwrap().join("work")
+        dunce::canonicalize(self.dir.path()).unwrap().join("work")
     }
 
     fn server(&self) -> PathBuf {
-        fs::canonicalize(self.dir.path())
+        dunce::canonicalize(self.dir.path())
             .unwrap()
             .join("server.git")
     }

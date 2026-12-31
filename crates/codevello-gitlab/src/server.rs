@@ -261,8 +261,10 @@ impl<W: Write> Server<W> {
     /// Passes on what the last look at the open files was missing.
     fn ask_origin(&mut self) {
         for question in self.workspace.answers.take_wanted() {
-            // The threads are there as long as this server is.
-            let _ = self.questions.as_ref().map(|to| to.send(question));
+            if let Some(to) = &self.questions {
+                // The threads are there as long as this server is.
+                let _ = to.send(question);
+            }
         }
     }
 
