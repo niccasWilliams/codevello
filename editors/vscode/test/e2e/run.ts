@@ -203,7 +203,7 @@ async function scenario(name: string, baseUrl: string, editor: string, executabl
           '--no-sandbox',
           // The world of the map is the one thing drawn in three dimensions. One editor draws it
           // with a graphics system made of software, as every machine has one, and one is
-          // started without any, to see the words that stand in its place.
+          // started without any, as far as the system lets it, to see the words in its place.
           ...(name === 'world' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] : name === 'worldFlat' ? ['--disable-gpu', '--disable-3d-apis'] : ['--disable-gpu']),
           '--disable-gpu-sandbox',
           '--disable-updates',

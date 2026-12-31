@@ -97,6 +97,11 @@ export async function world(api: TestApi, tools: Tools, drawn: boolean, shots: b
   const sentence = await text('.map-story .story-said');
   const lit = await read<string[]>(`[...doc.querySelectorAll('.wk-box.on, .wk-box.sel')].map((el) => el.dataset.id).sort()`);
 
+  if (!drawn) {
+    // Windows draws in three dimensions by itself, whatever the editor is started with. There
+    // the page is answered the way a window answers that cannot.
+    await read(`(() => { const canvas = win.HTMLCanvasElement.prototype; const real = canvas.getContext; canvas.getContext = function (kind, ...more) { return kind.startsWith('webgl') ? null : real.call(this, kind, ...more); }; return true; })()`);
+  }
   const asked = Date.now();
   await showAs('World');
 
