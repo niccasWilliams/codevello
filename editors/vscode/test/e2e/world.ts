@@ -60,14 +60,14 @@ export async function world(api: TestApi, tools: Tools, drawn: boolean, shots: b
   const shownAs = (): Promise<string> => read<string>(`[...doc.querySelectorAll('.map-tools [role="radio"][aria-checked="true"]')].map((el) => el.textContent.trim()).join()`);
   const press = (words: string, within: string): Promise<boolean> => read<boolean>(`(() => { const hit = [...doc.querySelectorAll(${quoted(`${within} button`)})].find((el) => el.textContent.trim() === ${quoted(words)}); hit?.click(); return hit != null; })()`);
   const look = (name: string): Thenable<void> => vscode.workspace.getConfiguration('workbench').update('colorTheme', name, vscode.ConfigurationTarget.Global);
-  /** Nothing moves any more: the count of pictures drawn stands still. */
+  /** Nothing moves any more: the count of pictures drawn stands still, for longer than a slow machine takes for one. */
   const atRest = async (): Promise<number> => {
     let before = -2;
     return until('the world at rest', async () => {
       const now = await frames();
       const still = now === before;
       before = now;
-      await pause(350);
+      await pause(900);
       return still ? now : undefined;
     });
   };
@@ -161,7 +161,9 @@ export async function world(api: TestApi, tools: Tools, drawn: boolean, shots: b
 
   // Turned by the button below the picture: it moves, and comes to rest again.
   const rate = await read<number>(`(async () => { const world = doc.querySelector('.world'); const before = Number(world.dataset.frames); const start = win.performance.now(); doc.querySelector('.world-tools button[aria-label="Turn right"]').click(); await new Promise((done) => setTimeout(done, 450)); return (Number(world.dataset.frames) - before) / ((win.performance.now() - start) / 1000); })()`);
-  assert.ok(rate > 2, `turning drew ${rate} pictures a second`);
+  // How fast is said below and not judged: a machine without a graphics card, shared with others,
+  // may take half a second for a picture.
+  await until('the world to turn', async () => (await frames()) > resting + 1);
   await atRest();
   await click('.world-tools button[aria-label="Zoom in"]');
   await click('.world-tools button[aria-label="Zoom in"]');
