@@ -1,4 +1,5 @@
-# What a dependency may bring in; CI runs `cargo deny check`. The licences are the ones whose
+# What a dependency may bring in. CI checks the licences and sources, advisories.yml the published
+# advisories: those change without a commit here. The licences are the ones whose
 # conditions a binary under MIT or Apache-2.0 can meet: `about.toml` lists the same.
 
 [graph]
@@ -20,6 +21,9 @@ ignore = [
     # the program. It could do both without the bus; nothing is disclosed.
     { id = "RUSTSEC-2026-0740", reason = "session bus only, by a program of the same user" },
     { id = "RUSTSEC-2026-0741", reason = "session bus only, by a program of the same user" },
+    # Stops a program that offers objects on the bus. Codevello offers none, it only asks the
+    # Secret Service. Goes away with zbus 4 as well.
+    { id = "RUSTSEC-2026-0752", reason = "only services are affected, and this is a client" },
 ]
 
 [licenses]

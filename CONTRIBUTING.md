@@ -67,8 +67,11 @@ for which GitHub is often short of machines: there it runs on `main`, or on any 
 started by hand (Actions, CI, "Run workflow"). A job GitHub gives up without having found a
 machine is started again by `rerun.yml`; one that failed stays failed. CI also
 builds with the oldest supported toolchain (`rust-version` in `Cargo.toml`) and runs
-[cargo-deny](https://github.com/EmbarkStudios/cargo-deny): a dependency with a licence that
-`deny.toml` does not allow, or with a published advisory, stops it.
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny): a dependency with a licence or from a
+source that `deny.toml` does not allow stops it. Published advisories are looked up by
+`advisories.yml`, every day and when the dependencies change, because a new one appears without a
+commit here. Update the crate; where no fixed version exists and Codevello is not affected, say
+why in `deny.toml`. A release stops at an open advisory.
 
 - Keep a pull request to one topic and explain the why in its description.
 - Add a test for changed behaviour.
