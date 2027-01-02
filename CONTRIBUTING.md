@@ -77,6 +77,7 @@ why in `deny.toml`. A release stops at an open advisory.
 - Add a test for changed behaviour.
 - [AGENTS.md](AGENTS.md) describes the code style and the crate layout.
 - For larger changes, open an issue first so the direction is agreed before you invest time.
+- The [code of conduct](CODE_OF_CONDUCT.md) applies to everyone here.
 
 ## Releases
 
